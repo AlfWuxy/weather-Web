@@ -19,6 +19,7 @@ from core.extensions import db  # noqa: E402
 from core.time_utils import today_local  # noqa: E402
 from services.care_activity import refresh_community_daily  # noqa: E402
 from services.care_guidance import assess_heat_weather, validate_action_weather  # noqa: E402
+from services.weather_alerts import identify_extreme_weather  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
 
 app = create_app(register_blueprints=False)
@@ -139,7 +140,7 @@ def sync_daily_weather(target_date=None, location=None, overwrite=True):
                 'missing_fields': validation['missing_fields'],
             }
 
-        extreme = weather_service.identify_extreme_weather(weather_data)
+        extreme = identify_extreme_weather(weather_data)
         record = WeatherData.query.filter_by(date=target_date, location=location).first()
         if record and not overwrite:
             return {

@@ -21,10 +21,15 @@ from services.qweather_auth import (
     is_qweather_configured,
 )
 from services.qweather_budget import reserve_qweather_request
+from services.weather_alerts import generate_weather_alert, identify_extreme_weather, parse_weather_number
 from core.time_utils import today_local
 
 class WeatherService:
     """天气服务类"""
+
+    # 保留公开服务方法，天气采集和无 I/O 的规则计算共用同一实现。
+    identify_extreme_weather = staticmethod(identify_extreme_weather)
+    generate_weather_alert = staticmethod(generate_weather_alert)
     
     def __init__(self):
         self.qweather_auth_mode = 'api_key'
@@ -217,8 +222,8 @@ class WeatherService:
                 if not isinstance(now, dict):
                     logger.warning("和风天气API缺少实况字段，尝试备用API")
                     return self._get_fallback_weather(city, logger)
-                temp_val = self._safe_float(now.get('temp'))
-                humidity_val = self._safe_float(now.get('humidity'))
+                temp_val = parse_weather_number(now.get('temp'))
+                humidity_val = parse_weather_number(now.get('humidity'))
                 if (
                     temp_val is None
                     or humidity_val is None
@@ -236,11 +241,11 @@ class WeatherService:
                     'temperature_range_source': 'unavailable',
                     'temperature_range_confidence': 'none',
                     'humidity': humidity_val,
-                    'pressure': self._safe_float(now.get('pressure')),
+                    'pressure': parse_weather_number(now.get('pressure')),
                     'weather_condition': now.get('text', '晴'),
-                    'wind_speed': self._safe_float(now.get('windSpeed')),
+                    'wind_speed': parse_weather_number(now.get('windSpeed')),
                     'wind_dir': now.get('windDir', ''),
-                    'feels_like': self._safe_float(now.get('feelsLike'), temp_val),
+                    'feels_like': parse_weather_number(now.get('feelsLike'), temp_val),
                     'pm25': None,
                     'aqi': None,
                     'location': city,
@@ -364,7 +369,7 @@ class WeatherService:
 
             result = {}
             if local_index:
-                aqi = self._safe_float(local_index.get('aqi'))
+                aqi = parse_weather_number(local_index.get('aqi'))
                 if aqi is not None and math.isfinite(aqi) and 0 <= aqi <= 500:
                     result['aqi'] = int(round(aqi))
                 category = str(local_index.get('category') or '').strip()
@@ -381,7 +386,7 @@ class WeatherService:
                 None,
             )
             concentration = pm25_item.get('concentration') if pm25_item else None
-            pm25 = self._safe_float(
+            pm25 = parse_weather_number(
                 concentration.get('value') if isinstance(concentration, dict) else None
             )
             if pm25 is not None and math.isfinite(pm25) and pm25 >= 0:
@@ -438,8 +443,8 @@ class WeatherService:
                 daily = data.get('daily', {})
                 tmax_list = daily.get('temperature_2m_max') or []
                 tmin_list = daily.get('temperature_2m_min') or []
-                tmax_daily = self._safe_float(tmax_list[0]) if tmax_list else None
-                tmin_daily = self._safe_float(tmin_list[0]) if tmin_list else None
+                tmax_daily = parse_weather_number(tmax_list[0]) if tmax_list else None
+                tmin_daily = parse_weather_number(tmin_list[0]) if tmin_list else None
                 if tmax_daily is not None and tmin_daily is not None:
                     tmax = round(tmax_daily, 1)
                     tmin = round(tmin_daily, 1)
@@ -497,12 +502,6 @@ class WeatherService:
             return '多云'
         return weather_map.get(code, '多云')
 
-    def _safe_float(self, value, default=None):
-        try:
-            return float(value)
-        except Exception:
-            return default
-
     def _temperature_range_confidence(self, sample_count):
         """按样本点数量评估温差推导置信度。"""
         count = int(sample_count or 0)
@@ -518,7 +517,7 @@ class WeatherService:
         """从温度样本推导 tmax/tmin（样本过少时返回 unavailable）。"""
         temps = []
         for value in samples or []:
-            parsed = self._safe_float(value)
+            parsed = parse_weather_number(value)
             if parsed is not None:
                 temps.append(parsed)
         if len(temps) < 4:
@@ -656,8 +655,8 @@ class WeatherService:
             if not daily:
                 return None, None
             today = daily[0]
-            tmax = self._safe_float(today.get('tempMax'))
-            tmin = self._safe_float(today.get('tempMin'))
+            tmax = parse_weather_number(today.get('tempMax'))
+            tmin = parse_weather_number(today.get('tempMin'))
             if tmax is None or tmin is None:
                 return None, None
             return round(tmax, 1), round(tmin, 1)
@@ -686,9 +685,9 @@ class WeatherService:
 
     def _normalize_qweather_daily_entry(self, day):
         """将和风天气 daily 条目标准化为统一结构"""
-        tmax = self._safe_float(day.get('tempMax'))
-        tmin = self._safe_float(day.get('tempMin'))
-        humidity = self._safe_float(day.get('humidity'))
+        tmax = parse_weather_number(day.get('tempMax'))
+        tmin = parse_weather_number(day.get('tempMin'))
+        humidity = parse_weather_number(day.get('humidity'))
         tmax = tmax if tmax is not None and math.isfinite(tmax) else None
         tmin = tmin if tmin is not None and math.isfinite(tmin) else None
         humidity = humidity if humidity is not None and math.isfinite(humidity) else None
@@ -702,11 +701,11 @@ class WeatherService:
             'condition_night': day.get('textNight', '晴'),
             'humidity': humidity,
             'wind_dir': day.get('windDirDay', ''),
-            'wind_speed': self._safe_float(day.get('windSpeedDay'), 3.0),
+            'wind_speed': parse_weather_number(day.get('windSpeedDay'), 3.0),
             'uv_index': day.get('uvIndex', ''),
             'sunrise': day.get('sunrise', ''),
             'sunset': day.get('sunset', ''),
-            'precip_probability': self._safe_float(day.get('pop')),
+            'precip_probability': parse_weather_number(day.get('pop')),
             'data_source': 'QWeather',
             'is_mock': False,
         }
@@ -852,8 +851,8 @@ class WeatherService:
             entries = []
             max_len = min(days, len(dates), len(tmax_list), len(tmin_list))
             for idx in range(max_len):
-                tmax = self._safe_float(tmax_list[idx], 25.0)
-                tmin = self._safe_float(tmin_list[idx], 15.0)
+                tmax = parse_weather_number(tmax_list[idx], 25.0)
+                tmin = parse_weather_number(tmin_list[idx], 15.0)
                 entries.append({
                     'date': dates[idx],
                     'temperature_max': tmax,
@@ -867,7 +866,7 @@ class WeatherService:
                     'uv_index': '',
                     'sunrise': '',
                     'sunset': '',
-                    'precip_probability': self._safe_float(pop_list[idx] if idx < len(pop_list) else None),
+                    'precip_probability': parse_weather_number(pop_list[idx] if idx < len(pop_list) else None),
                     'data_source': 'Open-Meteo',
                     'is_mock': False,
                 })
@@ -906,7 +905,7 @@ class WeatherService:
             if om:
                 model_entries.append(om.get('temperature_mean'))
                 model_names.append('Open-Meteo')
-            model_means = [self._safe_float(v) for v in model_entries if self._safe_float(v) is not None]
+            model_means = [parse_weather_number(v) for v in model_entries if parse_weather_number(v) is not None]
             if not model_means:
                 continue
 
@@ -920,8 +919,8 @@ class WeatherService:
             for src in (qw, om):
                 if not src:
                     continue
-                tmax = self._safe_float(src.get('temperature_max'))
-                tmin = self._safe_float(src.get('temperature_min'))
+                tmax = parse_weather_number(src.get('temperature_max'))
+                tmin = parse_weather_number(src.get('temperature_min'))
                 if tmax is not None and tmin is not None:
                     ranges.append(max(2.0, tmax - tmin))
             diurnal_range = mean(ranges) if ranges else 8.0
@@ -1007,12 +1006,12 @@ class WeatherService:
             size = min(hours, len(times), len(pops), len(precs), len(temps))
             timeline = []
             for i in range(size):
-                pop = self._safe_float(pops[i], 0.0) or 0.0
+                pop = parse_weather_number(pops[i], 0.0) or 0.0
                 entry = {
                     'time': str(times[i]),
                     'precipitation_probability': round(pop, 1),
-                    'precipitation_mm': round(self._safe_float(precs[i], 0.0) or 0.0, 2),
-                    'temperature': round(self._safe_float(temps[i], 0.0) or 0.0, 1),
+                    'precipitation_mm': round(parse_weather_number(precs[i], 0.0) or 0.0, 2),
+                    'temperature': round(parse_weather_number(temps[i], 0.0) or 0.0, 1),
                     'condition': self._weather_code_to_text(wcodes[i] if i < len(wcodes) else None),
                     'risk_level': '高' if pop >= 70 else '中' if pop >= 40 else '低'
                 }
@@ -1023,7 +1022,7 @@ class WeatherService:
             rain_windows = []
             current_window = None
             for item in timeline:
-                prob = self._safe_float(item.get('precipitation_probability'), 0.0) or 0.0
+                prob = parse_weather_number(item.get('precipitation_probability'), 0.0) or 0.0
                 raining = prob >= rain_threshold
                 if raining and current_window is None:
                     current_window = {
@@ -1199,106 +1198,7 @@ class WeatherService:
             base_temp += random.uniform(-2, 2)
         
         return forecast
-    
-    def identify_extreme_weather(self, weather_data):
-        """
-        识别极端天气
-        定义：
-        - 高温：温度>35°C
-        - 低温：温度<-10°C
-        - 温差大：日温差>15°C
-        - 高湿度：湿度>85%
-        - 强风：风速>10m/s
-        - 重度污染：AQI>200
-        """
-        extreme_conditions = []
-        temp_now = self._safe_float(weather_data.get('temperature'), 0.0)
-        humidity = self._safe_float(weather_data.get('humidity'), 0.0)
-        wind_speed = self._safe_float(weather_data.get('wind_speed'), 0.0)
 
-        # 高温
-        if temp_now > 35:
-            extreme_conditions.append({
-                'type': '高温',
-                'severity': '高',
-                'description': f"当前温度{temp_now}°C，极易引发中暑、心脑血管疾病"
-            })
-        
-        # 低温
-        if temp_now < -10:
-            extreme_conditions.append({
-                'type': '低温',
-                'severity': '高',
-                'description': f"当前温度{temp_now}°C，需警惕呼吸道疾病、冻伤"
-            })
-        
-        # 温差大（处理 None 值，避免 TypeError）
-        temp_max = self._safe_float(weather_data.get('temperature_max'))
-        temp_min = self._safe_float(weather_data.get('temperature_min'))
-        temp_range_source = str(weather_data.get('temperature_range_source') or '').strip().lower()
-        temp_range_confidence = str(weather_data.get('temperature_range_confidence') or '').strip().lower()
-        if temp_max is not None and temp_min is not None:
-            temp_diff = temp_max - temp_min
-        else:
-            temp_diff = None
-
-        # 明确标记 unavailable/heuristic 的来源不参与高风险温差规则
-        range_usable = True
-        if temp_range_source in {'unavailable', 'heuristic'}:
-            range_usable = False
-        # 小时样本过少时，保守地不触发“温差过大”强规则
-        if temp_range_source == 'hourly' and temp_range_confidence == 'none':
-            range_usable = False
-
-        if temp_diff is not None and temp_diff > 15 and range_usable:
-            extreme_conditions.append({
-                'type': '温差过大',
-                'severity': '中',
-                'description': f"日温差达{temp_diff}°C，易引发感冒、关节炎复发"
-            })
-        
-        # 高湿度
-        if humidity > 85:
-            extreme_conditions.append({
-                'type': '高湿度',
-                'severity': '中',
-                'description': f"湿度{humidity}%，不利于呼吸道疾病患者"
-            })
-        
-        # 强风
-        if wind_speed > 10:
-            extreme_conditions.append({
-                'type': '强风',
-                'severity': '中',
-                'description': f"风速{wind_speed}m/s，老年人应减少外出"
-            })
-        
-        # 空气污染
-        aqi = self._safe_float(weather_data.get('aqi'), 0.0)
-        if aqi > 200:
-            extreme_conditions.append({
-                'type': '重度空气污染',
-                'severity': '高',
-                'description': f"AQI达{aqi}，严重影响呼吸系统，建议佩戴口罩"
-            })
-        elif aqi > 150:
-            extreme_conditions.append({
-                'type': '中度空气污染',
-                'severity': '中',
-                'description': f"AQI达{aqi}，敏感人群应减少户外活动"
-            })
-        elif aqi > 100:
-            extreme_conditions.append({
-                'type': '轻度空气污染',
-                'severity': '低',
-                'description': f"AQI达{aqi}，建议减少长时间户外活动"
-            })
-        
-        return {
-            'is_extreme': len(extreme_conditions) > 0,
-            'conditions': extreme_conditions
-        }
-    
     def analyze_weather_disease_correlation(self, weather_conditions, disease_records):
         """
         分析天气与疾病的相关性
@@ -1336,69 +1236,7 @@ class WeatherService:
         }
         
         return correlations
-    
-    def generate_weather_alert(self, location, weather_data):
-        """
-        生成天气预警
-        """
-        extreme_result = self.identify_extreme_weather(weather_data)
-        
-        if not extreme_result['is_extreme']:
-            return None
-        
-        # 确定预警等级（蓝/黄/橙/红）
-        severity_weights = {'高': 3, '中': 2, '低': 1}
-        severity_score = sum(severity_weights.get(c['severity'], 1) for c in extreme_result['conditions'])
-        if severity_score >= 6:
-            alert_level = '红色预警'
-        elif severity_score >= 4:
-            alert_level = '橙色预警'
-        elif severity_score >= 2:
-            alert_level = '黄色预警'
-        else:
-            alert_level = '蓝色预警'
-        
-        # 生成预警内容
-        descriptions = [c['description'] for c in extreme_result['conditions']]
-        
-        alert = {
-            'location': location,
-            'alert_level': alert_level,
-            'alert_type': '、'.join([c['type'] for c in extreme_result['conditions']]),
-            'description': '；'.join(descriptions),
-            'recommendations': self._generate_recommendations(extreme_result['conditions'])
-        }
-        
-        return alert
-    
-    def _generate_recommendations(self, conditions):
-        """根据极端天气条件生成健康建议"""
-        recommendations = []
-        
-        condition_types = [c['type'] for c in conditions]
-        
-        if '高温' in condition_types:
-            recommendations.append('避免在高温时段外出，及时补充水分')
-            recommendations.append('老年人和慢性病患者应待在阴凉处')
-        
-        if '低温' in condition_types:
-            recommendations.append('注意保暖，特别是头部和四肢')
-            recommendations.append('心血管疾病患者应避免剧烈运动')
-        
-        if '温差过大' in condition_types:
-            recommendations.append('早晚注意增减衣物')
-            recommendations.append('关节炎患者应注意关节保暖')
-        
-        if '重度空气污染' in condition_types or '中度空气污染' in condition_types:
-            recommendations.append('减少户外活动，外出佩戴口罩')
-            recommendations.append('呼吸道疾病患者应关闭门窗，使用空气净化器')
-        
-        if '高湿度' in condition_types:
-            recommendations.append('注意室内通风除湿')
-            recommendations.append('呼吸道疾病患者应谨慎外出')
-        
-        return recommendations
-    
+
     def calculate_risk_index(self, weather_data, user_health_profile):
         """
         计算个人天气健康风险指数
@@ -1421,7 +1259,7 @@ class WeatherService:
         # 特定疾病与天气的关联
         chronic_diseases = user_health_profile.get('chronic_diseases', [])
         for disease in chronic_diseases:
-            if '呼吸' in disease and (self._safe_float(weather_data.get('aqi'), 0.0) > 100):
+            if '呼吸' in disease and (parse_weather_number(weather_data.get('aqi'), 0.0) > 100):
                 risk_score += 20
             if '心血管' in disease and abs(weather_data.get('temperature', 20) - 20) > 10:
                 risk_score += 20

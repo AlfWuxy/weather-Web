@@ -13,6 +13,7 @@ from core.extensions import db
 from core.guest import get_guest_assessment, is_guest_user
 from core.health_profiles import reminder_triggered
 from core.time_utils import today_local, utc_to_local_date, utcnow
+from services.weather_alerts import generate_weather_alert, identify_extreme_weather
 from core.weather import (
     ensure_user_location_valid,
     get_qweather_forecast_with_cache,
@@ -251,13 +252,11 @@ def user_dashboard(force_elder=False):
     weather_is_mock = bool(weather_data.get('is_mock'))
     weather_available = heat_weather_available(weather_data)
 
-    from services.weather_service import WeatherService
-    weather_service = WeatherService()
     if not weather_available:
         extreme_result = {'is_extreme': False, 'conditions': []}
     else:
         try:
-            extreme_result = weather_service.identify_extreme_weather(weather_data)
+            extreme_result = identify_extreme_weather(weather_data)
         except Exception as exc:
             logger.warning("极端天气识别失败，已跳过: %s", exc)
             extreme_result = {'is_extreme': False, 'conditions': []}
@@ -309,7 +308,7 @@ def user_dashboard(force_elder=False):
             WeatherAlert.alert_date >= utcnow() - timedelta(hours=6)
         ).first()
         if not recent_alert:
-            alert = weather_service.generate_weather_alert(user_location, weather_data)
+            alert = generate_weather_alert(user_location, weather_data)
             if alert:
                 weather_alert = WeatherAlert(
                     alert_date=utcnow(),
@@ -343,8 +342,6 @@ def user_dashboard(force_elder=False):
 
     # 如果没有预警但有极端天气，创建预警
     if weather_available and not alerts and weather and weather.is_extreme:
-        from services.weather_service import WeatherService
-        weather_service = WeatherService()
         weather_data = {
             'temperature': weather.temperature,
             'temperature_max': weather.temperature_max,
@@ -358,7 +355,7 @@ def user_dashboard(force_elder=False):
             WeatherAlert.alert_date >= utcnow() - timedelta(hours=6)
         ).first()
         if not recent_alert:
-            alert = weather_service.generate_weather_alert(user_location, weather_data)
+            alert = generate_weather_alert(user_location, weather_data)
             if alert:
                 weather_alert = WeatherAlert(
                     alert_date=utcnow(),

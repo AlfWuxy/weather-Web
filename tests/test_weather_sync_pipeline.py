@@ -46,9 +46,6 @@ class _PipelineWeatherService:
     def get_current_weather(self, _location):
         return dict(self.payload) if isinstance(self.payload, dict) else self.payload
 
-    def identify_extreme_weather(self, _weather_data):
-        return {'is_extreme': False, 'conditions': []}
-
 
 def _load_pipeline(app, monkeypatch):
     from services.pipelines import sync_weather_data as pipeline

@@ -16,6 +16,7 @@ from statistics import pstdev
 
 from core.db_models import Community, MedicalRecord
 from core.time_utils import utcnow
+from services.weather_alerts import identify_extreme_weather
 from utils.parsers import safe_json_loads
 
 
@@ -72,7 +73,6 @@ class HealthRiskService:
         """
         from services.chronic_risk_service import get_chronic_service
         from services.dlnm_risk_service import get_dlnm_service
-        from services.weather_service import WeatherService
 
         profile = self._normalize_user_profile(user_profile)
         weather = self._normalize_weather_data(weather_data)
@@ -96,8 +96,7 @@ class HealthRiskService:
         )
 
         # 路径 B：规则暴露（空气/湿度/极端天气）+ 即时筛查
-        weather_service = WeatherService()
-        extreme = weather_service.identify_extreme_weather(weather_data)
+        extreme = identify_extreme_weather(weather_data)
         extreme_score = self._clamp(len(extreme.get('conditions', [])) * 25.0, 0.0, 100.0)
         humidity_score = self._humidity_score(weather['humidity'])
         aqi_score = self._aqi_score(weather['aqi'])
