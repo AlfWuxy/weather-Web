@@ -10,7 +10,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def setup_test_environment(monkeypatch, tmp_path):
+def setup_test_environment(monkeypatch, tmp_path, request):
     """同一用例中的 Flask 实例共享临时库，用例结束时恢复进程环境。"""
     temp_db_path = tmp_path / 'health_weather.db'
     test_env = {
@@ -33,7 +33,11 @@ def setup_test_environment(monkeypatch, tmp_path):
         'REDIS_URL': '',
     }
 
+    # 只有明确选择 network 的供应商诊断使用本机认证。
+    network = request.node.get_closest_marker('network') is not None
     for key, value in test_env.items():
+        if network and (key.startswith('QWEATHER_') or key == 'DEMO_MODE'):
+            continue
         monkeypatch.setenv(key, value)
 
 

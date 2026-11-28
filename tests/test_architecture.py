@@ -1,7 +1,7 @@
 """约束运行模块的显式依赖，包括函数体内的延迟导入。"""
 import pytest
 
-from scripts.architecture_graph import cycle_edges, dependency_graph
+from scripts.architecture_graph import ROOT, RUNTIME, TOOLING, cycle_edges, dependency_graph
 
 
 @pytest.fixture(scope='module')
@@ -59,3 +59,18 @@ def test_legacy_user_service_exports_the_same_callable_objects():
 
     assert user_service.__all__ is user.__all__
     assert all(getattr(user_service, name) is getattr(user, name) for name in user.__all__)
+
+
+def test_versioned_python_directories_have_an_architectural_role():
+    import subprocess
+
+    # CI 与开发工作树检查已纳入版本管理的代码，跳过本机虚拟环境与构建缓存。
+    files = subprocess.check_output(['git', 'ls-files', '-z', '--', '*.py'], cwd=ROOT)
+    directories = {file.split('/', 1)[0] for file in files.decode().split('\0') if '/' in file}
+    assert directories <= set(RUNTIME + TOOLING), directories - set(RUNTIME + TOOLING)
+
+
+def test_runtime_modules_do_not_import_tools_or_tests():
+    for origin, targets in dependency_graph(include_tooling=True).items():
+        if origin.split('.')[0] not in TOOLING:
+            assert not {target for target in targets if target.split('.')[0] in TOOLING}, origin

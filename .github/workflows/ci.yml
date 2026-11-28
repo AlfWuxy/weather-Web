@@ -34,7 +34,7 @@ jobs:
 
       - name: 检查 Python 与 Shell 语法
         run: |
-          python -m compileall -q app.py blueprints core services utils
+          python -m compileall -q app.py config.py blueprints core services utils scripts
           for file in scripts/*.sh .githooks/*; do
             bash -n "$file"
           done
@@ -82,8 +82,8 @@ jobs:
           -W error::DeprecationWarning
           -W ignore::DeprecationWarning:flask_login.login_manager
 
-      - name: 运行手工契约测试
-        run: python -m pytest -q -m manual
+      - name: 运行离线手工契约
+        run: python -m pytest -q -m "manual and not network"
 
       - name: 配置 Node.js 20
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
@@ -91,4 +91,4 @@ jobs:
           node-version: "20"
 
       - name: 运行前端与小程序安全回归
-        run: node --test tests/test_heat_risk_workbench_frontend.js tests/test_miniprogram_elders_paging.js tests/test_miniprogram_token_lifecycle.js
+        run: node --test tests/test_*.js
