@@ -332,3 +332,20 @@ def test_failed_second_read_cannot_overwrite_previous_result(app, isolated_redis
         assert get_or_build_community_risk_result(params, lambda: 'second') == ('second', False)
         assert client.get(cache_key) == '"first"'
         assert client.get(cache_key + ':lock') is None
+
+
+def test_factory_applies_deployment_cache_settings(monkeypatch):
+    from core.app import create_app
+    from services import community_risk_cache as cache
+
+    settings = {'COMMUNITY_RISK_CACHE_TTL_SECONDS': '1500', 'COMMUNITY_RISK_CACHE_LOCK_SECONDS': '43',
+                'COMMUNITY_RISK_CACHE_WAIT_SECONDS': '2.75'}
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+    app = create_app(register_blueprints=False)
+    with app.app_context():
+        assert cache._cache_ttl_seconds() == 1500
+        assert cache._cache_lock_seconds() == 43
+        assert cache._cache_wait_seconds() == 2.75
+        app.config.update(dict.fromkeys(settings, '无效'))
+        assert (cache._cache_ttl_seconds(), cache._cache_lock_seconds(), cache._cache_wait_seconds()) == (600, 20, 1.2)

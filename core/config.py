@@ -397,6 +397,11 @@ def configure_app(app, logger):
     app.config.setdefault('RATE_LIMIT_STORAGE_URI', rate_limit_storage_default)
     app.config.setdefault('REDIS_URL', redis_url)
     app.config.setdefault('WEATHER_CACHE_REDIS_URL', weather_cache_redis_url)
+    # 部署覆盖和运行时覆盖由缓存模块执行相同的数值校验与边界裁剪。
+    for key in ('COMMUNITY_RISK_CACHE_TTL_SECONDS', 'COMMUNITY_RISK_CACHE_LOCK_SECONDS',
+                'COMMUNITY_RISK_CACHE_WAIT_SECONDS'):
+        if key in os.environ:
+            app.config.setdefault(key, os.environ[key])
 
     app.config.setdefault('RATE_LIMIT_WEATHER', os.getenv('RATE_LIMIT_WEATHER', app.config['RATE_LIMITS']))
     app.config.setdefault('RATE_LIMIT_FORECAST', os.getenv('RATE_LIMIT_FORECAST', app.config['RATE_LIMITS']))
