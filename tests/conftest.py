@@ -31,6 +31,8 @@ def setup_test_environment(monkeypatch, tmp_path, request):
         # 测试必须隔离生产 Redis 限流状态，避免远端 .env 影响登录/API 用例。
         'RATE_LIMIT_STORAGE_URI': 'memory://',
         'REDIS_URL': '',
+        'WEATHER_CACHE_REDIS_URL': '',
+        'SENTRY_DSN': '',
     }
 
     # 只有明确选择 network 的供应商诊断使用本机认证。

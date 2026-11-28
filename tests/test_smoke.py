@@ -13,6 +13,11 @@ def _login_as_guest(client):
     assert response.status_code == 200
 
 
+def test_service_connections_are_isolated(app):
+    assert not app.config['WEATHER_CACHE_REDIS_URL']
+    assert not app.config['SENTRY_DSN']
+
+
 def test_db_roundtrip(db_session):
     user = User(username="smoke_user")
     user.set_password("smoke_password")
