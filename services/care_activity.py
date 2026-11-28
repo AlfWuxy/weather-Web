@@ -102,6 +102,10 @@ def community_snapshot(community_code, status_date, record=_MISSING, statuses=_M
         active_ids = {row.id for row in active_pairs.with_entities(Pair.id)}
         statuses = [status for status in statuses if status.pair_id in active_ids]
         total_people = len(active_ids)
+    return _summarize_statuses(total_people, statuses, record)
+
+
+def _summarize_statuses(total_people, statuses, record=None):
     confirmed_count = sum(1 for s in statuses if s.confirmed_at)
     help_count = sum(1 for s in statuses if s.help_flag)
     flag_count = sum(
@@ -145,9 +149,13 @@ def community_snapshot(community_code, status_date, record=_MISSING, statuses=_M
     }
 
 
-def refresh_community_daily(community_code, status_date):
-    # 重新汇总时跳过旧日报中的风险分布和摘要。
-    snapshot = community_snapshot(community_code, status_date, record=None)
+def refresh_community_daily(community_code, status_date, *, member_ids=None, commit=True):
+    """网页按当前活跃配对更新；批处理按本轮选中的成员统一提交。"""
+    if member_ids is None:
+        snapshot = community_snapshot(community_code, status_date, record=None)
+    else:
+        rows = DailyStatus.query.filter_by(community_code=community_code, status_date=status_date)
+        snapshot = _summarize_statuses(len(member_ids), [row for row in rows if row.pair_id in member_ids])
     record = CommunityDaily.query.filter_by(
         community_code=community_code,
         date=status_date
@@ -160,4 +168,5 @@ def refresh_community_daily(community_code, status_date):
     record.escalation_rate = snapshot['escalation_rate']
     record.risk_distribution = json.dumps(snapshot['risk_distribution'], ensure_ascii=False)
     record.outreach_summary = snapshot['outreach_summary']
-    db.session.commit()
+    if commit:
+        db.session.commit()

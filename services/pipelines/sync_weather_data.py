@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """Weather data sync pipeline (CSV backfill + daily API update)."""
 import argparse
-import json
-import math
 from datetime import date, datetime
 from pathlib import Path
 import sys
@@ -16,11 +14,11 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.app import create_app  # noqa: E402
 from core.constants import DEFAULT_CITY_LABEL  # noqa: E402
-from core.db_models import CommunityDaily, DailyStatus, Pair, WeatherData  # noqa: E402
+from core.db_models import DailyStatus, Pair, WeatherData  # noqa: E402
 from core.extensions import db  # noqa: E402
-from core.weather import get_consecutive_hot_days, is_qweather_online_weather  # noqa: E402
 from core.time_utils import today_local  # noqa: E402
-from services.heat_action_service import HeatActionService  # noqa: E402
+from services.care_activity import refresh_community_daily  # noqa: E402
+from services.care_guidance import assess_heat_weather, validate_action_weather  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
 
 app = create_app(register_blueprints=False)
@@ -35,73 +33,6 @@ CSV_RENAME_MAP = {
 }
 
 DEFAULT_CSV_PATH = ROOT_DIR / 'data' / 'raw' / '逐日数据.csv'
-REQUIRED_ACTION_WEATHER_FIELDS = (
-    'temperature',
-    'temperature_max',
-    'temperature_min',
-    'humidity',
-)
-ESCALATED_RELAY_STAGES = {'backup', 'community', 'emergency'}
-
-
-def _validate_action_weather(weather_data):
-    """仅允许字段完整的真实和风天气写入风险与行动状态。"""
-    if not isinstance(weather_data, dict) or not weather_data:
-        return {
-            'valid': False,
-            'reason': 'weather_unavailable',
-            'weather_source': 'unknown',
-            'missing_fields': list(REQUIRED_ACTION_WEATHER_FIELDS),
-        }
-
-    source = str(
-        weather_data.get('data_source') or weather_data.get('source') or 'unknown'
-    ).strip()
-    if weather_data.get('is_mock') or weather_data.get('is_demo'):
-        return {
-            'valid': False,
-            'reason': 'mock_weather',
-            'weather_source': source,
-            'missing_fields': [],
-        }
-    if source != 'QWeather':
-        return {
-            'valid': False,
-            'reason': 'untrusted_weather_source',
-            'weather_source': source,
-            'missing_fields': [],
-        }
-
-    missing_fields = []
-    for field in REQUIRED_ACTION_WEATHER_FIELDS:
-        try:
-            value = float(weather_data.get(field))
-        except (TypeError, ValueError):
-            missing_fields.append(field)
-            continue
-        if not math.isfinite(value):
-            missing_fields.append(field)
-
-    if missing_fields:
-        return {
-            'valid': False,
-            'reason': 'incomplete_weather',
-            'weather_source': source,
-            'missing_fields': missing_fields,
-        }
-    if not is_qweather_online_weather(weather_data):
-        return {
-            'valid': False,
-            'reason': 'untrusted_weather_source',
-            'weather_source': source,
-            'missing_fields': [],
-        }
-    return {
-        'valid': True,
-        'reason': None,
-        'weather_source': source,
-        'missing_fields': [],
-    }
 
 
 def _normalize_location(location):
@@ -196,7 +127,7 @@ def sync_daily_weather(target_date=None, location=None, overwrite=True):
         location = _normalize_location(location)
         weather_service = WeatherService()
         weather_data = weather_service.get_current_weather(location)
-        validation = _validate_action_weather(weather_data)
+        validation = validate_action_weather(weather_data)
         if not validation['valid']:
             return {
                 'location': location,
@@ -248,28 +179,6 @@ def sync_daily_weather(target_date=None, location=None, overwrite=True):
         }
 
 
-def _map_heat_level(level):
-    return {
-        'low': '低风险',
-        'medium': '中风险',
-        'high': '高风险',
-        'extreme': '极高'
-    }.get(level, '低风险')
-
-
-def _outreach_summary(total_people, confirmed_count, help_count, escalation_count):
-    if total_people <= 0:
-        return '暂无可用行动数据。'
-    pending = total_people - confirmed_count
-    if escalation_count > 0:
-        return f'已有{escalation_count}个家庭进入升级链，优先安排社区跟进。'
-    if help_count > 0:
-        return f'已有{help_count}个家庭发出求助，请尽快联系。'
-    if pending > 0:
-        return f'仍有{pending}个家庭未确认，建议分批提醒。'
-    return '全部家庭已完成确认，继续关注高温变化。'
-
-
 def sync_action_daily(target_date=None, community_code=None, overwrite=False):
     """Sync daily heat action status for all active pairs."""
     target_date = _parse_date(target_date) or today_local()
@@ -289,7 +198,6 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False):
                 'skipped_communities': {},
             }
 
-        heat_service = HeatActionService()
         weather_service = WeatherService()
 
         communities = {}
@@ -301,7 +209,7 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False):
         skipped_communities = {}
         for code, members in communities.items():
             weather_data = weather_service.get_current_weather(code)
-            validation = _validate_action_weather(weather_data)
+            validation = validate_action_weather(weather_data)
             if not validation['valid']:
                 skipped_communities[code] = {
                     'reason': validation['reason'],
@@ -310,16 +218,7 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False):
                 }
                 continue
 
-            consecutive_hot_days = get_consecutive_hot_days(
-                code,
-                target_date=target_date,
-                today_max=weather_data.get('temperature_max')
-            )
-            heat_result = heat_service.calculate_heat_risk(
-                weather_data,
-                consecutive_hot_days=consecutive_hot_days
-            )
-            risk_level = _map_heat_level(heat_result['risk_level'])
+            _, risk_level = assess_heat_weather(code, weather_data, target_date=target_date)
 
             weather_record = WeatherData.query.filter_by(date=target_date, location=code).first()
             if weather_record is None:
@@ -354,49 +253,12 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False):
                     db.session.add(status)
                 status.risk_level = risk_level
                 updated += 1
-            processed_communities.append(code)
+            processed_communities.append((code, {member.id for member in members}))
 
         db.session.commit()
 
-        for code in processed_communities:
-            active_pair_ids = {pair.id for pair in communities[code]}
-            total_people = len(active_pair_ids)
-            statuses = []
-            if active_pair_ids:
-                statuses = DailyStatus.query.filter(
-                    DailyStatus.community_code == code,
-                    DailyStatus.status_date == target_date,
-                    DailyStatus.pair_id.in_(active_pair_ids),
-                ).all()
-            confirmed_count = sum(1 for s in statuses if s.confirmed_at)
-            help_count = sum(1 for s in statuses if s.help_flag)
-            escalation_count = sum(
-                1 for s in statuses if s.relay_stage in ESCALATED_RELAY_STAGES
-            )
-            risk_dist = {'低风险': 0, '中风险': 0, '高风险': 0, '极高': 0}
-            for status in statuses:
-                if status.risk_level in risk_dist:
-                    risk_dist[status.risk_level] += 1
-
-            summary = _outreach_summary(total_people, confirmed_count, help_count, escalation_count)
-            confirm_rate = (confirmed_count / total_people) if total_people else 0
-            escalation_rate = (escalation_count / total_people) if total_people else 0
-
-            record = CommunityDaily.query.filter_by(
-                community_code=code,
-                date=target_date
-            ).first()
-            if record is None:
-                record = CommunityDaily(
-                    community_code=code,
-                    date=target_date
-                )
-                db.session.add(record)
-            record.total_people = total_people
-            record.confirm_rate = round(confirm_rate, 4)
-            record.escalation_rate = round(escalation_rate, 4)
-            record.risk_distribution = json.dumps(risk_dist, ensure_ascii=False)
-            record.outreach_summary = summary
+        for code, pair_ids in processed_communities:
+            refresh_community_daily(code, target_date, member_ids=pair_ids, commit=False)
 
         db.session.commit()
         skipped = bool(skipped_communities)

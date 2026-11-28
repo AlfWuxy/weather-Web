@@ -1,4 +1,4 @@
-"""Web 照护流程共享的热风险计算入口与行动建议。"""
+"""照护页面与定时任务共用的热风险计算入口与行动建议。"""
 import logging
 import math
 
@@ -56,23 +56,75 @@ def action_plan(risk_label):
     ]
 
 
-def heat_weather_available(weather_data):
-    """仅允许字段完整的真实和风天气进入热风险计算。"""
-    if not is_qweather_online_weather(weather_data):
-        return False
+def validate_action_weather(weather_data):
+    """仅允许字段完整的真实和风天气写入风险与行动状态。"""
+    if not isinstance(weather_data, dict) or not weather_data:
+        return {
+            'valid': False,
+            'reason': 'weather_unavailable',
+            'weather_source': 'unknown',
+            'missing_fields': list(_REQUIRED_HEAT_WEATHER_FIELDS),
+        }
+
+    source = str(
+        weather_data.get('data_source') or weather_data.get('source') or 'unknown'
+    ).strip()
+    if weather_data.get('is_mock') or weather_data.get('is_demo'):
+        return {
+            'valid': False,
+            'reason': 'mock_weather',
+            'weather_source': source,
+            'missing_fields': [],
+        }
+    if source != 'QWeather':
+        return {
+            'valid': False,
+            'reason': 'untrusted_weather_source',
+            'weather_source': source,
+            'missing_fields': [],
+        }
+
+    missing_fields = []
     for field in _REQUIRED_HEAT_WEATHER_FIELDS:
         try:
             value = float(weather_data.get(field))
-        except (AttributeError, TypeError, ValueError):
-            return False
+        except (TypeError, ValueError):
+            missing_fields.append(field)
+            continue
         if not math.isfinite(value):
-            return False
-    return True
+            missing_fields.append(field)
+
+    if missing_fields:
+        return {
+            'valid': False,
+            'reason': 'incomplete_weather',
+            'weather_source': source,
+            'missing_fields': missing_fields,
+        }
+    if not is_qweather_online_weather(weather_data):
+        return {
+            'valid': False,
+            'reason': 'untrusted_weather_source',
+            'weather_source': source,
+            'missing_fields': [],
+        }
+    return {
+        'valid': True,
+        'reason': None,
+        'weather_source': source,
+        'missing_fields': [],
+    }
 
 
-def assess_heat_weather(location, weather_data):
+def heat_weather_available(weather_data):
+    return validate_action_weather(weather_data)['valid']
+
+
+def assess_heat_weather(location, weather_data, target_date=None):
     """按页面采用的已验证天气和连续热日生成结果与显示等级。"""
-    hot_days = get_consecutive_hot_days(location, today_max=weather_data.get('temperature_max'))
+    hot_days = get_consecutive_hot_days(
+        location, target_date=target_date, today_max=weather_data.get('temperature_max')
+    )
     result = HeatActionService().calculate_heat_risk(weather_data, consecutive_hot_days=hot_days)
     return result, HEAT_RISK_LABELS.get(result['risk_level'], '低风险')
 

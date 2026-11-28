@@ -425,8 +425,7 @@ def test_sync_action_daily_skips_untrusted_weather_without_writes(
     pipeline = _load_pipeline(app, monkeypatch)
     _install_pipeline_weather(monkeypatch, pipeline, payload)
     monkeypatch.setattr(
-        pipeline,
-        'get_consecutive_hot_days',
+        'services.care_guidance.get_consecutive_hot_days',
         lambda *_args, **_kwargs: pytest.fail('非可信天气不应进入连续高温计算'),
     )
     target_date = date(2026, 7, 12)
@@ -494,7 +493,12 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
 
     pipeline = _load_pipeline(app, monkeypatch)
     _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
-    monkeypatch.setattr(pipeline, 'get_consecutive_hot_days', lambda *_args, **_kwargs: 3)
+    def historical_streak(location, target_date=None, today_max=None):
+        assert target_date == status_day and location == '同步测试社区'
+        return 3
+
+    status_day = target_date
+    monkeypatch.setattr('services.care_guidance.get_consecutive_hot_days', historical_streak)
 
     result = pipeline.sync_action_daily(target_date=target_date)
 
