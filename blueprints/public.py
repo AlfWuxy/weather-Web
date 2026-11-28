@@ -16,7 +16,6 @@ from core.security import rate_limit_key
 from core.time_utils import utcnow
 from core.usage import log_usage_event
 from core.db_models import AlertDelivery
-from core.time_utils import today_local
 from services.public_service import (
     render_role_entry,
     handle_login,
@@ -25,15 +24,9 @@ from services.public_service import (
     render_public_risk_page,
     handle_guest_login,
     handle_logout,
-    _handle_action_lookup,
-    _handle_action_confirm,
-    _handle_action_help,
-    _handle_action_debrief,
-    _resolve_pair_from_session_or_code,
-    _validate_pair_token_binding,
-    _build_action_context,
-    _resolve_action_routes,
-    _render_action_page
+)
+from services.public_actions import (
+    handle_action_lookup, handle_action_confirm, handle_action_help, handle_action_debrief, render_token_debrief,
 )
 from utils.validators import sanitize_input
 
@@ -112,48 +105,48 @@ def register():
 def action_check():
     """短码行动确认入口"""
     token = sanitize_input(request.args.get('token'), max_length=200)
-    return _handle_action_lookup(token=token)
+    return handle_action_lookup(token=token)
 
 @bp.route('/action/confirm', methods=['POST'], endpoint='action_confirm')
 @limiter.limit(lambda: current_app.config.get('RATE_LIMIT_CONFIRM', '30 per hour'), key_func=rate_limit_key)
 def action_confirm():
     """行动确认"""
-    return _handle_action_confirm()
+    return handle_action_confirm()
 
 
 @bp.route('/action/help', methods=['POST'], endpoint='action_help')
 @limiter.limit(lambda: current_app.config.get('RATE_LIMIT_HELP', '10 per hour'), key_func=rate_limit_key)
 def action_help():
     """发出求助"""
-    return _handle_action_help()
+    return handle_action_help()
 
 
 @bp.route('/action/debrief', methods=['POST'], endpoint='action_debrief')
 @limiter.limit(lambda: current_app.config.get('RATE_LIMIT_CONFIRM', '30 per hour'), key_func=rate_limit_key)
 def action_debrief():
     """行动复盘"""
-    return _handle_action_debrief()
+    return handle_action_debrief()
 
 
 @bp.route('/elder', methods=['GET'], endpoint='elder_entry')
 def elder_entry():
     """长者行动入口（短码）"""
     token = sanitize_input(request.args.get('token'), max_length=200)
-    return _handle_action_lookup(token=token, entry_action=url_for('public.elder_enter'))
+    return handle_action_lookup(token=token, entry_action=url_for('public.elder_enter'))
 
 
 @bp.route('/elder/enter', methods=['POST'], endpoint='elder_enter')
 @limiter.limit(lambda: current_app.config.get('RATE_LIMIT_SHORT_CODE', '3 per hour'), key_func=rate_limit_key)
 def elder_enter():
     """长者短码确认"""
-    return _handle_action_lookup(entry_action=url_for('public.elder_enter'))
+    return handle_action_lookup(entry_action=url_for('public.elder_enter'))
 
 
 @bp.route('/e/<token>', methods=['GET'], endpoint='elder_token_entry')
 def elder_token_entry(token):
     """带令牌的绑定入口"""
     token = sanitize_input(token, max_length=200)
-    return _handle_action_lookup(token=token, entry_action=url_for('public.elder_enter'))
+    return handle_action_lookup(token=token, entry_action=url_for('public.elder_enter'))
 
 
 @bp.route('/e/<token>/checkin', methods=['POST'], endpoint='elder_token_checkin')
@@ -161,7 +154,7 @@ def elder_token_entry(token):
 def elder_token_checkin(token):
     """带令牌确认"""
     token = sanitize_input(token, max_length=200)
-    return _handle_action_confirm(token=token)
+    return handle_action_confirm(token=token)
 
 
 @bp.route('/e/<token>/help', methods=['POST'], endpoint='elder_token_help')
@@ -169,7 +162,7 @@ def elder_token_checkin(token):
 def elder_token_help(token):
     """带令牌求助"""
     token = sanitize_input(token, max_length=200)
-    return _handle_action_help(token=token)
+    return handle_action_help(token=token)
 
 
 @bp.route('/e/<token>/debrief', methods=['GET', 'POST'], endpoint='elder_token_debrief')
@@ -178,30 +171,9 @@ def elder_token_debrief(token):
     """带令牌复盘"""
     token = sanitize_input(token, max_length=200)
     if request.method == 'POST':
-        return _handle_action_debrief(token=token, focus_debrief=True)
+        return handle_action_debrief(token=token, focus_debrief=True)
 
-    short_code = sanitize_input(request.args.get('short_code'), max_length=12)
-    pair = _resolve_pair_from_session_or_code(short_code)
-    if not pair or not _validate_pair_token_binding(pair, short_code, token):
-        return redirect(url_for('public.elder_token_entry', token=token))
-
-    status_date = today_local()
-    status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
-        pair, status_date
-    )
-    action_routes = _resolve_action_routes(token=token)
-    return _render_action_page(
-        pair,
-        status,
-        actions,
-        resources,
-        weather_data,
-        heat_result,
-        risk_label,
-        risk_reasons=risk_reasons,
-        focus_debrief=True,
-        **action_routes
-    )
+    return render_token_debrief(token)
 
 
 @bp.route('/transparency', endpoint='transparency')

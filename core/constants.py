@@ -2,6 +2,9 @@
 """Shared application constants."""
 
 GUEST_ID_PREFIX = 'guest:'
+PAIR_SESSION_ID_KEY = 'pair_session_id'
+PAIR_SESSION_CODE_KEY = 'pair_session_code'
+PAIR_TOKEN_SESSION_KEY = 'pair_token'
 DEFAULT_ACTION_TOKEN_TTL_DAYS = 90
 DEFAULT_SHORT_CODE_TTL_DAYS = 90
 

@@ -222,7 +222,7 @@ def test_qweather_only_forecast_ignores_stale_date_cache(app, db_session):
 
 
 def test_short_code_action_resolve_pair(app, db_session):
-    from services import public_service
+    from services import public_actions
     from core.db_models import PairLink, User
     from core.extensions import db
     from core.security import hash_pair_token, hash_short_code
@@ -249,7 +249,7 @@ def test_short_code_action_resolve_pair(app, db_session):
         db_session.commit()
 
         with app.test_request_context('/'):
-            pair, error = public_service._resolve_pair(short_code, token)
+            pair, error = public_actions._resolve_pair(short_code, token)
         assert error is None
         assert pair is not None
         assert pair.short_code == short_code

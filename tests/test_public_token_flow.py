@@ -3,7 +3,7 @@
 
 from datetime import timedelta
 
-from core.db_models import CommunityDaily, DailyStatus, Pair, PairActionToken, PairLink, User
+from core.db_models import CommunityDaily, DailyStatus, Debrief, Pair, PairActionToken, PairLink, User
 from core.security import hash_pair_token, hash_short_code
 from core.time_utils import today_local, utcnow
 from core.extensions import db
@@ -34,7 +34,7 @@ def _create_user(username="u_test", password="pass123"):
 
 def test_action_context_does_not_persist_mock_weather_risk(app, monkeypatch):
     """模拟天气只能保留安全确认入口，不能落库风险等级。"""
-    from services.public_service import _build_action_context
+    from services.public_actions import _build_action_context
 
     with app.app_context():
         db.create_all()
@@ -54,7 +54,7 @@ def test_action_context_does_not_persist_mock_weather_risk(app, monkeypatch):
         db.session.commit()
 
         monkeypatch.setattr(
-            'services.public_service.get_weather_with_cache',
+            'services.public_actions.get_weather_with_cache',
             lambda _location: ({
                 'temperature': 20.0,
                 'temperature_max': 25.0,
@@ -396,7 +396,7 @@ def test_help_does_not_count_as_confirmation(app, client):
         assert aggregate.confirm_rate == 0
 
 
-def test_token_debrief_get_rejects_mismatched_token(app, client):
+def test_token_debrief_checks_binding_and_respects_feedback_optin(app, client):
     """复盘 GET 页面也必须校验 token 与短码绑定。"""
     with app.app_context():
         db.create_all()
@@ -432,6 +432,24 @@ def test_token_debrief_get_rejects_mismatched_token(app, client):
 
     assert resp.status_code == 302
     assert "/e/wrong-debrief-token" in resp.headers["Location"]
+
+    action = "/e/right-debrief-token"
+    response = client.get(action + "/debrief?short_code=33445566")
+    assert response.status_code == 200
+    for suffix in ("/checkin", "/help", "/debrief"):
+        assert f'action="{action}{suffix}"' in response.get_data(as_text=True)
+    with client.session_transaction() as state:
+        csrf = state['_csrf_token']
+    for optin in ('0', '1', '1'):
+        response = client.post(action + '/debrief', data={
+            'short_code': '33445566', 'csrf_token': csrf, 'debrief_optin': optin,
+        })
+        assert response.status_code == 200
+    with app.app_context():
+        pair = Pair.query.filter_by(short_code='33445566').one()
+        assert Debrief.query.filter_by(pair_id=None).count() == 1
+        assert Debrief.query.filter_by(pair_id=pair.id).count() == 1
+        assert DailyStatus.query.filter_by(pair_id=pair.id).one().debrief_optin
 
 
 def test_legacy_short_code_rejects_expired_pair(app, client):

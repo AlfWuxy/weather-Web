@@ -210,7 +210,7 @@ def test_mp_pair_limit_rolls_back_new_member(app, client, db_session):
 def test_legacy_link_redemption_obeys_cap_and_preserves_link(app, db_session):
     from core.db_models import Pair, PairLink, User
     from services.pairing import create_pair_record, create_pair_link_record
-    from services.public_service import _resolve_pair
+    from services.public_actions import _resolve_pair
     user = User(username='legacy-link-cap', role='user')
     user.set_password('test-only-password')
     db_session.add(user)

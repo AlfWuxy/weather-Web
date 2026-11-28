@@ -107,7 +107,7 @@ def test_redeemed_at_only_set_once(db_session):
     from core.extensions import db
     from core.security import hash_pair_token, hash_short_code
     from core.time_utils import utcnow_naive
-    from services.public_service import _resolve_pair
+    from services.public_actions import _resolve_pair
 
     caregiver = User(username='caregiver')
     caregiver.set_password('password123')
