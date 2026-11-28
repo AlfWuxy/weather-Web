@@ -1,7 +1,7 @@
 """约束运行模块的显式依赖，包括函数体内的延迟导入。"""
 import pytest
 
-from scripts.architecture_graph import ROOT, RUNTIME, TOOLING, cycle_edges, dependency_graph
+from scripts.architecture_graph import ROOT, RUNTIME, TOOLING, change_impact, cycle_edges, dependency_graph
 
 
 @pytest.fixture(scope='module')
@@ -87,3 +87,24 @@ def test_ui_graph_connects_real_entry_points_and_resolves_all_files():
     assert 'miniprogram/config.js' in graph['miniprogram/utils/request.js']
     missing = [name for name in graph if '/' in name and not (ROOT / name).is_file()]
     assert not missing, missing
+
+
+def test_change_impact_groups_callers_at_their_nearest_distance():
+    graph = {'a': {'b'}, 'b': {'a'}, 'entry': {'b', 'a'}, 'other': set(), 'test': {'entry'}}
+    assert change_impact(graph, {'a'}) == [['b', 'entry'], ['test']]
+    assert change_impact(graph, {'a', 'b'}) == [['entry'], ['test']]
+    assert change_impact(graph, {'other'}) == []
+
+
+def test_impact_cli_resolves_python_and_frontend_paths_and_rejects_typos():
+    import subprocess
+    import sys
+
+    command = [sys.executable, 'scripts/architecture_graph.py', '--impact']
+    result = subprocess.run(command + ['blueprints/api/__init__.py', 'templates/partials/heat_adjust.html'],
+                            cwd=ROOT, check=True, capture_output=True, text=True)
+    assert 'blueprints.api' in result.stdout
+    assert 'core.app' in result.stdout
+    assert 'templates/risk.html' in result.stdout
+    missing = subprocess.run(command + ['services/not_a_real_module.py'], cwd=ROOT, capture_output=True)
+    assert missing.returncode == 2

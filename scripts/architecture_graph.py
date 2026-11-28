@@ -109,14 +109,60 @@ def cycle_edges(graph):
     return result
 
 
+def change_impact(graph, changed):
+    """追踪所有显式反向依赖，按最短距离分层，多个起点和循环只计一次。"""
+    reverse = {name: set() for name in graph}
+    for caller, dependencies in graph.items():
+        for dependency in dependencies:
+            reverse[dependency].add(caller)
+    reached = set(changed)
+    level = reached
+    layers = []
+    while level:
+        callers = {caller for item in level for caller in reverse[item]} - reached
+        if callers:
+            layers.append(sorted(callers))
+        reached.update(callers)
+        level = callers
+    return layers
+
+
+def _graph_node(value, graph):
+    path = Path(value)
+    if path.is_absolute():
+        try:
+            path = path.relative_to(ROOT)
+        except ValueError:
+            return None
+    name = path.as_posix()
+    if path.suffix == '.py':
+        name = '.'.join(path.with_suffix('').parts).removesuffix('.__init__')
+    return name if name in graph else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--all', action='store_true', help='包含脚本、迁移和测试')
     parser.add_argument('--ui', action='store_true', help='加入视图、Jinja、静态资源与小程序引用')
-    parser.add_argument('--dot', action='store_true', help='输出完整 Graphviz DOT 图')
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument('--impact', nargs='+', metavar='文件或模块', help='查询全仓显式调用方，按距离分层')
+    output.add_argument('--dot', action='store_true', help='输出完整 Graphviz DOT 图')
     args = parser.parse_args()
-    graph = dependency_graph(include_tooling=args.all, include_ui=args.ui)
-    if args.dot:
+    graph = dependency_graph(include_tooling=args.all or bool(args.impact), include_ui=args.ui or bool(args.impact))
+    if args.impact:
+        nodes = set()
+        for value in args.impact:
+            name = _graph_node(value, graph)
+            if name is None:
+                parser.error(f'依赖图中没有该文件或模块：{value}')
+            nodes.add(name)
+        print('改动   ' + '、'.join(sorted(nodes)))
+        layers = change_impact(graph, nodes)
+        if not layers:
+            print('图中无显式调用方')
+        for distance, callers in enumerate(layers, 1):
+            print(f'上游 {distance} 层  ' + '、'.join(callers))
+    elif args.dot:
         print('digraph imports {')
         for origin in sorted(graph):
             print(f'  "{origin}";')

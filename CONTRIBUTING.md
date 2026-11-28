@@ -94,6 +94,18 @@ docs: 补充仓库开发流程说明
 - 未验证完成前使用 Draft PR
 - 每个 PR 都要写清楚当前分支名与对应 Notion 条目
 
+## 按模块协作
+
+在[架构地图](docs/ARCHITECTURE.md)定位业务规则和状态的所有者。在仓库根目录运行以下命令，可从改动文件反查直接调用者、间接依赖它的页面与测试。
+
+```bash
+python scripts/architecture_graph.py --impact services/public_actions.py
+python scripts/architecture_graph.py --impact templates/partials/heat_adjust.html
+python -m pytest -q tests/test_architecture.py
+```
+
+同批改动的多个文件可一起传给 `--impact`。图覆盖源码里的显式引用。涉及动态注册、HTTP、数据库、定时任务或小程序请求时，沿架构地图找到真实入口，补相应的行为对照。并行修改同一个契约时，先约定字段、权限、缺失值和负责迁移的调用者，在同一次提交中完成替换。
+
 ## 测试与验证
 
 在提交 PR 前，至少完成下列之一：
