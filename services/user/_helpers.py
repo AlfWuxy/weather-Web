@@ -13,17 +13,17 @@ from core.weather import is_demo_mode
 from core.db_models import CommunityDaily, DailyStatus, Pair
 from utils.parsers import safe_json_loads
 
+from services.care_guidance import action_plan, risk_level_value
+
 from ._common import (
     ANNOUNCE_DISCLAIMER_LINES,
     ANNOUNCE_SOURCE_LINES,
     AUTO_ESCALATE_AFTER,
     AUTO_ESCALATE_STAGE,
-    _action_plan,
     _generate_elder_code,
     _generate_short_code,
     _normalize_code,
     _relay_stage_rank,
-    _risk_level_value
 )
 
 _MISSING = object()
@@ -72,7 +72,7 @@ def _build_recent_series(pair_id, days=7):
         series.append({
             'date': day.strftime('%m-%d'),
             'risk_label': risk_label,
-            'risk_value': _risk_level_value(risk_label),
+            'risk_value': risk_level_value(risk_label),
             'confirmed': 1 if status and status.confirmed_at else 0
         })
     return series
@@ -198,7 +198,7 @@ def _build_community_message(community_code, risk_label, resources):
         f'今日热风险：{risk_label}',
         '行动建议（非医疗诊断/治疗）：'
     ]
-    for item in _action_plan(risk_label):
+    for item in action_plan(risk_label):
         lines.append(f'- {item["title"]}：{item["detail"]}')
     if resources:
         lines.append('附近避暑点可参考：')

@@ -74,19 +74,16 @@ def _patch_caregiver_location(monkeypatch):
 
 def test_heat_weather_guard_rejects_mock_and_missing_critical_fields():
     """mock 与缺少任一热风险关键字段的天气都不可进入计算。"""
-    from services.user.caregiver_service import _heat_weather_available as caregiver_ready
-    from services.user.community_service import _heat_weather_available as community_ready
+    from services.care_guidance import heat_weather_available
 
-    assert caregiver_ready(REAL_WEATHER) is True
-    assert community_ready(REAL_WEATHER) is True
-    assert caregiver_ready(MOCK_WEATHER) is False
-    assert community_ready(MOCK_WEATHER) is False
-
-    for missing_field in ('temperature', 'temperature_max', 'temperature_min', 'humidity'):
+    assert heat_weather_available(REAL_WEATHER)
+    assert not heat_weather_available(MOCK_WEATHER)
+    for field in ('temperature', 'temperature_max', 'temperature_min', 'humidity'):
         incomplete = dict(REAL_WEATHER)
-        incomplete.pop(missing_field)
-        assert caregiver_ready(incomplete) is False
-        assert community_ready(incomplete) is False
+        incomplete.pop(field)
+        assert not heat_weather_available(incomplete)
+        for invalid in (float('nan'), float('inf'), 'bad'):
+            assert not heat_weather_available({**REAL_WEATHER, field: invalid})
 
 
 def test_caregiver_dashboard_does_not_calculate_mock_weather(
@@ -104,7 +101,7 @@ def test_caregiver_dashboard_does_not_calculate_mock_weather(
         lambda _location: (dict(MOCK_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.caregiver_service.HeatActionService.calculate_heat_risk',
+        'services.care_guidance.HeatActionService.calculate_heat_risk',
         lambda *_args, **_kwargs: pytest.fail('mock 天气不应进入热风险计算'),
     )
 
@@ -135,7 +132,7 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
         lambda _location: (dict(MOCK_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.caregiver_service.get_consecutive_hot_days',
+        'services.care_guidance.get_consecutive_hot_days',
         lambda *_args, **_kwargs: pytest.fail('mock 天气不应读取连续高温天数'),
     )
 
@@ -170,11 +167,11 @@ def test_community_pages_do_not_generate_mock_risk_messages(
     db_session.commit()
     _login_as(client, user.id)
     monkeypatch.setattr(
-        'services.user.community_service.get_weather_with_cache',
+        'services.care_guidance.get_weather_with_cache',
         lambda _location: (dict(MOCK_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.community_service.HeatActionService.calculate_heat_risk',
+        'services.care_guidance.HeatActionService.calculate_heat_risk',
         lambda *_args, **_kwargs: pytest.fail('mock 天气不应进入社区热风险计算'),
     )
 
@@ -222,15 +219,11 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
         lambda _location: (dict(REAL_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.community_service.get_weather_with_cache',
+        'services.care_guidance.get_weather_with_cache',
         lambda _location: (dict(REAL_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.caregiver_service.get_consecutive_hot_days',
-        lambda *_args, **_kwargs: 0,
-    )
-    monkeypatch.setattr(
-        'services.user.community_service.get_consecutive_hot_days',
+        'services.care_guidance.get_consecutive_hot_days',
         lambda *_args, **_kwargs: 0,
     )
 

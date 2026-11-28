@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Caregiver-related routes and helpers."""
 import logging
-import math
 from datetime import datetime, timedelta
 
 from flask import current_app, flash, redirect, render_template, request, session, url_for
@@ -12,14 +11,14 @@ from core.extensions import db
 from core.guest import is_guest_user
 from core.time_utils import today_local, utcnow, local_datetime_to_utc
 from core.weather import (
-    get_consecutive_hot_days,
     get_weather_with_cache,
-    is_qweather_online_weather,
     normalize_location_name,
 )
 from core.usage import log_usage_event
 from core.resource_budget import ResourceLimitError, setting
-from services.heat_action_service import HeatActionService
+from services.care_guidance import (
+    WEATHER_WAITING_LABEL, action_plan, assess_heat_weather, heat_weather_available, load_heat_risk,
+)
 from services.location_resolver import resolve_location
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
@@ -29,10 +28,8 @@ from utils.validators import sanitize_input
 from ._common import (
     AUTO_ESCALATE_STAGE,
     CARE_ACTION_OPTIONS,
-    HEAT_RISK_LABELS,
     RELAY_STAGE_LABELS,
     RELAY_STAGE_ORDER,
-    _action_plan,
     _build_pair_action_link,
     _create_pair_link_record,
     _create_pair_record,
@@ -49,28 +46,6 @@ from ._helpers import (
 
 logger = logging.getLogger(__name__)
 
-_REQUIRED_HEAT_WEATHER_FIELDS = (
-    'temperature',
-    'temperature_max',
-    'temperature_min',
-    'humidity',
-)
-_WEATHER_WAITING_LABEL = '天气更新中'
-
-
-def _heat_weather_available(weather_data):
-    """仅允许字段完整的真实和风天气进入热风险计算。"""
-    if not is_qweather_online_weather(weather_data):
-        return False
-    for field in _REQUIRED_HEAT_WEATHER_FIELDS:
-        try:
-            value = float(weather_data.get(field))
-        except (AttributeError, TypeError, ValueError):
-            return False
-        if not math.isfinite(value):
-            return False
-    return True
-
 
 def _build_weather_waiting_message(pair, action_link):
     """天气不可用时只保留行动入口，不生成风险结论或风险建议。"""
@@ -83,27 +58,6 @@ def _build_weather_waiting_message(pair, action_link):
         lines.append(f'地点：{location}')
     lines.append(f'（可选）行动页：{action_link}  短码：{pair.short_code}')
     return '\n'.join(lines)
-
-
-def _load_heat_risk(location):
-    """读取真实天气并计算热风险；任一步失败都返回不可用状态。"""
-    weather_data, _ = get_weather_with_cache(location)
-    if not _heat_weather_available(weather_data):
-        return weather_data, None, None
-    try:
-        consecutive_hot_days = get_consecutive_hot_days(
-            location,
-            today_max=weather_data.get('temperature_max')
-        )
-        heat_result = HeatActionService().calculate_heat_risk(
-            weather_data,
-            consecutive_hot_days=consecutive_hot_days
-        )
-    except Exception:
-        logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
-        return weather_data, None, None
-    risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
-    return weather_data, heat_result, risk_label
 
 
 def _create_pair_link(community_code):
@@ -240,8 +194,6 @@ def _build_pair_management_context(caregiver_mode=False):
             db.session.rollback()
             logger.warning("加载成员映射失败，已降级为空映射", exc_info=True)
 
-    heat_service = HeatActionService()
-
     for pair in pairs:
         status = status_map.get(pair.id)
 
@@ -251,24 +203,18 @@ def _build_pair_management_context(caregiver_mode=False):
         display_name = resolved.get('display_name') or label or code
         weather_data = weather_by_code.get(code, {}) if code else {}
 
-        weather_available = _heat_weather_available(weather_data)
-        risk_label = _WEATHER_WAITING_LABEL
+        weather_available = heat_weather_available(weather_data)
+        risk_label = WEATHER_WAITING_LABEL
         heat_result = {}
         if weather_available:
             try:
-                consecutive_hot_days = get_consecutive_hot_days(
-                    code or normalize_location_name(pair.community_code),
-                    today_max=weather_data.get('temperature_max')
+                heat_result, risk_label = assess_heat_weather(
+                    code or normalize_location_name(pair.community_code), weather_data
                 )
-                heat_result = heat_service.calculate_heat_risk(
-                    weather_data,
-                    consecutive_hot_days=consecutive_hot_days
-                )
-                risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
             except Exception:
                 weather_available = False
                 heat_result = {}
-                risk_label = _WEATHER_WAITING_LABEL
+                risk_label = WEATHER_WAITING_LABEL
                 logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
 
         # Pilot alert label (heat/cold threshold)
@@ -513,7 +459,7 @@ def caregiver_action_log(pair_id):
     weather_waiting = False
     if not status:
         location = normalize_location_name(pair.location_query or pair.community_code)
-        _weather_data, _heat_result, risk_label = _load_heat_risk(location)
+        _weather_data, _heat_result, risk_label = load_heat_risk(location)
         weather_waiting = risk_label is None
         status = DailyStatus(
             pair_id=pair.id,
@@ -583,10 +529,10 @@ def caregiver_wechat_template():
     weather_available = False
     if community_code:
         location = normalize_location_name(community_code)
-        weather_data, _heat_result, risk_label = _load_heat_risk(location)
+        weather_data, _heat_result, risk_label = load_heat_risk(location)
         weather_available = risk_label is not None
         if weather_available:
-            actions = _action_plan(risk_label)
+            actions = action_plan(risk_label)
 
     if weather_available:
         message_lines = [
@@ -635,7 +581,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
 
     if not status:
         location = normalize_location_name(pair.location_query or pair.community_code)
-        _weather_data, _heat_result, risk_label = _load_heat_risk(location)
+        _weather_data, _heat_result, risk_label = load_heat_risk(location)
         status = DailyStatus(
             pair_id=pair.id,
             status_date=status_date,

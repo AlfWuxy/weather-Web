@@ -14,13 +14,6 @@ from core.time_utils import utcnow
 from utils.validators import sanitize_input
 
 
-HEAT_RISK_LABELS = {
-    'low': '低风险',
-    'medium': '中风险',
-    'high': '高风险',
-    'extreme': '极高'
-}
-
 RELAY_STAGE_ORDER = ['none', 'caregiver', 'backup', 'community', 'emergency']
 RELAY_STAGE_LABELS = {
     'caregiver': '照护人',
@@ -52,15 +45,6 @@ ANNOUNCE_SOURCE_LINES = [
 ]
 
 
-def _risk_level_value(label):
-    return {
-        '低风险': 1,
-        '中风险': 2,
-        '高风险': 3,
-        '极高': 4
-    }.get(label, 0)
-
-
 def _relay_stage_rank(stage):
     if not stage:
         return 0
@@ -68,32 +52,6 @@ def _relay_stage_rank(stage):
         return RELAY_STAGE_ORDER.index(stage)
     except ValueError:
         return 0
-
-
-def _action_plan(risk_label):
-    if risk_label == '极高':
-        return [
-            {'id': 'stay_cool', 'title': '留在有降温条件的室内', 'detail': '尽量避免外出，保持室内通风降温。'},
-            {'id': 'contact_now', 'title': '立即联系照护人/邻里', 'detail': '提前告知今日风险与行动安排。'},
-            {'id': 'cooling_center', 'title': '条件不足时优先去避暑点', 'detail': '优先选择就近、开放的避暑场所。'}
-        ]
-    if risk_label == '高风险':
-        return [
-            {'id': 'stay_indoor', 'title': '尽量待在阴凉通风处', 'detail': '避开正午高温时段外出。'},
-            {'id': 'hydrate', 'title': '少量多次补水', 'detail': '身边备好水或淡盐饮品。'},
-            {'id': 'check_in', 'title': '安排每日确认', 'detail': '与家人/邻里保持联系。'}
-        ]
-    if risk_label == '中风险':
-        return [
-            {'id': 'avoid_sun', 'title': '减少连续暴晒', 'detail': '户外活动分段进行。'},
-            {'id': 'cooling', 'title': '准备降温物品', 'detail': '风扇、湿毛巾或遮阳物品。'},
-            {'id': 'watch_signs', 'title': '关注体感变化', 'detail': '感到不适及时休息。'}
-        ]
-    return [
-        {'id': 'water', 'title': '规律补水', 'detail': '保持日常饮水习惯。'},
-        {'id': 'ventilate', 'title': '室内通风', 'detail': '早晚开窗换气。'},
-        {'id': 'shade', 'title': '适度遮阳', 'detail': '外出注意遮阳防晒。'}
-    ]
 
 
 def _generate_short_code():

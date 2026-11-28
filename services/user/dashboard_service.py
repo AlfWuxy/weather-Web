@@ -15,7 +15,6 @@ from core.health_profiles import reminder_triggered
 from core.time_utils import today_local, utc_to_local_date, utcnow
 from core.weather import (
     ensure_user_location_valid,
-    get_consecutive_hot_days,
     get_qweather_forecast_with_cache,
     get_weather_with_cache,
     is_demo_mode,
@@ -31,21 +30,13 @@ from core.db_models import (
     WeatherAlert,
     WeatherData
 )
-from services.heat_action_service import HeatActionService
 from services.forecast_cards import build_forecast_cards
 from services.forecast_service import get_forecast_service
 from utils.parsers import safe_json_loads
 
-from ._common import HEAT_RISK_LABELS, _action_plan
+from services.care_guidance import action_plan, assess_heat_weather, heat_weather_available
 
 logger = logging.getLogger(__name__)
-
-_REQUIRED_DASHBOARD_WEATHER_FIELDS = (
-    'temperature',
-    'temperature_max',
-    'temperature_min',
-    'humidity',
-)
 
 
 def _clamp(value, lower=0.0, upper=1.0):
@@ -131,17 +122,6 @@ def _parse_float(value):
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
-def _dashboard_weather_available(weather_data):
-    """真实和风天气且热风险关键输入完整时才允许展示和落库。"""
-    if not is_qweather_online_weather(weather_data):
-        return False
-    for field in _REQUIRED_DASHBOARD_WEATHER_FIELDS:
-        value = _parse_float(weather_data.get(field))
-        if value is None or not math.isfinite(value):
-            return False
-    return True
 
 
 def _forecast_weather_context(weather_data):
@@ -269,7 +249,7 @@ def user_dashboard(force_elder=False):
     weather_source_city = resolve_weather_city_label(user_location)
     weather_data, used_cache = get_weather_with_cache(user_location)
     weather_is_mock = bool(weather_data.get('is_mock'))
-    weather_available = _dashboard_weather_available(weather_data)
+    weather_available = heat_weather_available(weather_data)
 
     from services.weather_service import WeatherService
     weather_service = WeatherService()
@@ -309,22 +289,13 @@ def user_dashboard(force_elder=False):
         weather.is_extreme = extreme_result['is_extreme']
         weather.extreme_type = '、'.join([c['type'] for c in extreme_result['conditions']]) if extreme_result['is_extreme'] else None
 
-    heat_service = HeatActionService()
     if not weather_available:
         heat_result = None
         heat_risk_label = '暂不可用'
         heat_actions = []
     else:
-        consecutive_hot_days = get_consecutive_hot_days(
-            user_location,
-            today_max=weather_data.get('temperature_max')
-        )
-        heat_result = heat_service.calculate_heat_risk(
-            weather_data,
-            consecutive_hot_days=consecutive_hot_days
-        )
-        heat_risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
-        heat_actions = _action_plan(heat_risk_label)
+        heat_result, heat_risk_label = assess_heat_weather(user_location, weather_data)
+        heat_actions = action_plan(heat_risk_label)
     dashboard_hero_theme = _dashboard_hero_theme(
         getattr(weather, 'temperature', None) if weather_available else None
     )

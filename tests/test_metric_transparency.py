@@ -75,7 +75,7 @@ def test_public_risk_exposes_current_inputs_in_info_button(client, monkeypatch):
         lambda _location: (weather, False),
     )
     monkeypatch.setattr(
-        'services.public_service.get_consecutive_hot_days',
+        'services.care_guidance.get_consecutive_hot_days',
         lambda _location, today_max=None: 3,
     )
 
