@@ -18,13 +18,13 @@ log E[Y_{c,t}] = α + cb(Temp_t, lag) + s(time) + DOW + u_c + v_c · Heat_t
 - v_c: 社区对高温（或寒冷）的额外敏感性（"天气脆弱性"）
 """
 import hashlib
-import math
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
 import json
 import os
 from flask import current_app, g, has_app_context
+from services.community_history import calculate_community_history, percentile_ranks
 from services.community_risk_inputs import DEFAULT_WINDOW_DAYS, clamp_window_days
 
 
@@ -177,168 +177,6 @@ class CommunityRiskService:
                 lag_temps.insert(0, current_temperature)
             return lag_temps
         return None
-
-    def _percentile_map(self, values_by_key):
-        """计算每个键对应值的分位（0-100，含并列修正）。"""
-        keys = list(values_by_key.keys())
-        if not keys:
-            return {}
-        values = np.array([float(values_by_key[key]) for key in keys], dtype=float)
-        result = {}
-        for key, value in values_by_key.items():
-            value = float(value)
-            less_count = np.sum(values < value)
-            equal_count = np.sum(values == value)
-            percentile = (less_count + 0.5 * equal_count) / values.size * 100
-            result[key] = float(np.clip(percentile, 0.0, 100.0))
-        return result
-
-    def _rr_with_ci(self, observed, expected):
-        """Poisson近似 RR 与 95%CI。"""
-        if expected is None or expected <= 0:
-            return None, None, None
-
-        observed = max(int(observed or 0), 0)
-        expected = float(expected)
-        if observed == 0:
-            return 0.0, 0.0, 3.0 / expected
-
-        rr = observed / expected
-        se = 1.0 / math.sqrt(observed)
-        ci_low = math.exp(math.log(max(rr, 1e-9)) - 1.96 * se)
-        ci_high = math.exp(math.log(max(rr, 1e-9)) + 1.96 * se)
-        return rr, ci_low, ci_high
-
-    def _probability_rr_above_one(self, rr, observed):
-        """近似计算 P(RR>1)，用于概率化表达。"""
-        if rr is None:
-            return 0.5
-        observed = max(int(observed or 0), 0)
-        if observed == 0:
-            return 0.05
-        rr = max(float(rr), 1e-9)
-        se = 1.0 / math.sqrt(observed)
-        z = math.log(rr) / se
-        # 标准正态CDF
-        return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
-
-    def _haversine_distance_m(self, coord_a, coord_b):
-        """两点球面距离（米）。"""
-        lon1, lat1 = coord_a
-        lon2, lat2 = coord_b
-        lon1 = math.radians(float(lon1))
-        lat1 = math.radians(float(lat1))
-        lon2 = math.radians(float(lon2))
-        lat2 = math.radians(float(lat2))
-        dlon = lon2 - lon1
-        dlat = lat2 - lat1
-        aa = (
-            math.sin(dlat / 2) ** 2
-            + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
-        )
-        return 2 * 6371000 * math.asin(math.sqrt(aa))
-
-    def _compute_hotspot_stats(self, rows):
-        """基于 Getis-Ord Gi* 思路给出热点显著性分类。"""
-        for row in rows:
-            if row.get('historical_component_available'):
-                row['hotspot_z'] = None
-                row['hotspot_p'] = None
-                row['hotspot_category'] = '样本不足'
-            else:
-                row['hotspot_z'] = None
-                row['hotspot_p'] = None
-                row['hotspot_category'] = '数据不足'
-
-        valid_rows = [
-            row for row in rows
-            if row.get('historical_component_available')
-            and (row.get('smoothed_sir') is not None or row.get('sir') is not None)
-            if row.get('longitude') is not None and row.get('latitude') is not None
-        ]
-        if len(valid_rows) < 3:
-            return
-
-        coords = [(row['longitude'], row['latitude']) for row in valid_rows]
-        values = []
-        for row in valid_rows:
-            value = row.get('smoothed_sir')
-            if value is None:
-                value = row.get('sir')
-            values.append(float(value))
-        values = np.array(values, dtype=float)
-
-        mean_x = float(np.mean(values))
-        std_x = float(np.std(values))
-        if std_x <= 1e-9:
-            for row in valid_rows:
-                row['hotspot_z'] = 0.0
-                row['hotspot_p'] = 1.0
-                row['hotspot_category'] = '无显著'
-            return
-
-        nearest_distances = []
-        for i, coord in enumerate(coords):
-            dists = []
-            for j, target in enumerate(coords):
-                if i == j:
-                    continue
-                dists.append(self._haversine_distance_m(coord, target))
-            if dists:
-                nearest_distances.append(min(dists))
-        if nearest_distances:
-            neighbor_radius = float(np.median(nearest_distances) * 1.6)
-        else:
-            neighbor_radius = 1200.0
-        neighbor_radius = max(300.0, min(neighbor_radius, 5000.0))
-
-        n = len(valid_rows)
-        for i, row in enumerate(valid_rows):
-            weights = []
-            for j, target in enumerate(coords):
-                dist = self._haversine_distance_m(coords[i], target)
-                weight = 1.0 if dist <= neighbor_radius else 0.0
-                if i == j:
-                    weight = 1.0
-                weights.append(weight)
-
-            if sum(weights) <= 1.0:
-                # 防止孤立点导致 Gi* 不稳定：至少连接最近邻。
-                nearest_j = None
-                nearest_dist = None
-                for j, target in enumerate(coords):
-                    if i == j:
-                        continue
-                    dist = self._haversine_distance_m(coords[i], target)
-                    if nearest_dist is None or dist < nearest_dist:
-                        nearest_dist = dist
-                        nearest_j = j
-                if nearest_j is not None:
-                    weights[nearest_j] = 1.0
-
-            sum_w = float(sum(weights))
-            sum_w2 = float(sum(weight * weight for weight in weights))
-            denom_term = (n * sum_w2 - sum_w ** 2) / max(n - 1, 1)
-            denom = std_x * math.sqrt(max(denom_term, 0.0))
-
-            numerator = float(np.dot(weights, values) - mean_x * sum_w)
-            z_score = numerator / denom if denom > 1e-9 else 0.0
-            p_value = math.erfc(abs(z_score) / math.sqrt(2.0))
-
-            if z_score >= 2.58:
-                category = '热点(99%)'
-            elif z_score >= 1.96:
-                category = '热点(95%)'
-            elif z_score <= -2.58:
-                category = '冷点(99%)'
-            elif z_score <= -1.96:
-                category = '冷点(95%)'
-            else:
-                category = '无显著'
-
-            row['hotspot_z'] = round(z_score, 3)
-            row['hotspot_p'] = round(p_value, 4)
-            row['hotspot_category'] = category
 
     def _to_four_level_bucket(self, score_value):
         """把0-100连续分数映射到 low/medium/high/very_high。"""
@@ -793,7 +631,7 @@ class CommunityRiskService:
         # 3) 相对指数与分位（原有字段兼容）
         risk_scores = np.array([float(item.get('risk_score', 0.0)) for item in community_risks], dtype=float)
         mean_score = float(np.mean(risk_scores)) if risk_scores.size else 0.0
-        raw_percentiles = self._percentile_map({
+        raw_percentiles = percentile_ranks({
             item['community']: float(item.get('risk_score', 0.0))
             for item in community_risks
         })
@@ -802,92 +640,16 @@ class CommunityRiskService:
             item['relative_index'] = round((score / mean_score * 100.0), 1) if mean_score > 0 else 100.0
             item['percentile_rank'] = round(raw_percentiles.get(item['community'], 0.0), 1)
 
-        # 4) 历史病例窗口，做 SIR / CI / 不确定性
-        medical_summary = self._collect_medical_counts(target_date, window_days, disease_filter=disease_filter, community_scope=community_scope)
-        counts_by_community = medical_summary['counts_by_community']
-        analysis_days = max(1, int(medical_summary['window_days']))
-
-        total_population = sum(
-            max(float(item.get('population') or 0.0), 0.0)
-            for item in community_risks
+        # 4) 当前范围的病例负担、分位与空间热点
+        medical_summary = self._collect_medical_counts(
+            target_date, window_days, disease_filter=disease_filter, community_scope=community_scope
         )
-        matched_records = int(medical_summary['matched_records'])
-        historical_component_available = matched_records > 0 and total_population > 0
-        baseline_rate_per_person_day = None
-        if historical_component_available:
-            baseline_rate_per_person_day = matched_records / (total_population * analysis_days)
-
-        expected_lookup = {}
-        observed_lookup = {}
-        expected_sum = 0.0
-        observed_sum = 0
-        for item in community_risks:
-            community = item['community']
-            observed = int(counts_by_community.get(community, 0)) if historical_component_available else None
-            pop = max(float(item.get('population') or 0.0), 0.0)
-            expected = (
-                baseline_rate_per_person_day * pop * analysis_days
-                if historical_component_available and pop > 0 else None
-            )
-            expected_lookup[community] = expected
-            observed_lookup[community] = observed
-            if expected is not None:
-                expected_sum += expected
-            if observed is not None:
-                observed_sum += observed
-
-        global_sir = (
-            observed_sum / expected_sum
-            if historical_component_available and expected_sum > 0 else None
+        history = calculate_community_history(
+            community_risks,
+            medical_summary['counts_by_community'],
+            matched_records=medical_summary['matched_records'],
+            window_days=medical_summary['window_days'],
         )
-        for item in community_risks:
-            community = item['community']
-            observed = observed_lookup.get(community)
-            expected = expected_lookup.get(community)
-
-            if not historical_component_available:
-                item['historical_component_available'] = False
-                item['observed_cases'] = None
-                item['expected_cases'] = None
-                item['sir'] = None
-                item['ci_low'] = None
-                item['ci_high'] = None
-                item['smoothed_sir'] = None
-                item['probability_exceed_baseline'] = None
-                item['certainty'] = 'unavailable'
-                item['uncertainty_index'] = None
-                continue
-
-            rr, ci_low, ci_high = self._rr_with_ci(observed, expected)
-            prob_above_one = self._probability_rr_above_one(rr, observed)
-
-            # 经验贝叶斯平滑，减少小样本社区波动
-            prior_strength = 8.0
-            if rr is None:
-                smoothed_sir = None
-            else:
-                shrink_w = (expected / (expected + prior_strength)) if expected else 0.0
-                smoothed_sir = shrink_w * rr + (1.0 - shrink_w) * global_sir
-
-            certainty = 'high'
-            if expected is None or expected < 3:
-                certainty = 'low'
-            elif expected < 8:
-                certainty = 'medium'
-
-            ci_width = (ci_high - ci_low) if (ci_low is not None and ci_high is not None) else 3.0
-            uncertainty_index = min(100.0, ci_width * 30.0 + (20.0 if certainty == 'low' else 8.0 if certainty == 'medium' else 0.0))
-
-            item['historical_component_available'] = True
-            item['observed_cases'] = observed
-            item['expected_cases'] = round(expected, 3) if expected is not None else None
-            item['sir'] = round(rr, 3) if rr is not None else None
-            item['ci_low'] = round(ci_low, 3) if ci_low is not None else None
-            item['ci_high'] = round(ci_high, 3) if ci_high is not None else None
-            item['smoothed_sir'] = round(smoothed_sir, 3) if smoothed_sir is not None else None
-            item['probability_exceed_baseline'] = round(float(np.clip(prob_above_one, 0.0, 1.0)), 4)
-            item['certainty'] = certainty
-            item['uncertainty_index'] = round(float(np.clip(uncertainty_index, 0.0, 100.0)), 1)
 
         # 5) SVI-like 多主题脆弱性（灵感来自 CDC SVI）
         sensitivity_raw = {}
@@ -904,23 +666,11 @@ class CommunityRiskService:
             exposure_raw[name] = heat_island
             adaptive_gap_raw[name] = 0.5 * (1.0 - green_space) + 0.5 * (1.0 - medical_access)
 
-        sensitivity_pct = self._percentile_map(sensitivity_raw)
-        exposure_pct = self._percentile_map(exposure_raw)
-        adaptive_gap_pct = self._percentile_map(adaptive_gap_raw)
+        sensitivity_pct = percentile_ranks(sensitivity_raw)
+        exposure_pct = percentile_ranks(exposure_raw)
+        adaptive_gap_pct = percentile_ranks(adaptive_gap_raw)
 
         # 6) 风险综合：天气危险度 + 脆弱性 + 历史负担
-        if historical_component_available:
-            burden_values = {}
-            for item in community_risks:
-                burden_value = item.get('smoothed_sir')
-                if burden_value is None:
-                    burden_value = item.get('sir')
-                if burden_value is not None:
-                    burden_values[item['community']] = float(burden_value)
-            burden_pct = self._percentile_map(burden_values)
-        else:
-            burden_pct = {}
-
         matrix_impact_levels = ['low', 'medium', 'high', 'very_high']
         matrix_likelihood_levels = ['low', 'medium', 'high', 'very_high']
         matrix_counts = {
@@ -932,21 +682,21 @@ class CommunityRiskService:
 
         for item in community_risks:
             name = item['community']
+            item.update(history.by_community[name])
             svi_percentile = (
                 0.40 * sensitivity_pct.get(name, 0.0)
                 + 0.25 * exposure_pct.get(name, 0.0)
                 + 0.35 * adaptive_gap_pct.get(name, 0.0)
             )
             hazard_pct = float(item.get('normalized_score') or 0.0)
-            if historical_component_available:
-                burden = burden_pct.get(name, 50.0)
+            burden = item['burden_percentile']
+            if history.available:
                 risk_weights = {'weather': 0.45, 'svi': 0.35, 'burden': 0.20}
                 uncertainty_penalty = (
                     0.93 if float(item.get('uncertainty_index') or 0.0) >= 70 else 1.0
                 )
             else:
                 # 历史分量缺失时，把可用权重 0.45/0.35 重新归一化到总和 1。
-                burden = None
                 risk_weights = {'weather': 0.5625, 'svi': 0.4375, 'burden': 0.0}
                 uncertainty_penalty = 1.0
 
@@ -964,7 +714,7 @@ class CommunityRiskService:
                 risk_index * 0.75 + float(item.get('expected_excess_visits') or 0.0) * 6.0
             )
             impact_bucket = self._to_four_level_bucket(impact_score)
-            if historical_component_available:
+            if history.available:
                 likelihood_score = float(item['probability_exceed_baseline']) * 100.0
                 if item.get('certainty') == 'high':
                     likelihood_score += 10.0
@@ -984,7 +734,6 @@ class CommunityRiskService:
                 'exposure': round(exposure_pct.get(name, 0.0), 1),
                 'adaptive_gap': round(adaptive_gap_pct.get(name, 0.0), 1)
             }
-            item['historical_component_available'] = historical_component_available
             item['burden_percentile'] = round(float(burden), 1) if burden is not None else None
             item['weather_hazard_score'] = round(hazard_pct, 1)
             item['uncertainty_penalty'] = uncertainty_penalty
@@ -1003,9 +752,6 @@ class CommunityRiskService:
             item['impact_bucket'] = impact_bucket
             item['likelihood_bucket'] = likelihood_bucket
             item['matrix_score'] = matrix_score
-
-        # 7) 空间热点显著性（Gi*）
-        self._compute_hotspot_stats(community_risks)
 
         # 按综合风险排序
         rankings = sorted(
@@ -1058,23 +804,9 @@ class CommunityRiskService:
         management_suggestions = self._generate_management_suggestions(rankings[:5], weather_data)
 
         heatrisk_counts = {str(level): 0 for level in range(5)}
-        hotspot_counts = {
-            '热点(99%)': 0,
-            '热点(95%)': 0,
-            '冷点(99%)': 0,
-            '冷点(95%)': 0,
-            '无显著': 0,
-            '样本不足': 0
-        }
-        uncertainty_values = []
         for row in rankings:
             level_key = str(int(row.get('heatrisk_level', 0)))
             heatrisk_counts[level_key] = heatrisk_counts.get(level_key, 0) + 1
-            hotspot_label = row.get('hotspot_category', '无显著')
-            hotspot_counts[hotspot_label] = hotspot_counts.get(hotspot_label, 0) + 1
-            if row.get('uncertainty_index') is not None:
-                uncertainty_values.append(float(row['uncertainty_index']))
-        median_uncertainty = float(np.median(uncertainty_values)) if uncertainty_values else None
 
         data_coverage_ratio = (
             medical_summary['matched_records'] / medical_summary['total_records']
@@ -1100,7 +832,7 @@ class CommunityRiskService:
             ]
         }
 
-        # 8) 公平性分层（按 SVI-like 分位分层）
+        # 7) 公平性分层（按 SVI-like 分位分层）
         strata_map = {'Q1': [], 'Q2': [], 'Q3': [], 'Q4': []}
         for row in rankings:
             svi = float(row.get('svi_percentile') or 0.0)
@@ -1240,18 +972,18 @@ class CommunityRiskService:
                 'low_risk_count': sum(1 for row in rankings if row['risk_level'] == '低风险'),
                 'total_expected_excess': sum(row['expected_excess_visits'] for row in rankings),
                 'analysis_date': str(target_date),
-                'window_days': analysis_days,
+                'window_days': history.window_days,
                 'disease_filter': disease_filter or '',
                 'matched_records': medical_summary['matched_records'],
                 'total_records': medical_summary['total_records'],
                 'unmatched_records': medical_summary['unmatched_records'],
-                'historical_component_available': historical_component_available,
+                'historical_component_available': history.available,
                 'risk_weights': rankings[0].get('risk_weights', {}) if rankings else {},
                 'data_coverage_ratio': round(data_coverage_ratio, 4) if data_coverage_ratio is not None else None,
-                'baseline_rate_per_person_day': round(baseline_rate_per_person_day, 8) if baseline_rate_per_person_day is not None else None,
-                'median_uncertainty_index': round(median_uncertainty, 1) if median_uncertainty is not None else None,
+                'baseline_rate_per_person_day': round(history.baseline_rate_per_person_day, 8) if history.available else None,
+                'median_uncertainty_index': history.median_uncertainty_index,
                 'heatrisk_counts': heatrisk_counts,
-                'hotspot_counts': hotspot_counts,
+                'hotspot_counts': history.hotspot_counts,
                 'equity_priority_count': equity_priority_count
             },
             'macro_weather': {
@@ -1278,24 +1010,24 @@ class CommunityRiskService:
                 (
                     '社区风险=天气危险度(45%)+SVI-like脆弱性(35%)+历史负担(20%)，'
                     '并对高不确定性样本执行惩罚。'
-                    if historical_component_available else
+                    if history.available else
                     '本次没有可匹配的历史病例分量；社区风险使用天气危险度(56.25%)+'
                     'SVI-like脆弱性(43.75%)，不使用历史不确定性惩罚。'
                 ),
                 (
                     '历史负担采用门诊记录 O/E + 95%CI，并使用经验贝叶斯平滑抑制小样本波动。'
-                    if historical_component_available else
+                    if history.available else
                     '门诊记录 O/E、95%CI、平滑 O/E、P(O/E>1)、历史负担与不确定性保持为空，等待可匹配病例数据。'
                 ),
                 '有历史分量时同时展示 CI 宽度与 P(O/E>1) 概率，避免仅给单点值。',
                 (
                     '空间热点采用 Getis-Ord Gi* 思路给出显著性分级（95%/99%）。'
-                    if historical_component_available else
+                    if history.available else
                     '历史病例分量缺失时不计算空间热点显著性，相关字段显示数据不足。'
                 ),
                 (
                     '行动优先级使用 Impact×Likelihood 四级矩阵（1-16分）支持人工分流、核查与行动排序。'
-                    if historical_component_available else
+                    if history.available else
                     '历史概率缺失时不生成 Impact×Likelihood 分值；综合风险仅用于人工分流、核查与行动排序。'
                 ),
                 '公平性分层按脆弱性分位(Q1-Q4)聚合，优先识别“高脆弱+高风险”社区。'
