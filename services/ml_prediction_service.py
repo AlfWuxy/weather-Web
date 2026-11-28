@@ -753,6 +753,7 @@ class MLPredictionService:
             disease_risk = {}
             total_risk_score = 0
             all_factors = []
+            has_prediction = False
             
             for group in age_groups:
                 result = self.predict_disease_risk(
@@ -761,6 +762,7 @@ class MLPredictionService:
                 )
                 
                 if result['success']:
+                    has_prediction = True
                     for pred in result['predictions'][:5]:
                         disease = pred['disease']
                         if disease not in disease_risk:
@@ -774,6 +776,9 @@ class MLPredictionService:
                         if group['name'] in ['老年', '高龄'] and factor not in all_factors:
                             all_factors.append(factor)
             
+            if not has_prediction:
+                return {'success': False, 'error': GENERIC_ERROR_MESSAGE}
+
             # 排序疾病风险
             sorted_risks = sorted(disease_risk.items(), key=lambda x: x[1], reverse=True)
             
