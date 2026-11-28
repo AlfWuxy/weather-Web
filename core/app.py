@@ -152,13 +152,12 @@ def upgrade_existing_database(connection, config, *, ensure_tables=False):
         # 0001 的表已由现行模型建立；0002 能识别旧列并保留其中的审计数据。
         command.stamp(config, '0001_feature_extensions')
     command.upgrade(config, 'head')
-    if unversioned:
-        inspector = inspect(connection)
-        for table in db.metadata.sorted_tables:
-            actual = {column['name'] for column in inspector.get_columns(table.name)}
-            missing = set(table.columns.keys()) - actual
-            if missing:
-                raise RuntimeError(f"旧库 {table.name} 缺少必要列：{', '.join(sorted(missing))}")
+    inspector = inspect(connection)
+    for table in db.metadata.sorted_tables:
+        actual = {column['name'] for column in inspector.get_columns(table.name)}
+        missing = set(table.columns.keys()) - actual
+        if missing:
+            raise RuntimeError(f"旧库 {table.name} 缺少必要列：{', '.join(sorted(missing))}")
     return unversioned
 
 

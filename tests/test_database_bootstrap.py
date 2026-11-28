@@ -293,3 +293,16 @@ def test_unversioned_legacy_audit_data_is_readable_after_adoption(migration_chec
             assert session.query(AuditLog).filter_by(action='synthetic').one().extra_data == 'preserved'
     finally:
         engine.dispose()
+
+
+def test_previously_stamped_database_reports_missing_columns(tmp_path, monkeypatch):
+    from core.extensions import db
+
+    app = _create_test_app(monkeypatch, tmp_path / 'wrongly-stamped.db')
+    runner = app.test_cli_runner()
+    assert runner.invoke(args=['init-db']).exit_code == 0
+    with app.app_context(), db.engine.begin() as connection:
+        connection.exec_driver_sql('ALTER TABLE audit_logs RENAME COLUMN extra_data TO metadata')
+    result = runner.invoke(args=['init-db'])
+    assert result.exit_code != 0
+    assert 'audit_logs' in str(result.exception) and 'extra_data' in str(result.exception)
