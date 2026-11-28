@@ -23,11 +23,6 @@ def test_dependency_reader_resolves_package_and_deferred_imports(tmp_path):
 def test_runtime_cycles(graph):
     # 已有环按有向边登记，拆除时同步删除条目。
     baseline = {
-        ('core.audit', 'core.db_models'), ('core.audit', 'core.extensions'),
-        ('core.audit', 'core.security'), ('core.db_models', 'core.extensions'),
-        ('core.db_models', 'core.usage'), ('core.extensions', 'core.security'),
-        ('core.security', 'core.audit'), ('core.usage', 'core.db_models'),
-        ('core.usage', 'core.extensions'), ('core.usage', 'core.security'),
         ('services.heat_risk_poi_service', 'services.heat_risk_workbench_service'),
         ('services.heat_risk_workbench_service', 'services.heat_risk_poi_service'),
     }

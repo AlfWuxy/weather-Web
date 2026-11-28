@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 from flask_login import current_user
 from flask_limiter.util import get_remote_address
 
+from core.client_ip import client_ip
 from core.constants import GUEST_ID_PREFIX
 
 
@@ -27,14 +28,10 @@ def _is_guest_rate_limit_subject(user):
 def _client_ip_for_rate_limit():
     """解析受信客户端 IP；失败或空则回退 get_remote_address()。"""
     try:
-        # core.audit 已 import hash_identifier 与 db，必须 lazy 以免环依赖
-        from core.audit import _get_client_ip
-        client_ip = _get_client_ip()
+        address = client_ip()
     except Exception:
-        client_ip = None
-    if not client_ip:
-        client_ip = get_remote_address()
-    return client_ip
+        address = None
+    return address or get_remote_address()
 
 
 def rate_limit_key():
@@ -105,11 +102,7 @@ def _pair_token_pepper():
 
 def hash_pair_token(token):
     """Hash pair token with a stable pepper (never store plain token)."""
-    if not token:
-        return None
-    pepper = _pair_token_pepper()
-    payload = f"{token}{pepper}".encode('utf-8')
-    return hashlib.sha256(payload).hexdigest()
+    return hash_identifier(token)
 
 
 def verify_pair_token(token, token_hash):
