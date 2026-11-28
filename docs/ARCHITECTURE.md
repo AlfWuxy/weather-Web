@@ -19,7 +19,7 @@ flowchart LR
     Risk --> Assets[版本化模型 / GIS 静态数据]
 ```
 
-运行 `python scripts/architecture_graph.py --dot` 可生成具体到模块的有向图，`--all --dot` 同时包含脚本、迁移和测试。不带参数可查看处于环中的有向边。图包含 Python 源码中的相对、绝对、条件和延迟导入。模板继承、框架注册、包初始化副作用、动态字符串查找和 HTTP 调用需要从下表的入口追踪。
+运行 `python scripts/architecture_graph.py --dot` 可生成具体到模块的有向图，`--all --dot` 同时包含脚本、迁移和测试。不带参数可查看处于环中的有向边。图包含 Python 源码中的相对、绝对、条件和延迟导入。加上 `--ui` 会从 Python 视图连接到 Jinja 模板、宏、静态文件，以及小程序清单和 CommonJS 字面量引用。框架注册、包初始化副作用、动态字符串查找和 HTTP 调用需要从下表的入口追踪。
 
 ## 入口、状态所有权与验证
 

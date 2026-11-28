@@ -74,3 +74,16 @@ def test_runtime_modules_do_not_import_tools_or_tests():
     for origin, targets in dependency_graph(include_tooling=True).items():
         if origin.split('.')[0] not in TOOLING:
             assert not {target for target in targets if target.split('.')[0] in TOOLING}, origin
+
+
+def test_ui_graph_connects_real_entry_points_and_resolves_all_files():
+    graph = dependency_graph(include_ui=True)
+    assert 'templates/analysis_heatmap.html' in graph['blueprints.analysis_exposure']
+    assert {'templates/base.html', 'templates/partials/heat_adjust.html',
+            'static/js/heat-adjust.js'} <= graph['templates/risk.html']
+    assert 'static/js/clipboard.js' in graph['templates/base.html']
+    assert 'miniprogram/pages/settings/index.wxml' in graph['miniprogram/app.json']
+    assert 'miniprogram/utils/binding.js' in graph['miniprogram/pages/settings/index.js']
+    assert 'miniprogram/config.js' in graph['miniprogram/utils/request.js']
+    missing = [name for name in graph if '/' in name and not (ROOT / name).is_file()]
+    assert not missing, missing
