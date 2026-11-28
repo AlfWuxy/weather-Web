@@ -77,6 +77,14 @@ jobs:
           done < <(git ls-files -z)
           test "$oversized" -eq 0
 
+      - name: 准备真实 Redis 契约测试
+        run: |
+          if ! command -v redis-server >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends redis-server
+          fi
+          redis-server --version
+
       - name: 运行默认测试
         run: >-
           python -m pytest -q

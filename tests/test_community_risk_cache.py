@@ -306,3 +306,29 @@ def test_expired_lease_can_publish_when_no_worker_has_taken_over(app, isolated_r
         assert get_or_build_community_risk_result(params, finish_after_expiry) == ('slow', False)
         assert client.get(cache_key) == '"slow"'
         assert get_or_build_community_risk_result(params, lambda: None) == ('slow', True)
+
+
+def test_failed_second_read_cannot_overwrite_previous_result(app, isolated_redis_client, monkeypatch):
+    from redis.exceptions import TimeoutError
+    from services.community_risk_cache import _build_cache_key, get_or_build_community_risk_result
+
+    params = {'test': '取锁后读取超时'}
+    client = isolated_redis_client
+    cache_key = _build_cache_key(params)
+    app.extensions['redis_client'] = client
+    original_get = client.get
+    reads = 0
+
+    def read_with_one_timeout(key):
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            client.setex(cache_key, 60, '"first"')
+            raise TimeoutError('模拟读取超时')
+        return original_get(key)
+
+    monkeypatch.setattr(client, 'get', read_with_one_timeout)
+    with app.app_context():
+        assert get_or_build_community_risk_result(params, lambda: 'second') == ('second', False)
+        assert client.get(cache_key) == '"first"'
+        assert client.get(cache_key + ':lock') is None

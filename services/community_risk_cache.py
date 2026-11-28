@@ -203,15 +203,11 @@ def _wait_for_redis_cache(client, cache_key, ttl_seconds):
 # 发布数据和释放租约在 Redis 内一次完成。异常退出只能释放本次取得的租约。
 _FINISH_LEASE = """
 local owner = redis.call('GET', KEYS[1])
-if owner == ARGV[1] then
-    if #KEYS == 2 then redis.call('SETEX', KEYS[2], ARGV[2], ARGV[3]) end
-    return redis.call('DEL', KEYS[1])
-end
-if #KEYS == 2 and not owner and redis.call('EXISTS', KEYS[2]) == 0 then
-    redis.call('SETEX', KEYS[2], ARGV[2], ARGV[3])
-    return 1
-end
-return 0
+if owner and owner ~= ARGV[1] then return 0 end
+if #KEYS == 1 then return redis.call('DEL', KEYS[1]) end
+local published = redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[2], 'NX')
+if owner then redis.call('DEL', KEYS[1]) end
+return published and 1 or 0
 """
 
 
