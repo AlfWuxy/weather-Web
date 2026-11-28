@@ -665,8 +665,6 @@ def _api_community_risk_map_v2():
         target_date = parse_date(data.get('analysis_date')) or parse_date(data.get('target_date'))
         window_days = parse_int(data.get('window_days'), 30)
         disease_filter = sanitize_input(data.get('disease'), max_length=100)
-        if disease_filter in ('', 'all', '全部'):
-            disease_filter = ''
 
         city = sanitize_input(data.get('city'), max_length=100)
         city = normalize_location_name(city) if city else ''
@@ -703,8 +701,8 @@ def _api_community_risk_map_v2():
             return community_service.generate_community_risk_map(
                 weather_data,
                 target_date=target_date,
-                window_days=window_days,
-                disease_filter=disease_filter,
+                window_days=cache_params['window_days'],
+                disease_filter=cache_params['disease_filter'],
                 **({'community_scope': community_scope} if community_scope is not None else {})
             )
 

@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 import json
 import os
 from flask import current_app, has_app_context
+from services.community_risk_inputs import DEFAULT_WINDOW_DAYS, clamp_window_days
 
 
 class CommunityRiskService:
@@ -668,7 +669,7 @@ class CommunityRiskService:
             'expected_excess_visits': round(excess_risk_score, 1)
         }
     
-    def generate_community_risk_map(self, weather_data, target_date=None, window_days=30, disease_filter='', community_scope=None):
+    def generate_community_risk_map(self, weather_data, target_date=None, window_days=DEFAULT_WINDOW_DAYS, disease_filter='', community_scope=None):
         """
         生成社区风险地图数据（学术增强版）。
 
@@ -692,7 +693,7 @@ class CommunityRiskService:
             today_local = lambda: datetime.now().date()  # noqa: E731
 
         dlnm = get_dlnm_service()
-        window_days = max(7, min(int(window_days or 30), 120))
+        window_days = clamp_window_days(window_days or DEFAULT_WINDOW_DAYS)
         if target_date is None:
             target_date = today_local()
 

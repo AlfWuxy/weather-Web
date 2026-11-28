@@ -24,14 +24,10 @@ from services.community_risk_cache import (  # noqa: E402
     build_community_risk_cache_params,
     get_or_build_community_risk_result,
 )
+from services.community_risk_inputs import DEFAULT_WINDOW_DAYS, clamp_window_days, normalize_disease_filter  # noqa: E402
 from services.community_risk_service import get_community_service  # noqa: E402
 
 logger = logging.getLogger(__name__)
-
-
-def _normalize_disease_filter(value):
-    value = (value or '').strip()
-    return '' if value in ('', 'all', '全部') else value
 
 
 def _parse_csv_items(raw):
@@ -63,17 +59,17 @@ def _resolve_window_days_list(window_days_list=None):
     if window_days_list:
         raw_values = window_days_list
     else:
-        raw_values = _parse_csv_items(os.getenv('COMMUNITY_RISK_PRECOMPUTE_WINDOW_DAYS', '30'))
+        raw_values = _parse_csv_items(os.getenv('COMMUNITY_RISK_PRECOMPUTE_WINDOW_DAYS', str(DEFAULT_WINDOW_DAYS)))
 
     result = []
     for value in raw_values:
         try:
-            parsed = max(7, min(int(value), 120))
+            parsed = clamp_window_days(value)
         except (TypeError, ValueError):
             continue
         if parsed not in result:
             result.append(parsed)
-    return result or [30]
+    return result or [DEFAULT_WINDOW_DAYS]
 
 
 def _resolve_disease_filters(disease_filters=None):
@@ -85,7 +81,7 @@ def _resolve_disease_filters(disease_filters=None):
     if not raw_values:
         return ['']
     for value in raw_values:
-        normalized = _normalize_disease_filter(value)
+        normalized = normalize_disease_filter(value)
         if normalized not in result:
             result.append(normalized)
     return result or ['']
@@ -130,7 +126,6 @@ def precompute_community_risk(app=None, locations=None, window_days_list=None, d
 
             for window_days in window_days_list:
                 for disease_filter in disease_filters:
-                    disease_filter = _normalize_disease_filter(disease_filter)
                     cache_params = build_community_risk_cache_params(
                         analysis_date=target_date,
                         window_days=window_days,

@@ -221,3 +221,13 @@ def test_community_risk_api_rejects_mock_weather(admin_client, monkeypatch):
     payload = response.get_json()
     assert payload['error'] == 'weather_unavailable'
     assert payload['is_mock'] is True
+
+
+def test_query_and_precompute_preserve_input_aliases_and_window_error_policies():
+    from services.community_risk_cache import build_community_risk_cache_params
+    from services.pipelines.precompute_community_risk import _resolve_disease_filters, _resolve_window_days_list
+
+    assert _resolve_disease_filters(['全部', 'all', ' 呼吸 ', '']) == ['', '呼吸']
+    assert _resolve_window_days_list(['bad', 0, 150]) == [7, 120]
+    params = build_community_risk_cache_params(window_days='bad', disease_filter=' 全部 ')
+    assert params['window_days'] == 30 and params['disease_filter'] == ''

@@ -7,6 +7,7 @@ import time
 
 from flask import current_app
 
+from services.community_risk_inputs import DEFAULT_WINDOW_DAYS, clamp_window_days, normalize_disease_filter
 from core.weather import _get_redis_client, _redis_get_json, _redis_set_json
 
 logger = logging.getLogger(__name__)
@@ -78,19 +79,14 @@ def build_community_weather_signature(weather_data):
 
 def _normalize_window_days(window_days):
     try:
-        return max(7, min(int(window_days or 30), 120))
+        return clamp_window_days(window_days or DEFAULT_WINDOW_DAYS)
     except (TypeError, ValueError):
-        return 30
-
-
-def _normalize_disease_filter(value):
-    value = (value or '').strip()
-    return '' if value in ('', 'all', '全部') else value
+        return DEFAULT_WINDOW_DAYS
 
 
 def build_community_risk_cache_params(
     analysis_date=None,
-    window_days=30,
+    window_days=DEFAULT_WINDOW_DAYS,
     disease_filter='',
     city='',
     weather_data=None,
@@ -109,7 +105,7 @@ def build_community_risk_cache_params(
         'community_scope': None if community_scope is None else sorted(set(community_scope)),
         'analysis_date': analysis_date,
         'window_days': _normalize_window_days(window_days),
-        'disease_filter': _normalize_disease_filter(disease_filter),
+        'disease_filter': normalize_disease_filter(disease_filter),
         'city': str(city or '').strip(),
         'weather': build_community_weather_signature(weather_data),
     }
