@@ -19,6 +19,16 @@ def parse_int(value, default=None):
         return default
 
 
+def bounded_int(value, default, minimum=None, maximum=None):
+    """数值缺失时取默认值，再裁剪到页面允许范围。"""
+    parsed = parse_int(value, default)
+    if minimum is not None:
+        parsed = max(minimum, parsed)
+    if maximum is not None:
+        parsed = min(maximum, parsed)
+    return parsed
+
+
 def parse_float(value, default=None):
     """安全转换为浮点数"""
     if value in (None, ''):
