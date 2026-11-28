@@ -14,15 +14,6 @@ from core.time_utils import utcnow
 from utils.validators import sanitize_input
 
 
-RELAY_STAGE_ORDER = ['none', 'caregiver', 'backup', 'community', 'emergency']
-RELAY_STAGE_LABELS = {
-    'caregiver': '照护人',
-    'backup': '备选联系人',
-    'community': '社区',
-    'emergency': '紧急'
-}
-AUTO_ESCALATE_AFTER = timedelta(hours=2)
-AUTO_ESCALATE_STAGE = 'backup'
 DEFAULT_ACTION_TOKEN_TTL_DAYS = 90
 DEFAULT_SHORT_CODE_TTL_DAYS = 90
 
@@ -43,15 +34,6 @@ ANNOUNCE_SOURCE_LINES = [
     '行动数据：仅记录短码、社区与行动状态，不含个人身份信息。',
     '社区资源：由社区/管理员维护（避暑点信息）。'
 ]
-
-
-def _relay_stage_rank(stage):
-    if not stage:
-        return 0
-    try:
-        return RELAY_STAGE_ORDER.index(stage)
-    except ValueError:
-        return 0
 
 
 def _generate_short_code():

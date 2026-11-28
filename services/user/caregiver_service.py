@@ -16,6 +16,16 @@ from core.weather import (
 )
 from core.usage import log_usage_event
 from core.resource_budget import ResourceLimitError, setting
+from services.care_activity import (
+    AUTO_ESCALATE_STAGE,
+    RELAY_STAGE_LABELS,
+    RELAY_STAGE_ORDER,
+    auto_escalate_overdue_statuses,
+    community_snapshot,
+    recent_pair_series,
+    refresh_community_daily,
+    relay_stage_rank,
+)
 from services.care_guidance import (
     WEATHER_WAITING_LABEL, action_plan, assess_heat_weather, heat_weather_available, load_heat_risk,
 )
@@ -26,22 +36,14 @@ from utils.parsers import json_or_none, safe_json_loads
 from utils.validators import sanitize_input
 
 from ._common import (
-    AUTO_ESCALATE_STAGE,
     CARE_ACTION_OPTIONS,
-    RELAY_STAGE_LABELS,
-    RELAY_STAGE_ORDER,
     _build_pair_action_link,
     _create_pair_link_record,
     _create_pair_record,
-    _relay_stage_rank,
     _require_roles
 )
 from ._helpers import (
-    _auto_escalate_overdue_statuses,
     _build_caregiver_message,
-    _build_community_snapshot,
-    _build_recent_series,
-    _refresh_community_daily
 )
 
 logger = logging.getLogger(__name__)
@@ -150,7 +152,7 @@ def _build_pair_management_context(caregiver_mode=False):
             DailyStatus.pair_id.in_(pair_ids),
             DailyStatus.status_date == status_date
         ).all()
-        _auto_escalate_overdue_statuses(statuses, status_date)
+        auto_escalate_overdue_statuses(statuses, status_date)
         status_map = {status.pair_id: status for status in statuses}
     created_action_link = None
     if created_pair:
@@ -409,9 +411,9 @@ def caregiver_pair_detail(pair_id):
     recent_statuses = DailyStatus.query.filter_by(pair_id=pair.id).order_by(
         DailyStatus.status_date.desc()
     ).limit(7).all()
-    recent_series = _build_recent_series(pair.id, days=7)
+    recent_series = recent_pair_series(pair.id, days=7)
     debrief_today = Debrief.query.filter_by(pair_id=pair.id, date=status_date).first()
-    community_snapshot = _build_community_snapshot(pair.community_code, status_date)
+    community_snapshot = community_snapshot(pair.community_code, status_date)
     action_link = _build_pair_action_link(pair)
     db.session.commit()
     wechat_template_url = url_for(
@@ -596,7 +598,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
         if target_stage not in stages:
             flash('升级阶段无效', 'error')
             return redirect(redirect_url)
-        if _relay_stage_rank(current_stage) >= _relay_stage_rank(target_stage):
+        if relay_stage_rank(current_stage) >= relay_stage_rank(target_stage):
             flash('已在更高阶段', 'info')
         else:
             status.relay_stage = target_stage
@@ -615,7 +617,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
             stage_label = RELAY_STAGE_LABELS.get(next_stage, next_stage)
             flash(f'升级已记录（{stage_label}）', 'success')
     db.session.commit()
-    _refresh_community_daily(pair.community_code, status_date)
+    refresh_community_daily(pair.community_code, status_date)
     return redirect(redirect_url)
 
 

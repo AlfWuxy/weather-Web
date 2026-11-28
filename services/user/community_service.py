@@ -7,22 +7,24 @@ from flask_login import current_user
 from core.db_models import Community, CommunityDaily, CoolingResource, DailyStatus, Debrief, MedicalRecord, Pair
 from core.time_utils import now_local, today_local
 from core.weather import normalize_location_name
+from services.care_activity import (
+    AUTO_ESCALATE_STAGE,
+    auto_escalate_overdue_statuses,
+    community_snapshot,
+    relay_stage_rank,
+)
 from services.care_guidance import HEAT_RISK_LABELS, WEATHER_WAITING_LABEL, action_plan, load_heat_risk
 from utils.validators import sanitize_input
 
 from ._common import (
     ANNOUNCE_DISCLAIMER_LINES,
     ANNOUNCE_SOURCE_LINES,
-    AUTO_ESCALATE_STAGE,
     _normalize_code,
-    _relay_stage_rank,
     _require_roles
 )
 from ._helpers import (
-    _auto_escalate_overdue_statuses,
     _build_announce_message,
     _build_community_message,
-    _build_community_snapshot,
     _build_outreach_suggestions,
     _build_risk_counts,
     _community_access_allowed,
@@ -56,7 +58,7 @@ def community_dashboard():
             DailyStatus.status_date == status_date,
             Pair.status == 'active',
         ).all()
-        _auto_escalate_overdue_statuses(statuses, status_date)
+        auto_escalate_overdue_statuses(statuses, status_date)
         for status in statuses:
             statuses_by_comm.setdefault(status.community_code, []).append(status)
 
@@ -77,7 +79,7 @@ def community_dashboard():
     snapshots = []
     for comm in communities:
         statuses = statuses_by_comm.get(comm.name, [])
-        snapshot = _build_community_snapshot(
+        snapshot = community_snapshot(
             comm.name,
             status_date,
             record=community_daily_by_comm.get(comm.name),
@@ -91,7 +93,7 @@ def community_dashboard():
         confirmed_total = sum(1 for status in statuses if status.confirmed_at)
         help_count = sum(1 for s in statuses if s.help_flag)
         escalation_count = sum(
-            1 for s in statuses if _relay_stage_rank(s.relay_stage) >= _relay_stage_rank(AUTO_ESCALATE_STAGE)
+            1 for s in statuses if relay_stage_rank(s.relay_stage) >= relay_stage_rank(AUTO_ESCALATE_STAGE)
         )
         total_people = snapshot.get('total_people', 0)
         help_rate = (help_count / total_people) if total_people else 0
@@ -148,7 +150,7 @@ def community_detail(community_code):
     community = Community.query.filter_by(name=community_code).first_or_404()
     status_date = today_local()
     is_admin = getattr(current_user, 'role', None) == 'admin'
-    snapshot = _build_community_snapshot(community_code, status_date)
+    snapshot = community_snapshot(community_code, status_date)
     statuses = DailyStatus.query.join(
         Pair,
         Pair.id == DailyStatus.pair_id,
@@ -171,7 +173,7 @@ def community_detail(community_code):
     confirmed_total = sum(1 for status in statuses if status.confirmed_at)
     help_count = sum(1 for s in statuses if s.help_flag)
     escalation_count = sum(
-        1 for s in statuses if _relay_stage_rank(s.relay_stage) >= _relay_stage_rank(AUTO_ESCALATE_STAGE)
+        1 for s in statuses if relay_stage_rank(s.relay_stage) >= relay_stage_rank(AUTO_ESCALATE_STAGE)
     )
 
     location = normalize_location_name(community_code)
