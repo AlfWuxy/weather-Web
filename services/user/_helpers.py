@@ -6,20 +6,18 @@ from flask import url_for
 from flask_login import current_user
 
 from core.extensions import db
-from core.security import hash_short_code
 from core.time_utils import now_local, today_local, utcnow
 from core.weather import is_demo_mode
 from core.db_models import DailyStatus, Pair
 from utils.parsers import safe_json_loads
 
+from services.pairing import create_pair_record
 from services.care_activity import refresh_community_daily
 from services.care_guidance import HEAT_RISK_LABELS, action_plan
 
 from ._common import (
     ANNOUNCE_DISCLAIMER_LINES,
     ANNOUNCE_SOURCE_LINES,
-    _generate_elder_code,
-    _generate_short_code,
     _normalize_code,
 )
 
@@ -200,8 +198,7 @@ def _ensure_demo_statuses(community_code, status_date, caregiver_id=None, pair_c
         if caregiver_id is None:
             caregiver_id = current_user.id
         for _ in range(pair_count):
-            from services.user._common import _create_pair_record
-            pair = _create_pair_record(caregiver_id, community_code)
+            pair = create_pair_record(caregiver_id, community_code)
             pairs.append(pair)
         db.session.flush()
 

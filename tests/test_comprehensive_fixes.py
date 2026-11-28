@@ -95,7 +95,7 @@ def test_api_post_requires_csrf(authenticated_client):
 
 
 def test_short_code_length_8(db_session):
-    from services.user._common import _generate_short_code
+    from services.pairing import _generate_short_code
 
     code = _generate_short_code()
     assert len(code) == 8

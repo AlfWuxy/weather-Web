@@ -31,6 +31,7 @@ from core.db_models import (
     ShortCodeAttempt,
     User
 )
+from services.pairing import create_pair_record
 from services.care_activity import recent_pair_series, refresh_community_daily
 from services.care_guidance import action_plan, assess_heat_weather, heat_weather_available
 from services.heat_action_service import HeatActionService
@@ -321,7 +322,6 @@ def _resolve_pair(short_code, token):
         pair = Pair.query.filter_by(id=link.pair_id).first()
 
     from core.resource_budget import ResourceLimitError
-    from services.user._common import _create_pair_record
     try:
         with atomic_transaction():
             # 消费短码与创建受限绑定必须同事务；并发兑换不能重复消费。
@@ -330,7 +330,7 @@ def _resolve_pair(short_code, token):
             if claimed != 1:
                 raise ResourceLimitError('短码已被使用，请重新获取')
             if not pair:
-                pair = _create_pair_record(link.caregiver_id, link.community_code, flush=True)
+                pair = create_pair_record(link.caregiver_id, link.community_code)
                 pair.short_code = link.short_code
                 pair.short_code_hash = link.short_code_hash or short_code_hash
                 db.session.flush()

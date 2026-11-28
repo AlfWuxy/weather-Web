@@ -2,6 +2,8 @@
 """Shared application constants."""
 
 GUEST_ID_PREFIX = 'guest:'
+DEFAULT_ACTION_TOKEN_TTL_DAYS = 90
+DEFAULT_SHORT_CODE_TTL_DAYS = 90
 
 # Weather cache (minutes)
 WEATHER_CACHE_TTL_MINUTES = 30

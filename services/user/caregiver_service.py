@@ -29,6 +29,7 @@ from services.care_activity import (
 from services.care_guidance import (
     WEATHER_WAITING_LABEL, action_plan, assess_heat_weather, heat_weather_available, load_heat_risk,
 )
+from services.pairing import build_pair_action_link, create_pair_link_record, create_pair_record
 from services.location_resolver import resolve_location
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
@@ -37,9 +38,6 @@ from utils.validators import sanitize_input
 
 from ._common import (
     CARE_ACTION_OPTIONS,
-    _build_pair_action_link,
-    _create_pair_link_record,
-    _create_pair_record,
     _require_roles
 )
 from ._helpers import (
@@ -64,7 +62,7 @@ def _build_weather_waiting_message(pair, action_link):
 
 def _create_pair_link(community_code):
     with atomic_transaction():
-        link, token = _create_pair_link_record(
+        link, token = create_pair_link_record(
             caregiver_id=current_user.id,
             community_code=community_code,
             expires_after=timedelta(days=3),
@@ -94,11 +92,10 @@ def _create_pair(location_query, member_id=None):
         raise ValueError('location_query is required')
 
     with atomic_transaction():
-        pair = _create_pair_record(
+        pair = create_pair_record(
             caregiver_id=current_user.id,
             location_query=location_query,
             member_id=member_id,
-            flush=True
         )
     # one-time banner
     session['created_pair_id'] = pair.id
@@ -156,7 +153,7 @@ def _build_pair_management_context(caregiver_mode=False):
         status_map = {status.pair_id: status for status in statuses}
     created_action_link = None
     if created_pair:
-        created_action_link = _build_pair_action_link(created_pair)
+        created_action_link = build_pair_action_link(created_pair)
 
     # Resolve per-location once (supports arbitrary CN input via AMap)
     location_meta = {}
@@ -241,7 +238,7 @@ def _build_pair_management_context(caregiver_mode=False):
         if relay_stage and relay_stage != 'none':
             relay_stage_label = RELAY_STAGE_LABELS.get(relay_stage, relay_stage)
         member = member_map.get(pair.member_id) if getattr(pair, 'member_id', None) else None
-        action_link = _build_pair_action_link(pair)
+        action_link = build_pair_action_link(pair)
         reminder_message = (
             _build_caregiver_message(
                 pair,
@@ -414,7 +411,7 @@ def caregiver_pair_detail(pair_id):
     recent_series = recent_pair_series(pair.id, days=7)
     debrief_today = Debrief.query.filter_by(pair_id=pair.id, date=status_date).first()
     snapshot = community_snapshot(pair.community_code, status_date)
-    action_link = _build_pair_action_link(pair)
+    action_link = build_pair_action_link(pair)
     db.session.commit()
     wechat_template_url = url_for(
         'user.caregiver_wechat_template',
@@ -507,7 +504,7 @@ def caregiver_wechat_template():
             pair_query = pair_query.filter_by(caregiver_id=current_user.id)
         pair = pair_query.first()
         if pair:
-            action_link = _build_pair_action_link(pair)
+            action_link = build_pair_action_link(pair)
             db.session.commit()
             token = action_link.rsplit('/e/', 1)[-1].split('?', 1)[0] if '/e/' in action_link else None
 

@@ -45,3 +45,17 @@ def test_legacy_config_shares_the_application_defaults():
     assert config.validate_production_config is application.validate_production_config
     assert config.CITY_LOCATION_MAP is constants.CITY_LOCATION_MAP
     assert config.COMMUNITY_COORDS_GCJ is constants.COMMUNITY_COORDS_GCJ
+
+
+def test_user_package_internals_are_private(graph):
+    for origin, targets in graph.items():
+        if origin.startswith('services.user.') or origin == 'services.user':
+            continue
+        assert not any(name.startswith('services.user._') for name in targets), origin
+
+
+def test_legacy_user_service_exports_the_same_callable_objects():
+    from services import user, user_service
+
+    assert user_service.__all__ is user.__all__
+    assert all(getattr(user_service, name) is getattr(user, name) for name in user.__all__)

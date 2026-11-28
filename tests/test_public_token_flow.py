@@ -304,7 +304,7 @@ def test_pair_action_token_route_rejects_expired_token(app, client):
 
 def test_generated_action_token_survives_short_code_expiry_and_is_reused(app, client):
     """新行动 token 使用自己的有效期，重复渲染链接不应持续新增记录。"""
-    from services.user._common import _build_pair_action_link
+    from services.pairing import build_pair_action_link
 
     with app.app_context():
         db.create_all()
@@ -326,13 +326,13 @@ def test_generated_action_token_survives_short_code_expiry_and_is_reused(app, cl
         pair_id = pair.id
 
         with app.test_request_context("/pairs"):
-            first_link = _build_pair_action_link(pair, external=False)
+            first_link = build_pair_action_link(pair, external=False)
         db.session.commit()
         db.session.expire_all()
 
         pair = db.session.get(Pair, pair_id)
         with app.test_request_context("/pairs"):
-            second_link = _build_pair_action_link(pair, external=False)
+            second_link = build_pair_action_link(pair, external=False)
         db.session.commit()
 
         assert first_link == second_link

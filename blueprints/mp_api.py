@@ -29,7 +29,7 @@ from core.weather import get_weather_with_cache, is_qweather_online_weather
 from services.api_service import PILOT_EVENT_TYPES
 from services.location_resolver import resolve_location
 from services.warning_service import get_qweather_warnings
-from services.user._common import _create_pair_record
+from services.pairing import create_pair_record
 from utils.parsers import safe_json_loads
 from utils.validators import sanitize_input
 
@@ -259,11 +259,10 @@ def elders_create():
             profile = FamilyMemberProfile(member_id=member.id, alert_enabled=True)
             db.session.add(profile)
 
-        pair = _create_pair_record(
+        pair = create_pair_record(
             caregiver_id=g.api_user_id,
             location_query=location_query,
             member_id=member.id,
-            flush=True
         )
         db.session.commit()
     except ResourceLimitError:
