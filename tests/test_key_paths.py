@@ -307,3 +307,19 @@ def test_api_forecast_structure(authenticated_client):
     assert 'role_action_cards' in summary
     assert 'scenario_totals' in summary
     assert 'probability_products' in summary
+
+
+def test_weather_provider_registration_belongs_to_its_app(monkeypatch):
+    from flask import Flask
+    from core import weather
+
+    monkeypatch.setattr(weather, '_weather_fetcher', None)
+    default, local = object(), object()
+    weather.register_weather_fetcher(default)
+    first, second = Flask('first'), Flask('second')
+    with first.app_context():
+        assert weather.register_weather_fetcher(local) is local
+        with second.app_context():
+            assert weather.get_weather_fetcher() is default
+        assert weather.get_weather_fetcher() is local
+    assert weather.get_weather_fetcher() is default

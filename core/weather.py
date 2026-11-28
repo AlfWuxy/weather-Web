@@ -24,11 +24,12 @@ _REDIS_COOLDOWN_SECONDS = 60
 
 
 def register_weather_fetcher(fetcher):
-    """Register a weather fetcher for dependency injection."""
+    """在应用内注册专属天气源，无上下文时显式设置默认源。"""
     global _weather_fetcher
-    _weather_fetcher = fetcher
     if has_app_context():
         current_app.extensions['weather_fetcher'] = fetcher
+    else:
+        _weather_fetcher = fetcher
     return fetcher
 
 
