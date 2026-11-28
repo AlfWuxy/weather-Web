@@ -1,3 +1,4 @@
+const { pageDependencies } = require('./helpers/miniprogram.cjs');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,15 +9,19 @@ test('小程序加载更多保留第一页，失败可重试，刷新回到第�
   let page;
   let fail = false;
   const calls = [];
-  const context = {
-    require: () => ({ api: async (options) => {
+  const wx = { getStorageSync: () => 'test-token', showToast: () => {} };
+  const request = {
+    async api(options) {
       calls.push(options);
       if (fail) throw new Error('offline');
       const number = Number(options.path.split('page=')[1]);
       return { data: [{ pair_id: number }], page: number, has_more: number === 1 };
-    } }),
+    },
+  };
+  const context = {
+    require: pageDependencies(wx, request),
     Page: (value) => { page = value; },
-    wx: { getStorageSync: () => 'test-token', showToast: () => {} },
+    wx,
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/pages/elders/index.js'), 'utf8'), context);
   page.setData = (data) => Object.assign(page.data, data);
@@ -76,7 +81,7 @@ for (const pageName of ['elder-edit', 'template']) {
     };
     const requestContext = { require: () => ({ API_BASE_URL: 'https://example.invalid' }), module: { exports: {} }, wx: wxMock };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/utils/request.js'), 'utf8'), requestContext);
-    const context = { require: () => requestContext.module.exports, Page: (value) => { page = value; }, wx: wxMock };
+    const context = { require: pageDependencies(wxMock, requestContext.module.exports), Page: (value) => { page = value; }, wx: wxMock };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, `../miniprogram/pages/${pageName}/index.js`), 'utf8'), context);
     page.setData = (data) => Object.assign(page.data, data);
     await page.onLoad({ pair_id: '1' });

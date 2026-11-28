@@ -1,3 +1,4 @@
+const { boundToken } = require('../../utils/binding');
 const { api } = require('../../utils/request');
 
 Page({
@@ -9,10 +10,6 @@ Page({
     weather: {},
   },
 
-  getToken() {
-    return (wx.getStorageSync('api_token') || '').trim();
-  },
-
   async onLoad(options) {
     const pairId = options.pair_id ? parseInt(options.pair_id, 10) : null;
     this.setData({ pairId });
@@ -22,7 +19,7 @@ Page({
   },
 
   async loadAlerts(pairId) {
-    const token = this.getToken();
+    const token = boundToken();
     if (!token) {
       wx.reLaunch({ url: '/pages/bind-token/index' });
       return;

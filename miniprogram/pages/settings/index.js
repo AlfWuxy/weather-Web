@@ -1,3 +1,4 @@
+const { boundToken, revokeBinding } = require('../../utils/binding');
 const { api } = require('../../utils/request');
 
 Page({
@@ -8,16 +9,12 @@ Page({
     busy: false,
   },
 
-  getToken() {
-    return (wx.getStorageSync('api_token') || '').trim();
-  },
-
   async onShow() {
     await this.loadMe();
   },
 
   async loadMe() {
-    const token = this.getToken();
+    const token = boundToken();
     if (!token) {
       wx.reLaunch({ url: '/pages/bind-token/index' });
       return;
@@ -46,7 +43,7 @@ Page({
 
   async onSave() {
     if (this.data.busy) return;
-    const token = this.getToken();
+    const token = boundToken();
     if (!token) return;
     this.setData({ busy: true });
     try {
@@ -70,20 +67,11 @@ Page({
 
   async logout() {
     if (this.data.busy) return;
-    const token = this.getToken();
     this.setData({ busy: true });
     try {
-      if (token) await api({ method: 'POST', path: '/mp/api/v1/token/revoke', token });
-      wx.removeStorageSync('api_token');
-      wx.reLaunch({ url: '/pages/bind-token/index' });
-    } catch (e) {
-      if (e.message === 'unauthorized') {
-        wx.removeStorageSync('api_token');
-        wx.reLaunch({ url: '/pages/bind-token/index' });
-      } else {
-        // 撤销未获服务端确认时保留凭证，以便重试或从网页撤销。
-        wx.showModal({ title: '尚未退出绑定', content: '服务端撤销未完成。请检查网络后重试，或在网页个人设置中撤销此凭证。', showCancel: false });
-      }
+      if (await revokeBinding()) wx.reLaunch({ url: '/pages/bind-token/index' });
+    } catch (error) {
+      wx.showModal({ title: '尚未退出绑定', content: '服务端撤销未完成。请检查网络后重试，或在网页个人设置中撤销此凭证。', showCancel: false });
     } finally {
       this.setData({ busy: false });
     }
