@@ -344,3 +344,29 @@ def test_error_handler_classification():
     status, message = classify_exception(ValueError('bad'))
     assert status == 400
     assert message
+
+
+def test_public_environment_example_uses_placeholders():
+    from io import StringIO
+
+    from dotenv import dotenv_values
+
+    text = (Path(__file__).resolve().parents[1] / '.env.example').read_text(encoding='utf-8')
+    values = dotenv_values(stream=StringIO(text), interpolate=False)
+    assert {'SECRET_KEY', 'PAIR_TOKEN_PEPPER', 'DATABASE_URI'} <= values.keys()
+    secrets = {
+        'SECRET_KEY', 'PAIR_TOKEN_PEPPER', 'QWEATHER_KEY', 'AMAP_JS_API_KEY',
+        'AMAP_SECURITY_JS_CODE', 'AMAP_WEB_SERVICE_KEY', 'SILICONFLOW_API_KEY', 'WXPUSHER_APP_TOKEN',
+    }
+    deployment = {'QWEATHER_API_BASE', 'PUBLIC_BASE_URL', 'DEPLOY_SERVER', 'DEPLOY_LOCAL_DIR'}
+    prefixes = ('your-', 'your_', 'change-me', 'example')
+    unexpected = set()
+    # 同时验证启用和注释中的示例赋值，失败时仅列出配置键。
+    for line in text.splitlines():
+        assignment = line.strip().removeprefix('#').lstrip()
+        key = assignment.partition('=')[0].strip()
+        if key in secrets or key in deployment:
+            value = dotenv_values(stream=StringIO(assignment), interpolate=False).get(key)
+            if value and (key in deployment or not value.lower().startswith(prefixes)):
+                unexpected.add(key)
+    assert not unexpected, sorted(unexpected)

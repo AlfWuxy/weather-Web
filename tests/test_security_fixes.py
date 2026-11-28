@@ -157,20 +157,10 @@ def test_timezone_aware_utcnow():
 
 
 def test_timezone_model_default():
-    """测试数据库模型使用 timezone-aware 默认值"""
-    # 这个测试需要实际的数据库环境，这里仅做概念验证
-    # 在实际环境中，应该检查 User.created_at 的默认值
+    """检查实际模型声明的默认值，SQLite 回读的 naive 时间另按存储契约处理。"""
+    from core.db_models import User
 
-    # 模拟检查
-    from datetime import datetime, timezone
-
-    # 正确的做法：使用 timezone-aware
-    correct_default = lambda: datetime.now(timezone.utc)
-    ts = correct_default()
-    assert ts.tzinfo is not None
-
-    # 错误的做法（已修复）：使用 naive datetime
-    # wrong_default = datetime.utcnow  # 返回 naive datetime
+    assert User.__table__.c.created_at.default.arg(None).utcoffset() == timezone.utc.utcoffset(None)
 
 
 def test_api_error_handler_debug_mode():
