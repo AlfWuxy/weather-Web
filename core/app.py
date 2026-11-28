@@ -5,6 +5,7 @@
 """
 import logging
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from dotenv import load_dotenv
 import click
@@ -119,32 +120,44 @@ def register_cli(app):
 # ======================== 初始化 ========================
 
 
+def ensure_sqlite_ddl_transaction(connection):
+    """sqlite3 传统模式不会为建表发出 BEGIN，需要补上调用方已开启的事务。"""
+    if (connection.dialect.name == 'sqlite'
+            and not connection.connection.driver_connection.in_transaction):
+        connection.exec_driver_sql('BEGIN')
+
+
+@contextmanager
+def migration_context(app):
+    """让结构、数据和版本更新共用 Flask 已绑定的数据库事务。"""
+    from alembic.config import Config
+
+    config = Config(str(PROJECT_ROOT / 'alembic.ini'))
+    config.set_main_option('script_location', str(PROJECT_ROOT / 'migrations').replace('%', '%%'))
+    with app.app_context(), db.engine.begin() as connection:
+        ensure_sqlite_ddl_transaction(connection)
+        config.attributes['connection'] = connection
+        yield connection, config
+
+
 def run_migrations(app):
     """Run Alembic migrations."""
     try:
         from alembic import command
-        from alembic.config import Config
     except ImportError as exc:
         logger.error("Alembic is not installed; cannot run migrations: %s", exc)
         raise
-    config_path = PROJECT_ROOT / 'alembic.ini'
-    alembic_config = Config(str(config_path))
-    db_url = app.config.get('SQLALCHEMY_DATABASE_URI')
-    if db_url:
-        alembic_config.set_main_option('sqlalchemy.url', db_url)
-    alembic_config.set_main_option('script_location', str(PROJECT_ROOT / 'migrations'))
 
     # 历史首个迁移依赖早期业务表，无法直接作用于完全空白的数据库。
     # 空库使用当前模型创建完整结构后标记到最新版本；已有数据库仍走标准升级链。
-    with app.app_context():
-        table_names = set(inspect(db.engine).get_table_names())
+    with migration_context(app) as (connection, alembic_config):
+        table_names = set(inspect(connection).get_table_names())
         is_empty_database = not (table_names - {'alembic_version'})
         if is_empty_database:
-            db.create_all()
+            db.metadata.create_all(bind=connection)
             command.stamp(alembic_config, 'head', purge=True)
-            return
-
-    command.upgrade(alembic_config, 'head')
+        else:
+            command.upgrade(alembic_config, 'head')
 
 
 def init_db(app=None):
