@@ -241,3 +241,33 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
     assert 'id="groupMessage-1"' in community_body
     assert '今日热风险：极高' in community_body
     assert '天气更新中' not in community_body
+
+
+@pytest.mark.parametrize('url', ['/pairs', '/caregiver'])
+def test_caregiver_computes_weather_once_per_resolved_location(client, db_session, monkeypatch, url):
+    from collections import Counter
+
+    from core.db_models import PairActionToken
+    from services.user import caregiver_service
+
+    owner = _create_user(db_session, 'many-pairs', 'caregiver')
+    for suffix, label in enumerate(['甲', '甲', '别名', '乙']):
+        pair = _create_pair(db_session, owner.id, f'9032000{suffix}')
+        pair.location_query = label
+    db_session.commit()
+    _login_as(client, owner.id)
+    monkeypatch.setattr(caregiver_service, 'resolve_location', lambda label: {
+        'location_code': 'code-b' if label == '乙' else 'code-a', 'display_name': label,
+    })
+    assessments = Counter()
+    original = caregiver_service.assess_heat_weather
+
+    def assess(location, weather):
+        assessments[location] += 1
+        return original(location, weather)
+
+    monkeypatch.setattr(caregiver_service, 'assess_heat_weather', assess)
+    monkeypatch.setattr(caregiver_service, 'get_weather_with_cache', lambda _: (dict(REAL_WEATHER), True))
+    assert client.get(url).status_code == 200
+    assert assessments == {'code-a': 1, 'code-b': 1}
+    assert len({token.pair_id for token in PairActionToken.query.all()}) == 4

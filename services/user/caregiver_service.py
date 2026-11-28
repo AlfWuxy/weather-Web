@@ -118,6 +118,39 @@ def _load_created_pair():
     return created_pair
 
 
+def _location_card_weather(code):
+    """同地点共用的卡片展示字段，天气未获准或评估失败时不输出风险结论。"""
+    waiting = {
+        'weather_available': False, 'risk_label': WEATHER_WAITING_LABEL, 'heat_result': {},
+        'alert_kind': None, 'alert_label': '天气待更新', 'temperature_max': None, 'temperature_min': None,
+    }
+    if not code:
+        return waiting
+    try:
+        weather, _ = get_weather_with_cache(code)
+    except Exception as exc:
+        logger.warning("加载天气缓存失败，异常类型=%s", type(exc).__name__)
+        return waiting
+    if not heat_weather_available(weather):
+        return waiting
+    try:
+        heat_result, risk_label = assess_heat_weather(code, weather)
+    except Exception:
+        logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
+        return waiting
+
+    maximum, minimum = weather.get('temperature_max'), weather.get('temperature_min')
+    alert_kind, alert_label = None, '暂无预警'
+    if maximum is not None and float(maximum) >= 35:
+        alert_kind, alert_label = 'heat', f'高温（{float(maximum):.0f}°C）'
+    elif minimum is not None and float(minimum) <= 5:
+        alert_kind, alert_label = 'cold', f'寒潮（{float(minimum):.0f}°C）'
+    return {
+        'weather_available': True, 'risk_label': risk_label, 'heat_result': heat_result,
+        'alert_kind': alert_kind, 'alert_label': alert_label, 'temperature_max': maximum, 'temperature_min': minimum,
+    }
+
+
 def _build_pair_management_context(caregiver_mode=False):
     created_pair = _load_created_pair()
     status_date = today_local()
@@ -155,25 +188,8 @@ def _build_pair_management_context(caregiver_mode=False):
     if created_pair:
         created_action_link = build_pair_action_link(created_pair)
 
-    # Resolve per-location once (supports arbitrary CN input via AMap)
-    location_meta = {}
-    weather_by_code = {}
-    if pairs:
-        for pair in pairs:
-            label = (pair.location_query or pair.community_code or '').strip()
-            resolved = resolved_by_label[label]
-            code = resolved.get('location_code') or ''
-            if not code:
-                continue
-            if code not in location_meta:
-                location_meta[code] = resolved
-        for code in list(location_meta.keys()):
-            try:
-                weather_data, _ = get_weather_with_cache(code)
-                weather_by_code[code] = weather_data or {}
-            except Exception as exc:
-                weather_by_code[code] = {}
-                logger.warning("加载天气缓存失败，异常类型=%s", type(exc).__name__)
+    codes = dict.fromkeys(place.get('location_code') or '' for place in resolved_by_label.values())
+    weather_by_code = {code: _location_card_weather(code) for code in codes}
 
     pair_cards = []
     now = utcnow()
@@ -200,36 +216,7 @@ def _build_pair_management_context(caregiver_mode=False):
         resolved = resolved_by_label[label]
         code = resolved.get('location_code') or ''
         display_name = resolved.get('display_name') or label or code
-        weather_data = weather_by_code.get(code, {}) if code else {}
-
-        weather_available = heat_weather_available(weather_data)
-        risk_label = WEATHER_WAITING_LABEL
-        heat_result = {}
-        if weather_available:
-            try:
-                heat_result, risk_label = assess_heat_weather(
-                    code or normalize_location_name(pair.community_code), weather_data
-                )
-            except Exception:
-                weather_available = False
-                heat_result = {}
-                risk_label = WEATHER_WAITING_LABEL
-                logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
-
-        # Pilot alert label (heat/cold threshold)
-        alert_kind = None
-        alert_label = '天气待更新'
-        if weather_available:
-            tmax = weather_data.get('temperature_max')
-            tmin = weather_data.get('temperature_min')
-            if tmax is not None and float(tmax) >= 35:
-                alert_kind = 'heat'
-                alert_label = f'高温（{float(tmax):.0f}°C）'
-            elif tmin is not None and float(tmin) <= 5:
-                alert_kind = 'cold'
-                alert_label = f'寒潮（{float(tmin):.0f}°C）'
-            else:
-                alert_label = '暂无预警'
+        weather = weather_by_code[code]
 
         confirmed = bool(status and status.confirmed_at)
         is_overdue = bool(now >= deadline and not confirmed)
@@ -242,25 +229,19 @@ def _build_pair_management_context(caregiver_mode=False):
         reminder_message = (
             _build_caregiver_message(
                 pair,
-                alert_kind=alert_kind,
-                weather_data=weather_data,
+                alert_kind=weather['alert_kind'],
+                weather_data=weather,
                 member=member,
                 action_link=action_link
             )
-            if weather_available
+            if weather['weather_available']
             else _build_weather_waiting_message(pair, action_link)
         )
         pair_cards.append({
             'pair': pair,
             'status': status,
-            'risk_label': risk_label,
-            'heat_result': heat_result,
-            'weather_available': weather_available,
-            'alert_kind': alert_kind,
-            'alert_label': alert_label,
+            **weather,
             'location_display': display_name,
-            'temperature_max': weather_data.get('temperature_max') if weather_available else None,
-            'temperature_min': weather_data.get('temperature_min') if weather_available else None,
             'elder_name': (member.name if member else None),
             'action_link': action_link,
             'reminder_message': reminder_message,
