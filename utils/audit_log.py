@@ -53,4 +53,4 @@ def log_security_event(
             user_agent=request.headers.get('User-Agent'),
         )
     except Exception as exc:
-        logger.warning("Failed to persist audit log: %s", exc)
+        logger.warning("Failed to persist audit log: %s", type(exc).__name__)

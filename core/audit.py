@@ -53,5 +53,5 @@ def log_audit(action, resource_type=None, resource_id=None, metadata=None):
             user_agent=request.headers.get('User-Agent', '')[:200],
         )
     except Exception as exc:
-        logger.warning("审计日志写入失败: %s", exc)
+        logger.warning("审计日志写入失败: %s", type(exc).__name__)
         return None
