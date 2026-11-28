@@ -216,25 +216,31 @@ class DLNMRiskService:
                 print(f"⚠️ 外部模型曲线为空: {self.profile_path}")
                 return False
 
-            self.temperature_rr = {
-                round(float(row.temp), 2): max(0.01, float(row.rr))
-                for row in curve_df.itertuples(index=False)
-            }
-            self._profile_temp_grid = curve_df['temp'].to_numpy(dtype=float)
-            self._profile_rr_grid = curve_df['rr'].to_numpy(dtype=float)
-
-            self.mmt = float(profile.get('mmt', self.mmt if self.mmt is not None else 23.0))
-            self.max_lag = int(profile.get('max_lag', self.max_lag))
-            self.max_lag_cold = int(profile.get('max_lag_cold', self.max_lag_cold))
-
+            temps = curve_df['temp'].to_numpy(dtype=float)
             rr_caps = profile.get('rr_caps') or {}
-            self.rr_cap_single = float(rr_caps.get('single_day', self.rr_cap_single))
-            self.rr_cap_cumulative = float(rr_caps.get('cumulative', self.rr_cap_cumulative))
+            # 先在实例外准备整套校准参数，任何字段解析失败时继续使用原模型。
+            calibrated = {
+                'temperature_rr': {
+                    round(float(row.temp), 2): max(0.01, float(row.rr))
+                    for row in curve_df.itertuples(index=False)
+                },
+                '_profile_temp_grid': temps,
+                '_profile_rr_grid': curve_df['rr'].to_numpy(dtype=float),
+                'mmt': float(profile.get('mmt', self.mmt if self.mmt is not None else 23.0)),
+                'max_lag': int(profile.get('max_lag', self.max_lag)),
+                'max_lag_cold': int(profile.get('max_lag_cold', self.max_lag_cold)),
+                'rr_cap_single': float(rr_caps.get('single_day', self.rr_cap_single)),
+                'rr_cap_cumulative': float(rr_caps.get('cumulative', self.rr_cap_cumulative)),
+                'profile_loaded': True,
+                'profile_name': profile.get('name', self.profile_path.stem),
+                'model_profile_metrics': profile.get('metrics') or {},
+                'model_source': 'calibrated_profile',
+                'model_trained': True,
+            }
 
             # 当缺失温度分位数时，用曲线温度分布近似填充
             if not self.percentiles:
-                temps = curve_df['temp'].to_numpy(dtype=float)
-                self.percentiles = {
+                calibrated['percentiles'] = {
                     'p1': float(np.quantile(temps, 0.01)),
                     'p5': float(np.quantile(temps, 0.05)),
                     'p10': float(np.quantile(temps, 0.10)),
@@ -249,26 +255,27 @@ class DLNMRiskService:
                     'mean': float(np.mean(temps)),
                 }
 
-            lag_weights = profile.get('lag_weights') or {}
+            lag_weights = profile.get('lag_weights')
             if isinstance(lag_weights, dict):
-                if isinstance(lag_weights.get('heat'), list):
-                    self.lag_weights['heat'] = {i: float(v) for i, v in enumerate(lag_weights['heat'])}
-                if isinstance(lag_weights.get('cold'), list):
-                    self.lag_weights['cold'] = {i: float(v) for i, v in enumerate(lag_weights['cold'])}
+                weights = self.lag_weights.copy()
+                for effect in ('heat', 'cold'):
+                    values = lag_weights.get(effect)
+                    if isinstance(values, list):
+                        weights[effect] = {i: float(v) for i, v in enumerate(values)}
+                calibrated['lag_weights'] = weights
 
-            self.profile_loaded = True
-            self.profile_name = profile.get('name', self.profile_path.stem)
-            self.model_profile_metrics = profile.get('metrics') or {}
-            self.model_source = 'calibrated_profile'
-            self.model_trained = True
-
-            print(f"✅ 已加载外部校准模型: {self.profile_name}")
-            print(f"   配置文件: {self.profile_path}")
-            print(f"   MMT: {self.mmt:.2f}°C, RR曲线点数: {len(self.temperature_rr)}")
-            return True
+            # 名称来自外部配置，输出诊断时也可能遇到损坏的字符。
+            print(
+                f"✅ 已加载外部校准模型: {calibrated['profile_name']}\n"
+                f"   配置文件: {self.profile_path}\n"
+                f"   MMT: {calibrated['mmt']:.2f}°C, RR曲线点数: {len(calibrated['temperature_rr'])}"
+            )
         except Exception as e:
             print(f"⚠️ 加载外部校准模型失败: {e}")
             return False
+
+        self.__dict__.update(calibrated)
+        return True
 
     def _load_weather_data(self):
         """加载逐日天气数据"""
