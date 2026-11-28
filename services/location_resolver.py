@@ -11,7 +11,7 @@ from sqlalchemy import delete, select, update
 from core.db_models import LocationCache
 from core.extensions import db
 from core.resource_budget import (
-    acquire_lease, release_lease, reserve, setting,
+    acquire_lease, lock_lease_for_publish, release_lease, reserve, setting,
     ResourceLimitError, ResourceBudgetUnavailable,
 )
 from core.time_utils import utcnow, ensure_utc_aware
@@ -55,12 +55,14 @@ def _read_cache(query, ttl_days):
             'display_name': query, 'raw_json': None}
 
 
-def _upsert_cache(query, location_code, provider='cache', raw_json=None):
-    """缓存写入串行化后淘汰旧数据；不保存供应商完整地址响应。"""
+def _upsert_cache(query, location_code, provider='cache', raw_json=None, *, lease=None):
+    """供应商结果须持有原租约，所有写入共用容量锁执行淘汰。"""
     from core.resource_budget import ResourceLease, _insert_ignore
     table = LocationCache.__table__
     now = utcnow()
     with db.engine.begin() as conn:
+        if lease is not None and not lock_lease_for_publish(conn, lease):
+            return
         # 所有缓存写入共用一行写锁，保证多 worker 总量不会越界。
         locks = ResourceLease.__table__
         _insert_ignore(conn, locks, {'key': 'location-cache', 'owner': '', 'expires_at': now})
@@ -131,12 +133,12 @@ def resolve_location(query, ttl_days=30, user_id=None):
                 location = first.get('location')
                 if str(data.get('status')) != '1' or not _is_lon_lat(location):
                     raise ValueError('geocode no result')
-                _upsert_cache(query, location, 'amap')
+                _upsert_cache(query, location, 'amap', lease=lease)
                 return {'location_code': location, 'provider': 'amap', 'display_name': query, 'raw_json': None}
             except (requests.RequestException, ValueError, TypeError, AttributeError, RecursionError):
                 # 不写入地址、供应商 URL 或异常文本，它们可能携带 key 和精确坐标。
-                logger.warning('地理编码失败，已使用短期负缓存')
-                _upsert_cache(query, _fallback()['location_code'], 'negative')
+                logger.warning('地理编码失败，已使用默认地点')
+                _upsert_cache(query, _fallback()['location_code'], 'negative', lease=lease)
                 return _fallback()
             finally:
                 if response is not None:
