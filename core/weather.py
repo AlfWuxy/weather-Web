@@ -32,7 +32,7 @@ def register_weather_fetcher(fetcher):
 
 def get_weather_fetcher():
     if has_app_context():
-        return current_app.extensions.get('weather_fetcher') or _weather_fetcher
+        return current_app.extensions.get('weather_fetcher', _weather_fetcher)
     return _weather_fetcher
 
 

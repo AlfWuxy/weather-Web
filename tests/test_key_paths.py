@@ -322,4 +322,7 @@ def test_weather_provider_registration_belongs_to_its_app(monkeypatch):
         with second.app_context():
             assert weather.get_weather_fetcher() is default
         assert weather.get_weather_fetcher() is local
+        for override in (None, False):
+            weather.register_weather_fetcher(override)
+            assert weather.get_weather_fetcher() is override
     assert weather.get_weather_fetcher() is default
