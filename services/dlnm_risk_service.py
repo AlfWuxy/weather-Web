@@ -124,6 +124,13 @@ def _to_bool(value, default=False):
     return default
 
 
+def _finite_profile_number(value):
+    number = float(value)
+    if not np.isfinite(number):
+        raise ValueError('校准参数必须为有限数值')
+    return number
+
+
 class DLNMRiskService:
     """DLNM分布式滞后非线性模型服务
 
@@ -217,6 +224,9 @@ class DLNMRiskService:
                 return False
 
             temps = curve_df['temp'].to_numpy(dtype=float)
+            rr_grid = curve_df['rr'].to_numpy(dtype=float)
+            if not (np.isfinite(temps).all() and np.isfinite(rr_grid).all()):
+                raise ValueError('校准曲线含无穷值')
             rr_caps = profile.get('rr_caps') or {}
             # 先在实例外准备整套校准参数，任何字段解析失败时继续使用原模型。
             calibrated = {
@@ -225,18 +235,21 @@ class DLNMRiskService:
                     for row in curve_df.itertuples(index=False)
                 },
                 '_profile_temp_grid': temps,
-                '_profile_rr_grid': curve_df['rr'].to_numpy(dtype=float),
-                'mmt': float(profile.get('mmt', self.mmt if self.mmt is not None else 23.0)),
+                '_profile_rr_grid': rr_grid,
+                'mmt': _finite_profile_number(profile.get('mmt', self.mmt if self.mmt is not None else 23.0)),
                 'max_lag': int(profile.get('max_lag', self.max_lag)),
                 'max_lag_cold': int(profile.get('max_lag_cold', self.max_lag_cold)),
-                'rr_cap_single': float(rr_caps.get('single_day', self.rr_cap_single)),
-                'rr_cap_cumulative': float(rr_caps.get('cumulative', self.rr_cap_cumulative)),
+                'rr_cap_single': _finite_profile_number(rr_caps.get('single_day', self.rr_cap_single)),
+                'rr_cap_cumulative': _finite_profile_number(rr_caps.get('cumulative', self.rr_cap_cumulative)),
                 'profile_loaded': True,
                 'profile_name': profile.get('name', self.profile_path.stem),
                 'model_profile_metrics': profile.get('metrics') or {},
                 'model_source': 'calibrated_profile',
                 'model_trained': True,
             }
+
+            if min(calibrated['rr_cap_single'], calibrated['rr_cap_cumulative']) <= 0:
+                raise ValueError('相对风险上限必须大于零')
 
             # 当缺失温度分位数时，用曲线温度分布近似填充
             if not self.percentiles:
@@ -261,7 +274,7 @@ class DLNMRiskService:
                 for effect in ('heat', 'cold'):
                     values = lag_weights.get(effect)
                     if isinstance(values, list):
-                        weights[effect] = {i: float(v) for i, v in enumerate(values)}
+                        weights[effect] = {i: _finite_profile_number(v) for i, v in enumerate(values)}
                 calibrated['lag_weights'] = weights
 
             # 名称来自外部配置，输出诊断时也可能遇到损坏的字符。

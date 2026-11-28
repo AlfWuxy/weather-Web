@@ -118,3 +118,16 @@ def test_failed_reload_keeps_working_profile_until_next_success(trained_service)
     assert service.calculate_rr(5)[0] == pytest.approx(0.01)
     assert service.calculate_rr(25)[0] == pytest.approx(1.4)
     assert service.calculate_rr(35)[0] == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize('invalid', [
+    {'rr_caps': {'cumulative': -1}}, {'rr_caps': {'single_day': 0}},
+    {'rr_caps': {'single_day': 'inf'}}, {'mmt': 'NaN'},
+    {'lag_weights': {'cold': ['NaN']}}, {'lag_weights': {'heat': ['-inf']}},
+    {'curve': [{'temp': 'inf', 'rr': 1.1}]}, {'curve': [{'temp': 20, 'rr': 'inf'}]},
+])
+def test_invalid_numeric_profile_cannot_publish_nonfinite_or_negative_risk(trained_service, invalid):
+    before = deepcopy(vars(trained_service))
+    write_profile(trained_service, **invalid)
+    assert not trained_service._load_calibrated_profile()
+    np.testing.assert_equal(vars(trained_service), before)
