@@ -21,6 +21,7 @@ AUTO_ESCALATE_AFTER = timedelta(hours=2)
 
 AUTO_ESCALATE_STAGE = 'backup'
 
+
 def relay_stage_rank(stage):
     if not stage:
         return 0
@@ -84,30 +85,23 @@ _MISSING = object()
 
 
 def community_snapshot(community_code, status_date, record=_MISSING, statuses=_MISSING):
-    active_pair_ids = {
-        row[0]
-        for row in Pair.query.with_entities(Pair.id).filter_by(
-            status='active',
-            community_code=community_code,
-        ).all()
-    }
+    active_pairs = Pair.query.filter_by(status='active', community_code=community_code)
     if record is _MISSING:
         record = CommunityDaily.query.filter_by(
             community_code=community_code,
             date=status_date
         ).first()
     if statuses is _MISSING:
-        statuses = []
-        if active_pair_ids:
-            statuses = DailyStatus.query.filter(
-                DailyStatus.community_code == community_code,
-                DailyStatus.status_date == status_date,
-                DailyStatus.pair_id.in_(active_pair_ids),
-            ).all()
+        total_people = active_pairs.count()
+        statuses = DailyStatus.query.filter(
+            DailyStatus.community_code == community_code,
+            DailyStatus.status_date == status_date,
+            DailyStatus.pair_id.in_(active_pairs.with_entities(Pair.id).statement),
+        ).all()
     else:
-        # 调用方可能传入同社区全部状态，这里仍以 active Pair 作为统一统计集合。
-        statuses = [status for status in statuses if status.pair_id in active_pair_ids]
-    total_people = len(active_pair_ids)
+        active_ids = {row.id for row in active_pairs.with_entities(Pair.id)}
+        statuses = [status for status in statuses if status.pair_id in active_ids]
+        total_people = len(active_ids)
     confirmed_count = sum(1 for s in statuses if s.confirmed_at)
     help_count = sum(1 for s in statuses if s.help_flag)
     flag_count = sum(

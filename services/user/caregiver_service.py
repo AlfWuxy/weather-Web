@@ -413,7 +413,7 @@ def caregiver_pair_detail(pair_id):
     ).limit(7).all()
     recent_series = recent_pair_series(pair.id, days=7)
     debrief_today = Debrief.query.filter_by(pair_id=pair.id, date=status_date).first()
-    community_snapshot = community_snapshot(pair.community_code, status_date)
+    snapshot = community_snapshot(pair.community_code, status_date)
     action_link = _build_pair_action_link(pair)
     db.session.commit()
     wechat_template_url = url_for(
@@ -434,7 +434,7 @@ def caregiver_pair_detail(pair_id):
         recent_statuses=recent_statuses,
         recent_series=recent_series,
         debrief_today=debrief_today,
-        community_snapshot=community_snapshot,
+        community_snapshot=snapshot,
         status_date=status_date,
         wechat_template_url=wechat_template_url,
         action_options=CARE_ACTION_OPTIONS,
