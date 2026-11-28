@@ -31,7 +31,7 @@ from services.community_risk_inputs import DEFAULT_WINDOW_DAYS, clamp_window_day
 class CommunityRiskService:
     """社区风险评估服务"""
     
-    def __init__(self):
+    def __init__(self, *, preload_profiles=True):
         # 风险分数归一化参数（使用“超额风险”避免全量顶格）
         self.excess_score_efold = self._read_float_env(
             'COMMUNITY_RISK_EXCESS_EFOLD',
@@ -69,8 +69,29 @@ class CommunityRiskService:
         # 社区敏感性参数（v_c）
         self.community_sensitivity = {}
         
-        # 加载社区数据
-        self._load_community_profiles()
+        self._profiles = None
+        self._profile_status = None
+        if preload_profiles:
+            self._load_community_profiles()
+
+    @property
+    def community_profiles(self):
+        if self._profiles is None:
+            self._load_community_profiles()
+        return self._profiles
+
+    @community_profiles.setter
+    def community_profiles(self, profiles):
+        # 显式注入的档案保留来源状态，离线研究也可替换样本。
+        if self._profile_status is None:
+            self._load_community_profiles()
+        self._profiles = profiles
+
+    @property
+    def community_profile_status(self):
+        if self._profile_status is None:
+            self._load_community_profiles()
+        return self._profile_status
 
     def _read_float_env(self, key, default, min_value=None):
         """读取浮点型环境变量并做基础范围保护。"""
@@ -414,11 +435,11 @@ class CommunityRiskService:
         Flask 应用上下文中只信任 Community 表。空表或查询失败时保持空集，
         避免内置演示村落被误发布为正式排名。无应用上下文的纯离线运行保留演示档案。
         """
-        self.community_profiles = {}
+        self._profiles = {}
 
         if not has_app_context():
             self._setup_default_communities()
-            self.community_profile_status = {
+            self._profile_status = {
                 'available': True,
                 'code': 'offline_demo',
                 'source': 'built_in_demo_profiles',
@@ -431,7 +452,7 @@ class CommunityRiskService:
 
             communities = Community.query.all()
             if not communities:
-                self.community_profile_status = {
+                self._profile_status = {
                     'available': False,
                     'code': 'community_table_empty',
                     'source': 'community_table',
@@ -440,46 +461,47 @@ class CommunityRiskService:
                 return
 
             # 先组装局部结果。任一档案读取异常时整批保持为空，避免发布半套排名。
-            loaded_profiles = {}
-            for comm in communities:
-                population = comm.population or 100
-                proxy = self._stable_proxy_profile(comm.name)
-                loaded_profiles[comm.name] = {
-                    'id': comm.id,
-                    'name': comm.name,
-                    'location': comm.location,
-                    'latitude': comm.latitude if comm.latitude is not None else proxy['latitude'],
-                    'longitude': comm.longitude if comm.longitude is not None else proxy['longitude'],
-                    'population': population,
-                    'elderly_ratio': comm.elderly_ratio or 0.2,
-                    'chronic_disease_ratio': comm.chronic_disease_ratio or 0.15,
-                    'vulnerability_index': comm.vulnerability_index,
-                    'risk_level': comm.risk_level,
+            loaded_profiles = {comm.name: self._profile_from_row(comm) for comm in communities}
 
-                    # 数据库尚无这些实测字段，暂用稳定中性代理；接入真实数据后应直接替换。
-                    'green_space_ratio': proxy['green_space_ratio'],
-                    'heat_island_index': proxy['heat_island_index'],
-                    'medical_accessibility': proxy['medical_accessibility'],
-                    'baseline_visits': self._estimate_baseline_visits(population)
-                }
-
-            self.community_profiles = loaded_profiles
-            self.community_profile_status = {
+            self._profiles = loaded_profiles
+            self._profile_status = {
                 'available': True,
                 'code': 'available',
                 'source': 'community_table',
                 'message': f'已从 Community 表加载 {len(loaded_profiles)} 个社区档案。',
             }
         except Exception:
-            self.community_profiles = {}
-            self.community_profile_status = {
+            self._profiles = {}
+            self._profile_status = {
                 'available': False,
                 'code': 'community_query_failed',
                 'source': 'community_table',
                 'message': 'Community 表当前无法读取，本次不生成社区风险排名。',
             }
             current_app.logger.exception('Community 表查询或档案加载失败')
-    
+
+    def _profile_from_row(self, comm):
+        population = comm.population or 100
+        proxy = self._stable_proxy_profile(comm.name)
+        return {
+            'id': comm.id,
+            'name': comm.name,
+            'location': comm.location,
+            'latitude': comm.latitude if comm.latitude is not None else proxy['latitude'],
+            'longitude': comm.longitude if comm.longitude is not None else proxy['longitude'],
+            'population': population,
+            'elderly_ratio': comm.elderly_ratio or 0.2,
+            'chronic_disease_ratio': comm.chronic_disease_ratio or 0.15,
+            'vulnerability_index': comm.vulnerability_index,
+            'risk_level': comm.risk_level,
+
+            # 数据库尚无这些实测字段，暂用稳定中性代理；接入真实数据后应直接替换。
+            'green_space_ratio': proxy['green_space_ratio'],
+            'heat_island_index': proxy['heat_island_index'],
+            'medical_accessibility': proxy['medical_accessibility'],
+            'baseline_visits': self._estimate_baseline_visits(population)
+        }
+
     def _setup_default_communities(self):
         """设置默认社区配置"""
         coords_map = {}
@@ -509,7 +531,7 @@ class CommunityRiskService:
                 # 坐标缺失时使用按社区标识固定的都昌县附近坐标，避免每次启动位置变化。
                 latitude = proxy['latitude']
                 longitude = proxy['longitude']
-            self.community_profiles[comm['name']] = {
+            self._profiles[comm['name']] = {
                 'id': i + 1,
                 'name': comm['name'],
                 'location': f"江西省九江市都昌县{comm['name']}",
@@ -682,7 +704,7 @@ class CommunityRiskService:
         """
         from services.dlnm_risk_service import get_dlnm_service
 
-        # 社区表可在服务单例创建后继续增改。每次计算前刷新小型档案表，
+        # 命令或请求期间仍可增改社区，每次计算前刷新档案，
         # 避免新社区病历被旧内存清单误判为“未匹配”。
         if has_app_context():
             self._load_community_profiles()
@@ -1361,14 +1383,22 @@ class CommunityRiskService:
             self.community_sensitivity[community_name]['cold_sensitivity'] = cold_sensitivity
     
     def get_community_profile(self, community_name):
-        """获取社区档案"""
-        if community_name in self.community_profiles:
-            profile = self.community_profiles[community_name].copy()
-            vi_result = self.calculate_vulnerability_index(profile)
-            profile['vulnerability_details'] = vi_result
-            return profile
-        return None
-    
+        """按名称获取一个档案，已加载全表时复用同一批数据。"""
+        if self._profiles is None and has_app_context():
+            from core.db_models import Community
+
+            try:
+                row = Community.query.filter_by(name=community_name).first()
+                profile = self._profile_from_row(row) if row is not None and row.name == community_name else None
+            except Exception:
+                current_app.logger.exception('Community 表单个档案读取失败')
+                return None
+        else:
+            profile = self.community_profiles.get(community_name)
+        if profile is None:
+            return None
+        return {**profile, 'vulnerability_details': self.calculate_vulnerability_index(profile)}
+
     def get_all_communities(self):
         """获取所有社区列表"""
         communities = []
@@ -1394,7 +1424,7 @@ def get_community_service():
     """社区档案属于当前请求或命令的应用上下文，离线演示使用独立实例。"""
     if has_app_context():
         if 'community_risk_service' not in g:
-            g.community_risk_service = CommunityRiskService()
+            g.community_risk_service = CommunityRiskService(preload_profiles=False)
         return g.community_risk_service
 
     global _offline_community_service

@@ -436,14 +436,15 @@ class HealthRiskService:
                 ]
             }
 
-        profile_data = None
-        try:
-            from services.community_risk_service import get_community_service
-            profile_data = get_community_service().get_community_profile(community_name)
-        except Exception:
-            profile_data = None
-
         community_row = Community.query.filter_by(name=community_name).first()
+        profile_data = None
+        if community_row is None:
+            try:
+                from services.community_risk_service import get_community_service
+                profile_data = get_community_service().get_community_profile(community_name)
+            except Exception:
+                profile_data = None
+
         population = None
         elderly_ratio = None
         chronic_ratio = None

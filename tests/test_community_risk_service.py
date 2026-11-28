@@ -267,3 +267,31 @@ def test_nested_app_contexts_only_read_their_database():
         assert get_community_service() is service
         assert set(service.community_profiles) == {'甲村'}
     assert get_community_service().community_profile_status['code'] == 'offline_demo'
+
+
+def test_single_community_endpoints_only_query_the_requested_name(app, db_session):
+    from sqlalchemy import event
+    from core.db_models import Community
+    from core.extensions import db
+    from services.health_risk_service import HealthRiskService
+
+    db_session.add_all(Community(name=f'社区{i}', population=1000) for i in range(50))
+    db_session.commit()
+    queries = []
+
+    def record_select(_conn, _cursor, statement, parameters, *_args):
+        if 'FROM communities' in statement:
+            queries.append((statement, parameters))
+
+    engine = db.engine
+    event.listen(engine, 'before_cursor_execute', record_select)
+    try:
+        response = app.test_client().get('/api/v1/community/vulnerability/社区7')
+        assert response.get_json()['community']['name'] == '社区7'
+        assert len(queries) == 1 and '社区7' in queries[0][1]
+        queries.clear()
+        with app.app_context():
+            assert HealthRiskService()._build_community_context('社区8')['population'] == 1000
+        assert len(queries) == 1 and '社区8' in queries[0][1]
+    finally:
+        event.remove(engine, 'before_cursor_execute', record_select)
