@@ -4,20 +4,30 @@ import os
 import secrets
 from pathlib import Path
 
-from config import (
+from flask import current_app, has_app_context
+
+from core.constants import (
     AI_ALLOWED_MODELS,
     CITY_LOCATION_MAP,
     COMMUNITY_COORDS_GCJ,
     DEFAULT_CITY,
+    DEFAULT_CITY_LABEL,
     DEFAULT_LOCATION,
     WEAK_SECRET_KEYWORDS,
+    WEATHER_CACHE_TTL_MINUTES,
 )
-from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
 from utils.parsers import parse_bool, parse_float, parse_int
 
 QWEATHER_API_BASE_DEFAULT = ''
 SILICONFLOW_API_BASE_DEFAULT = 'https://api.siliconflow.cn/v1'
 WXPUSHER_API_BASE_DEFAULT = 'https://wxpusher.zjiecode.com/api'
+
+
+def app_setting(key, default=None):
+    """可在命令行调用的适配器只读取当前应用配置，缺少上下文时返回默认值。"""
+    if has_app_context():
+        return current_app.config.get(key, default)
+    return default
 
 
 def _contains_weak_keyword(value):

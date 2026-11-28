@@ -23,7 +23,6 @@ def test_dependency_reader_resolves_package_and_deferred_imports(tmp_path):
 def test_runtime_cycles(graph):
     # 已有环按有向边登记，拆除时同步删除条目。
     baseline = {
-        ('config', 'core.config'), ('core.config', 'config'),
         ('core.audit', 'core.db_models'), ('core.audit', 'core.extensions'),
         ('core.audit', 'core.security'), ('core.db_models', 'core.extensions'),
         ('core.db_models', 'core.usage'), ('core.extensions', 'core.security'),
@@ -46,3 +45,13 @@ def test_request_services_do_not_boot_an_application(graph):
     for origin, targets in graph.items():
         if origin.startswith('services.') and not origin.startswith('services.pipelines.'):
             assert not targets.intersection({'core.app', 'app'}), origin
+
+
+def test_legacy_config_shares_the_application_defaults():
+    import config
+    from core import config as application
+    from core import constants
+
+    assert config.validate_production_config is application.validate_production_config
+    assert config.CITY_LOCATION_MAP is constants.CITY_LOCATION_MAP
+    assert config.COMMUNITY_COORDS_GCJ is constants.COMMUNITY_COORDS_GCJ

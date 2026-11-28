@@ -26,7 +26,7 @@ flowchart LR
 | 修改对象 | 权威来源和接口 | 状态范围与主要契约 |
 | --- | --- | --- |
 | 应用、路由、CLI | `app.py` 导出 WSGI 应用与历史模型名，`core/app.py` 装配扩展、蓝图、CLI | URL、HTTP 方法、endpoint、登录与限流装饰器以注册后的 `app.url_map` 和路由测试为准 |
-| 配置 | `core/config.py:configure_app`、根 `config.py` 的静态默认值、`.env.example` | 应用配置与部署环境分开；SQLite 路径和连接选项由配置层解析 |
+| 配置 | `core/config.py:configure_app`、`core/constants.py` 的静态默认值（根 `config.py` 保留导入契约）、`.env.example` | 应用配置与部署环境分开；SQLite 路径和连接选项由配置层解析 |
 | 身份与权限 | `core/auth.py` 加载用户，`core/security.py` 管 CSRF、哈希和限流键，`core/community_access.py` 判定患者资料范围 | 正式账号和照护关系保存在数据库；游客以独立会话身份访问临时体验数据；小程序验证 Bearer token |
 | 业务数据 | `core/db_models.py`、`core/resource_budget.py` 定义表，`migrations/` 管已有数据升级 | 配对、每日确认、家庭成员、通知、投递和额度有各自的主键与事务边界；空库建表并 stamp，旧库走 Alembic |
 | 游客状态 | `core/guest.py`、`services/guest_experience.py` | 会话只持有身份等小量信息；服务负责临时存储、有效期、容量及不可用响应 |
