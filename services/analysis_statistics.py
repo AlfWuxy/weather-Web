@@ -16,18 +16,21 @@ def pearson_corr(x_values, y_values):
     return num / (den_x * den_y)
 
 
-def percentile(values, q):
-    if not values:
+def percentile(values, q, *, leading_zeros=0):
+    """有序样本的线性插值，可将开头连续的零隐式保存。"""
+    size = len(values) + leading_zeros
+    if not size:
         return None
-    if len(values) == 1:
-        return values[0]
-    pos = (len(values) - 1) * q
-    low = int(math.floor(pos))
-    high = int(math.ceil(pos))
+
+    def value_at(index):
+        return 0 if index < leading_zeros else values[index - leading_zeros]
+
+    position = (size - 1) * q
+    low, high = math.floor(position), math.ceil(position)
     if low == high:
-        return values[low]
-    weight = pos - low
-    return values[low] * (1 - weight) + values[high] * weight
+        return value_at(low)
+    weight = position - low
+    return value_at(low) * (1 - weight) + value_at(high) * weight
 
 
 def gini(values):

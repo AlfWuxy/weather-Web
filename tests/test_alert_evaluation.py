@@ -12,7 +12,7 @@ def test_local_and_county_baselines_keep_missing_days_and_first_peak():
                for day, name in [(1, ' 甲 '), (1, '乙'), (3, '甲')]]
     samples = VisitBaselines(records, start, start + timedelta(days=2))
     local = samples.for_location('甲')
-    assert local.sorted_counts == [0, 1, 1]
+    assert local.positive_counts == [1, 1] and local.window_days == 3
     assert local.threshold(0.90, 3) is None
     observed = local.observe(start, 2, 0.90, 2)
     assert observed.outcome == 'hit' and observed.lead_hours == 0
@@ -29,3 +29,18 @@ def test_probability_statistics_keep_ties_and_undefined_values():
     assert rr_with_ci(0, 2) == (0, 0, 1.5)
     assert corr_with_ci([1, 1], [2, 2]) == (None, None, None)
     assert roc_auc_from_pairs([{'probability': 0.6, 'observed': y} for y in (0, 1)]) == 0.5
+
+
+def test_sparse_communities_store_only_observed_days_and_match_padded_quantiles():
+    from services.analysis_statistics import percentile
+
+    start = date(2023, 1, 1)
+    end = start + timedelta(days=999)
+    day = datetime(2023, 1, 1, 8, tzinfo=timezone.utc)
+    records = [SimpleNamespace(community=str(index), visit_time=day) for index in range(100)]
+    samples = VisitBaselines(records, start, end)
+    assert sum(len(sample.positive_counts) for sample in samples.locations.values()) == len(records)
+    for sample in (samples.county, samples.for_location('0')):
+        original = [0] * 999 + [sum(sample.daily.values())]
+        for q in (0, 0.5, 0.90, 0.9995, 1):
+            assert sample.threshold(q, 1) == percentile(original, q)

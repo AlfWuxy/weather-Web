@@ -40,13 +40,17 @@ class VisitBaseline:
     label: str
     is_global: bool
     daily: dict
-    sorted_counts: list
-    observed_days: int
+    positive_counts: list
+    window_days: int
+
+    @property
+    def observed_days(self):
+        return len(self.positive_counts)
 
     def threshold(self, quantile, min_days):
         if self.observed_days < min_days:
             return None
-        return percentile(self.sorted_counts, quantile)
+        return percentile(self.positive_counts, quantile, leading_zeros=self.window_days - self.observed_days)
 
     def observe(self, alert_day, follow_days, quantile, min_days):
         threshold = self.threshold(quantile, min_days)
@@ -88,11 +92,11 @@ class VisitBaselines:
             daily = by_location.setdefault(key, {})
             daily[day] = daily.get(day, 0) + 1
             county[day] = county.get(day, 0) + 1
-        days = [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+        window_days = max(0, (end - start).days + 1)
 
         def baseline(key, label, counts, is_global=False):
-            values = sorted(counts.get(day, 0) for day in days)
-            return VisitBaseline(key, label, is_global, counts, values, sum(value > 0 for value in values))
+            values = sorted(count for day, count in counts.items() if start <= day <= end)
+            return VisitBaseline(key, label, is_global, counts, values, window_days)
 
         self.locations = {key: baseline(key, key, counts) for key, counts in by_location.items()}
         self.county = baseline('__GLOBAL__', '全局基线', county, True)
