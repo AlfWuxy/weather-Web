@@ -24,7 +24,7 @@ import numpy as np
 from datetime import datetime, timedelta
 import json
 import os
-from flask import current_app, has_app_context
+from flask import current_app, g, has_app_context
 from services.community_risk_inputs import DEFAULT_WINDOW_DAYS, clamp_window_days
 
 
@@ -1387,15 +1387,20 @@ class CommunityRiskService:
         return sorted(communities, key=lambda x: x['vulnerability_index'], reverse=True)
 
 
-# 单例实例
-_community_service = None
+_offline_community_service = None
+
 
 def get_community_service():
-    """获取社区风险服务单例"""
-    global _community_service
-    if _community_service is None:
-        _community_service = CommunityRiskService()
-    return _community_service
+    """社区档案属于当前请求或命令的应用上下文，离线演示使用独立实例。"""
+    if has_app_context():
+        if 'community_risk_service' not in g:
+            g.community_risk_service = CommunityRiskService()
+        return g.community_risk_service
+
+    global _offline_community_service
+    if _offline_community_service is None:
+        _offline_community_service = CommunityRiskService()
+    return _offline_community_service
 
 
 # 测试代码

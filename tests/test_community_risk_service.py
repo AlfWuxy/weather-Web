@@ -240,3 +240,30 @@ def test_no_records_keep_historical_metrics_null_and_renormalize_weights(monkeyp
         row["risk_contributions"]["svi"]
         - row["risk_weights"]["svi"] * row["svi_percentile"]
     ) <= 0.02
+
+
+def test_nested_app_contexts_only_read_their_database():
+    from flask import Flask
+    from core.db_models import Community
+    from core.extensions import db
+    from services.community_risk_service import get_community_service
+
+    def app_for(name):
+        app = Flask(name)
+        app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite://'
+        db.init_app(app)
+        with app.app_context():
+            db.create_all()
+            db.session.add(Community(name=name))
+            db.session.commit()
+        return app
+
+    first, second = app_for('甲村'), app_for('乙村')
+    with first.app_context():
+        service = get_community_service()
+        assert set(service.community_profiles) == {'甲村'}
+        with second.app_context():
+            assert set(get_community_service().community_profiles) == {'乙村'}
+        assert get_community_service() is service
+        assert set(service.community_profiles) == {'甲村'}
+    assert get_community_service().community_profile_status['code'] == 'offline_demo'

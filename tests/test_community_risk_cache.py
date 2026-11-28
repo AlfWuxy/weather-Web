@@ -9,9 +9,12 @@ def test_community_risk_api_reuses_cached_result(admin_client, monkeypatch):
     app = admin_client.application
     app.config['COMMUNITY_RISK_CACHE_TTL_SECONDS'] = 600
 
-    calls = {'risk': 0}
+    calls = {'risk': 0, 'init': 0}
 
     class FakeCommunityService:
+        def __init__(self):
+            calls['init'] += 1
+
         def generate_community_risk_map(self, weather_data, target_date=None, window_days=None, disease_filter=None):
             calls['risk'] += 1
             return {
@@ -47,7 +50,7 @@ def test_community_risk_api_reuses_cached_result(admin_client, monkeypatch):
     assert response2.status_code == 200
     assert response1.get_json()['cache_hit'] is False
     assert response2.get_json()['cache_hit'] is True
-    assert calls['risk'] == 1
+    assert calls == {'risk': 1, 'init': 1}
 
     clear_local_community_risk_cache()
 

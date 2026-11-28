@@ -659,11 +659,9 @@ def _api_community_risk_map_v2():
             get_or_build_community_risk_result,
         )
 
-        community_service = get_community_service()
-
         data = request.get_json() or {}
         target_date = parse_date(data.get('analysis_date')) or parse_date(data.get('target_date'))
-        window_days = parse_int(data.get('window_days'), 30)
+        window_days = parse_int(data.get('window_days'))
         disease_filter = sanitize_input(data.get('disease'), max_length=100)
 
         city = sanitize_input(data.get('city'), max_length=100)
@@ -698,7 +696,7 @@ def _api_community_risk_map_v2():
         )
 
         def _build_result():
-            return community_service.generate_community_risk_map(
+            return get_community_service().generate_community_risk_map(
                 weather_data,
                 target_date=target_date,
                 window_days=cache_params['window_days'],
