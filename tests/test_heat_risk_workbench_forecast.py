@@ -117,12 +117,12 @@ def test_fresh_cache_from_yesterday_is_rejected(production_forecasts, db_session
 
 @pytest.mark.parametrize("failure", ["exception", "empty", "invalid"])
 def test_failed_fallback_cooldown_and_recovery_without_redis(production_forecasts, db_session, monkeypatch, failure):
-    from core import weather
+    from core import redis_cache
     from core.time_utils import utcnow
 
     instant = utcnow()
     monkeypatch.setattr(forecast_service, "utcnow", lambda: instant)
-    monkeypatch.setattr(weather, "_get_redis_client", lambda: None)
+    monkeypatch.setattr(redis_cache, "get_client", lambda: None)
     calls = []
 
     def fetch(location):
@@ -148,7 +148,7 @@ def test_failed_fallback_cooldown_and_recovery_without_redis(production_forecast
 
 
 def test_failure_cooldown_redis_and_midnight(production_forecasts, db_session, monkeypatch):
-    from core import weather
+    from core import redis_cache
     from core.db_models import ForecastCache
     from core.time_utils import today_local
 
@@ -162,7 +162,7 @@ def test_failure_cooldown_redis_and_midnight(production_forecasts, db_session, m
             assert ttl == 60
             stored[key] = payload
 
-    monkeypatch.setattr(weather, "_get_redis_client", lambda: Redis())
+    monkeypatch.setattr(redis_cache, "get_client", lambda: Redis())
     monkeypatch.setattr(forecast_service, "_fetch_openmeteo", lambda location: calls.append(location) or [])
     assert forecast_service.get_openmeteo_forecast_with_cache("都昌县") == []
     db_session.query(ForecastCache).delete()

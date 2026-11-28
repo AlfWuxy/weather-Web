@@ -9,6 +9,7 @@ from flask import current_app, flash, redirect, render_template, request, sessio
 from flask_login import current_user, login_user, logout_user
 from sqlalchemy import or_
 
+from core import redis_cache
 from core.constants import GUEST_ID_PREFIX
 from core.extensions import db
 from core.security import hash_identifier, hash_pair_token, hash_short_code, rate_limit_key, verify_pair_token
@@ -844,8 +845,7 @@ def handle_login(next_url):
         lockout_seconds = current_app.config.get('LOGIN_LOCKOUT_SECONDS', 300)
         redis_client = None
         try:
-            from core.weather import _get_redis_client
-            redis_client = _get_redis_client()
+            redis_client = redis_cache.get_client()
         except Exception:
             logger.warning("Redis 客户端初始化失败，登录锁定将回退数据库兜底", exc_info=True)
 

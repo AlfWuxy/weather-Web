@@ -128,7 +128,7 @@ class TestLoginLockoutFallback:
             app.config['LOGIN_LOCKOUT_SECONDS'] = 300
 
         csrf = _csrf(client, token='lock-csrf')
-        with patch('core.weather._get_redis_client', return_value=None):
+        with patch('core.redis_cache.get_client', return_value=None):
             # 两次失败触发锁定
             for _ in range(2):
                 client.post('/login', data={
