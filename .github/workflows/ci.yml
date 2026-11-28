@@ -31,6 +31,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
           python -m pip check
+          python -W error -c "import requests"
 
       - name: 检查 Python 与 Shell 语法
         run: |
