@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Weather-related helpers."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 import json
 import logging
 import math
@@ -13,7 +13,7 @@ from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
 from core.guest import is_guest_user
 from core.extensions import db
 from core.db_models import Community, ForecastCache, WeatherCache, WeatherData
-from core.time_utils import today_local, utcnow, ensure_utc_aware
+from core.time_utils import ensure_utc_aware, forecast_date, today_local, utcnow
 from utils.parsers import parse_bool, safe_json_loads
 
 logger = logging.getLogger(__name__)
@@ -476,13 +476,6 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
     return forecast_data, False
 
 
-def _qweather_forecast_date(value):
-    try:
-        return datetime.strptime(str(value), '%Y-%m-%d').date()
-    except Exception:
-        return None
-
-
 def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=None):
     """校验缓存是否确实来自和风天气，避免复用 mock 或融合缓存。"""
     if not isinstance(forecast_data, list) or not forecast_data:
@@ -490,7 +483,7 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
     if days is not None and len(forecast_data) < int(days):
         return False
     if expected_start_date is not None:
-        expected_start_date = _qweather_forecast_date(expected_start_date)
+        expected_start_date = forecast_date(expected_start_date)
     for index, item in enumerate(forecast_data[:days or len(forecast_data)]):
         if not isinstance(item, dict):
             return False
@@ -506,7 +499,7 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
             if not math.isfinite(value):
                 return False
         if expected_start_date is not None:
-            item_date = _qweather_forecast_date(item.get('date') or item.get('forecast_date'))
+            item_date = forecast_date(item.get('date') or item.get('forecast_date'))
             if item_date != expected_start_date + timedelta(days=index):
                 return False
     return True
