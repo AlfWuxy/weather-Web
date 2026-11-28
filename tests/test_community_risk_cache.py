@@ -231,3 +231,38 @@ def test_query_and_precompute_preserve_input_aliases_and_window_error_policies()
     assert _resolve_window_days_list(['bad', 0, 150]) == [7, 120]
     params = build_community_risk_cache_params(window_days='bad', disease_filter=' 全部 ')
     assert params['window_days'] == 30 and params['disease_filter'] == ''
+
+
+def test_local_results_are_owned_by_the_application():
+    from flask import Flask
+    from services.community_risk_cache import get_or_build_community_risk_result
+
+    params = {'test': '同一键的两个数据库'}
+    for name in ('app-a', 'app-b'):
+        app = Flask(name)
+        with app.app_context():
+            assert get_or_build_community_risk_result(params, lambda: name) == (name, False)
+            assert get_or_build_community_risk_result(params, lambda: None) == (name, True)
+
+
+def test_slow_builder_preserves_newer_data_and_lease(app, isolated_redis_client):
+    import json
+    from services.community_risk_cache import _build_cache_key, get_or_build_community_risk_result
+
+    params = {'test': '超时任务'}
+    cache_key = _build_cache_key(params)
+    lock_key = cache_key + ':lock'
+    client = isolated_redis_client
+    app.extensions['redis_client'] = client
+
+    def finish_after_another_worker():
+        # 模拟原租约到期后，新 worker 已取得租约并发布较新结果。
+        client.set(lock_key, 'new-owner', ex=10)
+        client.setex(cache_key, 60, json.dumps({'version': 2}))
+        return {'version': 1}
+
+    with app.app_context():
+        assert get_or_build_community_risk_result(params, finish_after_another_worker) == ({'version': 1}, False)
+        assert client.get(lock_key) == 'new-owner'
+        assert json.loads(client.get(cache_key)) == {'version': 2}
+        assert get_or_build_community_risk_result(params, lambda: None) == ({'version': 2}, True)
