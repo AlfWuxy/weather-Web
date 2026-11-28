@@ -1,5 +1,10 @@
 # -*- coding: utf-8 -*-
 """Authentication hooks."""
+from functools import wraps
+
+from flask import flash, redirect, url_for
+from flask_login import current_user, login_required
+
 from core.constants import GUEST_ID_PREFIX
 from core.guest import build_guest_user
 from core.db_models import User
@@ -19,3 +24,16 @@ def register_user_loader(login_manager):
             return db.session.get(User, int(user_id))
         except (TypeError, ValueError):
             return None
+
+
+def admin_page_required(view):
+    """后台页面统一使用登录跳转、权限提示和普通用户首页。"""
+    @login_required
+    @wraps(view)
+    def checked(*args, **kwargs):
+        if getattr(current_user, 'role', None) != 'admin':
+            flash('权限不足', 'error')
+            return redirect(url_for('user.user_dashboard'))
+        return view(*args, **kwargs)
+
+    return checked

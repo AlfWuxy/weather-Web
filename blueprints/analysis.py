@@ -12,6 +12,7 @@ from flask import Blueprint, current_app, flash, redirect, render_template, requ
 from flask_login import current_user, login_required
 
 from core.constants import DEFAULT_CITY_LABEL
+from core.auth import admin_page_required
 from core.extensions import db
 from core.guest import is_guest_user
 from core.analytics import pearson_corr
@@ -35,13 +36,6 @@ from utils.validators import sanitize_input
 logger = logging.getLogger(__name__)
 
 bp = Blueprint('analysis', __name__)
-
-
-def _require_admin():
-    if getattr(current_user, 'role', None) != 'admin':
-        flash('权限不足', 'error')
-        return False
-    return True
 
 
 def _default_city():
@@ -528,11 +522,9 @@ def _compute_date_overlap(start_a, end_a, start_b, end_b):
 
 
 @bp.route('/analysis/history', methods=['GET', 'POST'], endpoint='analysis_history')
-@login_required
+@admin_page_required
 def analysis_history():
     """历史数据回溯分析"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
     community_filter = sanitize_input(request.values.get('community'), max_length=100)
     disease_filter = sanitize_input(request.values.get('disease'), max_length=100)
     start_raw = request.values.get('start_date')
@@ -679,11 +671,9 @@ def analysis_history():
 
 
 @bp.route('/analysis/heatmap', methods=['GET', 'POST'], endpoint='analysis_heatmap')
-@login_required
+@admin_page_required
 def analysis_heatmap():
     """天气-疾病相关性热力图（RR + 滞后 + 不确定性）"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
     community_filter = sanitize_input(request.values.get('community'), max_length=100)
     disease_filter = sanitize_input(request.values.get('disease'), max_length=100)
     stratum = sanitize_input(request.values.get('stratum'), max_length=30) or 'all'
@@ -979,11 +969,9 @@ def analysis_heatmap():
 
 
 @bp.route('/analysis/lag', methods=['GET', 'POST'], endpoint='analysis_lag')
-@login_required
+@admin_page_required
 def analysis_lag():
     """滞后效应可视化（lag-response + cumulative + risk semantics）"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
     community_filter = sanitize_input(request.values.get('community'), max_length=100)
     disease_filter = sanitize_input(request.values.get('disease'), max_length=100)
     stratum = sanitize_input(request.values.get('stratum'), max_length=30) or 'all'
@@ -1416,11 +1404,9 @@ def analysis_lag():
 
 
 @bp.route('/analysis/community-compare', methods=['GET', 'POST'], endpoint='analysis_community_compare')
-@login_required
+@admin_page_required
 def analysis_community_compare():
     """社区对比分析（SIR + 漏斗图 + 不平等指标）"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
     disease_filter = sanitize_input(request.values.get('disease'), max_length=100)
     stratum = sanitize_input(request.values.get('stratum'), max_length=30) or 'all'
     if stratum not in {'all', 'elderly', 'non_elderly', 'male', 'female'}:
@@ -1763,11 +1749,9 @@ def analysis_community_compare():
 
 
 @bp.route('/alerts/history', methods=['GET', 'POST'], endpoint='alerts_history')
-@login_required
+@admin_page_required
 def alerts_history():
     """预警历史记录（预警-实况核验）"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
     location_filter = sanitize_input(request.values.get('location'), max_length=100)
     alert_type_filter = sanitize_input(request.values.get('alert_type'), max_length=60)
     alert_level_filter = sanitize_input(request.values.get('alert_level'), max_length=30)
@@ -2249,11 +2233,9 @@ def alerts_history():
 
 
 @bp.route('/alerts/accuracy', methods=['GET', 'POST'], endpoint='alerts_accuracy')
-@login_required
+@admin_page_required
 def alerts_accuracy():
     """预警准确率统计（分类核验 + 可靠性 + 阈值敏感性）"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
     location_filter = sanitize_input(request.values.get('location'), max_length=100)
     alert_type_filter = sanitize_input(request.values.get('alert_type'), max_length=60)
     alert_level_filter = sanitize_input(request.values.get('alert_level'), max_length=30)
@@ -3043,20 +3025,16 @@ def alerts_accuracy():
 
 
 @bp.route('/reports', endpoint='reports_center')
-@login_required
+@admin_page_required
 def reports_center():
     """报告导出"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
     return render_template('reports.html')
 
 
 @bp.route('/reports/export', methods=['POST'], endpoint='reports_export')
-@login_required
+@admin_page_required
 def reports_export():
     """导出周报/月报"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
     report_type = request.form.get('report_type', 'weekly')
     report_format = request.form.get('format', 'excel')
 
@@ -3223,12 +3201,9 @@ def annual_report():
 
 
 @bp.route('/analysis/pilot', endpoint='pilot_dashboard')
-@login_required
+@admin_page_required
 def pilot_dashboard():
     """试点数据看板（管理员）"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
-
     days = request.args.get('days', default=30, type=int)
     days = max(1, min(days, 365))
 
@@ -3306,12 +3281,9 @@ def pilot_dashboard():
 
 
 @bp.route('/analysis/pilot/export.csv', endpoint='pilot_export_csv')
-@login_required
+@admin_page_required
 def pilot_export_csv():
     """导出试点埋点（CSV）"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
-
     days = request.args.get('days', default=30, type=int)
     days = max(1, min(days, 365))
     start_ts = utcnow() - timedelta(days=days)
@@ -3344,12 +3316,9 @@ def pilot_export_csv():
 
 
 @bp.route('/analysis/model-quality', endpoint='model_quality')
-@login_required
+@admin_page_required
 def model_quality():
     """模型可靠性（护栏 + 回测报告）"""
-    if not _require_admin():
-        return redirect(url_for('user.user_dashboard'))
-
     from pathlib import Path
 
     base_dir = Path(__file__).resolve().parents[1]

@@ -96,3 +96,43 @@ def test_pilot_export_csv_returns_empty_export_for_admin(client, db_session):
     assert response.get_data(as_text=True).startswith(
         '\ufeffcreated_at,event_type,user_id,pair_id,member_id,source,meta_json'
     )
+
+
+def _admin_page_rules(app):
+    return [rule for rule in app.url_map.iter_rules()
+            if rule.endpoint.startswith(('admin.', 'analysis.')) and rule.endpoint != 'analysis.annual_report']
+
+
+def _request_page(client, rule):
+    from flask import url_for
+
+    with client.application.test_request_context():
+        path = url_for(rule.endpoint, **{key: 1 for key in rule.arguments})
+    if 'GET' in rule.methods:
+        return client.get(path)
+    csrf = 'test-csrf-token'
+    with client.session_transaction() as session:
+        session['_csrf_token'] = csrf
+    return client.post(path, data={'csrf_token': csrf})
+
+
+def test_anonymous_admin_pages_redirect_to_login(client):
+    from urllib.parse import urlsplit
+
+    for rule in _admin_page_rules(client.application):
+        response = _request_page(client, rule)
+        assert response.status_code == 302, rule.endpoint
+        assert urlsplit(response.location).path == '/login', rule.endpoint
+
+
+def test_regular_account_cannot_open_admin_pages(authenticated_client):
+    from flask import url_for
+
+    with authenticated_client.application.test_request_context():
+        dashboard = url_for('user.user_dashboard')
+    for rule in _admin_page_rules(authenticated_client.application):
+        response = _request_page(authenticated_client, rule)
+        assert response.status_code == 302 and response.location == dashboard, rule.endpoint
+        with authenticated_client.session_transaction() as session:
+            assert ('error', '权限不足') in session.pop('_flashes'), rule.endpoint
+    assert authenticated_client.get('/annual-report').status_code == 200
