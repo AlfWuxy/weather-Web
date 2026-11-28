@@ -543,17 +543,17 @@ class TestSunshineInputNormalization:
     """#5 协议级修复：统一日照输入单位为秒，兼容小时输入。"""
 
     def test_sunshine_duration_hours_is_converted_to_seconds(self):
-        from services.api_service import _normalize_sunshine_seconds
+        from blueprints.api.prediction import _normalize_sunshine_seconds
         seconds = _normalize_sunshine_seconds({'sunshine_duration_hours': 6})
         assert seconds == 21600.0
 
     def test_legacy_small_sunshine_hours_is_treated_as_hours(self):
-        from services.api_service import _normalize_sunshine_seconds
+        from blueprints.api.prediction import _normalize_sunshine_seconds
         seconds = _normalize_sunshine_seconds({'sunshine_hours': 5})
         assert seconds == 18000.0
 
     def test_sunshine_duration_seconds_takes_precedence(self):
-        from services.api_service import _normalize_sunshine_seconds
+        from blueprints.api.prediction import _normalize_sunshine_seconds
         seconds = _normalize_sunshine_seconds({
             'sunshine_duration_seconds': 12345,
             'sunshine_hours': 6
@@ -561,7 +561,7 @@ class TestSunshineInputNormalization:
         assert seconds == 12345.0
 
     def test_legacy_ambiguous_sunshine_hours_rejected(self):
-        from services.api_service import _normalize_sunshine_seconds
+        from blueprints.api.prediction import _normalize_sunshine_seconds
         with pytest.raises(ValueError):
             _normalize_sunshine_seconds({'sunshine_hours': 30})
 

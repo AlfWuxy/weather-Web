@@ -20,6 +20,21 @@ from core.time_utils import utcnow
 
 logger = logging.getLogger(__name__)
 
+PILOT_EVENT_TYPES = {
+    'pair_created',
+    'elder_profile_created',
+    'elder_profile_updated',
+    'template_view',
+    'template_copy',
+    'push_sent',
+    'push_failed',
+    'push_click',
+    'feedback_submitted',
+    'help_flagged',
+    'checkin_confirmed',
+    'wxoa_land',
+}
+
 
 def create_api_token(user_id, name=None):
     """Create an API token for miniprogram binding.

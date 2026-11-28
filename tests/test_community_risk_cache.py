@@ -32,7 +32,7 @@ def test_community_risk_api_reuses_cached_result(admin_client, monkeypatch):
     def fake_get_weather_with_cache(city):
         return ({'temperature': 30.0, 'humidity': 65, 'aqi': 45, 'data_source': 'QWeather', 'is_mock': False}, True)
 
-    monkeypatch.setattr('services.api_service.get_weather_with_cache', fake_get_weather_with_cache)
+    monkeypatch.setattr('blueprints.api.community.get_weather_with_cache', fake_get_weather_with_cache)
     monkeypatch.setattr('services.community_risk_service.get_community_service', lambda: FakeCommunityService())
 
     payload = {
@@ -78,7 +78,7 @@ def test_community_risk_api_recomputes_for_different_payload(admin_client, monke
             }
 
     monkeypatch.setattr(
-        'services.api_service.get_weather_with_cache',
+        'blueprints.api.community.get_weather_with_cache',
         lambda city: ({'temperature': 29.0, 'humidity': 60, 'aqi': 40, 'data_source': 'QWeather', 'is_mock': False}, True),
     )
     monkeypatch.setattr('services.community_risk_service.get_community_service', lambda: FakeCommunityService())
@@ -134,7 +134,7 @@ def test_precompute_cache_is_reused_by_risk_map_api(admin_client, monkeypatch):
             }
 
     monkeypatch.setattr('services.pipelines.precompute_community_risk.get_weather_with_cache', lambda city: (weather, True))
-    monkeypatch.setattr('services.api_service.get_weather_with_cache', lambda city: (weather, True))
+    monkeypatch.setattr('blueprints.api.community.get_weather_with_cache', lambda city: (weather, True))
     monkeypatch.setattr('services.pipelines.precompute_community_risk.get_community_service', lambda: FakeCommunityService())
     monkeypatch.setattr('services.community_risk_service.get_community_service', lambda: FakeCommunityService())
 
@@ -210,7 +210,7 @@ def test_community_risk_api_recomputes_for_different_lag_temperatures(admin_clie
 
 def test_community_risk_api_rejects_mock_weather(admin_client, monkeypatch):
     monkeypatch.setattr(
-        'services.api_service.get_weather_with_cache',
+        'blueprints.api.community.get_weather_with_cache',
         lambda city: ({'temperature': 37, 'humidity': 70, 'aqi': 90, 'is_mock': True, 'data_source': 'Demo'}, False),
     )
 

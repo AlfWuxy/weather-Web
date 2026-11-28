@@ -176,14 +176,14 @@ def test_timezone_model_default():
 def test_api_error_handler_debug_mode():
     """测试 API 错误处理器在 DEBUG 模式下返回详细信息"""
     from flask import Flask
-    from services.api_service import _handle_api_error
+    from utils.error_handlers import handle_api_exception
 
     app = Flask(__name__)
     app.config['DEBUG'] = True
 
     with app.app_context():
         exc = ValueError("Test error")
-        response = _handle_api_error(exc, "Test context")
+        response = handle_api_exception(exc, "Test context")
         data = response.get_json()
 
         # DEBUG 模式应该包含详细错误
@@ -195,14 +195,14 @@ def test_api_error_handler_debug_mode():
 def test_api_error_handler_production_mode():
     """测试 API 错误处理器在生产模式下隐藏详细信息"""
     from flask import Flask
-    from services.api_service import _handle_api_error
+    from utils.error_handlers import handle_api_exception
 
     app = Flask(__name__)
     app.config['DEBUG'] = False
 
     with app.app_context():
         exc = ValueError("Sensitive error details")
-        response = _handle_api_error(exc, "Test context")
+        response = handle_api_exception(exc, "Test context")
         data = response.get_json()
 
         # 生产模式不应包含详细错误
