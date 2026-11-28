@@ -59,7 +59,6 @@ load_dotenv()
 
 # 创建Flask应用
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_DB_BOOTSTRAPPED = False
 
 
 def create_app(register_blueprints=True):
@@ -151,7 +150,6 @@ def run_migrations(app):
 def init_db(app=None):
     """初始化数据库"""
     # 数据库结构变更请通过 Alembic 迁移：alembic upgrade head
-    global _DB_BOOTSTRAPPED
     target_app = app if app is not None else current_app._get_current_object()
     with target_app.app_context():
         # 创建默认管理员（仅在配置了环境变量时）
@@ -176,20 +174,20 @@ def init_db(app=None):
             logger.info("默认管理员创建成功：%s", admin_username)
         else:
             logger.warning("未设置默认管理员账号/密码，已跳过创建。")
-    _DB_BOOTSTRAPPED = True
+    target_app.extensions['database_bootstrapped'] = True
 
 
 def ensure_db_ready(app=None):
     """Ensure database schema is ready for runtime queries."""
-    if _DB_BOOTSTRAPPED:
-        return
     target_app = app if app is not None else current_app._get_current_object()
+    if target_app.extensions.get('database_bootstrapped'):
+        return
     with target_app.app_context():
         table_names = set(inspect(db.engine).get_table_names())
         if 'users' not in table_names:
             logger.warning("数据库尚未初始化，请运行 flask init-db 或 alembic upgrade head。")
             return
-    init_db(app)
+    init_db(target_app)
 
 
 def main():

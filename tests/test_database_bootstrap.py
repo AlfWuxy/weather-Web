@@ -98,3 +98,20 @@ def test_init_db_recovers_empty_alembic_version_shell(monkeypatch, tmp_path):
     result = app.test_cli_runner().invoke(args=['init-db'])
     assert result.exit_code == 0, result.output
     _assert_schema_is_at_head(app)
+
+
+def test_each_application_initializes_its_own_database(monkeypatch, tmp_path):
+    from core.app import ensure_db_ready
+    from core.db_models import User
+    from core.extensions import db
+
+    for name in ('first', 'second'):
+        instance = _create_test_app(monkeypatch, tmp_path / f'{name}.db')
+        instance.config.update(DEFAULT_ADMIN_USERNAME=name, DEFAULT_ADMIN_PASSWORD='fixture-password')
+        with instance.app_context():
+            # 空库首次探测后仍可重试，另一个实例的成功不能屏蔽本次初始化。
+            ensure_db_ready(instance)
+            db.create_all()
+            ensure_db_ready()
+            ensure_db_ready(instance)
+            assert User.query.filter_by(username=name).count() == 1
