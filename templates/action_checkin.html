@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from 'partials/heat_adjust.html' import heat_adjust with context %}
 {% from "partials/metric_info.html" import metric_info with context %}
 {% set needs_chartjs = true %}
 
@@ -93,21 +94,7 @@
                                         今日天气数据暂缺
                                     {% endif %}
                                 </div>
-                                <div class="mt-2" id="heatRiskAdjust" data-heat-risk-score="{{ heat_result.risk_score if heat_result and heat_result.risk_score is not none else 0 }}">
-                                    <div class="d-flex flex-wrap align-items-center gap-2">
-                                        <span class="text-muted small">个人阈值 {{ metric_info('personal_threshold') }}</span>
-                                        <div class="btn-group btn-group-sm" role="group" aria-label="Heat threshold adjust">
-                                            <input type="radio" class="btn-check" name="heatAdjust" id="heatAdjustLow" value="-0.1" data-heat-adjust>
-                                            <label class="btn btn-outline-secondary" for="heatAdjustLow">-0.1</label>
-                                            <input type="radio" class="btn-check" name="heatAdjust" id="heatAdjustMid" value="0" data-heat-adjust>
-                                            <label class="btn btn-outline-secondary" for="heatAdjustMid">0</label>
-                                            <input type="radio" class="btn-check" name="heatAdjust" id="heatAdjustHigh" value="0.1" data-heat-adjust>
-                                            <label class="btn btn-outline-secondary" for="heatAdjustHigh">+0.1</label>
-                                        </div>
-                                        <span class="badge bg-secondary" id="heatAdjustedBadge">--</span>
-                                        <span class="text-muted small">仅保存在本机</span>
-                                    </div>
-                                </div>
+                                {{ heat_adjust(heat_result.risk_score, adjusted_levels, 'heatAdjust', 'mt-2') }}
                                 <div class="mt-3">
                                     <h6 class="mb-2">为什么危险 {{ metric_info('heat_risk_score', heat_context) }}</h6>
                                     {% if risk_reasons and risk_reasons|length > 0 %}
@@ -322,6 +309,7 @@
     {% endif %}
 </div>
 
+<script defer src="{{ url_for('static', filename='js/heat-adjust.js') }}"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     const nameInput = document.getElementById('localContactName');
@@ -344,53 +332,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 saveBtn.textContent = '保存到本机';
             }, 1200);
         });
-    }
-
-    const adjustContainer = document.getElementById('heatRiskAdjust');
-    if (adjustContainer) {
-        const storageKey = 'heat_threshold_adjust';
-        const score = parseFloat(adjustContainer.dataset.heatRiskScore || '0');
-        const badge = document.getElementById('heatAdjustedBadge');
-        const inputs = adjustContainer.querySelectorAll('[data-heat-adjust]');
-        const badgeClass = {
-            '低风险': 'bg-success',
-            '中风险': 'bg-warning text-dark',
-            '高风险': 'bg-danger',
-            '极高': 'bg-dark'
-        };
-        const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-        const computeLevel = (scoreValue, adjust) => {
-            const norm = scoreValue / 100;
-            const t1 = clamp(0.35 + adjust, 0.05, 0.9);
-            const t2 = clamp(0.55 + adjust, t1 + 0.05, 0.95);
-            const t3 = clamp(0.75 + adjust, t2 + 0.05, 0.98);
-            if (norm >= t3) return '极高';
-            if (norm >= t2) return '高风险';
-            if (norm >= t1) return '中风险';
-            return '低风险';
-        };
-        const applyAdjust = (adjust) => {
-            const level = computeLevel(score, adjust);
-            if (badge) {
-                badge.textContent = level;
-                badge.className = `badge ${badgeClass[level] || 'bg-secondary'}`;
-            }
-        };
-        let storedAdjust = parseFloat(localStorage.getItem(storageKey) || '0');
-        if (![-0.1, 0, 0.1].includes(storedAdjust)) {
-            storedAdjust = 0;
-        }
-        inputs.forEach(input => {
-            if (parseFloat(input.value) === storedAdjust) {
-                input.checked = true;
-            }
-            input.addEventListener('change', () => {
-                const value = parseFloat(input.value);
-                localStorage.setItem(storageKey, value);
-                applyAdjust(value);
-            });
-        });
-        applyAdjust(storedAdjust);
     }
 
     const recentSeries = {{ recent_series|default([])|tojson }};

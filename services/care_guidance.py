@@ -3,7 +3,7 @@ import logging
 import math
 
 from core.weather import get_consecutive_hot_days, get_weather_with_cache, is_qweather_online_weather
-from services.heat_action_service import HeatActionService
+from services.heat_action_service import HeatActionService, heat_level_from_score
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,14 @@ _RISK_VALUE_BY_LABEL = {label: rank for rank, label in enumerate(HEAT_RISK_LABEL
 
 def risk_level_value(label):
     return _RISK_VALUE_BY_LABEL.get(label, 0)
+
+
+def personal_heat_levels(heat_result):
+    if not heat_result or heat_result.get('risk_score') is None:
+        return {}
+    score = heat_result['risk_score']
+    return {adjustment: HEAT_RISK_LABELS[heat_level_from_score(score, adjustment)]
+            for adjustment in (-0.1, 0, 0.1)}
 
 
 def action_plan(risk_label):

@@ -33,7 +33,7 @@ from core.db_models import (
 )
 from services.pairing import create_pair_record
 from services.care_activity import recent_pair_series, refresh_community_daily
-from services.care_guidance import action_plan, assess_heat_weather, heat_weather_available
+from services.care_guidance import action_plan, assess_heat_weather, heat_weather_available, personal_heat_levels
 from services.heat_action_service import HeatActionService
 from utils.parsers import parse_bool
 from utils.audit_log import log_security_event
@@ -439,6 +439,7 @@ def _render_action_page(
         resources=resources,
         weather=weather_data,
         heat_result=heat_result,
+        adjusted_levels=personal_heat_levels(heat_result),
         risk_label=risk_label,
         risk_reasons=risk_reasons,
         recent_series=recent_series,
@@ -1107,6 +1108,7 @@ def render_public_risk_page(location):
         location=location,
         weather=weather_data,
         heat_result=heat_result,
+        adjusted_levels=personal_heat_levels(heat_result),
         risk_label=risk_label,
         actions=actions,
         risk_reasons=risk_reasons
