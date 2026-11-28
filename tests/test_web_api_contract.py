@@ -56,3 +56,17 @@ def test_anonymous_prediction_preserves_legacy_default_limit(monkeypatch):
                         for _ in range(2)]
             assert statuses == expected, (path, statuses)
     """)], check=True)
+
+
+@pytest.mark.parametrize('weather,expected_mock', [(None, None), ({}, False), ({'temperature': 22}, False)])
+def test_risk_api_reports_unknown_source_when_observation_has_no_provenance(
+        monkeypatch, admin_client, weather, expected_mock):
+    monkeypatch.setattr('blueprints.api.community.get_weather_with_cache', lambda _city: (weather, False))
+    for prefix in ('/api', '/api/v1'):
+        response = admin_client.post(prefix + '/community/risk-map-v2', json={'city': '都昌'},
+                                     headers={'X-CSRF-Token': 'test-csrf-token'})
+        assert response.status_code == 503
+        payload = response.get_json()
+        assert payload['error'] == 'weather_unavailable'
+        assert payload['weather_source'] == 'unknown'
+        assert payload['is_mock'] is expected_mock

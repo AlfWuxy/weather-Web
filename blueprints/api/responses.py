@@ -24,6 +24,6 @@ def validate_risk_weather(weather_data, context):
         'success': False,
         'error': 'weather_unavailable',
         'message': '天气正在更新，风险等级暂不显示，请稍后再试。',
-        'weather_source': source,
+        'weather_source': source or 'unknown',
         'is_mock': bool(is_mock) if isinstance(weather_data, dict) else None,
     }), 503
