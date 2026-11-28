@@ -85,6 +85,12 @@ def dependency_graph(root=ROOT, *, include_tooling=False, include_ui=False):
             elif include_ui and isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 if node.func.id == 'render_template' and node.args and isinstance(node.args[0], ast.Constant):
                     graph[name].add(f'templates/{node.args[0].value}')
+    if include_tooling and include_ui:
+        # 包装脚本以 exec 替换当前进程。仅追踪明确写出的仓内 Python 模块。
+        command = re.compile(r"""^\s*exec\s+(?:"[^"\n]+"|'[^'\n]+'|[^\s]+)\s+-m\s+([\w.]+)(?=\s|$)""", re.M)
+        for path in (root / 'scripts').glob('*.sh'):
+            targets = command.findall(path.read_text(encoding='utf-8'))
+            graph[path.relative_to(root).as_posix()] = set(targets).intersection(modules)
     if include_ui:
         graph.update(_ui_file_dependencies(root))
         for target in set().union(*graph.values()):
@@ -145,7 +151,7 @@ def main():
     parser.add_argument('--all', action='store_true', help='包含脚本、迁移和测试')
     parser.add_argument('--ui', action='store_true', help='加入视图、Jinja、静态资源与小程序引用')
     output = parser.add_mutually_exclusive_group()
-    output.add_argument('--impact', nargs='+', metavar='文件或模块', help='查询全仓显式调用方，按距离分层')
+    output.add_argument('--impact', nargs='+', metavar='文件或模块', help='按距离查询可解析的 Python、页面、静态引用和 Shell 模块入口')
     output.add_argument('--dot', action='store_true', help='输出完整 Graphviz DOT 图')
     args = parser.parse_args()
     graph = dependency_graph(include_tooling=args.all or bool(args.impact), include_ui=args.ui or bool(args.impact))

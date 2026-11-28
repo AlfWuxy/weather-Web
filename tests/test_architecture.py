@@ -108,3 +108,26 @@ def test_impact_cli_resolves_python_and_frontend_paths_and_rejects_typos():
     assert 'templates/risk.html' in result.stdout
     missing = subprocess.run(command + ['services/not_a_real_module.py'], cwd=ROOT, capture_output=True)
     assert missing.returncode == 2
+
+
+def test_operational_wrappers_lead_to_their_pipeline_modules():
+    graph = dependency_graph(include_tooling=True, include_ui=True)
+    assert graph['scripts/weather_sync.sh'] == {'services.pipelines.sync_weather_data'}
+    assert graph['scripts/weather_cache_sync.sh'] == {'services.pipelines.sync_weather_cache'}
+    assert graph['scripts/dispatch_alerts.sh'] == {'services.pipelines.dispatch_alerts'}
+    assert graph['scripts/community_risk_precompute.sh'] == {'services.pipelines.precompute_community_risk'}
+
+
+@pytest.mark.parametrize('module', ['analysis_statistics', 'community_history', 'weather_alerts'])
+def test_numeric_and_weather_rules_do_not_import_runtime_infrastructure(module):
+    import ast
+    import sys
+
+    # 这些计算模块可在没有 Flask、数据库或供应商 SDK 的进程中运行，含函数内导入。
+    path = ROOT / 'services' / f'{module}.py'
+    allowed = sys.stdlib_module_names | {'numpy'}
+    for node in ast.walk(ast.parse(path.read_bytes())):
+        if isinstance(node, ast.ImportFrom):
+            assert not node.level and (node.module or '').split('.')[0] in allowed, (module, node.lineno)
+        if isinstance(node, ast.Import):
+            assert all(alias.name.split('.')[0] in allowed for alias in node.names), (module, node.lineno)

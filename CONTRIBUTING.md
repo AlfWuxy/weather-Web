@@ -104,7 +104,7 @@ python scripts/architecture_graph.py --impact templates/partials/heat_adjust.htm
 python -m pytest -q tests/test_architecture.py
 ```
 
-同批改动的多个文件可一起传给 `--impact`。图覆盖源码里的显式引用。涉及动态注册、HTTP、数据库、定时任务或小程序请求时，沿架构地图找到真实入口，补相应的行为对照。并行修改同一个契约时，先约定字段、权限、缺失值和负责迁移的调用者，在同一次提交中完成替换。
+同批改动的多个文件可一起传给 `--impact`。图覆盖可解析的 Python 导入、页面文件引用和 Shell 的字面量 `exec … -m 模块`。Node 测试使用虚拟机动态装入脚本，前端改动可直接运行 `node --test tests/test_*.js`。子进程、包初始化和动态拼接的文件需另查。涉及动态注册、HTTP、数据库、定时任务或小程序请求时，沿架构地图找到真实入口，补相应的行为对照。并行修改同一个契约时，先约定字段、权限、缺失值和负责迁移的调用者，在同一次提交中完成替换。
 
 ## 测试与验证
 
