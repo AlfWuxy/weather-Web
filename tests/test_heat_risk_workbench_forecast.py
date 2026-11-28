@@ -7,8 +7,9 @@ from datetime import timedelta
 import pytest
 
 from services import heat_risk_workbench_forecast as forecast_service
+from services.heat_risk_grid import geometry_covers, locate_cell
 from services.heat_risk_workbench_service import (
-    ACTION_CARDS, _geometry_covers, classify_daily_hazard, locate_cell,
+    ACTION_CARDS, classify_daily_hazard,
     rank_villages, village_points,
 )
 
@@ -251,9 +252,9 @@ def test_geometry_boundary_and_holes_are_deterministic():
         [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]],
         [[0.5, 0.5], [1.5, 0.5], [1.5, 1.5], [0.5, 1.5], [0.5, 0.5]],
     ]}
-    assert _geometry_covers(0, 1, geometry)
-    assert not _geometry_covers(1, 1, geometry)
-    assert not _geometry_covers(3, 1, geometry)
+    assert geometry_covers(0, 1, geometry)
+    assert not geometry_covers(1, 1, geometry)
+    assert not geometry_covers(3, 1, geometry)
 
 
 def test_hydration_and_emergency_advice_covers_restrictions():

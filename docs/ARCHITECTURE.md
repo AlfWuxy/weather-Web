@@ -32,7 +32,7 @@ flowchart LR
 | 游客状态 | `core/guest.py`、`services/guest_experience.py` | 会话只持有身份等小量信息；服务负责临时存储、有效期、容量及不可用响应 |
 | 天气与预报 | `core/weather.py` 负责应用内 fetcher、缓存与来源验证；`services/weather_service.py` 负责供应商请求；`forecast_service.py` 生成健康预报 | Redis/SQL 缓存、实测历史和演示数据具有不同来源与时效；来源或字段缺失时，各入口遵守既有降级契约 |
 | 风险与研究模型 | `heat_action_service.py`、`chronic_risk_service.py`、`dlnm_risk_service.py`、`ml_prediction_service.py` 和 `services/pipelines/` | 热行动、慢病风险、DLNM 相对风险、分类概率有不同输入与输出；模型配置、特征顺序和单位与发布产物配套 |
-| 社区与 GIS | `community_risk_service.py` 与 `community_risk_cache.py` 计算及缓存社区指标；`heat_exposure_gis_service.py`、`heat_risk_workbench_service.py`、`heat_risk_poi_service.py` 管网格、工作台与点位 | 版本化 GeoJSON/JSON、预报日和核验日期各有时效；候选点位、营业状态、设施核验和空间位置须分别保留 |
+| 社区与 GIS | `community_risk_service.py` 与 `community_risk_cache.py` 计算及缓存社区指标；`heat_exposure_gis_service.py`、`heat_risk_workbench_service.py`、`heat_risk_poi_service.py` 分别负责旧版图层、每日决策与点位；共用 `heat_risk_grid.py` 读取底图并定位 | 版本化 GeoJSON/JSON、预报日和核验日期各有时效；候选点位、营业状态、设施核验和空间位置须分别保留 |
 | 预警与投递 | `warning_service.py` 读取官方预警；`services/push/dispatch.py` 决定触发、去重和记录；`wxpusher.py` 发送 | 投递行记录结果。重试、并发和费用按供应商及投递规则处理；告警颜色、CAP 严重度、热行动等级各用自己的语义 |
 | 日志与错误 | `core/hooks.py` 管请求标识和输入边界；`core/audit.py`、`utils/audit_log.py` 管审计；`core/usage.py`、`analytics_privacy.py` 管埋点；`utils/error_handlers.py` 管通用 API 异常 | 数据库审计、结构化安全日志、允许字段受限的产品埋点有不同消费者；端点的状态码、错误字段、页面重定向由契约测试覆盖 |
 | 页面与设计 | `templates/base.html` 管全局资源顺序、导航；`templates/partials/` 管共享片段；`static/css/yilao.css` 等主题层和页面专属样式按加载顺序生效 | 浏览器临时交互归具体组件；旧 GIS 与工作台可配置切换。涉及主题或脚本的改动验证对应页面、数据缺失及浏览器状态 |

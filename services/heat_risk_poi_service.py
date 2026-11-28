@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from services import heat_risk_grid as grid
 from core.time_utils import ensure_utc_aware, today_local, utcnow
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -64,43 +65,31 @@ def _coordinates(values):
 
 
 def _spatial_signature():
-    from services import heat_risk_workbench_service as workbench
-
-    return (_stamp(workbench.static_asset_path(workbench.CELLS_GEOJSON_FILENAME)),
-            _stamp(workbench.static_asset_path(workbench.WORKBENCH_FILENAME)))
-
-
-def _bounds(geometry):
-    polygons = [geometry["coordinates"]] if geometry["type"] == "Polygon" else geometry["coordinates"]
-    points = [point for polygon in polygons for point in polygon[0]]
-    return min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points)
+    return (_stamp(grid.static_asset_path(grid.CELLS_GEOJSON_FILENAME)),
+            _stamp(grid.static_asset_path(grid.WORKBENCH_FILENAME)))
 
 
 @lru_cache(maxsize=4)
 def _spatial_context(signature):
-    from services import heat_risk_workbench_service as workbench
-
     collection = json.loads(Path(signature[0][0]).read_text(encoding="utf-8"))
     boundary = next(feature["geometry"] for feature in collection["features"]
                     if feature["properties"].get("feature_type") == "study_boundary")
-    payload = workbench.load_workbench()
+    payload = grid.load_workbench()
     townships = sorted(payload["townships"]["features"], key=lambda f: f["properties"]["name_zh"])
-    return boundary, [(f["properties"]["name_zh"], _bounds(f["geometry"]), f["geometry"]) for f in townships], payload
+    return boundary, [(f["properties"]["name_zh"], grid.geometry_bounds(f["geometry"]), f["geometry"]) for f in townships], payload
 
 
 @lru_cache(maxsize=16000)
 def _match_point(lon, lat, signature):
-    from services import heat_risk_workbench_service as workbench
-
     boundary, townships, payload = _spatial_context(signature)
-    if not workbench._geometry_covers(lon, lat, boundary):
+    if not grid.geometry_covers(lon, lat, boundary):
         return None
     township = None
     for name, (west, south, east, north), geometry in townships:
-        if west <= lon <= east and south <= lat <= north and workbench._geometry_covers(lon, lat, geometry):
+        if west <= lon <= east and south <= lat <= north and grid.geometry_covers(lon, lat, geometry):
             township = name
             break
-    cell_id = workbench.locate_cell(lon, lat)
+    cell_id = grid.locate_cell(lon, lat)
     fields = payload["cells"]
     try:
         index = fields["cell_id"].index(cell_id)
@@ -128,13 +117,12 @@ def _normal_name(value):
 
 
 def _same_place(a, b, max_km):
-    from services.heat_risk_workbench_service import haversine_km
 
     if not a.get("township") or a.get("township") != b.get("township"):
         return False
     names_a = {_normal_name(name) for name in [a.get("name"), *(a.get("aliases") or [])] if name}
     names_b = {_normal_name(name) for name in [b.get("name"), *(b.get("aliases") or [])] if name}
-    return bool(names_a & names_b) and haversine_km(a["lon_wgs84"], a["lat_wgs84"], b["lon_wgs84"], b["lat_wgs84"]) <= max_km
+    return bool(names_a & names_b) and grid.haversine_km(a["lon_wgs84"], a["lat_wgs84"], b["lon_wgs84"], b["lat_wgs84"]) <= max_km
 
 
 def _merge_sources(base, extra):
@@ -309,7 +297,6 @@ def _valid_cooling_dates(verified_at, valid_until):
 def cooling_row_points(rows):
     """后台资源仅接收明确坐标系及有效人工核验，不读取联系人或内部备注。"""
     from flask import current_app, has_app_context
-    from services.heat_risk_workbench_service import gcj02_to_wgs84
 
     ttl = current_app.config.get("COOLING_COORDINATE_VERIFICATION_TTL_DAYS", 365) if has_app_context() else 365
     try:
@@ -331,7 +318,7 @@ def cooling_row_points(rows):
         except (TypeError, ValueError, AttributeError):
             continue
         if crs in {"GCJ-02", "GCJ02"}:
-            coords = gcj02_to_wgs84(*coords)
+            coords = grid.gcj02_to_wgs84(*coords)
         elif crs not in {"WGS84", "WGS-84", "EPSG:4326"}:
             continue
         match = _match_point(*coords, _spatial_signature())
@@ -350,7 +337,6 @@ def cooling_row_points(rows):
 
 def build_poi_payload(legacy_villages, cooling_rows=()):
     """把静态目录和原16村合并；新聚落不继承仅按旧村名维护的人口档案。"""
-    from services.heat_risk_workbench_service import haversine_km
 
     signature = _spatial_signature()
     settlements, medical, cooling, unmapped, metadata = _static_catalog(
@@ -367,7 +353,7 @@ def build_poi_payload(legacy_villages, cooling_rows=()):
         village["priority_exclusion_reason"] = priority_exclusion_reason(village)
         village["priority_eligible"] = village["priority_exclusion_reason"] is None
         village["nearest_medical_km"] = round(min(
-            (haversine_km(village["lon_wgs84"], village["lat_wgs84"], p["lon_wgs84"], p["lat_wgs84"]) for p in medical),
+            (grid.haversine_km(village["lon_wgs84"], village["lat_wgs84"], p["lon_wgs84"], p["lat_wgs84"]) for p in medical),
             default=math.inf), 2) if medical else None
     verified, candidates = cooling_row_points(cooling_rows), []
     for resource in cooling:

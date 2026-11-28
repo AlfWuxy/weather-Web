@@ -21,12 +21,7 @@ def test_dependency_reader_resolves_package_and_deferred_imports(tmp_path):
 
 
 def test_runtime_cycles(graph):
-    # 已有环按有向边登记，拆除时同步删除条目。
-    baseline = {
-        ('services.heat_risk_poi_service', 'services.heat_risk_workbench_service'),
-        ('services.heat_risk_workbench_service', 'services.heat_risk_poi_service'),
-    }
-    assert cycle_edges(graph) == baseline
+    assert not cycle_edges(graph)
 
 
 def test_only_factory_outside_routes_imports_blueprints(graph):
