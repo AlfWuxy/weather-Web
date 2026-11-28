@@ -266,3 +266,40 @@ def test_slow_builder_preserves_newer_data_and_lease(app, isolated_redis_client)
         assert client.get(lock_key) == 'new-owner'
         assert json.loads(client.get(cache_key)) == {'version': 2}
         assert get_or_build_community_risk_result(params, lambda: None) == ({'version': 2}, True)
+
+
+def test_previous_worker_finishes_just_before_lease_acquisition(app, isolated_redis_client, monkeypatch):
+    from services.community_risk_cache import _build_cache_key, get_or_build_community_risk_result
+
+    params = {'test': '刚写入的结果'}
+    client = isolated_redis_client
+    cache_key = _build_cache_key(params)
+    app.extensions['redis_client'] = client
+    original_set = client.set
+
+    def acquire_after_publish(*args, **kwargs):
+        client.setex(cache_key, 60, '"first"')
+        return original_set(*args, **kwargs)
+
+    monkeypatch.setattr(client, 'set', acquire_after_publish)
+    with app.app_context():
+        assert get_or_build_community_risk_result(params, lambda: 'second') == ('first', True)
+        assert client.get(cache_key + ':lock') is None
+
+
+def test_expired_lease_can_publish_when_no_worker_has_taken_over(app, isolated_redis_client):
+    from services.community_risk_cache import _build_cache_key, get_or_build_community_risk_result
+
+    params = {'test': '独占慢任务'}
+    client = isolated_redis_client
+    cache_key = _build_cache_key(params)
+    app.extensions['redis_client'] = client
+
+    def finish_after_expiry():
+        client.delete(cache_key + ':lock')
+        return 'slow'
+
+    with app.app_context():
+        assert get_or_build_community_risk_result(params, finish_after_expiry) == ('slow', False)
+        assert client.get(cache_key) == '"slow"'
+        assert get_or_build_community_risk_result(params, lambda: None) == ('slow', True)

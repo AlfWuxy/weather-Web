@@ -202,14 +202,21 @@ def _wait_for_redis_cache(client, cache_key, ttl_seconds):
 
 # 发布数据和释放租约在 Redis 内一次完成。异常退出只能释放本次取得的租约。
 _FINISH_LEASE = """
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-if #KEYS == 2 then redis.call('SETEX', KEYS[2], ARGV[2], ARGV[3]) end
-return redis.call('DEL', KEYS[1])
+local owner = redis.call('GET', KEYS[1])
+if owner == ARGV[1] then
+    if #KEYS == 2 then redis.call('SETEX', KEYS[2], ARGV[2], ARGV[3]) end
+    return redis.call('DEL', KEYS[1])
+end
+if #KEYS == 2 and not owner and redis.call('EXISTS', KEYS[2]) == 0 then
+    redis.call('SETEX', KEYS[2], ARGV[2], ARGV[3])
+    return 1
+end
+return 0
 """
 
 
 def get_or_build_community_risk_result(cache_params, builder):
-    """优先使用当前应用或 Redis 的缓存；只有持有租约的计算能发布共享结果。"""
+    """读取当前应用或 Redis 的结果，计算结束后原子保护其他任务的租约和结果。"""
     ttl_seconds = _cache_ttl_seconds()
     cache_key = _build_cache_key(cache_params)
     local_payload = _get_from_local_cache(cache_key)
@@ -245,6 +252,11 @@ def get_or_build_community_risk_result(cache_params, builder):
 
     completed = False
     try:
+        # 先完成的任务可能在首次读取与取得租约之间已经发布。
+        redis_payload = _redis_get_json(client, cache_key, None)
+        if redis_payload is not None:
+            _set_local_cache(cache_key, redis_payload, ttl_seconds)
+            return redis_payload, True
         payload = builder()
         try:
             published = client.eval(_FINISH_LEASE, 2, lock_key, cache_key, token, ttl_seconds,
