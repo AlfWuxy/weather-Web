@@ -13,8 +13,6 @@ from core.app import create_app, ensure_sqlite_ddl_transaction  # noqa: E402
 from core.extensions import db  # noqa: E402
 
 config = context.config
-if config.config_file_name:
-    fileConfig(config.config_file_name)
 
 
 def migrate(**options):
@@ -42,5 +40,11 @@ if bind is not None:
 elif has_app_context():
     run_migrations(db.engine)
 else:
+    # 嵌入调用也可传 -x 选项，只有 Alembic 自己的进程入口才配置控制台。
+    main_spec = getattr(sys.modules['__main__'], '__spec__', None)
+    is_cli = (getattr(main_spec, 'name', None) == 'alembic.__main__'
+              or os.path.basename(sys.argv[0]) in {'alembic', 'alembic.exe', 'alembic-script.py'})
+    if config.config_file_name and is_cli:
+        fileConfig(config.config_file_name, disable_existing_loggers=False)
     with create_app(register_blueprints=False).app_context():
         run_migrations(db.engine)

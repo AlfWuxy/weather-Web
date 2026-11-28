@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """空数据库初始化链路回归测试。"""
 import io
+import logging
 import os
 import shutil
 import subprocess
 import sys
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
@@ -306,3 +308,22 @@ def test_previously_stamped_database_reports_missing_columns(tmp_path, monkeypat
     result = runner.invoke(args=['init-db'])
     assert result.exit_code != 0
     assert 'audit_logs' in str(result.exception) and 'extra_data' in str(result.exception)
+
+
+@pytest.mark.parametrize('caller', ['flask', 'alembic_options'])
+def test_in_process_migration_preserves_host_logging(tmp_path, monkeypatch, caplog, caller):
+    app = _create_test_app(monkeypatch, tmp_path / 'logging.db')
+    audit_logger = logging.getLogger('core.audit')
+    handlers = list(logging.getLogger().handlers)
+    with caplog.at_level(logging.WARNING, logger='core.audit'):
+        audit_logger.warning('migration-before')
+        if caller == 'flask':
+            result = app.test_cli_runner().invoke(args=['init-db'])
+            assert result.exit_code == 0, result.exception
+        else:
+            config = Config(str(ROOT_DIR / 'alembic.ini'), cmd_opts=Namespace(x=['mode=local']))
+            config.set_main_option('script_location', str(ROOT_DIR / 'migrations'))
+            command.stamp(config, 'head')
+        audit_logger.warning('migration-after')
+    assert logging.getLogger().handlers == handlers
+    assert 'migration-before' in caplog.messages and 'migration-after' in caplog.messages
