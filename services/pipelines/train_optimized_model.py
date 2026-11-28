@@ -25,6 +25,17 @@ print("=" * 70)
 start_time = time.time()
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+if __name__ == '__main__' and not __package__:
+    # 保留从任意目录按文件路径执行训练脚本的入口。
+    import sys
+    sys.path.insert(0, str(ROOT_DIR))
+
+from services.model_features import (
+    season_code as get_season,
+    three_disease_categories as get_simple_category,
+)
+from utils.parsers import parse_age
+
 DATA_PATH = ROOT_DIR / 'data' / 'research' / '数据.xlsx'
 MODELS_DIR = ROOT_DIR / 'models'
 
@@ -41,21 +52,6 @@ print(f"  原始数据: {len(df)} 条")
 print("\n【步骤2】增强特征工程...")
 
 # 解析年龄
-def parse_age(age_str):
-    age_str = str(age_str)
-    if '岁' in age_str:
-        try:
-            return float(age_str.replace('岁', ''))
-        except (ValueError, TypeError):
-            return None
-    elif '月' in age_str or '天' in age_str:
-        return 0
-    else:
-        try:
-            return float(age_str)
-        except (ValueError, TypeError):
-            return None
-
 df['年龄数值'] = df['年龄'].apply(parse_age)
 
 # 时间特征
@@ -66,16 +62,6 @@ df['小时'] = df['就诊时间'].dt.hour
 df['是否周末'] = (df['星期'] >= 5).astype(int)
 
 # 季节（更细化）
-def get_season(month):
-    if month in [12, 1, 2]:
-        return 0  # 冬季
-    elif month in [3, 4, 5]:
-        return 1  # 春季
-    elif month in [6, 7, 8]:
-        return 2  # 夏季
-    else:
-        return 3  # 秋季
-
 df['季节'] = df['月份'].apply(get_season)
 
 # 性别编码
@@ -110,15 +96,6 @@ df['时段'] = pd.cut(df['小时'], bins=[0, 8, 12, 18, 24], labels=[0, 1, 2, 3]
 print("\n【策略1】简化疾病分类...")
 
 # 只分成3大类（更容易预测）
-def get_simple_category(disease):
-    disease = str(disease)
-    if '呼吸' in disease or '支气管' in disease or '肺' in disease or '咳' in disease:
-        return '呼吸系统疾病'
-    elif '胃' in disease or '肠' in disease or '消化' in disease:
-        return '消化系统疾病'
-    else:
-        return '其他疾病'
-
 df['疾病简类'] = df['疾病分类'].apply(get_simple_category)
 
 print("  简化后分类分布:")
