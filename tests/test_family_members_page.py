@@ -154,3 +154,48 @@ def test_family_member_edit_prefills_existing_chronic_diseases(client, db_sessio
     snippet_start = body.index(marker)
     snippet = body[max(0, snippet_start - 80): snippet_start + 120]
     assert 'checked' in snippet
+
+
+def test_member_history_is_loaded_only_on_the_owners_detail(client, db_session, monkeypatch):
+    from sqlalchemy import event
+
+    from core.db_models import FamilyMember, HealthDiary, MedicationReminder
+    from core.extensions import db
+
+    owner = _create_user(db_session)
+    visitor = _create_user(db_session, username='other_family')
+    member = FamilyMember(user_id=owner.id, name='家庭成员', relation='家人')
+    db_session.add(member)
+    db_session.flush()
+    db_session.add_all([
+        HealthDiary(user_id=owner.id, member_id=member.id, symptoms='合成日记'),
+        MedicationReminder(user_id=owner.id, member_id=member.id, medicine_name='合成提醒'),
+    ])
+    db_session.commit()
+    detail_url = f'/family-members/{member.id}'
+    _login_as(client, owner.id)
+    monkeypatch.setattr('blueprints.health.ensure_user_location_valid', lambda: '都昌')
+    monkeypatch.setattr('blueprints.health.get_weather_with_cache', lambda _: ({}, False))
+    history_queries = []
+
+    def record_history(connection, cursor, statement, parameters, context, executemany):
+        for table in (HealthDiary.__tablename__, MedicationReminder.__tablename__):
+            if f'from {table}' in statement.lower():
+                history_queries.append(table)
+
+    event.listen(db.engine, 'before_cursor_execute', record_history)
+    try:
+        response = client.get('/family-members')
+        assert response.status_code == 200
+        assert not history_queries
+        response = client.get(detail_url)
+        assert response.status_code == 200
+        assert set(history_queries) == {HealthDiary.__tablename__, MedicationReminder.__tablename__}
+        assert all(label in response.get_data(as_text=True) for label in ('合成日记', '合成提醒'))
+        _login_as(client, visitor.id)
+        history_queries.clear()
+        with client.application.app_context():
+            assert client.get(detail_url).status_code == 404
+        assert not history_queries
+    finally:
+        event.remove(db.engine, 'before_cursor_execute', record_history)
