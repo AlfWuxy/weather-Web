@@ -118,7 +118,7 @@ def test_operational_wrappers_lead_to_their_pipeline_modules():
     assert graph['scripts/community_risk_precompute.sh'] == {'services.pipelines.precompute_community_risk'}
 
 
-@pytest.mark.parametrize('module', ['analysis_statistics', 'community_history', 'weather_alerts'])
+@pytest.mark.parametrize('module', ['analysis_statistics', 'community_history', 'forecast_summary', 'weather_alerts'])
 def test_numeric_and_weather_rules_do_not_import_runtime_infrastructure(module):
     import ast
     import sys
