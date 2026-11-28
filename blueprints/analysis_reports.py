@@ -104,6 +104,10 @@ def reports_export():
             pd.DataFrame(disease_stats, columns=['disease_category', 'count']).to_excel(
                 writer, index=False, sheet_name='top_diseases'
             )
+            # 分类来自导入资料，按原文写入，避免 Excel 将名称解释为公式或错误值。
+            sheet = writer.sheets['top_diseases']
+            for row in sheet.iter_rows(min_row=2, max_col=1):
+                row[0].data_type = 's'
             pd.DataFrame([{
                 'avg_temperature': avg_temp,
                 'avg_humidity': avg_humidity,
