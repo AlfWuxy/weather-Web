@@ -140,6 +140,28 @@ def migration_context(app):
         yield connection, config
 
 
+def upgrade_existing_database(connection, config, *, ensure_tables=False):
+    """旧数据库升级到 head。无版本行时先补齐表，再让 0002 修复历史列和数据。"""
+    from alembic import command
+    from alembic.runtime.migration import MigrationContext
+
+    unversioned = not MigrationContext.configure(connection).get_current_heads()
+    if ensure_tables or unversioned:
+        db.metadata.create_all(bind=connection)
+    if unversioned:
+        # 0001 的表已由现行模型建立；0002 能识别旧列并保留其中的审计数据。
+        command.stamp(config, '0001_feature_extensions')
+    command.upgrade(config, 'head')
+    if unversioned:
+        inspector = inspect(connection)
+        for table in db.metadata.sorted_tables:
+            actual = {column['name'] for column in inspector.get_columns(table.name)}
+            missing = set(table.columns.keys()) - actual
+            if missing:
+                raise RuntimeError(f"旧库 {table.name} 缺少必要列：{', '.join(sorted(missing))}")
+    return unversioned
+
+
 def run_migrations(app):
     """Run Alembic migrations."""
     try:
@@ -157,7 +179,7 @@ def run_migrations(app):
             db.metadata.create_all(bind=connection)
             command.stamp(alembic_config, 'head', purge=True)
         else:
-            command.upgrade(alembic_config, 'head')
+            upgrade_existing_database(connection, alembic_config)
 
 
 def init_db(app=None):

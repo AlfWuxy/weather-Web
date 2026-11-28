@@ -31,29 +31,20 @@ echo "[server_migrate] using python: $VENV_PY"
 mkdir -p "$ROOT_DIR/instance"
 
 "$VENV_PY" -u - <<'PY'
-from alembic import command
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import inspect
 
-from core.app import create_app, migration_context
-from core.extensions import db
+from core.app import create_app, migration_context, upgrade_existing_database
 
 app = create_app(register_blueprints=False)
 with migration_context(app) as (connection, config):
-    print("[server_migrate] db.create_all() (non-destructive)...")
-    db.metadata.create_all(bind=connection)
-    print("OK: db.create_all")
-
-    print("[server_migrate] check alembic_version...")
-    if not inspect(connection).has_table("alembic_version"):
-        print("[server_migrate] no alembic_version found; stamping to 0002_schema_fixes (adopt existing schema)")
-        command.stamp(config, "0002_schema_fixes")
+    print("[server_migrate] ensure model tables and upgrade to head...")
+    adopted = upgrade_existing_database(connection, config, ensure_tables=True)
+    if adopted:
+        print("[server_migrate] adopted unversioned schema through 0002_schema_fixes")
     else:
-        print("[server_migrate] alembic_version exists; skip stamp")
-
-    print("[server_migrate] alembic upgrade head...")
-    command.upgrade(config, "head")
+        print("[server_migrate] existing revision; skip stamp")
     head = ScriptDirectory.from_config(config).get_current_head()
     if MigrationContext.configure(connection).get_current_revision() != head:
         raise SystemExit("database revision does not match migration head")

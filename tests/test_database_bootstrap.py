@@ -248,7 +248,7 @@ def test_server_migrate_and_standalone_share_relative_instance_database(migratio
 
     uri = 'sqlite:///health_weather.db'
     first = run_checkout(checkout, uri, 'bash', 'scripts/server_migrate.sh')
-    assert 'stamping to 0002_schema_fixes' in first
+    assert 'adopted unversioned schema through 0002_schema_fixes' in first
     second = run_checkout(checkout, uri, 'bash', 'scripts/server_migrate.sh')
     assert 'skip stamp' in second and 'OK: pilot tables present' in second
     cli_output = run_checkout(checkout, uri, sys.executable, '-m', 'flask', '--app', 'app', 'init-db')
@@ -268,3 +268,28 @@ def test_server_migrate_bootstraps_new_database_in_one_process(migration_checkou
     output = run_checkout(migration_checkout, uri, 'bash', 'scripts/server_migrate.sh')
     assert 'OK: pilot tables present' in output
     assert not (migration_checkout / 'fresh%name.db').exists()
+
+
+@pytest.mark.parametrize('entry,empty_version', [('cli', False), ('server', False), ('server', True)])
+def test_unversioned_legacy_audit_data_is_readable_after_adoption(migration_checkout, entry, empty_version):
+    from core.db_models import AuditLog
+    from sqlalchemy.orm import Session
+
+    path = migration_checkout / 'instance' / 'legacy-audit.db'
+    engine = create_engine(URL.create('sqlite', database=str(path)))
+    try:
+        with engine.begin() as connection:
+            AuditLog.__table__.create(connection)
+            connection.exec_driver_sql('ALTER TABLE audit_logs RENAME COLUMN extra_data TO metadata')
+            connection.exec_driver_sql(
+                "INSERT INTO audit_logs (action, metadata) VALUES ('synthetic', 'preserved')"
+            )
+            if empty_version:
+                connection.exec_driver_sql('CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)')
+        command = ('bash', 'scripts/server_migrate.sh') if entry == 'server' else (
+            sys.executable, '-m', 'flask', '--app', 'app', 'init-db')
+        run_checkout(migration_checkout, 'sqlite:///legacy-audit.db', *command)
+        with Session(engine) as session:
+            assert session.query(AuditLog).filter_by(action='synthetic').one().extra_data == 'preserved'
+    finally:
+        engine.dispose()
