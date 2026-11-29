@@ -40,21 +40,30 @@ def test_security_upgrade_paths_preserve_users(monkeypatch, tmp_path, starting_r
             conn.exec_driver_sql("INSERT INTO api_tokens (user_id, token_hash) VALUES (1, 'synthetic-token-hash')")
         command.stamp(config, '0010_action_token_hardening')
         command.upgrade(config, starting_revision)
-        with db.engine.connect() as conn:
+        with db.engine.begin() as conn:
             inspector = inspect(conn)
             assert MigrationContext.configure(conn).get_current_revision() == starting_revision
             assert ('resource_budgets' in inspector.get_table_names()) == (
                 starting_revision == '0011_security_budgets')
             assert ('expires_at' in {c['name'] for c in inspector.get_columns('api_tokens')}) == (
                 starting_revision == '0011_security_identity')
+            if starting_revision == '0011_security_budgets':
+                conn.exec_driver_sql("INSERT INTO resource_budgets (key, used, expires_at) "
+                                     "VALUES ('synthetic-quota', 7, '2030-01-01')")
+            if starting_revision == '0011_security_identity':
+                conn.exec_driver_sql("UPDATE users SET authorized_community = 'approved-community'")
+        run_migrations(app)
         run_migrations(app)
         with db.engine.connect() as conn:
             head = ScriptDirectory.from_config(config).get_current_head()
             assert MigrationContext.configure(conn).get_current_revision() == head
             assert conn.exec_driver_sql('SELECT username FROM users').scalar() == 'preserved-owner'
-            assert conn.exec_driver_sql('SELECT authorized_community FROM users').scalar() is None
+            expected_scope = 'approved-community' if starting_revision == '0011_security_identity' else None
+            assert conn.exec_driver_sql('SELECT authorized_community FROM users').scalar() == expected_scope
             assert conn.exec_driver_sql('SELECT expires_at FROM api_tokens').scalar() is not None
             assert {'resource_budgets', 'resource_leases'} <= set(inspect(conn).get_table_names())
+            if starting_revision == '0011_security_budgets':
+                assert conn.exec_driver_sql("SELECT used FROM resource_budgets WHERE key='synthetic-quota'").scalar_one() == 7
         db.session.remove()
         db.engine.dispose()
 
