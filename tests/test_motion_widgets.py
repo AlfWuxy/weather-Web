@@ -471,3 +471,17 @@ def test_action_checkin_reduced_motion_uses_instant_scroll():
 
     assert "window.matchMedia('(prefers-reduced-motion: reduce)').matches" in template
     assert "behavior: reduceMotion ? 'auto' : 'smooth'" in template
+
+
+def test_global_styles_define_each_root_property_once(client):
+    import re
+
+    seen = {}
+    for name in ('style', 'yilao', 'apple-polish'):
+        response = client.get(f'/static/css/{name}.css')
+        assert response.status_code == 200
+        css = re.sub(r'/\*.*?\*/', '', response.get_data(as_text=True), flags=re.S)
+        for block in re.findall(r'^:root\s*\{([^}]+)\}', css, re.M):
+            for prop in re.findall(r'(--[\w-]+)\s*:', block):
+                assert prop not in seen, (prop, seen.get(prop), name)
+                seen[prop] = name

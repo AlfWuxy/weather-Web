@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 import requests
 from flask import current_app
 
+from core import redis_cache
 from core.time_utils import ensure_utc_aware, today_local, utcnow
 
 logger = logging.getLogger(__name__)
@@ -97,14 +98,13 @@ def get_openmeteo_forecast_with_cache(location):
     """独立缓存备用源；TTL 有效也必须再次检查日期，不复用跨午夜预报。"""
     from core.db_models import ForecastCache
     from core.extensions import db
-    from core.weather import _get_redis_client, _redis_get_json, _redis_set_json
 
     ttl_minutes = current_app.config.get("FORECAST_CACHE_TTL_MINUTES", 20)
     cache_location = f"heat-workbench-openmeteo:{location}"
     redis_key = f"weather:{cache_location}:7"
-    redis_client = _get_redis_client()
+    redis_client = redis_cache.get_client()
     now = utcnow()
-    cached = _redis_get_json(redis_client, redis_key, [])
+    cached = redis_cache.read_json(redis_client, redis_key, [])
     if _failure_cooldown_active(cached, now):
         return []
     forecast = validated_forecast(cached, "Open-Meteo")
@@ -140,7 +140,7 @@ def get_openmeteo_forecast_with_cache(location):
     }
     ttl_seconds = max(int(ttl_minutes * 60), 60) if forecast else FAILURE_COOLDOWN_SECONDS
     try:
-        _redis_set_json(redis_client, redis_key, ttl_seconds, cache_payload)
+        redis_cache.write_json(redis_client, redis_key, ttl_seconds, cache_payload)
         if cache is None:
             cache = ForecastCache(location=cache_location, days=7)
             db.session.add(cache)

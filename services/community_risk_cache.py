@@ -3,15 +3,21 @@
 import hashlib
 import json
 import logging
+import secrets
 import time
+from threading import Lock
+from weakref import WeakKeyDictionary
 
 from flask import current_app
 
-from core.weather import _get_redis_client, _redis_get_json, _redis_set_json
+from core import redis_cache
+from services.community_risk_inputs import DEFAULT_WINDOW_DAYS, clamp_window_days, normalize_disease_filter
 
 logger = logging.getLogger(__name__)
 
-_LOCAL_COMMUNITY_RISK_CACHE = {}
+# 应用释放后自动回收其缓存；互斥锁仅保护内存，不覆盖数据库或 Redis I/O。
+_LOCAL_CACHES = WeakKeyDictionary()
+_LOCAL_LOCK = Lock()
 _LOCAL_CACHE_MAX_ITEMS = 128
 _WEATHER_SIGNATURE_KEYS = (
     'temperature',
@@ -32,7 +38,8 @@ _LAG_TEMPERATURE_KEYS = (
 
 def clear_local_community_risk_cache():
     """清空进程内缓存，便于测试隔离。"""
-    _LOCAL_COMMUNITY_RISK_CACHE.clear()
+    with _LOCAL_LOCK:
+        _LOCAL_CACHES.clear()
 
 
 def _normalize_cache_value(value):
@@ -78,19 +85,14 @@ def build_community_weather_signature(weather_data):
 
 def _normalize_window_days(window_days):
     try:
-        return max(7, min(int(window_days or 30), 120))
+        return clamp_window_days(window_days or DEFAULT_WINDOW_DAYS)
     except (TypeError, ValueError):
-        return 30
-
-
-def _normalize_disease_filter(value):
-    value = (value or '').strip()
-    return '' if value in ('', 'all', '全部') else value
+        return DEFAULT_WINDOW_DAYS
 
 
 def build_community_risk_cache_params(
     analysis_date=None,
-    window_days=30,
+    window_days=DEFAULT_WINDOW_DAYS,
     disease_filter='',
     city='',
     weather_data=None,
@@ -109,7 +111,7 @@ def build_community_risk_cache_params(
         'community_scope': None if community_scope is None else sorted(set(community_scope)),
         'analysis_date': analysis_date,
         'window_days': _normalize_window_days(window_days),
-        'disease_filter': _normalize_disease_filter(disease_filter),
+        'disease_filter': normalize_disease_filter(disease_filter),
         'city': str(city or '').strip(),
         'weather': build_community_weather_signature(weather_data),
     }
@@ -146,27 +148,6 @@ def _cache_wait_seconds():
     return min(max(seconds, 0.0), 5.0)
 
 
-def _cleanup_local_cache(now_ts=None):
-    now_ts = now_ts if now_ts is not None else _now_ts()
-    expired_keys = [
-        key for key, item in _LOCAL_COMMUNITY_RISK_CACHE.items()
-        if item.get('expires_at', 0) <= now_ts
-    ]
-    for key in expired_keys:
-        _LOCAL_COMMUNITY_RISK_CACHE.pop(key, None)
-
-    if len(_LOCAL_COMMUNITY_RISK_CACHE) <= _LOCAL_CACHE_MAX_ITEMS:
-        return
-
-    sorted_items = sorted(
-        _LOCAL_COMMUNITY_RISK_CACHE.items(),
-        key=lambda item: item[1].get('stored_at', 0)
-    )
-    trim_count = max(len(sorted_items) - _LOCAL_CACHE_MAX_ITEMS, 0)
-    for key, _item in sorted_items[:trim_count]:
-        _LOCAL_COMMUNITY_RISK_CACHE.pop(key, None)
-
-
 def _build_cache_key(cache_params):
     normalized = json.dumps(
         cache_params,
@@ -179,25 +160,29 @@ def _build_cache_key(cache_params):
 
 
 def _get_from_local_cache(cache_key):
-    now_ts = _now_ts()
-    _cleanup_local_cache(now_ts)
-    item = _LOCAL_COMMUNITY_RISK_CACHE.get(cache_key)
-    if not item:
-        return None
-    if item.get('expires_at', 0) <= now_ts:
-        _LOCAL_COMMUNITY_RISK_CACHE.pop(cache_key, None)
-        return None
-    return item.get('payload')
+    with _LOCAL_LOCK:
+        entries = _LOCAL_CACHES.get(current_app._get_current_object(), {})
+        item = entries.get(cache_key)
+        if item is None:
+            return None
+        expires_at, payload = item
+        if expires_at <= _now_ts():
+            del entries[cache_key]
+            return None
+        return payload
 
 
 def _set_local_cache(cache_key, payload, ttl_seconds):
-    now_ts = _now_ts()
-    _cleanup_local_cache(now_ts)
-    _LOCAL_COMMUNITY_RISK_CACHE[cache_key] = {
-        'payload': payload,
-        'stored_at': now_ts,
-        'expires_at': now_ts + ttl_seconds,
-    }
+    now = _now_ts()
+    with _LOCAL_LOCK:
+        entries = _LOCAL_CACHES.setdefault(current_app._get_current_object(), {})
+        entries.pop(cache_key, None)
+        if len(entries) >= _LOCAL_CACHE_MAX_ITEMS:
+            for key in [key for key, (expiry, _) in entries.items() if expiry <= now]:
+                del entries[key]
+            if len(entries) >= _LOCAL_CACHE_MAX_ITEMS:
+                del entries[next(iter(entries))]
+        entries[cache_key] = (now + ttl_seconds, payload)
 
 
 def _wait_for_redis_cache(client, cache_key, ttl_seconds):
@@ -208,51 +193,80 @@ def _wait_for_redis_cache(client, cache_key, ttl_seconds):
     deadline = _now_ts() + _cache_wait_seconds()
     while _now_ts() < deadline:
         time.sleep(0.12)
-        payload = _redis_get_json(client, cache_key, None)
+        payload = redis_cache.read_json(client, cache_key, None)
         if payload is not None:
             _set_local_cache(cache_key, payload, ttl_seconds)
             return payload
     return None
 
 
+# 发布数据和释放租约在 Redis 内一次完成。异常退出只能释放本次取得的租约。
+_FINISH_LEASE = """
+local owner = redis.call('GET', KEYS[1])
+if owner and owner ~= ARGV[1] then return 0 end
+if #KEYS == 1 then return redis.call('DEL', KEYS[1]) end
+local published = redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[2], 'NX')
+if owner then redis.call('DEL', KEYS[1]) end
+return published and 1 or 0
+"""
+
+
 def get_or_build_community_risk_result(cache_params, builder):
-    """读取缓存；未命中时只让一个请求优先计算。"""
+    """读取当前应用或 Redis 的结果，计算结束后原子保护其他任务的租约和结果。"""
     ttl_seconds = _cache_ttl_seconds()
     cache_key = _build_cache_key(cache_params)
-
     local_payload = _get_from_local_cache(cache_key)
     if local_payload is not None:
         return local_payload, True
 
-    redis_client = _get_redis_client()
-    redis_payload = _redis_get_json(redis_client, cache_key, None)
+    client = redis_cache.get_client()
+    redis_payload = redis_cache.read_json(client, cache_key, None)
     if redis_payload is not None:
         _set_local_cache(cache_key, redis_payload, ttl_seconds)
         return redis_payload, True
 
-    has_lock = False
-    lock_key = f'{cache_key}:lock'
-    if redis_client is not None:
+    lock_key = cache_key + ':lock'
+    token = secrets.token_hex(16)
+    if client is not None:
         try:
-            has_lock = bool(redis_client.set(lock_key, '1', nx=True, ex=_cache_lock_seconds()))
+            acquired = client.set(lock_key, token, nx=True, ex=_cache_lock_seconds())
         except Exception as exc:
             logger.warning("社区风险缓存加锁失败，退回本地计算: %s", exc)
-            has_lock = False
+            client = None
+        else:
+            if not acquired:
+                waited = _wait_for_redis_cache(client, cache_key, ttl_seconds)
+                if waited is not None:
+                    return waited, True
+                # 等待超时仍返回本次计算，结果由真正持有租约的 worker 发布。
+                return builder(), False
 
-        if not has_lock:
-            waited_payload = _wait_for_redis_cache(redis_client, cache_key, ttl_seconds)
-            if waited_payload is not None:
-                return waited_payload, True
-
-    try:
+    if client is None:
         payload = builder()
         _set_local_cache(cache_key, payload, ttl_seconds)
-        _redis_set_json(redis_client, cache_key, ttl_seconds, payload)
-    finally:
-        if redis_client is not None and has_lock:
-            try:
-                redis_client.delete(lock_key)
-            except Exception:
-                logger.debug("社区风险缓存解锁失败: %s", lock_key)
+        return payload, False
 
-    return payload, False
+    completed = False
+    try:
+        # 先完成的任务可能在首次读取与取得租约之间已经发布。
+        redis_payload = redis_cache.read_json(client, cache_key, None)
+        if redis_payload is not None:
+            _set_local_cache(cache_key, redis_payload, ttl_seconds)
+            return redis_payload, True
+        payload = builder()
+        try:
+            published = client.eval(_FINISH_LEASE, 2, lock_key, cache_key, token, ttl_seconds,
+                                    json.dumps(payload, ensure_ascii=False))
+            completed = True
+        except Exception as exc:
+            logger.warning("社区风险共享缓存写入未确认，本次直接返回: %s", exc)
+            published = False
+        if published:
+            _set_local_cache(cache_key, payload, ttl_seconds)
+        return payload, False
+    finally:
+        if not completed:
+            try:
+                client.eval(_FINISH_LEASE, 1, lock_key, token)
+            except Exception:
+                logger.debug("社区风险缓存解锁失败", exc_info=True)

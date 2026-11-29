@@ -173,3 +173,11 @@ def utc_to_local_date(dt):
     aware = ensure_utc_aware(dt)
     tz = _resolve_timezone()
     return aware.astimezone(tz).date()
+
+
+def forecast_date(value):
+    """解析和风预报里的日历日期，缓存也接受 date 对象。"""
+    try:
+        return datetime.strptime(str(value), '%Y-%m-%d').date()
+    except Exception:
+        return None

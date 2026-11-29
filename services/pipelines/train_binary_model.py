@@ -26,6 +26,18 @@ print("=" * 70)
 start_time = time.time()
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+if __name__ == '__main__' and not __package__:
+    # 保留从任意目录按文件路径执行训练脚本的入口。
+    import sys
+    sys.path.insert(0, str(ROOT_DIR))
+
+from services.model_features import (
+    season_code as get_season,
+    nullable_training_age as parse_age,
+    normalize_training_gender as normalize_gender,
+)
+from utils.parsers import numeric_age_group as get_age_group
+
 DATA_PATH = ROOT_DIR / 'data' / 'research' / '数据.xlsx'
 MODELS_DIR = ROOT_DIR / 'models'
 
@@ -41,67 +53,16 @@ print(f"  原始数据: {len(df)} 条")
 # ==================== 2. 特征工程 ====================
 print("\n【步骤2】特征工程...")
 
-def parse_age(age_str):
-    if pd.isna(age_str):
-        return None
-    age_str = str(age_str)
-    if '岁' in age_str:
-        try:
-            return float(age_str.replace('岁', ''))
-        except (ValueError, TypeError):
-            return None
-    elif '月' in age_str or '天' in age_str:
-        return 0
-    else:
-        try:
-            return float(age_str)
-        except (ValueError, TypeError):
-            return None
-
 df['年龄数值'] = df['年龄'].apply(parse_age)
 df['就诊时间'] = pd.to_datetime(df['就诊时间'], errors='coerce')
 df['月份'] = df['就诊时间'].dt.month
 df['星期'] = df['就诊时间'].dt.dayofweek
 df['小时'] = df['就诊时间'].dt.hour
 
-def get_season(month):
-    if month in [12, 1, 2]:
-        return 0
-    elif month in [3, 4, 5]:
-        return 1
-    elif month in [6, 7, 8]:
-        return 2
-    else:
-        return 3
-
 df['季节'] = df['月份'].apply(get_season)
-
-def normalize_gender(value):
-    if pd.isna(value):
-        return None
-    value = str(value).strip()
-    if value in ['男', '男性', 'M', 'm', 'male', 'Male']:
-        return '男性'
-    if value in ['女', '女性', 'F', 'f', 'female', 'Female']:
-        return '女性'
-    return None
 
 df['性别规范'] = df['性别'].apply(normalize_gender)
 df['性别编码'] = df['性别规范'].map({'男性': 1, '女性': 0})
-
-def get_age_group(age):
-    if age is None:
-        return 2
-    if age < 18:
-        return 0
-    elif age < 40:
-        return 1
-    elif age < 60:
-        return 2
-    elif age < 80:
-        return 3
-    else:
-        return 4
 
 df['年龄段'] = df['年龄数值'].apply(get_age_group)
 

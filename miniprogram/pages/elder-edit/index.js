@@ -1,3 +1,4 @@
+const { boundToken } = require('../../utils/binding');
 const { api } = require('../../utils/request');
 
 function splitChronic(text) {
@@ -26,10 +27,6 @@ Page({
     busy: false,
   },
 
-  getToken() {
-    return (wx.getStorageSync('api_token') || '').trim();
-  },
-
   async onLoad(options) {
     const mode = options.mode === 'create' ? 'create' : 'edit';
     const pairId = options.pair_id ? parseInt(options.pair_id, 10) : null;
@@ -41,7 +38,7 @@ Page({
   },
 
   async loadPair(pairId) {
-    const token = this.getToken();
+    const token = boundToken();
     if (!token) {
       wx.reLaunch({ url: '/pages/bind-token/index' });
       return;
@@ -76,7 +73,7 @@ Page({
 
   async onSave() {
     if (this.data.busy) return;
-    const token = this.getToken();
+    const token = boundToken();
     if (!token) {
       wx.reLaunch({ url: '/pages/bind-token/index' });
       return;

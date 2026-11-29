@@ -19,6 +19,16 @@ def parse_int(value, default=None):
         return default
 
 
+def bounded_int(value, default, minimum=None, maximum=None):
+    """数值缺失时取默认值，再裁剪到页面允许范围。"""
+    parsed = parse_int(value, default)
+    if minimum is not None:
+        parsed = max(minimum, parsed)
+    if maximum is not None:
+        parsed = min(maximum, parsed)
+    return parsed
+
+
 def parse_float(value, default=None):
     """安全转换为浮点数"""
     if value in (None, ''):
@@ -100,13 +110,16 @@ def get_age_group(age):
     - 3: 60-79岁 (老年)
     - 4: 80岁以上 (高龄)
     """
-    if age is None:
-        return 2  # 默认中年
     try:
-        age = float(age)
+        return numeric_age_group(float(age))
     except (TypeError, ValueError):
         return 2
-    
+
+
+def numeric_age_group(age):
+    """标准模型的五档数值年龄编码，空值沿用训练时的中年档。"""
+    if age is None:
+        return 2
     if age < 18:
         return 0
     elif age < 40:

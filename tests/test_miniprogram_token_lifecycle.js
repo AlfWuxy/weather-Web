@@ -1,3 +1,4 @@
+const { pageDependencies } = require('./helpers/miniprogram.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,16 +9,17 @@ function loadPage(pageName, failure) {
   let page;
   const calls = [];
   const source = fs.readFileSync(path.join(__dirname, '..', 'miniprogram', 'pages', pageName, 'index.js'), 'utf8');
-  const context = {
-    require: () => ({ api: async (request) => { calls.push(['api', request]); if (failure) throw new Error(failure); } }),
-    Page: (value) => { page = value; },
-    wx: {
-      getStorageSync: () => 'active-token',
-      removeStorageSync: (key) => calls.push(['remove', key]),
-      reLaunch: () => calls.push(['navigate']),
-      showModal: (data) => calls.push(['modal', data]),
-    },
+  const wx = {
+    getStorageSync: () => 'active-token',
+    removeStorageSync: (key) => calls.push(['remove', key]),
+    reLaunch: () => calls.push(['navigate']),
+    showModal: (data) => calls.push(['modal', data]),
   };
+  const request = { api: async (options) => {
+    calls.push(['api', options]);
+    if (failure) throw new Error(failure);
+  } };
+  const context = { wx, require: pageDependencies(wx, request), Page: (value) => { page = value; } };
   vm.runInNewContext(source, context);
   page.setData = (values) => Object.assign(page.data, values);
   return { page, calls };
@@ -46,3 +48,15 @@ for (const [pageName, handler] of [['settings', 'logout'], ['bind-token', 'onCle
     assert.equal(calls.some(([type]) => type === 'remove'), true);
   });
 }
+
+test('撤销旧绑定的响应不能清除后来写入的凭证', async () => {
+  let current = 'previous';
+  const wx = {
+    getStorageSync: () => current,
+    removeStorageSync: () => assert.fail('新绑定应保留'),
+  };
+  const request = { api: async () => { current = 'replacement'; } };
+  const { revokeBinding } = pageDependencies(wx, request)('../../utils/binding');
+  assert.equal(await revokeBinding(), false);
+  assert.equal(current, 'replacement');
+});

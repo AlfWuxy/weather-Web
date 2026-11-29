@@ -17,19 +17,18 @@ from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, request
 
-from core.audit import _get_client_ip
+from core.client_ip import client_ip as request_client_ip
 from core.db_models import FamilyMember, FamilyMemberProfile, Pair, User
 from core.extensions import db, limiter
 from core.security import hash_identifier
 from core.time_utils import utcnow
-from core.usage import log_usage_event, verify_api_token
+from core.usage import PILOT_EVENT_TYPES, log_usage_event, verify_api_token
 from core.input_limits import validate_event_meta
 from core.resource_budget import ResourceLimitError, setting
 from core.weather import get_weather_with_cache, is_qweather_online_weather
-from services.api_service import PILOT_EVENT_TYPES
 from services.location_resolver import resolve_location
 from services.warning_service import get_qweather_warnings
-from services.user._common import _create_pair_record
+from services.pairing import create_pair_record
 from utils.parsers import safe_json_loads
 from utils.validators import sanitize_input
 
@@ -48,7 +47,7 @@ def _bearer_token() -> str:
 
 def _mp_rate_limit_key() -> str:
     """外层限流使用稳定客户端 IP，避免轮换无效 Bearer 换桶。"""
-    client_ip = _get_client_ip() or request.remote_addr or "unknown"
+    client_ip = request_client_ip() or request.remote_addr or "unknown"
     return f"mp-ip:{hash_identifier(client_ip)}"
 
 
@@ -259,11 +258,10 @@ def elders_create():
             profile = FamilyMemberProfile(member_id=member.id, alert_enabled=True)
             db.session.add(profile)
 
-        pair = _create_pair_record(
+        pair = create_pair_record(
             caregiver_id=g.api_user_id,
             location_query=location_query,
             member_id=member.id,
-            flush=True
         )
         db.session.commit()
     except ResourceLimitError:

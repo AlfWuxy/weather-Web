@@ -15,10 +15,11 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.app import create_app  # noqa: E402
 from core.constants import DEFAULT_CITY_LABEL  # noqa: E402
-from core.db_models import WeatherCache, WeatherData  # noqa: E402
+from core.db_models import WeatherCache  # noqa: E402
 from core.extensions import db  # noqa: E402
 from core.weather import normalize_location_name  # noqa: E402
 from core.time_utils import today_local, utcnow  # noqa: E402
+from services.pipelines.weather_observation import write_daily_observation  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -55,24 +56,6 @@ def _upsert_cache(location, weather_data, fetched_at):
     return cache
 
 
-def _upsert_daily(location, weather_data, target_date):
-    record = WeatherData.query.filter_by(date=target_date, location=location).first()
-    if record is None:
-        record = WeatherData(date=target_date, location=location)
-        db.session.add(record)
-
-    record.temperature = weather_data.get('temperature')
-    record.temperature_max = weather_data.get('temperature_max')
-    record.temperature_min = weather_data.get('temperature_min')
-    record.humidity = weather_data.get('humidity')
-    record.pressure = weather_data.get('pressure')
-    record.weather_condition = weather_data.get('weather_condition')
-    record.wind_speed = weather_data.get('wind_speed')
-    record.pm25 = weather_data.get('pm25')
-    record.aqi = weather_data.get('aqi')
-    return record
-
-
 def _resolve_locations(locations):
     if locations:
         return locations
@@ -107,7 +90,7 @@ def sync_weather_cache(locations=None, update_daily=True):
             try:
                 _upsert_cache(location, weather_data, fetched_at)
                 if update_daily:
-                    _upsert_daily(location, weather_data, target_date)
+                    write_daily_observation(location, target_date, weather_data)
                 db.session.commit()
             except Exception as exc:
                 logger.exception("Weather cache upsert failed for %s: %s", location, exc)

@@ -58,7 +58,7 @@ def _seed_active_and_inactive_statuses(db_session):
 
 
 def test_snapshot_excludes_inactive_pair_from_all_action_rate_numerators(db_session):
-    from services.user._helpers import _build_community_snapshot
+    from services.care_activity import community_snapshot
 
     status_date = _seed_active_and_inactive_statuses(db_session)
     stale_record = CommunityDaily(
@@ -73,21 +73,23 @@ def test_snapshot_excludes_inactive_pair_from_all_action_rate_numerators(db_sess
     db_session.add(stale_record)
     db_session.commit()
 
-    snapshot = _build_community_snapshot('行动率测试社区', status_date)
+    snapshot = community_snapshot('行动率测试社区', status_date)
 
     assert snapshot['total_people'] == 1
     assert snapshot['confirm_rate'] == 0
     assert snapshot['escalation_rate'] == 0
     assert snapshot['help_rate'] == 0
     assert snapshot['flag_count'] == 0
+    assert snapshot['outreach_summary'] == '旧聚合记录'
+    assert snapshot['risk_distribution']['极高'] == 1
 
 
 def test_refresh_persists_active_pair_denominator_and_numerators(db_session):
-    from services.user._helpers import _refresh_community_daily
+    from services.care_activity import refresh_community_daily
 
     status_date = _seed_active_and_inactive_statuses(db_session)
 
-    _refresh_community_daily('行动率测试社区', status_date)
+    refresh_community_daily('行动率测试社区', status_date)
     record = CommunityDaily.query.filter_by(
         community_code='行动率测试社区',
         date=status_date,
@@ -100,12 +102,12 @@ def test_refresh_persists_active_pair_denominator_and_numerators(db_session):
     assert risk_distribution == {'低风险': 1, '中风险': 0, '高风险': 0, '极高': 0}
 
 
-def test_public_refresh_uses_the_same_active_pair_population(db_session):
-    from services.public_service import _refresh_community_daily
+def test_refresh_reflects_escalation_after_an_active_pair_changes(db_session):
+    from services.care_activity import refresh_community_daily
 
     status_date = _seed_active_and_inactive_statuses(db_session)
 
-    _refresh_community_daily('行动率测试社区', status_date)
+    refresh_community_daily('行动率测试社区', status_date)
     record = CommunityDaily.query.filter_by(
         community_code='行动率测试社区',
         date=status_date,
@@ -129,5 +131,33 @@ def test_public_refresh_uses_the_same_active_pair_population(db_session):
     active_status.relay_stage = 'backup'
     db_session.commit()
 
-    _refresh_community_daily('行动率测试社区', status_date)
+    refresh_community_daily('行动率测试社区', status_date)
     assert record.escalation_rate == 1
+
+
+def test_snapshot_queries_handle_more_people_than_sql_parameters(db_session):
+    import sqlite3
+    from services.care_activity import community_snapshot
+
+    day = _seed_active_and_inactive_statuses(db_session)
+    owner = User.query.filter_by(username='action-rate-owner').one()
+    for number in range(24):
+        _create_pair(db_session, owner.id, str(85000000 + number), 'active')
+    db_session.commit()
+    connection = db_session.connection().connection.driver_connection
+    previous = connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 16)
+    try:
+        assert community_snapshot('行动率测试社区', day)['total_people'] == 25
+    finally:
+        connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+
+
+def test_caregiver_can_read_pair_detail_and_community_snapshot(client, db_session):
+    _seed_active_and_inactive_statuses(db_session)
+    pair = Pair.query.filter_by(status='active').one()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(pair.caregiver_id)
+        session['_fresh'] = True
+    response = client.get(f'/caregiver/pair/{pair.id}')
+    assert response.status_code == 200
+    assert '行动率测试社区' in response.get_data(as_text=True)

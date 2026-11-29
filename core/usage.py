@@ -20,6 +20,21 @@ from core.time_utils import utcnow
 
 logger = logging.getLogger(__name__)
 
+PILOT_EVENT_TYPES = {
+    'pair_created',
+    'elder_profile_created',
+    'elder_profile_updated',
+    'template_view',
+    'template_copy',
+    'push_sent',
+    'push_failed',
+    'push_click',
+    'feedback_submitted',
+    'help_flagged',
+    'checkin_confirmed',
+    'wxoa_land',
+}
+
 
 def create_api_token(user_id, name=None):
     """Create an API token for miniprogram binding.
@@ -70,12 +85,8 @@ def api_token_ttl_days():
         return 30
 
 
-def revoke_api_tokens(user_id, token_id=None):
-    """仅撤销指定所有者的凭证，由调用方与账号变更一起提交。"""
-    query = ApiToken.query.filter_by(user_id=user_id, revoked_at=None)
-    if token_id is not None:
-        query = query.filter_by(id=token_id)
-    return query.update({'revoked_at': utcnow()}, synchronize_session='fetch')
+# 保留账户服务已使用的函数入口，共享模型的撤销事务。
+revoke_api_tokens = ApiToken.revoke_for_user
 
 
 def log_usage_event(event_type, user_id=None, pair_id=None, member_id=None, source='web', meta=None):

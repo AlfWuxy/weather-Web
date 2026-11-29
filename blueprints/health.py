@@ -126,18 +126,6 @@ def family_members():
         profiles = FamilyMemberProfile.query.filter(FamilyMemberProfile.member_id.in_(member_ids)).all()
     profile_map = {p.member_id: p for p in profiles}
 
-    diary_entries = HealthDiary.query.filter_by(user_id=current_user.id).order_by(HealthDiary.entry_date.desc()).all()
-    last_diary_map = {}
-    for entry in diary_entries:
-        if entry.member_id and entry.member_id not in last_diary_map:
-            last_diary_map[entry.member_id] = entry
-
-    reminders = MedicationReminder.query.filter_by(user_id=current_user.id).order_by(MedicationReminder.created_at.desc()).all()
-    last_reminder_map = {}
-    for reminder in reminders:
-        if reminder.member_id and reminder.member_id not in last_reminder_map:
-            last_reminder_map[reminder.member_id] = reminder
-
     user_location = ensure_user_location_valid()
     weather_data, _ = get_weather_with_cache(user_location)
     weather_available = is_qweather_online_weather(weather_data)
@@ -184,8 +172,6 @@ def family_members():
             'profile': profile_ctx,
             'alerts': alerts,
             'today_tip': alerts[0] if alerts else None,
-            'last_diary': last_diary_map.get(member.id),
-            'last_reminder': last_reminder_map.get(member.id)
         })
 
     search_query = sanitize_input(request.args.get('q'), max_length=50)

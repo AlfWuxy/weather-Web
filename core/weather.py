@@ -1,130 +1,45 @@
 # -*- coding: utf-8 -*-
 """Weather-related helpers."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 import json
 import logging
 import math
-import time
 
 from flask import current_app, session, has_app_context, has_request_context, request
 from flask_login import current_user
 
+from core import redis_cache
 from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
 from core.guest import is_guest_user
 from core.extensions import db
 from core.db_models import Community, ForecastCache, WeatherCache, WeatherData
-from core.time_utils import today_local, utcnow, ensure_utc_aware
+from core.time_utils import ensure_utc_aware, forecast_date, today_local, utcnow
 from utils.parsers import parse_bool, safe_json_loads
 
 logger = logging.getLogger(__name__)
 _weather_fetcher = None
-_REDIS_CLIENT_KEY = 'redis_client'
-_REDIS_UNAVAILABLE_KEY = 'redis_unavailable'
-_REDIS_COOLDOWN_SECONDS = 60
 
 
 def register_weather_fetcher(fetcher):
-    """Register a weather fetcher for dependency injection."""
+    """在应用内注册专属天气源，无上下文时显式设置默认源。"""
     global _weather_fetcher
-    _weather_fetcher = fetcher
     if has_app_context():
         current_app.extensions['weather_fetcher'] = fetcher
+    else:
+        _weather_fetcher = fetcher
     return fetcher
 
 
 def get_weather_fetcher():
     if has_app_context():
-        return current_app.extensions.get('weather_fetcher') or _weather_fetcher
+        return current_app.extensions.get('weather_fetcher', _weather_fetcher)
     return _weather_fetcher
-
-
-def _redis_in_cooldown():
-    if not has_app_context():
-        return True
-    unavailable_until = current_app.extensions.get(_REDIS_UNAVAILABLE_KEY)
-    if not unavailable_until:
-        return False
-    if isinstance(unavailable_until, (int, float)):
-        if time.time() < unavailable_until:
-            return True
-        current_app.extensions.pop(_REDIS_UNAVAILABLE_KEY, None)
-        return False
-    current_app.extensions[_REDIS_UNAVAILABLE_KEY] = time.time() + _REDIS_COOLDOWN_SECONDS
-    return True
-
-
-def _mark_redis_unavailable():
-    if has_app_context():
-        current_app.extensions[_REDIS_UNAVAILABLE_KEY] = time.time() + _REDIS_COOLDOWN_SECONDS
-
-
-def _mark_redis_available():
-    if has_app_context():
-        current_app.extensions.pop(_REDIS_UNAVAILABLE_KEY, None)
-
-
-def _get_redis_client():
-    if not has_app_context():
-        return None
-    if _redis_in_cooldown():
-        return None
-    if _REDIS_CLIENT_KEY in current_app.extensions:
-        return current_app.extensions.get(_REDIS_CLIENT_KEY)
-    redis_url = (
-        current_app.config.get('WEATHER_CACHE_REDIS_URL')
-        or current_app.config.get('REDIS_URL')
-        or ''
-    )
-    redis_url = redis_url.strip() if isinstance(redis_url, str) else redis_url
-    if not redis_url:
-        _mark_redis_unavailable()
-        return None
-    try:
-        import redis  # type: ignore
-    except ImportError:
-        logger.warning("redis 未安装，跳过 Redis 缓存。")
-        _mark_redis_unavailable()
-        return None
-    try:
-        client = redis.Redis.from_url(redis_url, decode_responses=True)
-    except Exception as exc:
-        logger.warning("Redis 初始化失败: %s", exc)
-        _mark_redis_unavailable()
-        return None
-    current_app.extensions[_REDIS_CLIENT_KEY] = client
-    _mark_redis_available()
-    return client
 
 
 def _redis_cache_key(prefix, *parts):
     safe_parts = [str(part).strip() for part in parts if part is not None]
     return ':'.join([prefix] + safe_parts)
 
-
-def _redis_get_json(client, key, default):
-    if client is None:
-        return None
-    try:
-        payload = client.get(key)
-        _mark_redis_available()
-    except Exception as exc:
-        logger.warning("Redis 读取失败，已跳过: %s", exc)
-        _mark_redis_unavailable()
-        return None
-    if not payload:
-        return None
-    return safe_json_loads(payload, default)
-
-
-def _redis_set_json(client, key, ttl_seconds, payload):
-    if client is None:
-        return
-    try:
-        client.setex(key, ttl_seconds, json.dumps(payload, ensure_ascii=False))
-        _mark_redis_available()
-    except Exception as exc:
-        logger.warning("Redis 写入失败，已忽略: %s", exc)
-        _mark_redis_unavailable()
 
 def is_demo_mode():
     """Check if demo mode is enabled via config, session, or query param."""
@@ -351,9 +266,9 @@ def get_weather_with_cache(location, ttl_minutes=None):
     if ttl_minutes is None:
         ttl_minutes = current_app.config.get('WEATHER_CACHE_TTL_MINUTES', WEATHER_CACHE_TTL_MINUTES)
     ttl_seconds = max(int(ttl_minutes * 60), 60)
-    redis_client = _get_redis_client()
+    redis_client = redis_cache.get_client()
     redis_key = _redis_cache_key('weather:current', location)
-    redis_payload = _redis_get_json(redis_client, redis_key, {})
+    redis_payload = redis_cache.read_json(redis_client, redis_key, {})
     if redis_payload is not None:
         return redis_payload, True
     now = utcnow()
@@ -381,7 +296,7 @@ def get_weather_with_cache(location, ttl_minutes=None):
     if not weather_data:
         weather_data = get_fallback_weather_data()
     try:
-        _redis_set_json(redis_client, redis_key, ttl_seconds, weather_data)
+        redis_cache.write_json(redis_client, redis_key, ttl_seconds, weather_data)
         if cache:
             cache.payload = json.dumps(weather_data, ensure_ascii=False)
             cache.fetched_at = now
@@ -425,9 +340,9 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
     if ttl_minutes is None:
         ttl_minutes = current_app.config.get('FORECAST_CACHE_TTL_MINUTES', 20)
     ttl_seconds = max(int(ttl_minutes * 60), 60)
-    redis_client = _get_redis_client()
+    redis_client = redis_cache.get_client()
     redis_key = _redis_cache_key('weather:forecast', location, days)
-    redis_payload = _redis_get_json(redis_client, redis_key, [])
+    redis_payload = redis_cache.read_json(redis_client, redis_key, [])
     if redis_payload is not None:
         return redis_payload, True
     now = utcnow()
@@ -455,7 +370,7 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
     if not forecast_data:
         forecast_data = []
     try:
-        _redis_set_json(redis_client, redis_key, ttl_seconds, forecast_data)
+        redis_cache.write_json(redis_client, redis_key, ttl_seconds, forecast_data)
         if cache:
             cache.payload = json.dumps(forecast_data, ensure_ascii=False)
             cache.fetched_at = now
@@ -476,13 +391,6 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
     return forecast_data, False
 
 
-def _qweather_forecast_date(value):
-    try:
-        return datetime.strptime(str(value), '%Y-%m-%d').date()
-    except Exception:
-        return None
-
-
 def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=None):
     """校验缓存是否确实来自和风天气，避免复用 mock 或融合缓存。"""
     if not isinstance(forecast_data, list) or not forecast_data:
@@ -490,7 +398,7 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
     if days is not None and len(forecast_data) < int(days):
         return False
     if expected_start_date is not None:
-        expected_start_date = _qweather_forecast_date(expected_start_date)
+        expected_start_date = forecast_date(expected_start_date)
     for index, item in enumerate(forecast_data[:days or len(forecast_data)]):
         if not isinstance(item, dict):
             return False
@@ -506,7 +414,7 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
             if not math.isfinite(value):
                 return False
         if expected_start_date is not None:
-            item_date = _qweather_forecast_date(item.get('date') or item.get('forecast_date'))
+            item_date = forecast_date(item.get('date') or item.get('forecast_date'))
             if item_date != expected_start_date + timedelta(days=index):
                 return False
     return True
@@ -541,9 +449,9 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
     ttl_seconds = max(int(ttl_minutes * 60), 60)
     cache_location = f'qweather-only:{location}'
     expected_start_date = today_local()
-    redis_client = _get_redis_client()
+    redis_client = redis_cache.get_client()
     redis_key = _redis_cache_key('weather:qweather_forecast', location, days)
-    redis_payload = _redis_get_json(redis_client, redis_key, {})
+    redis_payload = redis_cache.read_json(redis_client, redis_key, {})
     forecast_data, meta = _parse_qweather_only_cache_payload(
         redis_payload,
         days,
@@ -603,7 +511,7 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
         'meta': meta,
     }
     try:
-        _redis_set_json(redis_client, redis_key, ttl_seconds, cache_payload)
+        redis_cache.write_json(redis_client, redis_key, ttl_seconds, cache_payload)
         if cache:
             cache.payload = json.dumps(cache_payload, ensure_ascii=False)
             cache.fetched_at = now

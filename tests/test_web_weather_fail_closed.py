@@ -74,19 +74,16 @@ def _patch_caregiver_location(monkeypatch):
 
 def test_heat_weather_guard_rejects_mock_and_missing_critical_fields():
     """mock 与缺少任一热风险关键字段的天气都不可进入计算。"""
-    from services.user.caregiver_service import _heat_weather_available as caregiver_ready
-    from services.user.community_service import _heat_weather_available as community_ready
+    from services.care_guidance import heat_weather_available
 
-    assert caregiver_ready(REAL_WEATHER) is True
-    assert community_ready(REAL_WEATHER) is True
-    assert caregiver_ready(MOCK_WEATHER) is False
-    assert community_ready(MOCK_WEATHER) is False
-
-    for missing_field in ('temperature', 'temperature_max', 'temperature_min', 'humidity'):
+    assert heat_weather_available(REAL_WEATHER)
+    assert not heat_weather_available(MOCK_WEATHER)
+    for field in ('temperature', 'temperature_max', 'temperature_min', 'humidity'):
         incomplete = dict(REAL_WEATHER)
-        incomplete.pop(missing_field)
-        assert caregiver_ready(incomplete) is False
-        assert community_ready(incomplete) is False
+        incomplete.pop(field)
+        assert not heat_weather_available(incomplete)
+        for invalid in (float('nan'), float('inf'), 'bad'):
+            assert not heat_weather_available({**REAL_WEATHER, field: invalid})
 
 
 def test_caregiver_dashboard_does_not_calculate_mock_weather(
@@ -104,7 +101,7 @@ def test_caregiver_dashboard_does_not_calculate_mock_weather(
         lambda _location: (dict(MOCK_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.caregiver_service.HeatActionService.calculate_heat_risk',
+        'services.care_guidance.HeatActionService.calculate_heat_risk',
         lambda *_args, **_kwargs: pytest.fail('mock 天气不应进入热风险计算'),
     )
 
@@ -135,7 +132,7 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
         lambda _location: (dict(MOCK_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.caregiver_service.get_consecutive_hot_days',
+        'services.care_guidance.get_consecutive_hot_days',
         lambda *_args, **_kwargs: pytest.fail('mock 天气不应读取连续高温天数'),
     )
 
@@ -170,11 +167,11 @@ def test_community_pages_do_not_generate_mock_risk_messages(
     db_session.commit()
     _login_as(client, user.id)
     monkeypatch.setattr(
-        'services.user.community_service.get_weather_with_cache',
+        'services.care_guidance.get_weather_with_cache',
         lambda _location: (dict(MOCK_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.community_service.HeatActionService.calculate_heat_risk',
+        'services.care_guidance.HeatActionService.calculate_heat_risk',
         lambda *_args, **_kwargs: pytest.fail('mock 天气不应进入社区热风险计算'),
     )
 
@@ -222,15 +219,11 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
         lambda _location: (dict(REAL_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.community_service.get_weather_with_cache',
+        'services.care_guidance.get_weather_with_cache',
         lambda _location: (dict(REAL_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.caregiver_service.get_consecutive_hot_days',
-        lambda *_args, **_kwargs: 0,
-    )
-    monkeypatch.setattr(
-        'services.user.community_service.get_consecutive_hot_days',
+        'services.care_guidance.get_consecutive_hot_days',
         lambda *_args, **_kwargs: 0,
     )
 
@@ -248,3 +241,33 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
     assert 'id="groupMessage-1"' in community_body
     assert '今日热风险：极高' in community_body
     assert '天气更新中' not in community_body
+
+
+@pytest.mark.parametrize('url', ['/pairs', '/caregiver'])
+def test_caregiver_computes_weather_once_per_resolved_location(client, db_session, monkeypatch, url):
+    from collections import Counter
+
+    from core.db_models import PairActionToken
+    from services.user import caregiver_service
+
+    owner = _create_user(db_session, 'many-pairs', 'caregiver')
+    for suffix, label in enumerate(['甲', '甲', '别名', '乙']):
+        pair = _create_pair(db_session, owner.id, f'9032000{suffix}')
+        pair.location_query = label
+    db_session.commit()
+    _login_as(client, owner.id)
+    monkeypatch.setattr(caregiver_service, 'resolve_location', lambda label: {
+        'location_code': 'code-b' if label == '乙' else 'code-a', 'display_name': label,
+    })
+    assessments = Counter()
+    original = caregiver_service.assess_heat_weather
+
+    def assess(location, weather):
+        assessments[location] += 1
+        return original(location, weather)
+
+    monkeypatch.setattr(caregiver_service, 'assess_heat_weather', assess)
+    monkeypatch.setattr(caregiver_service, 'get_weather_with_cache', lambda _: (dict(REAL_WEATHER), True))
+    assert client.get(url).status_code == 200
+    assert assessments == {'code-a': 1, 'code-b': 1}
+    assert len({token.pair_id for token in PairActionToken.query.all()}) == 4

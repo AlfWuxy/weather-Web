@@ -5,8 +5,6 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 import inspect
 import json
-import shutil
-import subprocess
 import threading
 import time
 
@@ -332,34 +330,10 @@ def test_service_has_no_real_data_or_notification_imports():
 
 
 @pytest.fixture
-def redis_app(tmp_path):
-    binary = shutil.which('redis-server')
-    if binary is None:
-        pytest.skip('未安装 redis-server，真实 Redis 原子脚本需在有该工具的环境执行')
-    redis = pytest.importorskip('redis')
-    # 仅启动本用例专用进程，不读取宿主配置，也不监听 TCP 或写入持久化文件。
-    socket_path = str(tmp_path / 'redis.sock')
-    process = subprocess.Popen([
-        binary, '--port', '0', '--save', '', '--appendonly', 'no',
-        '--unixsocket', socket_path, '--unixsocketperm', '700',
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    client = redis.Redis(unix_socket_path=socket_path, decode_responses=True, socket_timeout=1)
-    try:
-        for _ in range(100):
-            try:
-                if client.ping():
-                    break
-            except redis.RedisError:
-                time.sleep(0.02)
-        else:
-            pytest.fail('测试专用 Redis 未就绪')
-        app = Flask(__name__)
-        app.config.update(TESTING=True, GUEST_EXPERIENCE_REDIS_CLIENT=client)
-        yield app, client
-    finally:
-        client.close()
-        process.terminate()
-        process.wait(timeout=5)
+def redis_app(isolated_redis_client):
+    app = Flask(__name__)
+    app.config.update(TESTING=True, GUEST_EXPERIENCE_REDIS_CLIENT=isolated_redis_client)
+    return app, isolated_redis_client
 
 
 def test_real_redis_preserves_schema_fixed_ttl_and_cas(redis_app):

@@ -1,480 +1,112 @@
-# 系统架构文档
+# 宜老天气通架构
 
-> 版本: 2026-01-29  
-> 项目: 天气变化与社区居民健康风险预测系统
+本图描述公开主线的模块和状态所有权。浏览器、微信公众号入口与微信小程序共享 Flask 和 SQLAlchemy。公开行动页按短码或行动链接识别照护关系，登录用户、游客和小程序各有自己的身份与数据边界。
 
----
-
-## 1. 当前架构概览
-
-### 1.1 系统架构图
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                         客户端层                                 │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐        │
-│  │ 浏览器   │  │ 管理后台 │  │ 老人模式 │  │ 游客模式 │        │
-│  └────┬─────┘  └────┬─────┘  └────┬─────┘  └────┬─────┘        │
-└───────┼─────────────┼─────────────┼─────────────┼───────────────┘
-        │             │             │             │
-┌───────┴─────────────────────────────────────────────────────────┐
-│                         Flask 应用层                              │
-│  ┌────────────────────────────────────────────────────────────┐ │
-│  │  app.py (薄入口)  →  core/app.py (工厂/CLI/蓝图注册)        │ │
-│  │  blueprints/ (路由层)  +  core/ (配置/扩展/安全/钩子)       │ │
-│  └────────────────────────────────────────────────────────────┘ │
-└───────┬─────────────────────────────────────────────────────────┘
-        │
-┌───────┴─────────────────────────────────────────────────────────┐
-│                         服务层 (services/)                       │
-│  weather / forecast / dlnm / chronic / ml / ai / community ...  │
-└───────┬─────────────────────────────────────────────────────────┘
-        │
-┌───────┴─────────────────────────────────────────────────────────┐
-│                         外部服务层                               │
-│  QWeather / Open-Meteo / AMap / SiliconFlow / Redis             │
-└───────┬─────────────────────────────────────────────────────────┘
-        │
-┌───────┴─────────────────────────────────────────────────────────┐
-│                         数据层                                   │
-│  SQLAlchemy + SQLite/PostgreSQL + 天气缓存/预测缓存              │
-└─────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+    Web[浏览器 / 公众号] --> Views[Jinja 页面蓝图]
+    MP[小程序页面] --> Request[utils/request.js] --> API[mp_api 蓝图]
+    Web --> APIWeb[Web API]
+    Factory[core.app.create_app] --> Views & API & APIWeb
+    Views & API & APIWeb --> Care[照护 / 社区 / 游客服务]
+    Views & APIWeb --> Risk[健康预测 / GIS / 分析]
+    Care & Risk --> Weather[天气来源校验与缓存]
+    Weather --> Providers[和风 / Open-Meteo]
+    Care & Weather --> DB[(SQLAlchemy / SQLite)]
+    Weather --> Redis[(可选 Redis)]
+    Jobs[CLI / pipelines] --> Weather & DB
+    Jobs --> Dispatch[预警与推送去重] --> Delivery[WxPusher]
+    Risk --> Assets[版本化模型 / GIS 静态数据]
 ```
 
-### 1.2 当前问题
+运行 `python scripts/architecture_graph.py --dot` 可生成具体到模块的有向图，`--all --dot` 同时包含脚本、迁移和测试。不带参数可查看处于环中的有向边。图包含 Python 源码中的相对、绝对、条件和延迟导入。加上 `--ui` 会从 Python 视图连接到 Jinja 模板、宏、静态文件，以及小程序清单和 CommonJS 字面量引用。框架注册、包初始化副作用、动态字符串查找和 HTTP 调用需要从下表的入口追踪。
 
-| 问题 | 严重性 | 说明 |
-|------|--------|------|
-| 文档与代码不一致 | 🔴 高 | 架构文档仍描述旧的巨型 app.py 与目录结构 |
-| 服务层依赖框架上下文 | 🟡 中 | 部分服务仍依赖 request/current_app，影响可测性 |
-| 废弃模块未清理 | 🟡 中 | 部分服务文件已标记废弃但仍保留 |
-| API 规范化不足 | 🟡 中 | 缺少统一的 OpenAPI 文档与请求校验 |
-| 可观测性不足 | 🟢 低 | 仅日志+可选 Sentry，缺少指标/Tracing |
+## 入口、状态所有权与验证
 
----
+| 修改对象 | 权威来源和接口 | 状态范围与主要契约 |
+| --- | --- | --- |
+| 应用、路由、CLI | `app.py` 导出 WSGI 应用与历史模型名，`core/app.py` 装配扩展、蓝图、CLI | URL、HTTP 方法、endpoint、登录与限流装饰器以注册后的 `app.url_map` 和路由测试为准 |
+| 配置 | `core/config.py:configure_app`、`core/constants.py` 的静态默认值（根 `config.py` 保留导入契约）、`.env.example` | 应用配置与部署环境分开。SQLite 路径和连接选项由配置层解析 |
+| 身份与权限 | `core/auth.py` 加载用户，`core/security.py` 管 CSRF、哈希和限流键，`core/client_ip.py` 解析可信代理来源，`core/community_access.py` 判定患者资料范围 | 正式账号和照护关系保存在数据库。游客以独立会话身份访问临时体验数据。小程序验证 Bearer token |
+| 业务数据 | `core/db_models.py`、`core/resource_budget.py` 定义表，`migrations/` 管已有数据升级 | 配对、每日确认、家庭成员、通知、投递和额度有各自的主键与事务边界。空库建表并 stamp，旧库走 Alembic |
+| 游客状态 | `core/guest.py`、`services/guest_experience.py` | 会话只持有身份等小量信息。服务负责临时存储、有效期、容量及不可用响应 |
+| 天气与预报 | `core/weather.py` 负责应用内 fetcher、缓存与来源验证。`services/weather_service.py` 负责供应商请求。`forecast_service.py` 逐日生成健康预报，`services/forecast_summary.py` 从日条目生成周报 | 可选 Redis 的连接与 JSON 读写归 `core/redis_cache.py`。SQL 缓存、实测历史和演示数据具有不同来源与时效。来源或字段缺失时，各入口遵守既有降级契约 |
+| 风险与研究模型 | `heat_action_service.py`、`chronic_risk_service.py`、`dlnm_risk_service.py`、`ml_prediction_service.py` 和 `services/pipelines/` | 热行动、慢病风险、DLNM 相对风险、分类概率有不同输入与输出。模型配置、特征顺序和单位与发布产物配套 |
+| 社区与 GIS | `community_risk_service.py` 与 `community_risk_cache.py` 计算及缓存社区指标。`heat_exposure_gis_service.py`、`heat_risk_workbench_service.py`、`heat_risk_poi_service.py` 分别负责旧版图层、每日决策与点位。共用 `heat_risk_grid.py` 读取底图并定位 | 版本化 GeoJSON/JSON、预报日和核验日期各有时效。候选点位、营业状态、设施核验和空间位置须分别保留 |
+| 预警与投递 | `warning_service.py` 读取官方预警。`services/push/dispatch.py` 决定触发、去重和记录。`wxpusher.py` 发送 | 投递行记录结果。重试、并发和费用按供应商及投递规则处理。告警颜色、CAP 严重度、热行动等级各用自己的语义 |
+| 日志与错误 | `core/hooks.py` 管请求标识和输入边界。`core/audit.py:write_audit_entry` 在调用方事务内写保存点，`utils/audit_log.py` 负责结构化安全日志。`core/usage.py`、`analytics_privacy.py` 管埋点。`utils/error_handlers.py` 管通用 API 异常 | 数据库审计、结构化安全日志、允许字段受限的产品埋点有不同消费者。两个审计入口都以警告级别记录写库异常类型。端点的状态码、错误字段、页面重定向由契约测试覆盖 |
+| 页面与设计 | `templates/base.html` 管全局资源顺序、导航。`templates/partials/` 管共享片段。`static/css/yilao.css` 等主题层和页面专属样式按加载顺序生效 | 浏览器临时交互归具体组件。旧 GIS 与工作台可配置切换。涉及主题或脚本的改动验证对应页面、数据缺失及浏览器状态 |
+| 小程序 | `miniprogram/app.json` 定义入口。`miniprogram/utils/request.js` 对应 `blueprints/mp_api.py`，`miniprogram/utils/binding.js` 管绑定、替换与撤销 | 返回体、分页元数据、401、设备绑定和服务端撤销有 Node 与 Flask 双侧测试 |
+| 测试与工具链 | `pytest.ini`、`tests/conftest.py`、`.github/workflows/ci.yml` | Conda Python 3.12，pytest 默认集和手工契约，Node 原生测试。Shell 包装器、数据库初始化和仓库边界均有独立检查 |
 
-## 2. 目标架构（对齐当前实现）
+## 按业务改动定位代码
 
-### 2.1 目录结构
+| 改动 | 写入规则的位置 | 主要调用者与校验 |
+| --- | --- | --- |
+| Web API 和双版本路径 | `blueprints/api/__init__.py` 各登记一次 URL。天气、社区、预测、AI 和埋点各在同包的对应模块处理请求。`responses.py` 负责实时天气风险接口的来源准入与 503 回包 | 19 对历史和 v1 路径保留 endpoint、HTTP 方法及各自的登录/限流顺序。仅 v1 的事件接口和小程序从 `core/usage.py` 读取本分支的事件集合。用 `tests/test_web_api_contract.py`、`tests/test_resource_security.py` 验证 |
+| 公开行动与账号身份 | `services/public_actions.py` 负责短码、行动链接、确认、求助和有条件关联的复盘。`public_service.py` 管账号登录、身份切换和公开页面。配对会话键定义于 `core/constants.py` | 使用 `tests/test_public_token_flow.py` 和 `tests/test_security_identity.py` 检查错配、撤销、身份切换和匿名复盘。短码按请求来源计数，登录失败按账号计数 |
+| 观测、告警与日记录 | `services/weather_alerts.py` 从观测值给出极端条件和本地预警。采集器、个人风险、工作台及导入共用规则。`services/pipelines/weather_observation.py` 负责日记录写入 | 日采集、行动同步、缓存预热以相同规则更新获准实况，覆盖高温和恢复常温。官方发布的气象预警由 `warning_service.py` 读取。热行动评分有单独的人群语义 |
+| 历史病例与空间统计 | `services/community_history.py:calculate_community_history` 接收授权查询得到的社区样本、计数、窗口，返回病例负担、区间、分位及热点 | SQL 查询和日期、社区授权、风险权重及 GeoJSON 在 `community_risk_service.py`。用 `tests/test_community_history.py` 校验零人口、舍入、并列与空间邻居 |
+| 七日预测与周报 | `services/forecast_service.py` 拥有逐日预测、情景和来源。`services/forecast_summary.py:build_forecast_summary` 从每日条目、来源、生成时刻及缺失日的基线生成周总量、风险矩阵和角色行动卡 | 由 `tests/test_forecast_week_summary.py` 验证点预测与 P50 选择、30% 和 50% 边界、空来源、显示舍入及真实七日入口 |
+| 数据库启动与升级 | `core/app.py:migration_context` 把 Flask 实际绑定的连接交给 Alembic。`migrations/env.py` 也支持独立命令。`scripts/server_migrate.sh` 在同一事务校验版本和业务表 | `tests/test_database_bootstrap.py` 覆盖相对路径、内存库、独立实例、中断重试及已有数据。从 `flask init-db` 或部署脚本接管时，无版本旧库先补齐表，再从 0001 执行后续数据迁移。两入口在提交前核验模型所需列，已标记最新版的旧库也需通过。0007 以应用实际密钥回填 SQL NULL 的短码哈希 |
+| 照护配对、短码和行动链接 | `services/pairing.py` 的 `create_pair_record`、`build_pair_action_link`、`create_pair_link_record` | 公开入口、照护人后台与小程序。调用方决定事务何时提交，令牌、旧链接、撤销和访问范围都有回归 |
+| 热风险级别和行动建议 | `services/heat_action_service.py` 计算分级，`services/care_guidance.py` 负责天气准入、连续热日、可展示行动 | 风险页和签到页通过同一个 Jinja 组件渲染三个个人阈值。浏览器只保存选择，日报使用正式分级 |
+| 日报、逾期升级和七日序列 | `services/care_activity.py` 的 `community_snapshot`、`refresh_community_daily`、`recent_pair_series` | 公开行动、照护人详情、社区工作台与天气同步定时任务。任务可传入明确的成员批次和日期 |
+| 社区地图与个人风险 | `community_risk_inputs.py` 定义疾病筛选和窗口边界，`community_risk_service.py` 生成档案和风险图，`community_risk_cache.py` 管结果复用 | HTTP 和预热使用相同的计算输入与键。单社区读取命中时走名称索引。个人评估保留社区实测字段及缺失标记 |
+| 研究窗口、百分位和预警核验 | `services/analysis_statistics.py` 提供数值函数，`services/alert_evaluation.py` 的 `VisitBaselines` 定义有效天数、无就诊日和命中口径 | `blueprints/analysis.py` 集中注册 URL，暴露分析、预警核验、报表视图分别归 `analysis_exposure.py`、`analysis_alerts.py`、`analysis_reports.py` |
+| 训练与推理特征 | `services/model_features.py` 和 `utils/parsers.py` 管已共享的季节、年龄与类别转换。`models/feature_config.json` 给出随产物发布的特征顺序 | 五种训练配方与在线推理保留各自的输入缺失策略。年龄五段与优化模型六段的分界分别有测试 |
+| 管理页面访问 | `core/auth.py:admin_page_required` 统一匿名跳转与非管理员拒绝。患者数据范围由 `core/community_access.py` 判断 | 管理和分析页面共用页面权限，个人年度报告和小程序 Bearer 端点沿各自契约鉴权 |
+| 浏览器交互和设计 | `templates/base.html` 决定样式加载顺序，`templates/partials/heat_adjust.html`、`static/js/heat-adjust.js` 与 `static/js/clipboard.js` 分别拥有阈值和复制交互 | 全局变量按 CSS 最终级联值维护。老人模式、页面覆盖、浏览器授权失败和埋点分别有各自语义 |
 
-```
-天气预警网站/
-├── app.py                    # 应用入口（薄层）
-├── config.py                 # 静态配置与常量
-├── requirements.txt
-│
-├── core/                     # 核心框架
-│   ├── app.py                # 应用工厂/蓝图注册/CLI
-│   ├── db_models.py          # SQLAlchemy 模型（21 表）
-│   ├── extensions.py         # Flask 扩展初始化
-│   ├── config.py             # 环境变量解析与配置校验
-│   ├── hooks.py              # 请求/响应钩子
-│   ├── security.py           # CSRF/限流/加密
-│   └── ...                   # 其他核心模块
-│
-├── blueprints/               # 路由层（页面 + API）
-│   ├── public.py
-│   ├── user.py
-│   ├── admin.py
-│   ├── api.py
-│   └── ...
-│
-├── services/                 # 业务服务层
-│   ├── weather_service.py
-│   ├── ml_prediction_service.py
-│   ├── dlnm_risk_service.py
-│   ├── ai_question_service.py
-│   └── ...
-│
-├── utils/                    # 工具函数
-│   ├── parsers.py
-│   ├── validators.py
-│   └── error_handlers.py
-│   ├── validators.py        # 输入验证
-│   ├── parsers.py           # 数据解析 (parse_age, parse_int等)
-│   ├── helpers.py           # 通用工具 (天气缓存, 通知等)
-│   └── response.py          # JSON响应封装
-│
-├── templates/                # 模板 (保持现状)
-├── static/                   # 静态资源 (保持现状)
-├── data/                     # 数据文件
-├── tests/                    # 测试
-└── scripts/                  # 离线脚本
-    ├── import_data.py
-    ├── train_model.py       # 合并后的训练脚本
-    └── analyze_data.py      # 合并后的分析脚本
-```
+表中未带目录的社区模块位于 `services/`，分析视图位于 `blueprints/`。并行改动可以按表中业务行分工。跨入口改字段时，先在权威实现和对应契约测试定好取值、单位、空值与访问范围，再迁移页面、API 和定时任务。
 
-### 2.2 模块边界
+## 可变状态的范围
 
-```
-┌────────────────────────────────────────────────────────────────┐
-│                    blueprints/ (视图层)                         │
-│  接收HTTP请求 → 调用服务 → 渲染模板/返回JSON                    │
-│  不包含业务逻辑，仅做路由转发和数据格式化                        │
-└───────────────────────────────┬────────────────────────────────┘
-                                │
-┌───────────────────────────────┴────────────────────────────────┐
-│                       services/ (服务层)                        │
-│  业务逻辑：风险计算、预测算法、外部API调用                      │
-│  尽量减少对 Flask request/session 的直接依赖                     │
-└───────────────────────────────┬────────────────────────────────┘
-                                │
-┌───────────────────────────────┴────────────────────────────────┐
-│                      core/db_models.py (模型层)                 │
-│  SQLAlchemy模型定义，纯数据结构                                 │
-└───────────────────────────────┬────────────────────────────────┘
-                                │
-┌───────────────────────────────┴────────────────────────────────┐
-│                        utils/ (工具层)                          │
-│  通用工具函数，无状态，可复用                                   │
-│  验证、解析、格式化、缓存等                                     │
-└────────────────────────────────────────────────────────────────┘
+| 范围 | 所有者 | 生效与失效条件 |
+| --- | --- | --- |
+| 数据库和事务 | SQLAlchemy 会话、28 张业务及额度表、Alembic | 正式身份、病例、照护关系、日报、审计、投递按事务持久化。部署迁移的依据是 Alembic 版本与库内数据 |
+| Flask 实例 | `app.extensions` 中的数据库启动标记、天气供应商、Redis 连接和冷却期限，及游客存储适配器 | 两个工厂实例分别初始化。应用内可显式停用天气源，离线代码也可显式注册默认源 |
+| 请求或命令上下文 | `flask.g` 中的请求身份和社区服务，SQLAlchemy 当前会话 | 同一上下文复用社区服务，退出后释放。地图计算前刷新全集，缓存命中可直接返回。离线演示档案有独立实例 |
+| 进程内可重建数据 | 社区结果的弱引用应用缓存、GIS 空间索引和发布模型对象 | 社区结果按应用设容量和 TTL，GIS 数据随发布文件变化重新读取。依赖磁盘文件的模型加载和版本在模型服务内处理 |
+| Redis 逻辑库 | 结果缓存、计算租约、游客临时状态与供应商月度计数 | 同一部署的 worker 共享逻辑库及键。社区结果按日期、可见社区范围、天气等参数区分。发布为原子条件写入，失败只释放自己的租约。独立数据环境使用各自的 Redis 逻辑库 |
+| 客户端 | Flask 会话、浏览器本地偏好、小程序设备存储 | 浏览器键 `heat_threshold_adjust` 负责显示偏好，小程序键 `api_token` 由绑定模块维护。服务端在每次认证时核验持有的凭证 |
+| 外部状态 | 天气供应商、地图、消息投递、设备平台 | 供应商认证、配额、失败冷却、推送去重与客户端确认各有责任方。真实请求、投递和设备行为须用对应环境验收 |
+
+## 架构决策
+
+| 决策 | 备选、取舍和保留的契约 | 防回归 |
+| --- | --- | --- |
+| 保留 Flask 工厂、WSGI 和原 URL，以业务域组织计算 | 继续使用现有组织可保留会话、endpoint 名称、HTML、JSON 和 CLI。通用控制器基类会把几个不同的响应契约耦合在一起 | 本批逐项比对路由和 CLI 快照。CI 持续执行注册权限、页面、`init-db` 和架构边界测试 |
+| 将复用规则归给业务对象 | 配对、热风险和日报的重复在三端与 cron 均有实际调用。规则归一后，调用方只负责身份、输入、展示或提交事务 | 真实页面与预热入口、跨端凭证、日报成员和 SQLite 参数上限回归 |
+| 分析按用途拆分，统计保持纯函数 | 整体搬动大文件会保留重复的核验口径。拆出的共用统计与稀疏样本可以独立验证，页面特有的表格与导出仍在各自视图 | 预警核验、统计边界，以及带合成数据库的页面、CSV、XLSX 对照 |
+| SQLite/Redis 按数据生命周期选用 | 关系库保存业务与事务。Redis 缓存能降级重建，游客状态和费用计数则有独立的有效期、原子性及故障策略。共用缓存连接与编解码，保留不同的失败语义 | Redis 专用 Unix socket 测试、双数据库测试、费用与游客契约 |
+| 保留使用中的版本和导入入口 | 根 `config.py`、`app.py`、`core/helpers.py` 和 `services/user_service.py` 承接既有导入。无版本 Web API 与 v1 共享处理逻辑。旧版 GIS 和决策工作台都有配置入口和独立的数据用途 | 兼容导出身份、HTTP 方法与 endpoint、GIS 构建及两套页面测试 |
+| 以源码和注册结果生成工程地图 | 手写逐文件清单容易过期。Python AST 覆盖延迟导入，Jinja 语法树和小程序清单覆盖字面量文件引用。HTTP 导航、数据库查询与驻留状态通过实际入口和上面的所有权表跟踪 | CI 禁止运行时显式循环、业务代码反向导入路由或工具、外部模块依赖用户包私有实现，以及静态引用指向缺失文件 |
+
+### 第二轮架构决策
+
+| 选择 | 理由与验证 |
+| --- | --- |
+| Web 路由只登记一次，保留历史入口的一层调用 | 实际限流器对匿名旧路径和 v1 的行为有区别。单独的旧入口能保留差异，删除重复业务处理及不可达的装饰器。19 对路径与限流都有回归 |
+| 使用无应用上下文的规则和统计模块 | 供应商配置、数据库会话和模型训练与既有观测的判定具有不同生命周期。CI 检查极端天气、分析统计、社区历史及七日周报模块的依赖。只在同一请求内复用照护卡片的地点级结果，每位成员的消息、状态及令牌仍独立 |
+| 校准参数整组应用，缓存写入随租约提交 | DLNM 在所有字段解析成功后替换在用参数。地理编码的缓存发布和所有权核验在同一数据库事务内。失败配置、接管、释放和写入回滚均有合成回归 |
+| 结构升级和核验使用数据库实际连接 | 相同的相对 SQLite URI 在 Flask 与独立 SQLAlchemy 进程中可对应不同文件。传递连接保留 Flask 实例路径、内存库和事务。SQLite 的建表与盖章中断后可重试。进程内迁移沿用宿主的日志处理器，独立 Alembic CLI 从配置文件设置控制台输出 |
+| 按数据字段验证导出 | 数量和气象指标保持数值类型。从病例导入的疾病名称在 XLSX 中保留文本类型。测试从真实管理入口下载并回读工作簿 |
+| 保留受审查的跨层调用 | 应用工厂装配服务、游客身份恢复、历史统计导出、审计及事务入口都有调用方。`tests/test_architecture.py` 按完整的来源和目标检查这五条边。删除依赖时同批删去例外，新增方向须重新审查 |
+| 总体与各周按逐条预警计算 Brier 分数 | `services/analysis_statistics.py` 统一等权平方误差。`tests/test_alerts_accuracy_page.py` 从固定的病例日期和预警走过实际管理入口，验证总体、每周、AUC、命中和空报。总体与周度 sharpness 仍使用各自的中心 |
+
+### 重建工程地图
+
+在依赖已安装的 Python 3.12 环境中运行以下命令。两个 DOT 文件分别用于模块级与跨层查找。注册清单可按 URL 或 endpoint 检索。`--impact` 从模块或文件反查直接及间接调用方。
+
+```sh
+mkdir -p build/architecture
+python scripts/architecture_graph.py --impact services/pipelines/weather_observation.py
+python scripts/architecture_graph.py --dot > build/architecture/runtime.dot
+python scripts/architecture_graph.py --all --ui --dot > build/architecture/all.dot
+python -m flask --app core.app:create_app routes --sort endpoint > build/architecture/routes.txt
 ```
 
-### 2.3 短期改进清单（1-2 周）
+模板图连接 Python 中字面量的 `render_template`、Jinja 的继承和引用、`url_for('static', filename=字面量)`。首页按数据拼接的生活场景插图由 `templates/index.html` 与 `static/illustrations/lifestyle/` 配套，Leaflet 自带 CSS 按相对路径加载同目录下的 `images/`。小程序清单连接页面文件，JS 字面量 `require` 连接请求、配置和绑定模块。HTTP、插件、运行时选取的来源和数据文件可从入口表、路由清单与对应契约测试追踪。
 
-| 项目 | 状态 | 说明 |
-|------|------|------|
-| 架构文档与概览对齐 | ✅ | 更新 `docs/ARCHITECTURE.md` 与 `PROJECT_OVERVIEW.md` |
-| 清理废弃模块 | ⏳ | 标记废弃服务迁移计划，移除未被引用代码 |
-| API 规范化 | ⏳ | 增加 OpenAPI 草案 + 基础请求校验 |
-| 测试补强 | ⏳ | 覆盖关键服务与 API 的边界用例 |
-
----
-
-## 3. 数据模型
-
-### 3.1 ER图
-
-```
-User 1──────────────n HealthRiskAssessment
-  │                        
-  │ 1                      
-  ├──n FamilyMember 1──1 FamilyMemberProfile
-  │        │
-  │        └──n HealthDiary
-  │        └──n MedicationReminder
-  │
-  └──n Notification
-  
-Community 1──────────n MedicalRecord
-         1──────────n WeatherData (按location)
-
-WeatherCache (天气缓存，按location)
-ForecastCache (预报缓存，按location+days)
-WeatherAlert (天气预警)
-AuditLog (审计日志)
-```
-
-### 3.2 模型清单
-
-| 模型 | 用途 | 关联 |
-|------|------|------|
-| User | 用户账户 | → FamilyMember, HealthRiskAssessment, Notification |
-| GuestUser | 游客(内存) | - |
-| MedicalRecord | 病历记录 | → Community |
-| WeatherData | 天气数据 | 按date+location |
-| WeatherCache | 天气缓存 | 按location |
-| ForecastCache | 预报缓存 | 按location+days |
-| Community | 社区信息 | - |
-| HealthRiskAssessment | 健康评估 | → User |
-| WeatherAlert | 天气预警 | - |
-| FamilyMember | 家庭成员 | → User |
-| FamilyMemberProfile | 成员画像 | → FamilyMember |
-| HealthDiary | 健康日记 | → User, FamilyMember |
-| MedicationReminder | 用药提醒 | → User, FamilyMember |
-| Notification | 站内通知 | → User |
-| AuditLog | 审计日志 | - |
-
----
-
-## 4. API端点
-
-### 4.1 页面路由
-
-| 路由 | 方法 | 权限 | 说明 |
-|------|------|------|------|
-| `/` | GET | 公开 | 首页 |
-| `/login` | GET/POST | 公开 | 登录 |
-| `/register` | GET/POST | 公开 | 注册 |
-| `/guest` | GET | 公开 | 游客入口 |
-| `/dashboard` | GET | 登录 | 用户仪表板 |
-| `/health-assessment` | GET/POST | 登录 | 健康评估 |
-| `/community-risk` | GET | 登录 | 社区风险 |
-| `/profile` | GET/POST | 登录 | 个人设置 |
-| `/family-members` | GET/POST | 登录 | 家庭成员 |
-| `/health-diary` | GET/POST | 登录 | 健康日记 |
-| `/ai-qa` | GET | 登录 | AI问答 |
-| `/forecast-7day` | GET | 登录 | 7天预测 |
-| `/chronic-risk` | GET | 登录 | 慢病风险 |
-| `/ml-prediction` | GET | 登录 | ML预测 |
-| `/admin/*` | GET/POST | 管理员 | 管理后台 |
-| `/analysis/*` | GET/POST | 登录 | 数据分析 |
-
-### 4.2 REST API
-
-| 端点 | 方法 | 说明 |
-|------|------|------|
-| `/api/weather/current` | GET | 当前天气 |
-| `/api/community/list` | GET | 社区列表 |
-| `/api/community/risk-map` | GET | 风险地图 |
-| `/api/forecast/7day` | POST | 7天预测 |
-| `/api/chronic/individual` | POST | 个体慢病风险 |
-| `/api/chronic/rules-version` | GET | 规则版本 |
-| `/api/ml/predict` | POST | ML预测 |
-| `/api/ml/status` | GET | ML状态 |
-| `/api/dlnm/risk` | POST | DLNM风险 |
-| `/api/ai/ask` | POST | AI问答 |
-| `/api/alert/comprehensive` | POST | 综合预警 |
-
----
-
-## 5. 技术栈
-
-| 层级 | 技术 |
-|------|------|
-| Web框架 | Flask 2.3.3 |
-| ORM | SQLAlchemy 2.0.23 (Flask-SQLAlchemy) |
-| 认证 | Flask-Login 0.6.3 |
-| 限流 | Flask-Limiter 3.7.0 |
-| 数据库 | SQLite (开发), 可切换PostgreSQL |
-| 模板 | Jinja2 3.1.2 |
-| 前端 | Bootstrap + Chart.js + 高德地图 |
-| ML | scikit-learn 1.3+ |
-| 数据 | pandas 2.1.3, numpy 1.26.4 |
-| 报告 | ReportLab (PDF), openpyxl (Excel) |
-
----
-
-## 6. 部署架构
-
-```
-┌─────────────────────────────────────────┐
-│              Nginx (反向代理)            │
-│              :80 / :443                 │
-└────────────────────┬────────────────────┘
-                     │
-┌────────────────────┴────────────────────┐
-│           Gunicorn (WSGI服务器)          │
-│              :5000 (内部)               │
-│           workers = 4                   │
-└────────────────────┬────────────────────┘
-                     │
-┌────────────────────┴────────────────────┐
-│           Flask Application             │
-│              app.py                     │
-└────────────────────┬────────────────────┘
-                     │
-┌────────────────────┴────────────────────┐
-│           SQLite / PostgreSQL           │
-│          instance/health_weather.db     │
-└─────────────────────────────────────────┘
-```
-
----
-
-## 7. 服务器运维指南
-
-### 7.1 服务器信息
-
-| 项目 | 值 |
-|------|------|
-| 服务器IP | `<managed-in-private-ops>` |
-| 操作系统 | Debian 12 |
-| 项目路径 | /opt/your-app |
-| Python版本 | 3.11.2 |
-| 虚拟环境 | /opt/your-app/venv |
-| 数据库 | /opt/your-app/instance/health_weather.db |
-| 服务名称 | case-weather.service |
-| 端口 | 5000 |
-
-### 7.2 服务管理命令
-
-```bash
-# 启动服务
-systemctl start case-weather
-
-# 停止服务
-systemctl stop case-weather
-
-# 重启服务
-systemctl restart case-weather
-
-# 查看服务状态
-systemctl status case-weather
-
-# 查看实时日志
-journalctl -u case-weather -f
-
-# 查看最近50条日志
-journalctl -u case-weather --no-pager -n 50
-```
-
-### 7.3 代码部署
-
-```bash
-# 从本地同步代码到服务器（排除数据库和敏感文件）
-rsync -avz \
-  --exclude "venv" \
-  --exclude ".venv" \
-  --exclude "__pycache__" \
-  --exclude ".git" \
-  --exclude ".DS_Store" \
-  --exclude ".env" \
-  --exclude "instance/health_weather.db" \
-  --exclude "storage" \
-  /path/to/your-local-repo/ \
-  deploy-user@your-server-host:/opt/your-app/
-
-# 重启服务使更新生效
-ssh deploy-user@your-server-host "systemctl restart case-weather"
-```
-
-**重要**：`.env` 被排除，不会被覆盖。数据库默认位于 `/opt/your-app/instance/health_weather.db`；若本地存在 `instance/` 或 `storage/` 目录也会被排除。
-
-### 7.4 数据库备份策略
-
-#### 备份机制
-
-| 项目 | 详情 |
-|------|------|
-| 备份位置 | `/opt/your-app/backups/` |
-| 备份频率 | 每天凌晨3点自动执行 (Cron) |
-| 保留天数 | 30天（自动删除旧备份） |
-| 备份格式 | `.db.gz` (SQLite + gzip压缩) |
-
-#### 备份脚本 (`/opt/your-app/scripts/backup.sh`)
-
-```bash
-#!/bin/bash
-BACKUP_DIR=/opt/your-app/backups
-DB_FILE=/opt/your-app/instance/health_weather.db
-DATE=$(date +%Y%m%d_%H%M%S)
-BACKUP_FILE=$BACKUP_DIR/health_weather_$DATE.db
-
-mkdir -p $BACKUP_DIR
-sqlite3 $DB_FILE ".backup $BACKUP_FILE"
-gzip $BACKUP_FILE
-find $BACKUP_DIR -name "*.gz" -mtime +30 -delete
-```
-
-#### Cron定时任务
-
-```bash
-# 查看定时任务
-crontab -l
-
-# 当前配置（每天凌晨3点执行）
-0 3 * * * /opt/your-app/scripts/backup.sh >> /opt/your-app/backups/backup.log 2>&1
-```
-
-#### 手动备份
-
-```bash
-# 在服务器上执行
-/opt/your-app/scripts/backup.sh
-
-# 查看备份列表
-ls -lh /opt/your-app/backups/
-```
-
-#### 下载备份到本地
-
-```bash
-# 建议在私有 ops 文档或私有脚本目录中执行下载流程
-# 公开仓库只保留手动示例
-scp deploy-user@your-server-host:/opt/your-app/backups/*.gz ./backups/
-```
-
-#### 恢复数据库
-
-```bash
-# 1. 停止服务
-systemctl stop case-weather
-
-# 2. 解压备份
-cd /opt/your-app/backups
-gunzip health_weather_YYYYMMDD_HHMMSS.db.gz
-
-# 3. 备份当前数据库（以防万一）
-cp /opt/your-app/instance/health_weather.db /opt/your-app/instance/health_weather.db.old
-
-# 4. 恢复数据库
-cp health_weather_YYYYMMDD_HHMMSS.db /opt/your-app/instance/health_weather.db
-
-# 5. 重启服务
-systemctl restart case-weather
-```
-
-### 7.5 环境变量配置
-
-环境变量存储在 `/opt/your-app/.env` 文件中（权限 600）：
-
-```bash
-# Flask配置
-FLASK_ENV=production
-SECRET_KEY=your_secret_key
-
-# 和风天气API（主来源）
-QWEATHER_KEY=YOUR_QWEATHER_KEY
-QWEATHER_API_BASE=<在本地或私有 ops 中显式配置的 QWeather Host>
-
-# Open-Meteo（兜底，无需 Key）
-# 无需配置，系统会在 QWeather 失败时自动启用
-
-# 高德地图API
-AMAP_KEY=your_amap_key
-
-# SiliconFlow AI
-SILICONFLOW_API_KEY=your_siliconflow_key
-
-# 本地部署/同步（不上传服务器）
-DEPLOY_SERVER=your-server-host
-DEPLOY_USER=deploy-user
-DEPLOY_PROJECT_DIR=/opt/your-app
-DEPLOY_LOCAL_DIR=/path/to/your-local-repo
-# 推荐使用 SSH Key；不要把密码式运维流程写进公开仓库
-```
-
-`scripts/deploy.sh` / `scripts/sync.sh` 会读取本地 `.env` 中的部署变量。公开仓库只记录 SSH Key 方式；其他运维细节放到私有 ops 文档。
-
-### 7.6 常见问题排查
-
-#### 1. 服务启动失败
-
-```bash
-# 查看详细错误
-journalctl -u case-weather --no-pager -n 100 | grep -E "(ERROR|Exception)"
-
-# 手动测试应用
-cd /opt/your-app
-/opt/your-app/venv/bin/python -c "from app import app; print('OK')"
-```
-
-#### 2. 数据库列缺失错误
-
-```bash
-# 检查表结构
-sqlite3 /opt/your-app/instance/health_weather.db "PRAGMA table_info(表名);"
-
-# 添加缺失列
-sqlite3 /opt/your-app/instance/health_weather.db "ALTER TABLE 表名 ADD COLUMN 列名 TEXT;"
-
-# 或使用 db.create_all() 同步所有表
-cd /opt/your-app
-/opt/your-app/venv/bin/python -c "from app import app, db;
-with app.app_context(): db.create_all(); print('Done')"
-```
-
-#### 3. 天气API返回模拟数据
-
-检查 `.env` 文件中的 `QWEATHER_KEY` 和 `QWEATHER_API_BASE` 是否正确配置；若未配置 QWeather，系统会自动回退 Open-Meteo。
-
-```bash
-# 先在当前 shell 中提供真实 Host，再测试 API
-export QWEATHER_API_BASE="https://your-real-qweather-host/v7"
-curl -s --compressed "${QWEATHER_API_BASE}/weather/now?key=YOUR_KEY&location=116.20,29.27"
-```
-
----
+工程进度、实测数量与待决事项见[治理记录](REFACTOR_PLAN.md)。部署、备份、数据权限及费用配置见[部署文档](DEPLOYMENT_SECURITY.md)和[资源限额](RESOURCE_LIMITS.md)。

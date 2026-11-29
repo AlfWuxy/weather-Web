@@ -212,3 +212,27 @@ def test_real_pair_transaction_failure_does_not_log_address(app, db_session, mon
         with caplog.at_level(logging.DEBUG), pytest.raises(IntegrityError):
             _create_pair(ADDRESS)
         assert ADDRESS not in caplog.text
+
+
+@pytest.mark.parametrize('entrypoint', ['business', 'security'])
+def test_audit_write_failure_logs_error_type_without_sql_parameters(
+        app, db_session, monkeypatch, caplog, entrypoint):
+    from sqlalchemy.exc import IntegrityError
+
+    from core.audit import log_audit
+    from utils.audit_log import log_security_event
+
+    def fail_add(entry):
+        raise IntegrityError('INSERT INTO audit_logs VALUES (?)', (ADDRESS,), ValueError('synthetic'))
+
+    monkeypatch.setitem(app.config, 'FEATURE_AUDIT_LOGS', True)
+    monkeypatch.setattr(db_session, 'add', fail_add)
+    with app.test_request_context('/audit'), caplog.at_level(logging.INFO):
+        if entrypoint == 'business':
+            assert log_audit('synthetic', metadata={'note': ADDRESS}) is None
+        else:
+            assert log_security_event('synthetic', extra_data={'note': ADDRESS}) is None
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any('IntegrityError' in message for message in warnings)
+    assert ADDRESS not in caplog.text
+    assert 'INSERT INTO audit_logs' not in caplog.text

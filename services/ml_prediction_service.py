@@ -9,6 +9,8 @@ import numpy as np
 import os
 import threading
 from core.time_utils import now_local
+from services.model_features import AGE_GROUP_NAMES, SEASON_NAMES, season_code
+from utils.parsers import numeric_age_group
 
 logger = logging.getLogger(__name__)
 
@@ -120,56 +122,6 @@ class MLPredictionService:
             self.model_info['error'] = str(e)
             self.model_loaded = False
     
-    def _get_season(self, month):
-        """获取季节"""
-        if month in [12, 1, 2]:
-            return 0  # 冬季
-        elif month in [3, 4, 5]:
-            return 1  # 春季
-        elif month in [6, 7, 8]:
-            return 2  # 夏季
-        else:
-            return 3  # 秋季
-    
-    def _get_season_name(self, month):
-        """获取季节名称"""
-        if month in [12, 1, 2]:
-            return '冬季'
-        elif month in [3, 4, 5]:
-            return '春季'
-        elif month in [6, 7, 8]:
-            return '夏季'
-        else:
-            return '秋季'
-    
-    def _get_age_group(self, age):
-        """获取年龄段编码"""
-        if age is None:
-            return 2
-        if age < 18:
-            return 0
-        elif age < 40:
-            return 1
-        elif age < 60:
-            return 2
-        elif age < 80:
-            return 3
-        else:
-            return 4
-    
-    def _get_age_group_name(self, age):
-        """获取年龄段名称"""
-        if age < 18:
-            return '未成年人(0-17岁)'
-        elif age < 40:
-            return '青年人(18-39岁)'
-        elif age < 60:
-            return '中年人(40-59岁)'
-        elif age < 80:
-            return '老年人(60-79岁)'
-        else:
-            return '高龄老人(80岁以上)'
-    
     def _calculate_feels_like(self, temp, humidity, wind_speed):
         """计算体感温度"""
         # 简化的体感温度计算
@@ -217,8 +169,8 @@ class MLPredictionService:
             hour = now.hour
             
             # 计算派生特征
-            season = self._get_season(month)
-            age_group = self._get_age_group(age)
+            season = season_code(month)
+            age_group = numeric_age_group(age)
             gender_code = 1 if gender in ['男', '男性'] else 0
             
             # 提取天气特征
@@ -369,7 +321,7 @@ class MLPredictionService:
                 'user_profile': {
                     'age': age,
                     'gender': gender,
-                    'age_group': self._get_age_group_name(age)
+                    'age_group': AGE_GROUP_NAMES[numeric_age_group(age)]
                 },
                 'predictions': predictions[:10],  # 返回前10个预测
                 'top_prediction': predictions[0] if predictions else None,
@@ -395,7 +347,7 @@ class MLPredictionService:
                     'humidity': humidity,
                     'wind_speed': wind_speed,
                     'precipitation': precipitation,
-                    'season': self._get_season_name(month)
+                    'season': SEASON_NAMES[season_code(month)]
                 }
             }
             
@@ -801,6 +753,7 @@ class MLPredictionService:
             disease_risk = {}
             total_risk_score = 0
             all_factors = []
+            has_prediction = False
             
             for group in age_groups:
                 result = self.predict_disease_risk(
@@ -809,6 +762,7 @@ class MLPredictionService:
                 )
                 
                 if result['success']:
+                    has_prediction = True
                     for pred in result['predictions'][:5]:
                         disease = pred['disease']
                         if disease not in disease_risk:
@@ -822,6 +776,9 @@ class MLPredictionService:
                         if group['name'] in ['老年', '高龄'] and factor not in all_factors:
                             all_factors.append(factor)
             
+            if not has_prediction:
+                return {'success': False, 'error': GENERIC_ERROR_MESSAGE}
+
             # 排序疾病风险
             sorted_risks = sorted(disease_risk.items(), key=lambda x: x[1], reverse=True)
             

@@ -58,10 +58,10 @@ def test_chunked_body_and_deep_json_are_bounded(app, authenticated_client, db_se
 
 def test_web_pair_limit_and_pagination(app, authenticated_client, db_session, monkeypatch):
     from core.db_models import Pair, User
-    from services.user._common import _create_pair_record
+    from services.pairing import create_pair_record
     user_id = User.query.filter_by(username='testuser').one().id
     for number in range(3):
-        _create_pair_record(user_id, f'测试地点{number}')
+        create_pair_record(user_id, f'测试地点{number}')
     db_session.commit()
     app.config.update(PAIR_LIST_PAGE_SIZE=2, PAIR_MAX_PER_USER=3)
     calls = []
@@ -164,7 +164,7 @@ def test_pair_limit_serializes_concurrent_creates(app, db_session):
     from core.db_models import Pair, User
     from core.extensions import db
     from core.resource_budget import ResourceLimitError
-    from services.user._common import _create_pair_record
+    from services.pairing import create_pair_record
     user = User(username='parallel-pair', role='user')
     user.set_password('test-only-password')
     db_session.add(user)
@@ -175,7 +175,7 @@ def test_pair_limit_serializes_concurrent_creates(app, db_session):
     def create(_):
         with app.app_context():
             try:
-                _create_pair_record(user_id, '九江')
+                create_pair_record(user_id, '九江')
                 db.session.commit()
                 return True
             except ResourceLimitError:
@@ -209,14 +209,14 @@ def test_mp_pair_limit_rolls_back_new_member(app, client, db_session):
 
 def test_legacy_link_redemption_obeys_cap_and_preserves_link(app, db_session):
     from core.db_models import Pair, PairLink, User
-    from services.user._common import _create_pair_record, _create_pair_link_record
-    from services.public_service import _resolve_pair
+    from services.pairing import create_pair_record, create_pair_link_record
+    from services.public_actions import _resolve_pair
     user = User(username='legacy-link-cap', role='user')
     user.set_password('test-only-password')
     db_session.add(user)
     db_session.flush()
-    _create_pair_record(user.id, '九江')
-    link, token = _create_pair_link_record(user.id, '九江', flush=True)
+    create_pair_record(user.id, '九江')
+    link, token = create_pair_link_record(user.id, '九江', flush=True)
     db_session.commit()
     link_id, short_code, user_id = link.id, link.short_code, user.id
     app.config['PAIR_MAX_PER_USER'] = 1

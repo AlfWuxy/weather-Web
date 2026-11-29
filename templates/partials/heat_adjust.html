@@ -1,0 +1,17 @@
+{% from 'partials/metric_info.html' import metric_info with context %}
+{% macro heat_adjust(score, levels, prefix, spacing) -%}
+<div class="{{ spacing }}" id="heatRiskAdjust" data-heat-risk-score="{{ score }}">
+    <div class="d-flex flex-wrap align-items-center gap-2">
+        <span class="text-muted small">个人阈值 {{ metric_info('personal_threshold') }}</span>
+        <div class="btn-group btn-group-sm" role="group" aria-label="Heat threshold adjust">
+            {% for adjustment, level in levels.items() %}
+            {% set suffix = 'Low' if adjustment < 0 else ('High' if adjustment > 0 else 'Mid') %}
+            <input type="radio" class="btn-check" name="{{ prefix }}" id="{{ prefix }}{{ suffix }}" value="{{ adjustment }}" data-heat-adjust data-level="{{ level }}">
+            <label class="btn btn-outline-secondary" for="{{ prefix }}{{ suffix }}">{{ '+' if adjustment > 0 }}{{ adjustment }}</label>
+            {% endfor %}
+        </div>
+        <span class="badge bg-secondary" id="heatAdjustedBadge">--</span>
+        <span class="text-muted small">仅保存在本机</span>
+    </div>
+</div>
+{%- endmacro %}

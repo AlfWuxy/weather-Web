@@ -4,20 +4,32 @@ import os
 import secrets
 from pathlib import Path
 
-from config import (
+from flask import current_app, has_app_context
+
+from core.constants import (
     AI_ALLOWED_MODELS,
     CITY_LOCATION_MAP,
     COMMUNITY_COORDS_GCJ,
+    DEFAULT_ACTION_TOKEN_TTL_DAYS,
+    DEFAULT_SHORT_CODE_TTL_DAYS,
     DEFAULT_CITY,
+    DEFAULT_CITY_LABEL,
     DEFAULT_LOCATION,
     WEAK_SECRET_KEYWORDS,
+    WEATHER_CACHE_TTL_MINUTES,
 )
-from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
 from utils.parsers import parse_bool, parse_float, parse_int
 
 QWEATHER_API_BASE_DEFAULT = ''
 SILICONFLOW_API_BASE_DEFAULT = 'https://api.siliconflow.cn/v1'
 WXPUSHER_API_BASE_DEFAULT = 'https://wxpusher.zjiecode.com/api'
+
+
+def app_setting(key, default=None):
+    """可在命令行调用的适配器只读取当前应用配置，缺少上下文时返回默认值。"""
+    if has_app_context():
+        return current_app.config.get(key, default)
+    return default
 
 
 def _contains_weak_keyword(value):
@@ -385,6 +397,11 @@ def configure_app(app, logger):
     app.config.setdefault('RATE_LIMIT_STORAGE_URI', rate_limit_storage_default)
     app.config.setdefault('REDIS_URL', redis_url)
     app.config.setdefault('WEATHER_CACHE_REDIS_URL', weather_cache_redis_url)
+    # 部署覆盖和运行时覆盖由缓存模块执行相同的数值校验与边界裁剪。
+    for key in ('COMMUNITY_RISK_CACHE_TTL_SECONDS', 'COMMUNITY_RISK_CACHE_LOCK_SECONDS',
+                'COMMUNITY_RISK_CACHE_WAIT_SECONDS'):
+        if key in os.environ:
+            app.config.setdefault(key, os.environ[key])
 
     app.config.setdefault('RATE_LIMIT_WEATHER', os.getenv('RATE_LIMIT_WEATHER', app.config['RATE_LIMITS']))
     app.config.setdefault('RATE_LIMIT_FORECAST', os.getenv('RATE_LIMIT_FORECAST', app.config['RATE_LIMITS']))
@@ -403,9 +420,9 @@ def configure_app(app, logger):
     app.config.setdefault('RATE_LIMIT_MP_WRITE', os.getenv('RATE_LIMIT_MP_WRITE', '30 per minute'))
     app.config.setdefault('RATE_LIMIT_MP_ALERTS', os.getenv('RATE_LIMIT_MP_ALERTS', '30 per minute'))
     app.config.setdefault('RATE_LIMIT_MP_EVENTS', os.getenv('RATE_LIMIT_MP_EVENTS', '60 per minute'))
-    app.config.setdefault('PAIR_ACTION_TOKEN_TTL_DAYS', parse_int(os.getenv('PAIR_ACTION_TOKEN_TTL_DAYS', '90'), default=90))
+    app.config.setdefault('PAIR_ACTION_TOKEN_TTL_DAYS', parse_int(os.getenv('PAIR_ACTION_TOKEN_TTL_DAYS'), default=DEFAULT_ACTION_TOKEN_TTL_DAYS))
     app.config.setdefault('API_TOKEN_TTL_DAYS', parse_int(os.getenv('API_TOKEN_TTL_DAYS', '30'), default=30))
-    app.config.setdefault('SHORT_CODE_TTL_DAYS', parse_int(os.getenv('SHORT_CODE_TTL_DAYS', '90'), default=90))
+    app.config.setdefault('SHORT_CODE_TTL_DAYS', parse_int(os.getenv('SHORT_CODE_TTL_DAYS'), default=DEFAULT_SHORT_CODE_TTL_DAYS))
 
     if not app.config['DEBUG'] and app.config['RATE_LIMIT_STORAGE_URI'].startswith('memory://'):
         logger.warning(

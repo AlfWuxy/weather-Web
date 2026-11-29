@@ -1,36 +1,5 @@
 # -*- coding: utf-8 -*-
-import os
-import tempfile
-
-import pytest
-
-
-# 每个 pytest 进程使用独立数据库，避免未来并行 CI 互相删表。
-TEST_DB_PATH = os.path.join(tempfile.gettempdir(), f"case_weather_test_{os.getpid()}.db")
-os.environ["DATABASE_URI"] = f"sqlite:///{TEST_DB_PATH}"
-os.environ["QWEATHER_KEY"] = ""
-os.environ["AMAP_KEY"] = ""
-os.environ["SILICONFLOW_API_KEY"] = ""
-os.environ["SECRET_KEY"] = "test-secret-key-for-smoke-tests-123456"
-os.environ["PAIR_TOKEN_PEPPER"] = "test-pair-token-pepper-1234567890"
-os.environ["DEBUG"] = "true"
-
-from app import app, db, User  # noqa: E402
-
-
-@pytest.fixture
-def client():
-    app.config["TESTING"] = True
-    with app.app_context():
-        db.create_all()
-    with app.test_client() as client:
-        yield client
-    with app.app_context():
-        db.session.remove()
-        db.drop_all()
-        db.engine.dispose()
-    if os.path.exists(TEST_DB_PATH):
-        os.remove(TEST_DB_PATH)
+from core.db_models import User
 
 
 def _set_csrf_token(client, token="test-token"):
@@ -44,17 +13,36 @@ def _login_as_guest(client):
     assert response.status_code == 200
 
 
-def test_db_roundtrip(client):
-    with app.app_context():
-        user = User(username="smoke_user")
-        user.set_password("smoke_password")
-        db.session.add(user)
-        db.session.commit()
-        found = User.query.filter_by(username="smoke_user").first()
-        assert found is not None
+def test_service_connections_are_isolated(app):
+    assert not app.config['WEATHER_CACHE_REDIS_URL']
+    assert not app.config['SENTRY_DSN']
 
 
-def test_public_pages(client):
+def test_db_roundtrip(db_session):
+    user = User(username="smoke_user")
+    user.set_password("smoke_password")
+    db_session.add(user)
+    db_session.commit()
+    assert User.query.filter_by(username="smoke_user").one().id == user.id
+
+
+def test_wsgi_entrypoint_exports_the_app_and_models():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    # 在已隔离环境的独立解释器中检查实际 WSGI 入口。
+    subprocess.run([sys.executable, '-c', """
+import app
+from core.db_models import User
+from core.extensions import db
+assert app.app.test_client() is not None
+assert app.db is db and app.User is User
+assert all(hasattr(app, name) for name in app.__all__)
+"""], cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_public_pages(client, db_session):
     home = client.get("/")
     login = client.get("/login")
     assert home.status_code == 200
@@ -72,7 +60,7 @@ def test_public_pages(client):
     assert "Disallow: /admin" in robots.get_data(as_text=True)
 
 
-def test_authenticated_pages(client):
+def test_authenticated_pages(client, db_session):
     _login_as_guest(client)
     assert client.get("/dashboard").status_code == 200
     assert client.get("/health-assessment").status_code == 200
@@ -84,7 +72,7 @@ def test_authenticated_pages(client):
     assert "全站悬浮助手" not in ai_body
 
 
-def test_key_api_endpoints(client):
+def test_key_api_endpoints(client, db_session):
     _login_as_guest(client)
     csrf_token = _set_csrf_token(client)
 
