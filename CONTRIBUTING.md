@@ -108,25 +108,23 @@ python -m pytest -q tests/test_architecture.py
 
 ## 测试与验证
 
-在提交 PR 前，至少完成下列之一：
+完整本地验收使用 Python 3.12、Node.js 20 和 PATH 中可执行的 `redis-server`。测试会启动专用 Redis 子进程，用临时 Unix socket 通信并在用例结束时关闭。若缺少该命令，并发用例会跳过，`pytest -rs` 会列出原因。
 
-- 运行相关 pytest 用例
-- 手动验证受影响页面 / API
-- 写清楚无法自动化验证的原因与手动步骤
-
-常用命令：
+在 macOS 上可以先激活项目环境 `case-weather-py312`，再执行与 CI 相同的验收命令。
 
 ```bash
-git fetch origin --prune
-conda run -n case-weather-py312 python -m pytest -q
-conda run -n case-weather-py312 python -m pytest -q -m "manual and not network"
+python -m pip install -r requirements-dev.txt
+redis-server --version
+python -m ruff check .
+python -m mypy
+python -m pytest -q -rs -W error::DeprecationWarning -W ignore::DeprecationWarning:flask_login.login_manager
+python -m pytest -q -m "manual and not network"
 node --test tests/test_*.js
-python app.py
 ```
 
-供应商联网诊断可用 `python -m pytest -m network` 显式运行。它读取当地配置的天气服务认证并可能使用供应商配额。
+静态检查范围由 `pyproject.toml` 定义。全仓检查未定义名称、局部变量先用后赋及可变默认参数。分析统计、GIS 网格和天气判定三个模块先检查类型与未使用导入。新增跨端规则应同步修改对应的契约测试和架构地图。重大取舍在现有架构决策表记下备选方案、取舍理由和可重跑的验证。
 
-当前 macOS 本机以 `case-weather-py312` 为 canonical 测试环境。不要把裸 `pytest`、仓库 `.venv` 或 `venv` 当作默认验证入口；如需验证 Python 3.12 弃用警告，用 `conda run -n case-weather-py312 python -m pytest -q -W error::DeprecationWarning` 单独执行。若只剩 Flask-Login 0.6.3 的三方 remember-cookie warning，使用 `-W ignore::DeprecationWarning:flask_login.login_manager` 做命令级精确过滤，不写入全局 pytest 配置。
+日常开发可先按影响范围运行相关测试，页面或 API 的手动验证结果记入 PR。供应商联网诊断须显式运行 `python -m pytest -m network`，会使用本地配置的认证和供应商配额。Flask-Login 的弃用告警仅在上述命令中精确过滤。
 
 ## 开工前检查
 

@@ -1,6 +1,6 @@
 # 宜老天气通架构
 
-本图以 Git 主线为准。浏览器、微信公众号入口与微信小程序共享 Flask 和 SQLAlchemy。公开行动页按短码或行动链接识别照护关系，登录用户、游客和小程序各有自己的身份与数据边界。
+本图描述公开主线的模块和状态所有权。浏览器、微信公众号入口与微信小程序共享 Flask 和 SQLAlchemy。公开行动页按短码或行动链接识别照护关系，登录用户、游客和小程序各有自己的身份与数据边界。
 
 ```mermaid
 flowchart LR
@@ -30,11 +30,11 @@ flowchart LR
 | 身份与权限 | `core/auth.py` 加载用户，`core/security.py` 管 CSRF、哈希和限流键，`core/client_ip.py` 解析可信代理来源，`core/community_access.py` 判定患者资料范围 | 正式账号和照护关系保存在数据库。游客以独立会话身份访问临时体验数据。小程序验证 Bearer token |
 | 业务数据 | `core/db_models.py`、`core/resource_budget.py` 定义表，`migrations/` 管已有数据升级 | 配对、每日确认、家庭成员、通知、投递和额度有各自的主键与事务边界。空库建表并 stamp，旧库走 Alembic |
 | 游客状态 | `core/guest.py`、`services/guest_experience.py` | 会话只持有身份等小量信息。服务负责临时存储、有效期、容量及不可用响应 |
-| 天气与预报 | `core/weather.py` 负责应用内 fetcher、缓存与来源验证。`services/weather_service.py` 负责供应商请求。`forecast_service.py` 生成健康预报 | 可选 Redis 的连接与 JSON 读写归 `core/redis_cache.py`。SQL 缓存、实测历史和演示数据具有不同来源与时效。来源或字段缺失时，各入口遵守既有降级契约 |
+| 天气与预报 | `core/weather.py` 负责应用内 fetcher、缓存与来源验证。`services/weather_service.py` 负责供应商请求。`forecast_service.py` 逐日生成健康预报，`services/forecast_summary.py` 从日条目生成周报 | 可选 Redis 的连接与 JSON 读写归 `core/redis_cache.py`。SQL 缓存、实测历史和演示数据具有不同来源与时效。来源或字段缺失时，各入口遵守既有降级契约 |
 | 风险与研究模型 | `heat_action_service.py`、`chronic_risk_service.py`、`dlnm_risk_service.py`、`ml_prediction_service.py` 和 `services/pipelines/` | 热行动、慢病风险、DLNM 相对风险、分类概率有不同输入与输出。模型配置、特征顺序和单位与发布产物配套 |
 | 社区与 GIS | `community_risk_service.py` 与 `community_risk_cache.py` 计算及缓存社区指标。`heat_exposure_gis_service.py`、`heat_risk_workbench_service.py`、`heat_risk_poi_service.py` 分别负责旧版图层、每日决策与点位。共用 `heat_risk_grid.py` 读取底图并定位 | 版本化 GeoJSON/JSON、预报日和核验日期各有时效。候选点位、营业状态、设施核验和空间位置须分别保留 |
 | 预警与投递 | `warning_service.py` 读取官方预警。`services/push/dispatch.py` 决定触发、去重和记录。`wxpusher.py` 发送 | 投递行记录结果。重试、并发和费用按供应商及投递规则处理。告警颜色、CAP 严重度、热行动等级各用自己的语义 |
-| 日志与错误 | `core/hooks.py` 管请求标识和输入边界。`core/audit.py:write_audit_entry` 在调用方事务内写保存点，`utils/audit_log.py` 负责结构化安全日志。`core/usage.py`、`analytics_privacy.py` 管埋点。`utils/error_handlers.py` 管通用 API 异常 | 数据库审计、结构化安全日志、允许字段受限的产品埋点有不同消费者。端点的状态码、错误字段、页面重定向由契约测试覆盖 |
+| 日志与错误 | `core/hooks.py` 管请求标识和输入边界。`core/audit.py:write_audit_entry` 在调用方事务内写保存点，`utils/audit_log.py` 负责结构化安全日志。`core/usage.py`、`analytics_privacy.py` 管埋点。`utils/error_handlers.py` 管通用 API 异常 | 数据库审计、结构化安全日志、允许字段受限的产品埋点有不同消费者。两个审计入口都以警告级别记录写库异常类型。端点的状态码、错误字段、页面重定向由契约测试覆盖 |
 | 页面与设计 | `templates/base.html` 管全局资源顺序、导航。`templates/partials/` 管共享片段。`static/css/yilao.css` 等主题层和页面专属样式按加载顺序生效 | 浏览器临时交互归具体组件。旧 GIS 与工作台可配置切换。涉及主题或脚本的改动验证对应页面、数据缺失及浏览器状态 |
 | 小程序 | `miniprogram/app.json` 定义入口。`miniprogram/utils/request.js` 对应 `blueprints/mp_api.py`，`miniprogram/utils/binding.js` 管绑定、替换与撤销 | 返回体、分页元数据、401、设备绑定和服务端撤销有 Node 与 Flask 双侧测试 |
 | 测试与工具链 | `pytest.ini`、`tests/conftest.py`、`.github/workflows/ci.yml` | Conda Python 3.12，pytest 默认集和手工契约，Node 原生测试。Shell 包装器、数据库初始化和仓库边界均有独立检查 |
@@ -43,6 +43,12 @@ flowchart LR
 
 | 改动 | 写入规则的位置 | 主要调用者与校验 |
 | --- | --- | --- |
+| Web API 和双版本路径 | `blueprints/api/__init__.py` 各登记一次 URL。天气、社区、预测、AI 和埋点各在同包的对应模块处理请求。`responses.py` 负责实时天气风险接口的来源准入与 503 回包 | 19 对历史和 v1 路径保留 endpoint、HTTP 方法及各自的登录/限流顺序。仅 v1 的事件接口和小程序从 `core/usage.py` 读取本分支的事件集合。用 `tests/test_web_api_contract.py`、`tests/test_resource_security.py` 验证 |
+| 公开行动与账号身份 | `services/public_actions.py` 负责短码、行动链接、确认、求助和有条件关联的复盘。`public_service.py` 管账号登录、身份切换和公开页面。配对会话键定义于 `core/constants.py` | 使用 `tests/test_public_token_flow.py` 和 `tests/test_security_identity.py` 检查错配、撤销、身份切换和匿名复盘。短码按请求来源计数，登录失败按账号计数 |
+| 观测、告警与日记录 | `services/weather_alerts.py` 从观测值给出极端条件和本地预警。采集器、个人风险、工作台及导入共用规则。`services/pipelines/weather_observation.py` 负责日记录写入 | 日采集、行动同步、缓存预热以相同规则更新获准实况，覆盖高温和恢复常温。官方发布的气象预警由 `warning_service.py` 读取。热行动评分有单独的人群语义 |
+| 历史病例与空间统计 | `services/community_history.py:calculate_community_history` 接收授权查询得到的社区样本、计数、窗口，返回病例负担、区间、分位及热点 | SQL 查询和日期、社区授权、风险权重及 GeoJSON 在 `community_risk_service.py`。用 `tests/test_community_history.py` 校验零人口、舍入、并列与空间邻居 |
+| 七日预测与周报 | `services/forecast_service.py` 拥有逐日预测、情景和来源。`services/forecast_summary.py:build_forecast_summary` 从每日条目、来源、生成时刻及缺失日的基线生成周总量、风险矩阵和角色行动卡 | 由 `tests/test_forecast_week_summary.py` 验证点预测与 P50 选择、30% 和 50% 边界、空来源、显示舍入及真实七日入口 |
+| 数据库启动与升级 | `core/app.py:migration_context` 把 Flask 实际绑定的连接交给 Alembic。`migrations/env.py` 也支持独立命令。`scripts/server_migrate.sh` 在同一事务校验版本和业务表 | `tests/test_database_bootstrap.py` 覆盖相对路径、内存库、独立实例、中断重试及已有数据。从 `flask init-db` 或部署脚本接管时，无版本旧库先补齐表，再从 0001 执行后续数据迁移。两入口在提交前核验模型所需列，已标记最新版的旧库也需通过。0007 以应用实际密钥回填 SQL NULL 的短码哈希 |
 | 照护配对、短码和行动链接 | `services/pairing.py` 的 `create_pair_record`、`build_pair_action_link`、`create_pair_link_record` | 公开入口、照护人后台与小程序。调用方决定事务何时提交，令牌、旧链接、撤销和访问范围都有回归 |
 | 热风险级别和行动建议 | `services/heat_action_service.py` 计算分级，`services/care_guidance.py` 负责天气准入、连续热日、可展示行动 | 风险页和签到页通过同一个 Jinja 组件渲染三个个人阈值。浏览器只保存选择，日报使用正式分级 |
 | 日报、逾期升级和七日序列 | `services/care_activity.py` 的 `community_snapshot`、`refresh_community_daily`、`recent_pair_series` | 公开行动、照护人详情、社区工作台与天气同步定时任务。任务可传入明确的成员批次和日期 |
@@ -77,12 +83,25 @@ flowchart LR
 | 保留使用中的版本和导入入口 | 根 `config.py`、`app.py`、`core/helpers.py` 和 `services/user_service.py` 承接既有导入。无版本 Web API 与 v1 共享处理逻辑。旧版 GIS 和决策工作台都有配置入口和独立的数据用途 | 兼容导出身份、HTTP 方法与 endpoint、GIS 构建及两套页面测试 |
 | 以源码和注册结果生成工程地图 | 手写逐文件清单容易过期。Python AST 覆盖延迟导入，Jinja 语法树和小程序清单覆盖字面量文件引用。HTTP 导航、数据库查询与驻留状态通过实际入口和上面的所有权表跟踪 | CI 禁止运行时显式循环、业务代码反向导入路由或工具、外部模块依赖用户包私有实现，以及静态引用指向缺失文件 |
 
+### 第二轮架构决策
+
+| 选择 | 理由与验证 |
+| --- | --- |
+| Web 路由只登记一次，保留历史入口的一层调用 | 实际限流器对匿名旧路径和 v1 的行为有区别。单独的旧入口能保留差异，删除重复业务处理及不可达的装饰器。19 对路径与限流都有回归 |
+| 使用无应用上下文的规则和统计模块 | 供应商配置、数据库会话和模型训练与既有观测的判定具有不同生命周期。CI 检查极端天气、分析统计、社区历史及七日周报模块的依赖。只在同一请求内复用照护卡片的地点级结果，每位成员的消息、状态及令牌仍独立 |
+| 校准参数整组应用，缓存写入随租约提交 | DLNM 在所有字段解析成功后替换在用参数。地理编码的缓存发布和所有权核验在同一数据库事务内。失败配置、接管、释放和写入回滚均有合成回归 |
+| 结构升级和核验使用数据库实际连接 | 相同的相对 SQLite URI 在 Flask 与独立 SQLAlchemy 进程中可对应不同文件。传递连接保留 Flask 实例路径、内存库和事务。SQLite 的建表与盖章中断后可重试。进程内迁移沿用宿主的日志处理器，独立 Alembic CLI 从配置文件设置控制台输出 |
+| 按数据字段验证导出 | 数量和气象指标保持数值类型。从病例导入的疾病名称在 XLSX 中保留文本类型。测试从真实管理入口下载并回读工作簿 |
+| 保留受审查的跨层调用 | 应用工厂装配服务、游客身份恢复、历史统计导出、审计及事务入口都有调用方。`tests/test_architecture.py` 按完整的来源和目标检查这五条边。删除依赖时同批删去例外，新增方向须重新审查 |
+| 总体与各周按逐条预警计算 Brier 分数 | `services/analysis_statistics.py` 统一等权平方误差。`tests/test_alerts_accuracy_page.py` 从固定的病例日期和预警走过实际管理入口，验证总体、每周、AUC、命中和空报。总体与周度 sharpness 仍使用各自的中心 |
+
 ### 重建工程地图
 
-在依赖已安装的 Python 3.12 环境中运行以下命令。两个 DOT 文件分别用于模块级分析与全仓查找，注册清单可按 URL 或 endpoint 检索。
+在依赖已安装的 Python 3.12 环境中运行以下命令。两个 DOT 文件分别用于模块级与跨层查找。注册清单可按 URL 或 endpoint 检索。`--impact` 从模块或文件反查直接及间接调用方。
 
 ```sh
 mkdir -p build/architecture
+python scripts/architecture_graph.py --impact services/pipelines/weather_observation.py
 python scripts/architecture_graph.py --dot > build/architecture/runtime.dot
 python scripts/architecture_graph.py --all --ui --dot > build/architecture/all.dot
 python -m flask --app core.app:create_app routes --sort endpoint > build/architecture/routes.txt
