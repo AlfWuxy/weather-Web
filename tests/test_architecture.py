@@ -31,6 +31,26 @@ def test_only_factory_outside_routes_imports_blueprints(graph):
         assert not {t for t in targets if t.split('.')[0] == 'blueprints'}, origin
 
 
+def test_upward_imports_match_reviewed_edges(graph):
+    # 工厂装配服务，游客身份由体验服务恢复，统计函数仍有历史导入者。
+    # 两个工具入口分别共享审计落库和调用方事务，既有调用方依赖其导入路径。
+    reviewed = {
+        ('core.app', 'services'),
+        ('core.guest', 'services.guest_experience'),
+        ('core.analytics', 'services.analysis_statistics'),
+        ('utils.audit_log', 'core.audit'),
+        ('utils.database', 'core.extensions'),
+    }
+    actual = {
+        (source, target)
+        for source, targets in graph.items()
+        for target in targets
+        if (source.partition('.')[0], target.partition('.')[0]) in {('core', 'services'), ('utils', 'core')}
+    }
+    assert not actual - reviewed, f'新增跨层依赖：{sorted(actual - reviewed)}'
+    assert not reviewed - actual, f'可删除的历史例外：{sorted(reviewed - actual)}'
+
+
 def test_request_services_do_not_boot_an_application(graph):
     for origin, targets in graph.items():
         if origin.startswith('services.') and not origin.startswith('services.pipelines.'):
