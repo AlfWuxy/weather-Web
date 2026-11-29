@@ -1,0 +1,18 @@
+[tool.ruff]
+target-version = "py312"
+extend-exclude = [".worktrees"]
+
+[tool.ruff.lint]
+select = ["E9", "F821", "F822", "F823", "B006", "F401"]
+
+[tool.ruff.lint.per-file-ignores]
+# 先在已分离的计算模块检查未使用导入。旧模块的兼容导出需随调用方逐项核对。
+"!services/{analysis_statistics,heat_risk_grid,weather_alerts}.py" = ["F401"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["services/analysis_statistics.py", "services/heat_risk_grid.py", "services/weather_alerts.py"]
+follow_imports = "skip"
+check_untyped_defs = true
+disallow_incomplete_defs = true
+warn_unused_ignores = true
