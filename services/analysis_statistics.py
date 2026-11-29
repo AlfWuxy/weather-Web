@@ -1,5 +1,19 @@
 """暴露与预警研究共用的统计计算。输入序列和样本阈值由研究入口确定。"""
 import math
+from collections.abc import Sequence
+from typing import TypedDict
+
+
+class ProbabilityObservation(TypedDict):
+    probability: float
+    observed: int
+
+
+def brier_score_from_pairs(pairs: Sequence[ProbabilityObservation]) -> float | None:
+    """按每条可核验预警等权计算概率误差，空样本没有分数。"""
+    if not pairs:
+        return None
+    return sum((row['probability'] - row['observed']) ** 2 for row in pairs) / len(pairs)
 
 
 def pearson_corr(x_values, y_values):

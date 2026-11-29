@@ -20,7 +20,7 @@ from services.alert_evaluation import (
     likelihood_bucket_from_certainty,
     safe_ratio,
 )
-from services.analysis_statistics import roc_auc_from_pairs
+from services.analysis_statistics import ProbabilityObservation, brier_score_from_pairs, roc_auc_from_pairs
 from utils.parsers import bounded_int, parse_date
 from utils.validators import sanitize_input
 
@@ -527,11 +527,11 @@ def alerts_accuracy():
                 else:
                     false_alarm_alerts += 1
 
-                certainty_pairs.append({
+                pair: ProbabilityObservation = {
                     'probability': probability,
                     'observed': 1 if observation.outcome == 'hit' else 0,
-                    'certainty': certainty
-                })
+                }
+                certainty_pairs.append(pair)
                 if alert_day is not None:
                     iso = alert_day.isocalendar()
                     week_key = f"{iso.year}-W{iso.week:02d}"
@@ -540,10 +540,7 @@ def alerts_accuracy():
                         'week': iso.week,
                         'pairs': []
                     })
-                    week_item['pairs'].append({
-                        'probability': probability,
-                        'observed': 1 if observation.outcome == 'hit' else 0
-                    })
+                    week_item['pairs'].append(pair)
 
                 level_key = alert.alert_level or '--'
                 level_group = level_groups.setdefault(level_key, {
@@ -727,16 +724,12 @@ def alerts_accuracy():
                 'observed_rate': observed_rate
             })
 
-        brier_score = None
+        brier_score = brier_score_from_pairs(certainty_pairs)
         brier_skill = None
         climatology = None
         sharpness = None
         roc_auc = None
         if certainty_pairs:
-            brier_score = sum(
-                (item['probability'] - item['observed']) ** 2
-                for item in certainty_pairs
-            ) / len(certainty_pairs)
             climatology = sum(item['observed'] for item in certainty_pairs) / len(certainty_pairs)
             sharpness = sum(
                 (item['probability'] - climatology) ** 2
@@ -758,10 +751,6 @@ def alerts_accuracy():
                 continue
             week_prob_avg = sum(item['probability'] for item in pairs) / sample_count
             week_obs_rate = sum(item['observed'] for item in pairs) / sample_count
-            week_brier = sum(
-                (item['probability'] - item['observed']) ** 2
-                for item in pairs
-            ) / sample_count
             week_sharpness = sum(
                 (item['probability'] - week_prob_avg) ** 2
                 for item in pairs
@@ -772,7 +761,7 @@ def alerts_accuracy():
                 'sample_count': sample_count,
                 'avg_probability': week_prob_avg,
                 'observed_rate': week_obs_rate,
-                'brier_score': week_brier,
+                'brier_score': brier_score_from_pairs(pairs),
                 'sharpness': week_sharpness,
                 'roc_auc': week_auc
             })

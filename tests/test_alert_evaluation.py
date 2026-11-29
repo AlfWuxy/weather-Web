@@ -2,8 +2,10 @@
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from services.alert_evaluation import VisitBaselines, threshold_quantile
-from services.analysis_statistics import corr_with_ci, roc_auc_from_pairs, rr_with_ci
+from services.analysis_statistics import brier_score_from_pairs, corr_with_ci, roc_auc_from_pairs, rr_with_ci
 
 
 def test_local_and_county_baselines_keep_missing_days_and_first_peak():
@@ -29,6 +31,16 @@ def test_probability_statistics_keep_ties_and_undefined_values():
     assert rr_with_ci(0, 2) == (0, 0, 1.5)
     assert corr_with_ci([1, 1], [2, 2]) == (None, None, None)
     assert roc_auc_from_pairs([{'probability': 0.6, 'observed': y} for y in (0, 1)]) == 0.5
+
+
+def test_brier_score_weights_each_observation_across_weeks():
+    first = [{'probability': 0.2, 'observed': y} for y in (1, 0)]
+    second = [{'probability': 0.9, 'observed': 1}]
+    assert brier_score_from_pairs([]) is None
+    assert brier_score_from_pairs(first) == pytest.approx(0.34)
+    assert brier_score_from_pairs(second) == pytest.approx(0.01)
+    assert brier_score_from_pairs(first + second) == pytest.approx(0.23)
+    assert roc_auc_from_pairs(second) is None
 
 
 def test_sparse_communities_store_only_observed_days_and_match_padded_quantiles():
