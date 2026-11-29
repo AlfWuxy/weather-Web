@@ -346,27 +346,71 @@ def test_error_handler_classification():
     assert message
 
 
-def test_public_environment_example_uses_placeholders():
+def _unexpected_public_env_keys(text):
     from io import StringIO
+    from itertools import groupby
+    from urllib.parse import parse_qsl, urlsplit
 
-    from dotenv import dotenv_values
+    from dotenv.parser import parse_stream
 
-    text = (Path(__file__).resolve().parents[1] / '.env.example').read_text(encoding='utf-8')
-    values = dotenv_values(stream=StringIO(text), interpolate=False)
-    assert {'SECRET_KEY', 'PAIR_TOKEN_PEPPER', 'DATABASE_URI'} <= values.keys()
     secrets = {
         'SECRET_KEY', 'PAIR_TOKEN_PEPPER', 'QWEATHER_KEY', 'AMAP_JS_API_KEY',
         'AMAP_SECURITY_JS_CODE', 'AMAP_WEB_SERVICE_KEY', 'SILICONFLOW_API_KEY', 'WXPUSHER_APP_TOKEN',
     }
     deployment = {'QWEATHER_API_BASE', 'PUBLIC_BASE_URL', 'DEPLOY_SERVER', 'DEPLOY_LOCAL_DIR'}
+    connection_urls = {'DATABASE_URI', 'REDIS_URL', 'WEATHER_CACHE_REDIS_URL'}
     prefixes = ('your-', 'your_', 'change-me', 'example')
+    # 按 dotenv 的绑定逐项处理，覆盖 export、引号及被后续同名键覆盖的值。
+    samples = [text]
+    for commented, lines in groupby(text.splitlines(keepends=True), lambda line: line.lstrip().startswith('#')):
+        if commented:
+            samples.append(''.join(line.lstrip()[1:] for line in lines))
+
     unexpected = set()
-    # 同时验证启用和注释中的示例赋值，失败时仅列出配置键。
-    for line in text.splitlines():
-        assignment = line.strip().removeprefix('#').lstrip()
-        key = assignment.partition('=')[0].strip()
-        if key in secrets or key in deployment:
-            value = dotenv_values(stream=StringIO(assignment), interpolate=False).get(key)
-            if value and (key in deployment or not value.lower().startswith(prefixes)):
+    for sample in samples:
+        for binding in parse_stream(StringIO(sample)):
+            key, value = binding.key, binding.value
+            if not value:
+                continue
+            if key in deployment:
                 unexpected.add(key)
+            elif key in secrets and (len(value.splitlines()) != 1 or not value.lower().startswith(prefixes)):
+                unexpected.add(key)
+            elif key in connection_urls:
+                try:
+                    address = urlsplit(value)
+                    query_password = any(name.lower() == 'password' and param for name, param in parse_qsl(address.query))
+                    if address.password is not None or query_password:
+                        unexpected.add(key)
+                except ValueError:
+                    unexpected.add(key)
+    return unexpected
+
+
+def test_public_environment_example_uses_placeholders():
+    from dotenv import dotenv_values
+
+    source = Path(__file__).resolve().parents[1] / '.env.example'
+    assert {'SECRET_KEY', 'PAIR_TOKEN_PEPPER', 'DATABASE_URI'} <= dotenv_values(source, interpolate=False).keys()
+    unexpected = _unexpected_public_env_keys(source.read_text(encoding='utf-8'))
     assert not unexpected, sorted(unexpected)
+
+
+@pytest.mark.parametrize(('sample', 'key'), [
+    ('export QWEATHER_KEY=synthetic-value', 'QWEATHER_KEY'),
+    ("SECRET_KEY='your-placeholder\nsynthetic-value'", 'SECRET_KEY'),
+    ('QWEATHER_KEY=synthetic-value\nQWEATHER_KEY=', 'QWEATHER_KEY'),
+    ('# export DEPLOY_SERVER=example.invalid', 'DEPLOY_SERVER'),
+    ("# PAIR_TOKEN_PEPPER='synthetic\n# second line'", 'PAIR_TOKEN_PEPPER'),
+    ('DATABASE_URI=postgresql://user:synthetic@localhost/db', 'DATABASE_URI'),
+    ('DATABASE_URI=postgresql://localhost/db?password=synthetic', 'DATABASE_URI'),
+    ('REDIS_URL=redis://:synthetic@localhost/0', 'REDIS_URL'),
+    ('# WEATHER_CACHE_REDIS_URL=rediss://user:synthetic@localhost/1', 'WEATHER_CACHE_REDIS_URL'),
+])
+def test_public_example_rejects_non_placeholder_bindings(sample, key):
+    assert _unexpected_public_env_keys(sample) == {key}
+
+
+def test_public_example_allows_placeholders_and_local_connections():
+    sample = "export SECRET_KEY='change-me'\nDATABASE_URI=sqlite:///instance.db\n# REDIS_URL=redis://localhost/0"
+    assert not _unexpected_public_env_keys(sample)
