@@ -61,7 +61,6 @@ Page({
     relation: '',
     tmax: '',
     tmin: '',
-    trigger: '',
   },
 
   getToken() {
@@ -101,7 +100,7 @@ Page({
         ? String(item.today.temperature_min) : '';
       const trigger = item.today && item.today.trigger ? item.today.trigger : '';
       const message = buildMessage({ trigger, elderName, relation, locationText, tmax, tmin });
-      this.setData({ message, locationText, elderName, relation, tmax, tmin, trigger });
+      this.setData({ message, locationText, elderName, relation, tmax, tmin });
     } catch (e) {
       if (isUnauthorizedError(e)) return;
       wx.showToast({ title: '加载失败', icon: 'none' });
@@ -124,7 +123,7 @@ Page({
       });
       wx.showToast({ title: '已复制', icon: 'success' });
       if (token) {
-        // fire-and-forget
+        // 旧版话术可省略版本元数据，复制成功后异步记录事件。
         api({
           method: 'POST',
           path: '/mp/api/v1/events',
@@ -132,7 +131,6 @@ Page({
           data: {
             event_type: 'template_copy',
             pair_id: this.data.pairId,
-            meta: { trigger: this.data.trigger },
           },
         }).catch(() => {});
       }

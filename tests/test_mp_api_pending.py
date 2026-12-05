@@ -324,7 +324,10 @@ def test_template_copy_checks_meta_keys_and_accepts_legacy_requests(app, client,
         "scenario": "heat",
     }
     endpoint = "/mp/api/v1/events"
-    for invalid_meta in ({}, {"script_version": "v1"}, {**meta, "extra": "synthetic"}):
+    for invalid_meta in (
+        {}, {"script_version": "v1"}, {**meta, "extra": "synthetic"},
+        {**meta, "scenario": ["heat"]}, {**meta, "channel": " "},
+    ):
         response = client.post(endpoint, json={**payload, "meta": invalid_meta}, headers=headers)
         assert response.status_code == 400
         assert response.get_json()["error"] == "invalid_meta"

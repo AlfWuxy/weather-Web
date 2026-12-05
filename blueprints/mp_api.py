@@ -63,12 +63,12 @@ MP_PENDING_TODAY_KEYS = (
     "caregiver_verified",
     "closed",
 )
-TEMPLATE_COPY_META_FIELDS = (
+TEMPLATE_COPY_META_FIELDS = frozenset({
     "script_version",
     "messenger_role",
     "channel",
     "scenario",
-)
+})
 _GENDER_ALIASES = {
     "男": "男性",
     "男性": "男性",
@@ -230,17 +230,11 @@ def _pending_today(state):
 
 
 def _template_copy_meta_invalid(meta):
-    if not isinstance(meta, dict) or meta.keys() - TEMPLATE_COPY_META_FIELDS:
-        return True
-    for key in TEMPLATE_COPY_META_FIELDS:
-        value = meta.get(key)
-        if value is None:
-            return True
-        if isinstance(value, bool):
-            return True
-        if not str(value).strip():
-            return True
-    return False
+    return (
+        not isinstance(meta, dict)
+        or meta.keys() != TEMPLATE_COPY_META_FIELDS
+        or any(not isinstance(value, str) or not value.strip() for value in meta.values())
+    )
 
 
 @bp.route("/me", endpoint="me")
