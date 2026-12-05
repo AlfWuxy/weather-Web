@@ -15,34 +15,11 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-LEDGER_PATH = ROOT_DIR / 'docs' / 'data' / 'cooling_verification_ledger.csv'
-LEDGER_HEADER = [
-    'verified_at',
-    'resource_id',
-    'resource_type',
-    'township',
-    'method',
-    'open_during_alert',
-    'alert_open_note_code',
-    'ac',
-    'water',
-    'seats',
-    'toilet',
-    'step_free',
-    'shade',
-    'transport_need',
-    'result_code',
-    'notes_code',
-]
-RESULT_CODES = frozenset({'verified', 'unverified', 'closed', 'relocated'})
-NOTE_CODES = frozenset({
-    'ok',
-    'no_answer',
-    'wrong_number',
-    'hours_changed',
-    'relocated',
-    'refused',
-})
+from core.cooling_contract import (
+    AMENITY_KEYS, LEDGER_HEADER, LEDGER_RELATIVE_PATH, NOTE_CODES, RESULT_CODES, VERIFY_METHODS,
+)
+
+LEDGER_PATH = ROOT_DIR / LEDGER_RELATIVE_PATH
 
 
 def _tri_bool(value):
@@ -120,12 +97,7 @@ def run_verify(
         'method': resource.verify_method or method or '',
         'open_during_alert': resource.open_during_alert or '',
         'alert_open_note_code': resource.alert_open_note_code or '',
-        'ac': amenity_csv_value(stored.get('ac')),
-        'water': amenity_csv_value(stored.get('water')),
-        'seats': amenity_csv_value(stored.get('seats')),
-        'toilet': amenity_csv_value(stored.get('toilet')),
-        'step_free': amenity_csv_value(stored.get('step_free')),
-        'shade': amenity_csv_value(stored.get('shade')),
+        **{key: amenity_csv_value(stored.get(key)) for key in AMENITY_KEYS},
         'transport_need': resource.transport_need or '',
         'result_code': result_code,
         'notes_code': notes_code,
@@ -136,15 +108,11 @@ def run_verify(
 def build_parser():
     parser = argparse.ArgumentParser(description='记录避暑资源核验（写库 + 台账）')
     parser.add_argument('--id', type=int, required=True)
-    parser.add_argument('--method', required=True, choices=['phone', 'onsite', 'official_doc'])
+    parser.add_argument('--method', required=True, choices=sorted(VERIFY_METHODS))
     parser.add_argument('--open', default='unknown')
     parser.add_argument('--alert-note', default='')
-    parser.add_argument('--ac', default='unknown')
-    parser.add_argument('--water', default='unknown')
-    parser.add_argument('--seats', default='unknown')
-    parser.add_argument('--toilet', default='unknown')
-    parser.add_argument('--step-free', default='unknown')
-    parser.add_argument('--shade', default='unknown')
+    for key in AMENITY_KEYS:
+        parser.add_argument('--' + key.replace('_', '-'), default='unknown')
     parser.add_argument('--transport', default='unknown')
     parser.add_argument('--result', default='verified')
     parser.add_argument('--note', default='ok')
@@ -160,14 +128,7 @@ def main(argv=None):
     from core.app import create_app
 
     app = create_app(register_blueprints=False)
-    amenities = {
-        'ac': _tri_bool(args.ac),
-        'water': _tri_bool(args.water),
-        'seats': _tri_bool(args.seats),
-        'toilet': _tri_bool(args.toilet),
-        'step_free': _tri_bool(getattr(args, 'step_free')),
-        'shade': _tri_bool(args.shade),
-    }
+    amenities = {key: _tri_bool(getattr(args, key)) for key in AMENITY_KEYS}
     with app.app_context():
         resource = run_verify(
             args.id,

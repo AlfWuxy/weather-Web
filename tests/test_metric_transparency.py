@@ -48,6 +48,8 @@ def test_transparency_page_renders_formula_index(client):
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
+    assert body.index('id="understood-rate"') < body.index('id="ml-attention-score"')
+    assert body.index('id="self-report-rate"') < body.index('id="community-risk-index"')
     assert '每一个风险数字都应该能被解释' in body
     assert 'Score = 100 × [0.50×HI_norm + 0.30×Night_norm + 0.20×Streak_norm]' in body
     assert 'id="community-risk-index"' in body

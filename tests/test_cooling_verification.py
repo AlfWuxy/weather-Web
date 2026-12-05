@@ -331,13 +331,8 @@ def test_cli_writes_temp_sqlite_and_ledger(app, db_session, tmp_path, monkeypatc
         contact_hint='私人手机不应入账',
     )
     ledger = tmp_path / 'cooling_verification_ledger.csv'
-    ledger.write_text(
-        'verified_at,resource_id,resource_type,township,method,open_during_alert,'
-        'alert_open_note_code,ac,water,seats,toilet,step_free,shade,transport_need,'
-        'result_code,notes_code\n',
-        encoding='utf-8',
-    )
     cli = _load_cli()
+    ledger.write_text(','.join(cli.LEDGER_HEADER) + '\n', encoding='utf-8')
     monkeypatch.setattr(cli, 'LEDGER_PATH', ledger)
     resource_id = resource.id
     cli.run_verify(

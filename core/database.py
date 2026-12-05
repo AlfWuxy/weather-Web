@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Database transaction helpers."""
+"""数据库事务提交和回滚。"""
 from __future__ import annotations
 
 from contextlib import contextmanager

@@ -9,6 +9,7 @@ from flask_login import current_user, login_required
 
 from core.extensions import db
 from core.audit import log_audit
+from core.audit_log import log_security_event
 from core.db_models import Community, CoolingResource, HealthRiskAssessment, MedicalRecord, User, WeatherAlert
 from core.time_utils import utcnow
 from services.cooling_service import (
@@ -19,7 +20,6 @@ from services.cooling_service import (
     compute_verify_status,
     record_verification,
 )
-from utils.audit_log import log_security_event
 from utils.parsers import parse_bool, parse_float, parse_int
 from utils.validators import (
     mask_patient_name,
