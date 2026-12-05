@@ -16,6 +16,7 @@ from core.db_models import CoolingFeedback, CoolingResource, Pair, User
 from core.extensions import db
 from core.security import hash_short_code
 from core.time_utils import today_local, utcnow
+from services.action_events import funnel
 from services.cooling_service import (
     compute_verify_status,
     record_feedback,
@@ -267,11 +268,17 @@ def test_feedback_ignores_free_text_and_rejects_missing_code(client, db_session)
     assert CoolingFeedback.query.filter_by(resource_id=resource.id).count() == 1
 
 
-def test_households_ratio_none_without_active_pairs(client, db_session):
+def test_empty_window_keeps_undefined_rates_empty_in_pilot_and_exports(client, db_session):
     admin = _user('cooling_admin_gaps', role='admin')
-    _resource(name='无户资源')
-    gaps = resource_gaps(today_local())
+    day = today_local()
+    gaps = resource_gaps(day)
+    assert gaps['rows'] == []
     assert gaps['summary']['households_with_one_viable_option_ratio'] is None
+    assert gaps['summary']['verified_within_7d_ratio'] is None
+    action = funnel(day - timedelta(days=6), day)
+    assert action['denominator'] == action['unknown_count'] == action['event_count'] == 0
+    assert all(stage['rate'] is None for stage in action['stages'].values())
+    assert action['event_source_completeness'] is None
 
     _login_as(client, admin.id)
     response = client.get('/analysis/pilot?days=30')
@@ -280,6 +287,15 @@ def test_households_ratio_none_without_active_pairs(client, db_session):
     assert '资源缺口' in body
     assert '资源可达性审计，不代表公共服务能力' in body
     assert '至少一处可用资源的户比例：--' in body
+    assert '近7日核验比例：--' in body
+    assert '事件来源完整率：--' in body
+
+    summary = client.get('/analysis/pilot/resource_gaps_summary.json').get_json()
+    assert summary['verified_within_7d_ratio'] is None
+    assert summary['households_with_one_viable_option_ratio'] is None
+    csv_body = client.get('/analysis/pilot/funnel.csv').data.decode('utf-8-sig')
+    rates = {row['stage']: row['rate'] for row in csv.DictReader(csv_body.splitlines())}
+    assert rates['seen'] == rates['event_source_completeness'] == ''
 
 
 def test_households_ratio_counts_community_code_and_excludes_test_pairs(client, db_session):

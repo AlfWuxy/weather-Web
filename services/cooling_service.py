@@ -362,7 +362,7 @@ def resource_gaps(date=None, include_test=False, now=None):
         'unverified_count': status_counts['unverified'],
         'verified_count': status_counts['verified'],
         'stale_count': status_counts['stale'],
-        'verified_within_7d_ratio': (verified_within_7d / total) if total else 0.0,
+        'verified_within_7d_ratio': (verified_within_7d / total) if total else None,
         'closed_reported_count': status_counts['closed_reported'],
         'need_ride_count': int(sum(need_ride_counts.values())),
         'households_with_one_viable_option_ratio': household_ratio,

@@ -3,6 +3,9 @@
 {% block title %}试点数据看板 - 宜老天气通{% endblock %}
 
 {% block content %}
+{% macro percent(value) -%}
+  {%- if value is none -%}--{%- else -%}{{ (value * 100) | round(1) }}%{%- endif -%}
+{%- endmacro %}
 <div class="container my-4">
   <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
     <div>
@@ -98,7 +101,7 @@
                 <td>{{ row.stage }}</td>
                 <td class="text-end">{{ row.pairs }}</td>
                 <td class="text-end">{{ row.denominator }}</td>
-                <td class="text-end">{{ (row.rate * 100) | round(1) }}%</td>
+                <td class="text-end">{{ percent(row.rate) }}</td>
               </tr>
             {% endfor %}
             {% for row in funnel.help %}
@@ -106,7 +109,7 @@
                 <td>{{ row.stage }}</td>
                 <td class="text-end">{{ row.pairs }}</td>
                 <td class="text-end">{{ row.denominator }}</td>
-                <td class="text-end">{{ (row.rate * 100) | round(1) }}%</td>
+                <td class="text-end">{{ percent(row.rate) }}</td>
               </tr>
             {% endfor %}
             <tr>
@@ -125,7 +128,7 @@
         <div class="col-md-4">未结求助数：{{ funnel.open_help_count }}</div>
         <div class="col-md-4">误触疑似数：{{ funnel.misclick_count }}</div>
         <div class="col-md-4">verified_without_self_report：{{ funnel.verified_without_self_report_count }}</div>
-        <div class="col-md-4">事件来源完整率：{{ (funnel.event_source_completeness * 100) | round(1) }}%</div>
+        <div class="col-md-4">事件来源完整率：{{ percent(funnel.event_source_completeness) }}</div>
       </div>
       <p class="text-muted small mb-0 mt-2">不代表老人安全或健康改善；未点击不等于未理解。</p>
     </div>
@@ -143,10 +146,10 @@
         <div class="col-md-4">未核验：{{ resource_gaps_summary.unverified_count }}</div>
         <div class="col-md-4">已核验：{{ resource_gaps_summary.verified_count }}</div>
         <div class="col-md-4">超30天未复核：{{ resource_gaps_summary.stale_count }}</div>
-        <div class="col-md-4">近7日核验比例：{% if resource_gaps_summary.verified_within_7d_ratio is not none %}{{ (resource_gaps_summary.verified_within_7d_ratio * 100) | round(1) }}%{% else %}--{% endif %}</div>
+        <div class="col-md-4">近7日核验比例：{{ percent(resource_gaps_summary.verified_within_7d_ratio) }}</div>
         <div class="col-md-4">用户报关闭：{{ resource_gaps_summary.closed_reported_count }}</div>
         <div class="col-md-4">需要接送反馈：{{ resource_gaps_summary.need_ride_count }}</div>
-        <div class="col-md-8">至少一处可用资源的户比例：{% if resource_gaps_summary.households_with_one_viable_option_ratio is not none %}{{ (resource_gaps_summary.households_with_one_viable_option_ratio * 100) | round(1) }}%{% else %}--{% endif %}</div>
+        <div class="col-md-8">至少一处可用资源的户比例：{{ percent(resource_gaps_summary.households_with_one_viable_option_ratio) }}</div>
       </div>
       <p class="text-muted small mb-0 mt-2">资源可达性审计，不代表公共服务能力</p>
     </div>

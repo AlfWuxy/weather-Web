@@ -456,7 +456,7 @@ def funnel(date_from, date_to, include_test=False):
 
     def _stage_row(stage):
         count = len(pairs_by_stage.get(stage, set()))
-        rate = round(count / denominator, 4) if denominator else 0.0
+        rate = round(count / denominator, 4) if denominator else None
         return {
             'stage': stage,
             'pairs': count,
@@ -465,7 +465,7 @@ def funnel(date_from, date_to, include_test=False):
         }
 
     event_total = len(events)
-    completeness = round(complete_events / event_total, 4) if event_total else 0.0
+    completeness = round(complete_events / event_total, 4) if event_total else None
 
     return {
         'date_from': date_from,
