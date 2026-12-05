@@ -302,7 +302,7 @@ def test_delivered_writes_action_event_and_usage_meta(app, client, db_session):
         assert meta["event"] == "delivered"
 
 
-def test_template_copy_requires_four_meta_fields(app, client, db_session):
+def test_template_copy_checks_meta_keys_and_accepts_legacy_requests(app, client, db_session):
     with app.app_context():
         owner = _make_user(db_session, "pending_copy_owner")
         pair, member = _make_pair(
@@ -316,47 +316,24 @@ def test_template_copy_requires_four_meta_fields(app, client, db_session):
         member_id = member.id
         before = UsageEvent.query.count()
 
-    missing = client.post(
-        "/mp/api/v1/events",
-        json={
-            "event_type": "template_copy",
-            "pair_id": pair_id,
-            "meta": {"script_version": "v1"},
-        },
-        headers=headers,
-    )
-    assert missing.status_code == 400
-    assert missing.get_json()["error"] == "invalid_meta"
-
-    empty = client.post(
-        "/mp/api/v1/events",
-        json={
-            "event_type": "template_copy",
-            "pair_id": pair_id,
-            "meta": {},
-        },
-        headers=headers,
-    )
-    assert empty.status_code == 400
-    assert empty.get_json()["error"] == "invalid_meta"
-
-    ok = client.post(
-        "/mp/api/v1/events",
-        json={
-            "event_type": "template_copy",
-            "pair_id": pair_id,
-            "member_id": member_id,
-            "meta": {
-                "script_version": "v1",
-                "messenger_role": "child",
-                "channel": "wechat_text",
-                "scenario": "heat",
-            },
-        },
-        headers=headers,
-    )
-    assert ok.status_code == 200
-    assert ok.get_json()["success"] is True
-
+    payload = {"event_type": "template_copy", "pair_id": pair_id, "member_id": member_id}
+    meta = {
+        "script_version": "v1",
+        "messenger_role": "child",
+        "channel": "wechat_text",
+        "scenario": "heat",
+    }
+    endpoint = "/mp/api/v1/events"
+    for invalid_meta in ({}, {"script_version": "v1"}, {**meta, "extra": "synthetic"}):
+        response = client.post(endpoint, json={**payload, "meta": invalid_meta}, headers=headers)
+        assert response.status_code == 400
+        assert response.get_json()["error"] == "invalid_meta"
     with app.app_context():
-        assert UsageEvent.query.count() == before + 1
+        assert UsageEvent.query.count() == before
+
+    for valid_payload in (payload, {**payload, "meta": meta}):
+        response = client.post(endpoint, json=valid_payload, headers=headers)
+        assert response.status_code == 200
+        assert response.get_json()["success"] is True
+    with app.app_context():
+        assert UsageEvent.query.count() == before + 2

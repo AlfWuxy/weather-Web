@@ -230,7 +230,7 @@ def _pending_today(state):
 
 
 def _template_copy_meta_invalid(meta):
-    if not isinstance(meta, dict):
+    if not isinstance(meta, dict) or meta.keys() - TEMPLATE_COPY_META_FIELDS:
         return True
     for key in TEMPLATE_COPY_META_FIELDS:
         value = meta.get(key)
