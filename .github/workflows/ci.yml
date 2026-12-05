@@ -43,38 +43,16 @@ jobs:
         shell: bash
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            git diff --check "origin/${GITHUB_BASE_REF}...HEAD"
+            base="origin/${GITHUB_BASE_REF}"
+            git diff --check "$base...HEAD"
+            python scripts/check_repo.py --commit-range "$base..HEAD"
           else
             git show --check --oneline --no-renames HEAD
+            python scripts/check_repo.py
           fi
 
-          forbidden=$(
-            git ls-files \
-              | grep -E '(^\.env($|\.)|^\.claude/|^\.superpowers/|^\.playwright-cli/|^output/|^backups/| 2\.|\.DS_Store$)' \
-              | grep -v '^\.env\.example$' \
-              || true
-          )
-          if [ -n "$forbidden" ]; then
-            printf '发现禁止提交的文件：\n%s\n' "$forbidden" >&2
-            exit 1
-          fi
-
-          if git grep -nE \
-            '(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|BEGIN (RSA|OPENSSH|EC) PRIVATE KEY)' \
-            -- . ':(exclude)tests/**' ':(exclude).github/workflows/ci.yml'; then
-            echo '发现疑似真实密钥或私钥。' >&2
-            exit 1
-          fi
-
-          oversized=0
-          while IFS= read -r -d '' file; do
-            bytes=$(wc -c < "$file")
-            if [ "$bytes" -gt 10485760 ]; then
-              echo "文件超过 10 MB: $file ($bytes bytes)" >&2
-              oversized=1
-            fi
-          done < <(git ls-files -z)
-          test "$oversized" -eq 0
+      - name: 检查小程序本地契约
+        run: node --test tests/miniprogram_contracts.test.js
 
       - name: 运行默认测试
         run: >-
@@ -82,5 +60,5 @@ jobs:
           -W error::DeprecationWarning
           -W ignore::DeprecationWarning:flask_login.login_manager
 
-      - name: 运行手工契约测试
-        run: python -m pytest -q -m manual
+      - name: 运行离线手工契约测试
+        run: python -m pytest -q -m 'manual and not network'
