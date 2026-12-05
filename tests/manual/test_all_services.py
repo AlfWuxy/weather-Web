@@ -78,7 +78,9 @@ def test_community_service():
             'chronic_disease_ratio': 0.2,
             'green_space_ratio': 0.1
         })
-        print(f'   ✅ 脆弱性指数: VI={vi["vulnerability_index"]:.2f} ({vi["level"]})')
+        assert vi['vulnerability_index'] is None
+        assert vi['ranking_eligible'] is False
+        assert 'baseline_visits' in vi['missing_fields']
         
         # 测试风险地图生成
         result = cs.generate_community_risk_map({'temperature': 30})

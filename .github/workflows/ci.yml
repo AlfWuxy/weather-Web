@@ -44,10 +44,10 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             base="origin/${GITHUB_BASE_REF}"
-            git diff --check "$base...HEAD"
+            git -c core.whitespace=cr-at-eol diff --check "$base...HEAD"
             python scripts/check_repo.py --commit-range "$base..HEAD"
           else
-            git show --check --oneline --no-renames HEAD
+            git -c core.whitespace=cr-at-eol show --check --oneline --no-renames HEAD
             python scripts/check_repo.py
           fi
 
