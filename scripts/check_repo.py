@@ -34,7 +34,9 @@ LAYER_ORDER = {name: rank for rank, name in enumerate(("utils", "core", "service
 SOURCE_DIRS = LAYER_ORDER.keys() | {
     "scripts", "migrations", "templates", "static", "miniprogram", ".githooks", ".github",
 }
-SOURCE_SUFFIXES = frozenset({".py", ".sh", ".bat", ".js", ".html", ".json", ".yml", ".yaml"})
+SOURCE_SUFFIXES = frozenset({
+    ".py", ".sh", ".bat", ".js", ".html", ".css", ".wxml", ".wxss", ".json", ".yml", ".yaml",
+})
 LOCAL_USER_PATH = re.compile(r"/Users/|[A-Z]:\\+Users\\+", re.I)
 FORBIDDEN_DEPENDENCIES = frozenset({"rpy2", "climada", "ushahidi", "pygeoapi", "openmeteo-requests"})
 REQUIREMENT_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*")
@@ -54,8 +56,10 @@ LEAFLET_SHA256 = {
 }
 
 
-def git(root: Path, *args: str, allowed: tuple[int, ...] = (0,)) -> bytes:
-    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+def git(
+    root: Path, *args: str, allowed: tuple[int, ...] = (0,), stdin: bytes | None = None,
+) -> bytes:
+    result = subprocess.run(["git", "-C", str(root), *args], input=stdin, capture_output=True)
     if result.returncode not in allowed:
         raise RuntimeError(result.stderr.decode(errors="replace").strip())
     return result.stdout
@@ -246,6 +250,15 @@ def commit_subject_errors(subjects: list[str]) -> list[str]:
     return [f"提交标题需使用项目格式：{subject}" for subject in invalid_subjects(subjects)]
 
 
+def commit_message_errors(root: Path, message: Path) -> list[str]:
+    merge_head = git(root, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD")
+    if Path(merge_head.decode().strip()).is_file():
+        return []
+    cleaned = git(root, "stripspace", "--strip-comments", stdin=message.read_bytes()).decode()
+    paragraph = cleaned.partition("\n\n")[0]
+    return commit_subject_errors([" ".join(paragraph.splitlines())])
+
+
 def check(root: Path, commit_range: str | None = None) -> list[str]:
     errors = []
     tracked = sorted(set(git_paths(git(root, "ls-files", "-z", "--cached"))))
@@ -294,9 +307,7 @@ def main() -> int:
     subjects.add_argument("--commit-msg-file", type=Path, help="只检查本地提交标题")
     args = parser.parse_args()
     if args.commit_msg_file:
-        lines = args.commit_msg_file.read_text(encoding="utf-8").splitlines()
-        subject = next((line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")), "")
-        errors = commit_subject_errors([subject])
+        errors = commit_message_errors(ROOT, args.commit_msg_file)
     else:
         errors = check(ROOT, args.commit_range)
     for error in errors:

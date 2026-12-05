@@ -9,7 +9,8 @@ import pytest
 
 from core.cooling_contract import LEDGER_HEADER, LEDGER_RELATIVE_PATH
 from scripts.check_repo import (
-    LEAFLET_DIST, LEAFLET_SHA256, MAX_FILE_BYTES, check, git, invalid_subjects, is_local_artifact,
+    LEAFLET_DIST, LEAFLET_SHA256, MAX_FILE_BYTES, check, commit_message_errors, git, invalid_subjects,
+    is_local_artifact,
 )
 
 
@@ -58,6 +59,7 @@ def test_product_inputs_and_templates_are_allowed(name):
     ("scripts/example.sh", "echo check && exec Rscript check.R", "禁止调用 Rscript"),
     ("scripts/example.sh", 'configuration="/Users/example/config"', "含硬编码的本机用户路径"),
     ("scripts/example.py", r'configuration = r"C:\Users\example\config"', "含硬编码的本机用户路径"),
+    ("miniprogram/example.wxss", '@import "/Users/example/local.wxss";', "含硬编码的本机用户路径"),
     ("services/example.py", "ActionEvent.query.filter_by(id=1).delete()", "禁止删除 ActionEvent"),
     ("services/example.py", "from core.db_models import ActionEvent as Event\n"
      "db.session.delete(Event.query.first())", "禁止删除 ActionEvent"),
@@ -171,7 +173,10 @@ def test_commit_subjects_reject_missing_types_vagueness_and_excess_length():
     assert invalid_subjects(invalid + ["docs: 更新离线验证流程", "feat: 新增导出"]) == invalid
 
 
-@pytest.mark.parametrize(("subject", "expected"), [("fix: update", 1), ("fix: tighten metadata", 0)])
+@pytest.mark.parametrize(("subject", "expected"), [
+    ("fix: update", 1), ("fix: tighten metadata", 0),
+    ("fix:\nmetadata", 0), ("fix: " + "x" * 49 + "\nwrap", 1),
+])
 def test_commit_msg_hook_uses_shared_subject_check(tmp_path, subject, expected):
     message = tmp_path / "message"
     message.write_text(f"\n# 提交说明\n{subject}\n", encoding="utf-8")
@@ -181,6 +186,20 @@ def test_commit_msg_hook_uses_shared_subject_check(tmp_path, subject, expected):
         capture_output=True, check=False,
     )
     assert result.returncode == expected
+
+
+def test_commit_message_skip_matches_actual_merge_state(lint_repo):
+    identity = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+    git(lint_repo, *identity, "commit", "-qm", "fix: base")
+    git(lint_repo, "switch", "-qc", "merge-topic")
+    git(lint_repo, *identity, "commit", "-qm", "fix: branch change", "--allow-empty")
+    git(lint_repo, "switch", "-q", "-")
+    message = lint_repo / "message"
+    message.write_text("Merge branch 'merge-topic'\n", encoding="utf-8")
+
+    assert commit_message_errors(lint_repo, message)
+    git(lint_repo, *identity, "merge", "--no-ff", "--no-commit", "merge-topic")
+    assert not commit_message_errors(lint_repo, message)
 
 
 def test_commit_range_applies_the_same_subject_rules(lint_repo):
