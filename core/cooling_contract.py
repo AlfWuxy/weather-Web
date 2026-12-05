@@ -1,5 +1,7 @@
 """避暑资源核验服务和台账共用的字段与封闭码。"""
 
+import re
+
 AMENITY_KEYS = ('ac', 'water', 'seats', 'toilet', 'step_free', 'shade')
 VERIFY_METHODS = frozenset({'phone', 'onsite', 'official_doc'})
 OPEN_DURING_ALERT_CODES = frozenset({'yes', 'no', 'unknown', 'conditional'})
@@ -27,3 +29,9 @@ LEDGER_CHOICES = {
     'notes_code': NOTE_CODES,
     **dict.fromkeys(AMENITY_KEYS, frozenset({'', 'true', 'false'})),
 }
+
+PRIVATE_NUMBER = re.compile(r"(?<!\d)(?:1[3-9]\d{9}|\d{17}[\dXx])(?!\d)")
+
+
+def has_private_numbers(values):
+    return any(PRIVATE_NUMBER.search(str(value)) for value in values)

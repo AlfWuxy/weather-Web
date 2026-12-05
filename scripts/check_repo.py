@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from core.cooling_contract import LEDGER_CHOICES, LEDGER_HEADER, LEDGER_RELATIVE_PATH
+from core.cooling_contract import LEDGER_CHOICES, LEDGER_HEADER, LEDGER_RELATIVE_PATH, has_private_numbers
 
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -47,7 +47,6 @@ ACTION_ROUTE = re.compile(
     r"(?:^|/)(?:action(?:[-_]events?)?|action-log|elder-mode|pairs/[^/]+/events)(?:/|$)",
 )
 MUTATING_METHODS = frozenset({"DELETE", "PUT", "PATCH"})
-LEDGER_PII = re.compile(r"(?<!\d)(?:1[3-9]\d{9}|\d{17}[\dXx])(?!\d)")
 LEAFLET_DIST = Path("static/vendor/leaflet/dist")
 LEAFLET_SHA256 = {
     "leaflet.css": "337bfca5cabd03b39815b2700febe2b3b7edf55921c59cd49f88ecb328212303",
@@ -218,7 +217,7 @@ def check_cooling_ledger(root: Path) -> list[str]:
                     f"{location} {field} 超出封闭码范围"
                     for field, choices in LEDGER_CHOICES.items() if row[field].strip() not in choices
                 )
-                if any(LEDGER_PII.search(value) for value in row.values()):
+                if has_private_numbers(row.values()):
                     errors.append(f"{location} 含疑似手机号或身份证号")
     except (csv.Error, UnicodeError):
         errors.append(f"{LEDGER_RELATIVE_PATH} CSV 格式错误")

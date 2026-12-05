@@ -6,6 +6,7 @@ import importlib.util
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 import sqlalchemy as sa
 from alembic.config import Config
 from alembic.migration import MigrationContext
@@ -373,6 +374,46 @@ def test_cli_writes_temp_sqlite_and_ledger(app, db_session, tmp_path, monkeypatc
     assert row['notes_code'] == 'ok'
     assert '私人手机' not in text
     assert '不应入账' not in text
+
+
+@pytest.mark.parametrize('previously_verified', [False, True])
+def test_unverified_cli_attempt_only_appends_to_ledger(db_session, tmp_path, monkeypatch, previously_verified):
+    resource = _resource()
+    if previously_verified:
+        record_verification(resource, 'onsite', 'yes', 'same_hours', {'ac': True}, 'bus', 'admin')
+    fields = ('last_verified_at', 'verify_method', 'open_during_alert', 'amenities_json', 'verify_status')
+    before = tuple(getattr(resource, field) for field in fields)
+    cli = _load_cli()
+    ledger = tmp_path / 'ledger.csv'
+    monkeypatch.setattr(cli, 'LEDGER_PATH', ledger)
+
+    cli.run_verify(resource.id, 'phone', result='unverified', note='no_answer')
+
+    db.session.refresh(resource)
+    assert tuple(getattr(resource, field) for field in fields) == before
+    with ledger.open(encoding='utf-8', newline='') as stream:
+        row, = csv.DictReader(stream)
+    assert (row['method'], row['result_code'], row['notes_code']) == ('phone', 'unverified', 'no_answer')
+    assert row['open_during_alert'] == row['transport_need'] == row['ac'] == ''
+
+
+def test_cooling_cli_rejects_private_numbers_before_writing(db_session, tmp_path, monkeypatch):
+    resource = _resource(community_code='13' + '0' * 9)
+    cli = _load_cli()
+    ledger = tmp_path / 'ledger.csv'
+    monkeypatch.setattr(cli, 'LEDGER_PATH', ledger)
+
+    with pytest.raises(ValueError, match='疑似手机号或身份证号'):
+        cli.run_verify(resource.id, 'phone', open_during_alert='yes')
+
+    db.session.refresh(resource)
+    assert resource.last_verified_at is None
+    assert not ledger.exists()
+
+
+def test_cooling_cli_help_includes_ledger_choices():
+    help_text = _load_cli().build_parser().format_help()
+    assert all(code in help_text for code in ('conditional', 'staff_dependent', 'ride_needed', 'relocated', 'refused'))
 
 
 def test_resource_gaps_csv_and_json_for_admin(client, db_session):
