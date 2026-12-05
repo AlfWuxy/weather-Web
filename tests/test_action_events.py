@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """PRD-01 行动链：转移、幂等、求助推送、漏斗与老人端。"""
+import csv
 import json
 from datetime import timedelta
 
@@ -7,7 +8,7 @@ from core.db_models import ActionEvent, AlertDelivery, DailyStatus, Notification
 from core.extensions import db
 from core.security import hash_short_code
 from core.time_utils import today_local, utcnow
-from services.action_events import InvalidTransition, active_analysis_pair_ids, funnel, record_event, today_state
+from services.action_events import InvalidTransition, active_analysis_pair_ids, funnel, pair_hash, record_event, today_state
 
 
 def _user(username='action_chain_user', role='user', **kwargs):
@@ -279,14 +280,17 @@ def test_export_csv_has_no_raw_pair_id(app, client, db_session):
     admin = _user('admin_export_action', role='admin')
     user = _user('export_owner')
     pair = _pair(user, code='88888801', elder_code='elder-export')
+    test_pair = _pair(user, code='88888802', elder_code='QA_export', is_test=True)
     record_event(pair, 'seen', 'system', 'web_shortcode')
+    record_event(test_pair, 'seen', 'system', 'web_shortcode')
 
     with client.session_transaction() as sess:
         sess['_user_id'] = admin.get_id()
         sess['_fresh'] = True
         sess['_csrf_token'] = 'export-csrf'
 
-    response = client.get('/analysis/pilot/export.csv?days=30')
+    url = '/analysis/pilot/export.csv?days=30'
+    response = client.get(url)
     assert response.status_code == 200
     text = response.get_data(as_text=True)
     header = text.splitlines()[0].lstrip('\ufeff')
@@ -295,6 +299,21 @@ def test_export_csv_has_no_raw_pair_id(app, client, db_session):
     assert 'pair_id' not in columns
     assert user.username not in text
     assert 'elder-export' not in text
+    rows = list(csv.DictReader(text.lstrip('\ufeff').splitlines()))
+    assert [row['pair_hash'] for row in rows] == [pair_hash(pair.id)]
+
+    response = client.get(url + '&include_test=1')
+    assert response.status_code == 200
+    rows = csv.DictReader(response.data.decode('utf-8-sig').splitlines())
+    assert {row['pair_hash'] for row in rows} == {pair_hash(pair.id), pair_hash(test_pair.id)}
+
+    pair.status = test_pair.status = 'inactive'
+    db.session.commit()
+    response = client.get(url + '&include_test=1')
+    assert response.status_code == 200
+    rows = csv.DictReader(response.data.decode('utf-8-sig').splitlines())
+    assert rows.fieldnames == columns
+    assert list(rows) == []
 
 
 def test_elder_mode_renders_three_buttons_and_accepts_posts(app, client, db_session):

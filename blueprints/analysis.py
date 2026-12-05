@@ -16,6 +16,7 @@ from core.extensions import db
 from core.guest import is_guest_user
 from core.analytics import pearson_corr
 from core.audit import log_audit
+from services.action_events import active_analysis_pair_ids
 from services.action_events import funnel as action_funnel, pair_hash as hash_pair_id
 from services.cooling_service import resource_gaps as cooling_resource_gaps
 from core.db_models import (
@@ -3368,21 +3369,13 @@ def pilot_export_csv():
     days = request.args.get('days', default=30, type=int)
     days = max(1, min(days, 365))
     date_from, date_to, _window_label, include_test = _pilot_window(days=days)
-    funnel_data = action_funnel(date_from, date_to, include_test=include_test)
-    pair_ids = set()
-    if funnel_data['denominator']:
-        from services.action_events import active_analysis_pair_ids
-        pair_ids = active_analysis_pair_ids(include_test=include_test)
+    pair_ids = active_analysis_pair_ids(include_test=include_test)
 
-    query = ActionEvent.query.filter(
+    events = ActionEvent.query.filter(
         ActionEvent.local_date >= date_from,
         ActionEvent.local_date <= date_to,
-    ).order_by(ActionEvent.created_at.desc())
-    if pair_ids:
-        query = query.filter(ActionEvent.pair_id.in_(pair_ids))
-    elif not include_test:
-        query = query.filter(ActionEvent.pair_id == -1)
-    events = query.all()
+        ActionEvent.pair_id.in_(pair_ids),
+    ).order_by(ActionEvent.created_at.desc()).all()
 
     out = io.StringIO()
     writer = csv.writer(out)
