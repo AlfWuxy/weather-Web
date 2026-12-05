@@ -4,13 +4,18 @@
 
 ## 本地运行
 
-使用 Python 3.12 隔离环境。按 `.env.example` 设置本地数据库和所需服务。
+在 Python 3.12 隔离环境中安装依赖并建立本地配置。
 
 ```sh
 python -m pip install -r requirements.txt
 [ -e .env ] || cp .env.example .env
-flask --app app init-db
-python app.py
+```
+
+编辑本克隆的 `.env`。为 `SECRET_KEY` 和 `PAIR_TOKEN_PEPPER` 各生成一个随机值（`python -c 'import secrets; print(secrets.token_hex(32))'`），并设置 `DEBUG=true`、`RATE_LIMIT_STORAGE_URI=memory://`。
+
+```sh
+FLASK_SKIP_DOTENV=1 python -m flask --app app init-db
+FLASK_SKIP_DOTENV=1 python -m flask --app app run --host 127.0.0.1
 ```
 
 ## 验证
@@ -22,7 +27,7 @@ python -m pytest -q -m 'manual and not network'
 node --test tests/miniprogram_contracts.test.js
 ```
 
-CI 使用 Node.js 24。用 `flask --app app routes` 查看路由，配置项见 `.env.example`。可以在本地克隆中用 `git config core.hooksPath .githooks` 启用推送保护。
+CI 使用 Node.js 24。用 `FLASK_SKIP_DOTENV=1 python -m flask --app app routes` 查看路由，配置项见 `.env.example`。可以在本地克隆中用 `git config core.hooksPath .githooks` 启用提交和推送检查。
 
 ## 核验避暑资源
 

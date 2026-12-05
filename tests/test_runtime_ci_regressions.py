@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """启动入口与 CI 选择策略回归测试。"""
+import importlib.util
+import os
 from pathlib import Path
 
 import core.app as core_app
@@ -15,6 +17,25 @@ class _StubApp:
 
     def run(self, **kwargs):
         self.run_kwargs = kwargs
+
+
+def test_app_only_loads_its_own_dotenv(tmp_path, monkeypatch):
+    key = 'WEATHER_DOTENV_PROBE'
+    monkeypatch.delenv(key, raising=False)
+    (tmp_path / '.env').write_text(f'{key}=parent\n', encoding='utf-8')
+    checkout = tmp_path / 'checkout'
+    entrypoint = checkout / 'core' / 'app.py'
+    entrypoint.parent.mkdir(parents=True)
+    entrypoint.write_bytes(Path(core_app.__file__).read_bytes())
+    spec = importlib.util.spec_from_file_location('dotenv_probe', entrypoint)
+    module = importlib.util.module_from_spec(spec)
+
+    spec.loader.exec_module(module)
+    assert os.environ.pop(key, None) is None
+
+    (checkout / '.env').write_text(f'{key}=checkout\n', encoding='utf-8')
+    spec.loader.exec_module(module)
+    assert os.environ.pop(key, None) == 'checkout'
 
 
 def test_main_reuses_existing_app_and_preserves_default_host(monkeypatch):
