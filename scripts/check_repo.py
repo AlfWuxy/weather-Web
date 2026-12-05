@@ -97,7 +97,7 @@ def check(root: Path, commit_range: str | None = None) -> list[str]:
     # 只输出文件名，避免将疑似密钥写入 CI 日志。
     hits = git(
         root, "grep", "-I", "-l", "-z", "-E", SECRET_PATTERN, "--", ".",
-        ":(exclude)tests/**", ":(exclude)scripts/check_repo.py", allowed=(0, 1),
+        ":(exclude)scripts/check_repo.py", allowed=(0, 1),
     )
     errors.extend(f"{file} 含疑似密钥或私钥" for file in git_paths(hits))
     if commit_range:

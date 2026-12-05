@@ -33,3 +33,10 @@ test('缺少 API 地址时小程序停止请求并提示配置错误', async (t)
   globalThis.wx = { request: () => assert.fail('缺少 API 地址时发出了请求') };
   await assert.rejects(api({ path: '/mp/api/v1/pending' }), { code: 'miniapp_api_base_missing' });
 });
+
+test('小程序发布配置使用 HTTPS API 地址', () => {
+  const { getApiBaseUrl } = require('../miniprogram/config');
+  const url = new URL(getApiBaseUrl());
+  assert.equal(url.protocol, 'https:');
+  assert.ok(url.hostname);
+});

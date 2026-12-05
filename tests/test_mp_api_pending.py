@@ -2,10 +2,11 @@
 """PRD-05 小程序家属端待处理：pending 列表、stage 白名单、事件写入。"""
 
 import json
+from datetime import timedelta
 
 from core.db_models import ActionEvent, FamilyMember, Pair, UsageEvent, User
 from core.security import hash_short_code
-from core.time_utils import utcnow
+from core.time_utils import date_to_utc_start, today_local, utcnow
 from core.usage import create_api_token
 from services.action_events import record_event
 
@@ -98,6 +99,8 @@ def test_pending_returns_only_token_holder_pairs(app, client, db_session):
     resp = client.get("/mp/api/v1/pending", headers=owner_headers)
     assert resp.status_code == 200
     body = resp.get_json()
+    assert body["success"] is True
+    assert body["data"]["pairs"] == body["pairs"]
     assert "pairs" in body
     ids = [item["pair_id"] for item in body["pairs"]]
     assert own_pair_id in ids
@@ -130,6 +133,25 @@ def test_pending_returns_only_token_holder_pairs(app, client, db_session):
     assert other_resp.status_code == 200
     other_ids = [item["pair_id"] for item in other_resp.get_json()["pairs"]]
     assert other_ids == [other_pair_id]
+
+
+def test_pending_uses_the_local_date_at_midnight(app, client, db_session):
+    with app.app_context():
+        owner = _make_user(db_session, "pending_midnight")
+        pair, _ = _make_pair(
+            db_session, owner, short_code="51000091", elder_code="elder-pending-midnight",
+        )
+        day = today_local()
+        midnight = date_to_utc_start(day)
+        record_event(pair, "delivered", "caregiver", "manual", now=midnight - timedelta(seconds=1))
+        record_event(pair, "seen", "system", "web_shortcode", now=midnight)
+        headers = _auth(owner.id)
+
+    response = client.get("/mp/api/v1/pending", headers=headers)
+    assert response.status_code == 200
+    state = response.get_json()["data"]["pairs"][0]["today"]
+    assert state["delivered"] is False
+    assert state["seen"] is True
 
 
 def test_pair_events_stage_whitelist_and_wrong_owner(app, client, db_session):

@@ -1,4 +1,5 @@
-from pathlib import PurePosixPath
+import subprocess
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -36,16 +37,30 @@ def test_commit_subjects_reject_missing_types_vagueness_and_excess_length():
     assert invalid_subjects(invalid + ["docs: 更新离线验证流程", "feat: 新增导出"]) == invalid
 
 
+@pytest.mark.parametrize("branch, expected", [("main", 1), ("master", 1), ("codex/fix/example", 0)])
+def test_local_pre_push_hook_protects_default_branches(branch, expected):
+    hook = Path(__file__).resolve().parents[1] / ".githooks/pre-push"
+    result = subprocess.run(
+        ["sh", str(hook)],
+        input=f"refs/heads/work local refs/heads/{branch} remote\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == expected
+
+
 def test_check_reports_filename_without_printing_the_secret(tmp_path):
     git(tmp_path, "init", "-q")
     private_data = "BEGIN " + "PRIVATE KEY"
-    (tmp_path / "reference.md").write_text(private_data, encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/reference.md").write_text(private_data, encoding="utf-8")
     with (tmp_path / "oversized.csv").open("wb") as stream:
         stream.truncate(MAX_FILE_BYTES + 1)
-    git(tmp_path, "add", "reference.md", "oversized.csv")
+    git(tmp_path, "add", "tests/reference.md", "oversized.csv")
 
     errors = check(tmp_path)
     assert len(errors) == 2
-    assert any(error.startswith("reference.md ") for error in errors)
+    assert any(error.startswith("tests/reference.md ") for error in errors)
     assert any(error.startswith("oversized.csv ") for error in errors)
     assert all(private_data not in error for error in errors)

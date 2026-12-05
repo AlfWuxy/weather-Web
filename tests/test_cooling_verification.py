@@ -282,7 +282,7 @@ def test_households_ratio_none_without_active_pairs(client, db_session):
     assert '至少一处可用资源的户比例：--' in body
 
 
-def test_households_ratio_counts_community_code_and_excludes_test_pairs(db_session):
+def test_households_ratio_counts_community_code_and_excludes_test_pairs(client, db_session):
     user = _user('cooling_ratio_user')
     _pair(user, '81110011', 'elder-ratio-a', community_code='甲村')
     _pair(user, '81110012', 'elder-ratio-b', community_code='乙村')
@@ -294,6 +294,17 @@ def test_households_ratio_counts_community_code_and_excludes_test_pairs(db_sessi
     gaps = resource_gaps(today_local(), include_test=False)
     assert gaps['summary']['households_with_one_viable_option_ratio'] == 0.5
     assert gaps['summary']['verified_count'] == 1
+
+    admin = _user('cooling_ratio_admin', role='admin')
+    _login_as(client, admin.id)
+    exports = '/analysis/pilot/resource_gaps'
+    ratio = 'households_with_one_viable_option_ratio'
+    for query, expected in [('', 0.5), ('?include_test=1', 2 / 3)]:
+        summary = client.get(f'{exports}_summary.json{query}').get_json()
+        csv_body = client.get(f'{exports}.csv{query}').data.decode('utf-8-sig')
+        csv_metrics = {row[0]: row[1] for row in csv.reader(csv_body.splitlines()) if len(row) == 2}
+        assert summary[ratio] == expected
+        assert float(csv_metrics[ratio]) == expected
 
 
 def test_cli_writes_temp_sqlite_and_ledger(app, db_session, tmp_path, monkeypatch):
@@ -370,6 +381,17 @@ def test_resource_gaps_csv_and_json_for_admin(client, db_session):
     payload = json_response.get_json()
     assert payload['households_with_one_viable_option_ratio'] is None
     assert payload['unverified_count'] >= 1
+
+
+def test_resource_gaps_exports_restrict_access_to_admins(client, db_session):
+    exports = ['/analysis/pilot/resource_gaps.csv', '/analysis/pilot/resource_gaps_summary.json']
+    for path in exports:
+        assert client.get(path).status_code == 302
+
+    user = _user('cooling_gaps_family')
+    _login_as(client, user.id)
+    for path in exports:
+        assert client.get(path).status_code == 302
 
 
 def test_admin_verify_form_records_verification(client, db_session):
