@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """电话/现场核验 CLI：写库 + 追加 docs/data/cooling_verification_ledger.csv。
 
-不写姓名、电话号码或任何老人信息。封闭码见 docs/data/cooling_verification_protocol.md。
+可录入的封闭码由 --help 列出。
 """
 from __future__ import annotations
 
