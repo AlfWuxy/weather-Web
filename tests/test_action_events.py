@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """PRD-01 行动链：转移、幂等、求助推送、漏斗与老人端。"""
+import csv
+import json
 from datetime import timedelta
 
 from core.db_models import ActionEvent, AlertDelivery, DailyStatus, Notification, Pair, User
 from core.extensions import db
 from core.security import hash_short_code
 from core.time_utils import today_local, utcnow
-from services.action_events import InvalidTransition, funnel, record_event, today_state
+from services.action_events import InvalidTransition, active_analysis_pair_ids, funnel, pair_hash, record_event, today_state
 
 
 def _user(username='action_chain_user', role='user', **kwargs):
@@ -17,7 +19,7 @@ def _user(username='action_chain_user', role='user', **kwargs):
     return user
 
 
-def _pair(user, code='80112233', elder_code='elder-action-chain', is_test=False):
+def _pair(user, code='80112233', elder_code='elder-action-chain', is_test=False, status='active'):
     pair = Pair(
         caregiver_id=user.id,
         community_code='都昌',
@@ -26,7 +28,7 @@ def _pair(user, code='80112233', elder_code='elder-action-chain', is_test=False)
         short_code=code,
         short_code_hash=hash_short_code(code),
         short_code_expires_at=utcnow() + timedelta(days=90),
-        status='active',
+        status=status,
         is_test=is_test,
         created_at=utcnow(),
         last_active_at=utcnow(),
@@ -235,49 +237,60 @@ def test_help_requested_notifies_and_survives_wxpusher_failure(app, db_session, 
     assert all(row.status == 'failed' for row in deliveries)
 
 
-def test_verified_without_self_report_meta(db_session):
+def test_verified_event_stores_only_whitelisted_meta(db_session):
     user = _user('verified_meta_user')
     pair = _pair(user, code='86666666', elder_code='elder-verified-meta')
     now = utcnow()
     record_event(pair, 'delivered', 'caregiver', 'manual', now=now)
-    event = record_event(pair, 'caregiver_verified', 'caregiver', 'manual', now=now + timedelta(seconds=1))
-    import json
-    meta = json.loads(event.meta_json)
-    assert meta['verified_without_self_report'] is True
+    event = record_event(
+        pair, 'caregiver_verified', 'caregiver', 'manual',
+        now=now + timedelta(seconds=1), meta={'phone': '合成号码', 'elder_name': '合成姓名'},
+    )
+    assert json.loads(event.meta_json) == {'verified_without_self_report': True}
 
 
 def test_funnel_denominator_and_unknown(db_session):
     real_user = _user('funnel_real')
-    qa_user = _user('qa_hidden')
+    qa_user = _user('QA_hidden')
     real_pair = _pair(real_user, code='87777701', elder_code='elder-funnel-real')
-    _pair(qa_user, code='87777702', elder_code='qa_hidden_pair')
-    _pair(real_user, code='87777703', elder_code='elder-funnel-unknown')
+    qa_caregiver = _pair(qa_user, code='87777702', elder_code='elder-qa-caregiver')
+    unknown = _pair(real_user, code='87777703', elder_code='elder-funnel-unknown')
+    qa_elder = _pair(real_user, code='87777704', elder_code='Qa_hidden_pair')
+    marked = _pair(real_user, code='87777705', elder_code='elder-marked-test', is_test=True)
+    _pair(real_user, code='87777706', elder_code='elder-inactive', status='inactive')
     now = utcnow()
     record_event(real_pair, 'seen', 'system', 'web_shortcode', now=now)
 
     today = today_local()
-    result = funnel(today, today, include_test=False)
+    assert active_analysis_pair_ids() == {real_pair.id, unknown.id}
+    assert active_analysis_pair_ids(include_test=True) == {
+        real_pair.id, unknown.id, qa_caregiver.id, qa_elder.id, marked.id,
+    }
+    result = funnel(today, today)
     assert result['denominator'] == 2
     assert result['unknown_count'] == 1
     assert result['stages']['seen']['pairs'] == 1
     assert result['stages']['seen']['denominator'] == 2
 
     with_test = funnel(today, today, include_test=True)
-    assert with_test['denominator'] >= 3
+    assert with_test['denominator'] == 5
 
 
 def test_export_csv_has_no_raw_pair_id(app, client, db_session):
     admin = _user('admin_export_action', role='admin')
     user = _user('export_owner')
     pair = _pair(user, code='88888801', elder_code='elder-export')
+    test_pair = _pair(user, code='88888802', elder_code='QA_export', is_test=True)
     record_event(pair, 'seen', 'system', 'web_shortcode')
+    record_event(test_pair, 'seen', 'system', 'web_shortcode')
 
     with client.session_transaction() as sess:
         sess['_user_id'] = admin.get_id()
         sess['_fresh'] = True
         sess['_csrf_token'] = 'export-csrf'
 
-    response = client.get('/analysis/pilot/export.csv?days=30')
+    url = '/analysis/pilot/export.csv?days=30'
+    response = client.get(url)
     assert response.status_code == 200
     text = response.get_data(as_text=True)
     header = text.splitlines()[0].lstrip('\ufeff')
@@ -286,6 +299,21 @@ def test_export_csv_has_no_raw_pair_id(app, client, db_session):
     assert 'pair_id' not in columns
     assert user.username not in text
     assert 'elder-export' not in text
+    rows = list(csv.DictReader(text.lstrip('\ufeff').splitlines()))
+    assert [row['pair_hash'] for row in rows] == [pair_hash(pair.id)]
+
+    response = client.get(url + '&include_test=1')
+    assert response.status_code == 200
+    rows = csv.DictReader(response.data.decode('utf-8-sig').splitlines())
+    assert {row['pair_hash'] for row in rows} == {pair_hash(pair.id), pair_hash(test_pair.id)}
+
+    pair.status = test_pair.status = 'inactive'
+    db.session.commit()
+    response = client.get(url + '&include_test=1')
+    assert response.status_code == 200
+    rows = csv.DictReader(response.data.decode('utf-8-sig').splitlines())
+    assert rows.fieldnames == columns
+    assert list(rows) == []
 
 
 def test_elder_mode_renders_three_buttons_and_accepts_posts(app, client, db_session):

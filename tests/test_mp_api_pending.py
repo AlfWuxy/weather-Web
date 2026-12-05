@@ -2,10 +2,11 @@
 """PRD-05 小程序家属端待处理：pending 列表、stage 白名单、事件写入。"""
 
 import json
+from datetime import timedelta
 
 from core.db_models import ActionEvent, FamilyMember, Pair, UsageEvent, User
 from core.security import hash_short_code
-from core.time_utils import utcnow
+from core.time_utils import date_to_utc_start, today_local, utcnow
 from core.usage import create_api_token
 from services.action_events import record_event
 
@@ -98,6 +99,8 @@ def test_pending_returns_only_token_holder_pairs(app, client, db_session):
     resp = client.get("/mp/api/v1/pending", headers=owner_headers)
     assert resp.status_code == 200
     body = resp.get_json()
+    assert body["success"] is True
+    assert body["data"]["pairs"] == body["pairs"]
     assert "pairs" in body
     ids = [item["pair_id"] for item in body["pairs"]]
     assert own_pair_id in ids
@@ -130,6 +133,25 @@ def test_pending_returns_only_token_holder_pairs(app, client, db_session):
     assert other_resp.status_code == 200
     other_ids = [item["pair_id"] for item in other_resp.get_json()["pairs"]]
     assert other_ids == [other_pair_id]
+
+
+def test_pending_uses_the_local_date_at_midnight(app, client, db_session):
+    with app.app_context():
+        owner = _make_user(db_session, "pending_midnight")
+        pair, _ = _make_pair(
+            db_session, owner, short_code="51000091", elder_code="elder-pending-midnight",
+        )
+        day = today_local()
+        midnight = date_to_utc_start(day)
+        record_event(pair, "delivered", "caregiver", "manual", now=midnight - timedelta(seconds=1))
+        record_event(pair, "seen", "system", "web_shortcode", now=midnight)
+        headers = _auth(owner.id)
+
+    response = client.get("/mp/api/v1/pending", headers=headers)
+    assert response.status_code == 200
+    state = response.get_json()["data"]["pairs"][0]["today"]
+    assert state["delivered"] is False
+    assert state["seen"] is True
 
 
 def test_pair_events_stage_whitelist_and_wrong_owner(app, client, db_session):
@@ -280,7 +302,7 @@ def test_delivered_writes_action_event_and_usage_meta(app, client, db_session):
         assert meta["event"] == "delivered"
 
 
-def test_template_copy_requires_four_meta_fields(app, client, db_session):
+def test_template_copy_checks_meta_keys_and_accepts_legacy_requests(app, client, db_session):
     with app.app_context():
         owner = _make_user(db_session, "pending_copy_owner")
         pair, member = _make_pair(
@@ -294,47 +316,27 @@ def test_template_copy_requires_four_meta_fields(app, client, db_session):
         member_id = member.id
         before = UsageEvent.query.count()
 
-    missing = client.post(
-        "/mp/api/v1/events",
-        json={
-            "event_type": "template_copy",
-            "pair_id": pair_id,
-            "meta": {"script_version": "v1"},
-        },
-        headers=headers,
-    )
-    assert missing.status_code == 400
-    assert missing.get_json()["error"] == "invalid_meta"
-
-    empty = client.post(
-        "/mp/api/v1/events",
-        json={
-            "event_type": "template_copy",
-            "pair_id": pair_id,
-            "meta": {},
-        },
-        headers=headers,
-    )
-    assert empty.status_code == 400
-    assert empty.get_json()["error"] == "invalid_meta"
-
-    ok = client.post(
-        "/mp/api/v1/events",
-        json={
-            "event_type": "template_copy",
-            "pair_id": pair_id,
-            "member_id": member_id,
-            "meta": {
-                "script_version": "v1",
-                "messenger_role": "child",
-                "channel": "wechat_text",
-                "scenario": "heat",
-            },
-        },
-        headers=headers,
-    )
-    assert ok.status_code == 200
-    assert ok.get_json()["success"] is True
-
+    payload = {"event_type": "template_copy", "pair_id": pair_id, "member_id": member_id}
+    meta = {
+        "script_version": "v1",
+        "messenger_role": "child",
+        "channel": "wechat_text",
+        "scenario": "heat",
+    }
+    endpoint = "/mp/api/v1/events"
+    for invalid_meta in (
+        {}, {"script_version": "v1"}, {**meta, "extra": "synthetic"},
+        {**meta, "scenario": ["heat"]}, {**meta, "channel": " "},
+    ):
+        response = client.post(endpoint, json={**payload, "meta": invalid_meta}, headers=headers)
+        assert response.status_code == 400
+        assert response.get_json()["error"] == "invalid_meta"
     with app.app_context():
-        assert UsageEvent.query.count() == before + 1
+        assert UsageEvent.query.count() == before
+
+    for valid_payload in (payload, {**payload, "meta": meta}):
+        response = client.post(endpoint, json=valid_payload, headers=headers)
+        assert response.status_code == 200
+        assert response.get_json()["success"] is True
+    with app.app_context():
+        assert UsageEvent.query.count() == before + 2

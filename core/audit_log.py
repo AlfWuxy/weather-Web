@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Security audit logging helpers."""
+"""带数据库持久化选项的安全事件日志。"""
 from __future__ import annotations
 
 import json

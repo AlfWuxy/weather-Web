@@ -54,11 +54,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# 加载环境变量（.env）
-load_dotenv()
-
-# 创建Flask应用
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(PROJECT_ROOT / '.env')
 _DB_BOOTSTRAPPED = False
 
 

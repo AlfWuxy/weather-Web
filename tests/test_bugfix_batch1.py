@@ -682,7 +682,7 @@ class TestAuditIpTrustBoundary:
         from core.extensions import db
         from core.db_models import AuditLog
         from core.security import hash_identifier
-        from utils.audit_log import log_security_event
+        from core.audit_log import log_security_event
 
         with app.app_context():
             app.config['FEATURE_AUDIT_LOGS'] = True

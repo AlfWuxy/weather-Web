@@ -118,14 +118,8 @@ GeoJSON 不写入本机绝对路径，避免暴露本地目录结构。
 8. WHO. [Climate change: Heat and health](https://www.who.int/news-room/fact-sheets/detail/climate-change-heat-and-health)
 9. Reid et al. (2009). [Mapping community determinants of heat vulnerability](https://pubmed.ncbi.nlm.nih.gov/20049125/)
 
-## 9. 运行、公开范围与回滚
+## 9. 公开数据和解释条件
 
-- 页面入口和登录后路由由 `FEATURE_HEAT_EXPOSURE_GIS` 控制。设为 `0` 并重启应用即可隐藏“更多”入口并让页面返回 404。
-- GeoJSON 由开放遥感、模型化人口与研究边界聚合而成，不含个人健康记录、逐户人口或本机路径，因此作为可下载研究产物放在静态目录。关闭页面开关不会删除这一公开文件。
-- Leaflet 1.9.4 固定在仓库 `static/vendor/leaflet/`，地图运行不依赖外部 CDN。
-- URL 参数 `geometry=rectified|native` 保存显示模式。正交显示不会覆盖或导出新的几何文件。
-- 代码发布前应创建独立 release 快照。若开关回滚仍不足，再恢复前一代码版本并重启；完整撤回公开产物时还需移除本次新增静态文件并清理对应边缘缓存。
-
-## 10. 后续升级条件
+[公开 GeoJSON](../../static/data/gis/duchang_heat_exposure_cells.geojson) 汇集开放遥感、模型化人口及研究边界。输入版本、范围与指纹随文件的 `metadata` 提供。下载和空间分析使用原生几何。页面上的正交显示用于阅读和比较。
 
 v2 可以增加逐年或逐日时间滑块、乡镇聚合、导出和服务器端空间查询。健康风险或综合脆弱性图层只有在结局定义、模型验证、校准、外部验证和解释边界完整通过后才进入产品界面。

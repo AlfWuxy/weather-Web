@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """电话/现场核验 CLI：写库 + 追加 docs/data/cooling_verification_ledger.csv。
 
-不写姓名、电话号码或任何老人信息。封闭码见 docs/data/cooling_verification_protocol.md。
+可录入的封闭码由 --help 列出。
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import os
 import sys
 from datetime import datetime, timezone
@@ -15,34 +16,12 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-LEDGER_PATH = ROOT_DIR / 'docs' / 'data' / 'cooling_verification_ledger.csv'
-LEDGER_HEADER = [
-    'verified_at',
-    'resource_id',
-    'resource_type',
-    'township',
-    'method',
-    'open_during_alert',
-    'alert_open_note_code',
-    'ac',
-    'water',
-    'seats',
-    'toilet',
-    'step_free',
-    'shade',
-    'transport_need',
-    'result_code',
-    'notes_code',
-]
-RESULT_CODES = frozenset({'verified', 'unverified', 'closed', 'relocated'})
-NOTE_CODES = frozenset({
-    'ok',
-    'no_answer',
-    'wrong_number',
-    'hours_changed',
-    'relocated',
-    'refused',
-})
+from core.cooling_contract import (
+    AMENITY_KEYS, LEDGER_CHOICES, LEDGER_HEADER, LEDGER_RELATIVE_PATH,
+    NOTE_CODES, RESULT_CODES, VERIFY_METHODS, has_private_numbers,
+)
+
+LEDGER_PATH = ROOT_DIR / LEDGER_RELATIVE_PATH
 
 
 def _tri_bool(value):
@@ -55,7 +34,7 @@ def _tri_bool(value):
         return False
     if normalized in ('unknown', 'null', 'none'):
         return None
-    raise ValueError(f'expected yes/no/unknown, got {value}')
+    raise ValueError('expected yes/no/unknown')
 
 
 def append_ledger_row(path, row):
@@ -63,7 +42,6 @@ def append_ledger_row(path, row):
     path.parent.mkdir(parents=True, exist_ok=True)
     write_header = (not path.exists()) or path.stat().st_size == 0
     with path.open('a', encoding='utf-8', newline='') as handle:
-        import csv
         writer = csv.writer(handle)
         if write_header:
             writer.writerow(LEDGER_HEADER)
@@ -92,62 +70,59 @@ def run_verify(
 
     result_code = (result or 'verified').strip()
     notes_code = (note or 'ok').strip()
+    method = (method or '').strip()
     if result_code not in RESULT_CODES:
         raise ValueError('invalid result_code')
     if notes_code not in NOTE_CODES:
         raise ValueError('invalid notes_code')
+    if method not in VERIFY_METHODS:
+        raise ValueError('invalid verify method')
 
     resource = db.session.get(CoolingResource, resource_id)
     if resource is None:
         raise ValueError(f'resource {resource_id} not found')
 
-    amenities = amenities or {}
-    record_verification(
-        resource,
-        method,
-        open_during_alert,
-        alert_note,
-        amenities,
-        transport,
-        by_role,
-    )
-    stored = parse_amenities(resource)
-    append_ledger_row(LEDGER_PATH, {
-        'verified_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    now = datetime.now(timezone.utc)
+    entry = {
+        'verified_at': now.strftime('%Y-%m-%dT%H:%M:%SZ'),
         'resource_id': resource.id,
         'resource_type': resource.resource_type or '',
         'township': township_for_resource(resource),
-        'method': resource.verify_method or method or '',
-        'open_during_alert': resource.open_during_alert or '',
-        'alert_open_note_code': resource.alert_open_note_code or '',
-        'ac': amenity_csv_value(stored.get('ac')),
-        'water': amenity_csv_value(stored.get('water')),
-        'seats': amenity_csv_value(stored.get('seats')),
-        'toilet': amenity_csv_value(stored.get('toilet')),
-        'step_free': amenity_csv_value(stored.get('step_free')),
-        'shade': amenity_csv_value(stored.get('shade')),
-        'transport_need': resource.transport_need or '',
+        'method': method,
         'result_code': result_code,
         'notes_code': notes_code,
-    })
+    }
+    if has_private_numbers(entry.values()):
+        raise ValueError('台账含疑似手机号或身份证号')
+    if result_code != 'unverified':
+        record_verification(
+            resource, method, open_during_alert, alert_note, amenities or {}, transport, by_role, now=now,
+        )
+        stored = parse_amenities(resource)
+        entry.update(
+            open_during_alert=resource.open_during_alert or '',
+            alert_open_note_code=resource.alert_open_note_code or '',
+            transport_need=resource.transport_need or '',
+            **{key: amenity_csv_value(stored[key]) for key in AMENITY_KEYS},
+        )
+    append_ledger_row(LEDGER_PATH, entry)
     return resource
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description='记录避暑资源核验（写库 + 台账）')
+    parser = argparse.ArgumentParser(description='记录避暑资源核验。unverified 只追加台账。')
     parser.add_argument('--id', type=int, required=True)
-    parser.add_argument('--method', required=True, choices=['phone', 'onsite', 'official_doc'])
-    parser.add_argument('--open', default='unknown')
-    parser.add_argument('--alert-note', default='')
-    parser.add_argument('--ac', default='unknown')
-    parser.add_argument('--water', default='unknown')
-    parser.add_argument('--seats', default='unknown')
-    parser.add_argument('--toilet', default='unknown')
-    parser.add_argument('--step-free', default='unknown')
-    parser.add_argument('--shade', default='unknown')
-    parser.add_argument('--transport', default='unknown')
-    parser.add_argument('--result', default='verified')
-    parser.add_argument('--note', default='ok')
+    parser.add_argument('--method', required=True, choices=sorted(VERIFY_METHODS))
+    for key in AMENITY_KEYS:
+        parser.add_argument('--' + key.replace('_', '-'), default='unknown', help='yes / no / unknown')
+    for flag, field, default in (
+        ('open', 'open_during_alert', 'unknown'),
+        ('alert-note', 'alert_open_note_code', ''),
+        ('transport', 'transport_need', 'unknown'),
+        ('result', 'result_code', 'verified'),
+        ('note', 'notes_code', 'ok'),
+    ):
+        parser.add_argument('--' + flag, default=default, help=' / '.join(sorted(LEDGER_CHOICES[field] - {''})))
     return parser
 
 
@@ -160,14 +135,7 @@ def main(argv=None):
     from core.app import create_app
 
     app = create_app(register_blueprints=False)
-    amenities = {
-        'ac': _tri_bool(args.ac),
-        'water': _tri_bool(args.water),
-        'seats': _tri_bool(args.seats),
-        'toilet': _tri_bool(args.toilet),
-        'step_free': _tri_bool(getattr(args, 'step_free')),
-        'shade': _tri_bool(args.shade),
-    }
+    amenities = {key: _tri_bool(getattr(args, key)) for key in AMENITY_KEYS}
     with app.app_context():
         resource = run_verify(
             args.id,
@@ -179,10 +147,7 @@ def main(argv=None):
             result=args.result,
             note=args.note,
         )
-        print(
-            f'verified resource_id={resource.id} status={resource.verify_status} '
-            f'method={resource.verify_method}'
-        )
+        print(f'result={(args.result or "verified").strip()} resource_id={resource.id} method={args.method}')
     return 0
 
 

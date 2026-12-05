@@ -138,7 +138,7 @@ def test_redeemed_at_only_set_once(db_session):
 
 def test_atomic_transaction_rolls_back(db_session):
     from core.db_models import User
-    from utils.database import atomic_transaction
+    from core.database import atomic_transaction
 
     with pytest.raises(RuntimeError):
         with atomic_transaction():

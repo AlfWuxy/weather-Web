@@ -9,6 +9,7 @@ from flask_login import current_user, login_required
 
 from core.extensions import db
 from core.audit import log_audit
+from core.audit_log import log_security_event
 from core.db_models import Community, CoolingResource, HealthRiskAssessment, MedicalRecord, User, WeatherAlert
 from core.time_utils import utcnow
 from services.cooling_service import (
@@ -19,7 +20,6 @@ from services.cooling_service import (
     compute_verify_status,
     record_verification,
 )
-from utils.audit_log import log_security_event
 from utils.parsers import parse_bool, parse_float, parse_int
 from utils.validators import (
     mask_patient_name,
@@ -508,7 +508,7 @@ def admin_delete_user(user_id):
         flash('权限不足', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    user = User.query.get_or_404(user_id)
+    user = db.get_or_404(User, user_id)
     if user.role == 'admin':
         # 禁止删除任意 admin（含多 admin 场景），避免误删与自锁
         flash('不能删除管理员账户', 'error')
@@ -556,7 +556,7 @@ def admin_edit_user(user_id):
         flash('权限不足', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    user = User.query.get_or_404(user_id)
+    user = db.get_or_404(User, user_id)
 
     if request.method == 'POST':
         # 验证用户名
@@ -841,7 +841,7 @@ def admin_edit_community(community_id):
         flash('权限不足', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    community = Community.query.get_or_404(community_id)
+    community = db.get_or_404(Community, community_id)
 
     if request.method == 'POST':
         name = sanitize_input(request.form.get('name'), max_length=100)
@@ -957,7 +957,7 @@ def admin_edit_cooling_resource(resource_id):
         flash('权限不足', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    resource = CoolingResource.query.get_or_404(resource_id)
+    resource = db.get_or_404(CoolingResource, resource_id)
     if request.method == 'POST':
         community_code = sanitize_input(request.form.get('community_code'), max_length=100)
         name = sanitize_input(request.form.get('name'), max_length=120)
@@ -998,7 +998,7 @@ def admin_verify_cooling_resource(resource_id):
         flash('权限不足', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    resource = CoolingResource.query.get_or_404(resource_id)
+    resource = db.get_or_404(CoolingResource, resource_id)
     amenities = {
         'ac': parse_bool(request.form.get('amenity_ac'), default=False),
         'water': parse_bool(request.form.get('amenity_water'), default=False),

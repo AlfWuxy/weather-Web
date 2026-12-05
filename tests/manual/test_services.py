@@ -110,10 +110,12 @@ def test_community_service():
         print(f"\n已加载社区数: {len(communities)} 个")
         
         if communities:
-            print("\n社区脆弱性排名 (Top 3):")
+            print("\n社区画像示例 (前 3 项):")
             for i, comm in enumerate(communities[:3]):
-                print(f"  {i+1}. {comm['name']}: VI={comm['vulnerability_index']:.2f}, "
-                      f"老龄率={comm['elderly_ratio']*100:.0f}%")
+                index = comm['vulnerability_index']
+                assert (index is not None) == comm['ranking_eligible']
+                index_text = f"{index:.2f}" if index is not None else comm['data_status']
+                print(f"  {i+1}. {comm['name']}: VI={index_text}")
         
         # 测试风险地图
         print("\n社区风险地图测试 (35°C高温):")

@@ -8,23 +8,16 @@ from datetime import date as date_type
 from datetime import timedelta
 from types import SimpleNamespace
 
+from core.cooling_contract import (
+    ALERT_OPEN_NOTE_CODES, AMENITY_KEYS, OPEN_DURING_ALERT_CODES, TRANSPORT_CODES, VERIFY_METHODS,
+)
 from core.db_models import CoolingFeedback, CoolingResource, Pair
 from core.extensions import db
 from core.guest import is_guest_user
 from core.time_utils import ensure_utc_aware, today_local, utc_to_local_date, utcnow
 from services.action_events import active_analysis_pair_ids
 
-AMENITY_KEYS = ('ac', 'water', 'seats', 'toilet', 'step_free', 'shade')
 FEEDBACK_CODES = frozenset({'reachable', 'need_ride', 'closed', 'not_found'})
-VERIFY_METHODS = frozenset({'phone', 'onsite', 'official_doc'})
-OPEN_DURING_ALERT_CODES = frozenset({'yes', 'no', 'unknown', 'conditional'})
-ALERT_OPEN_NOTE_CODES = frozenset({
-    'same_hours',
-    'extended',
-    'closed_on_alert',
-    'staff_dependent',
-})
-TRANSPORT_CODES = frozenset({'walkable', 'bus', 'ride_needed', 'unknown'})
 VERIFY_ROLES = frozenset({'student', 'community', 'admin'})
 STATUS_ORDER = {
     'verified': 0,
@@ -362,7 +355,7 @@ def resource_gaps(date=None, include_test=False, now=None):
         'unverified_count': status_counts['unverified'],
         'verified_count': status_counts['verified'],
         'stale_count': status_counts['stale'],
-        'verified_within_7d_ratio': (verified_within_7d / total) if total else 0.0,
+        'verified_within_7d_ratio': (verified_within_7d / total) if total else None,
         'closed_reported_count': status_counts['closed_reported'],
         'need_ride_count': int(sum(need_ride_counts.values())),
         'households_with_one_viable_option_ratio': household_ratio,

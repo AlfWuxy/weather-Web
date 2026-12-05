@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python3 scripts/check_repo.py --commit-msg-file "$1"
