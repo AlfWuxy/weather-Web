@@ -1082,6 +1082,12 @@ def handle_login(next_url):
 
 def handle_register():
     if request.method == 'POST':
+        # 在任何字段正则、HTML 解析或清理前拒绝超长原始社区值。
+        raw_community = request.form.get('community')
+        if raw_community and len(raw_community) > 100:
+            flash('社区名称不能超过100字符', 'error')
+            return redirect(url_for('public.register'))
+
         # 验证用户名
         valid, result = validate_username(request.form.get('username'))
         if not valid:
@@ -1117,8 +1123,7 @@ def handle_register():
             return redirect(url_for('public.register'))
         gender = result
 
-        # 社区信息
-        community = sanitize_input(request.form.get('community'), max_length=100)
+        community = sanitize_input(raw_community, max_length=100)
 
         # 检查用户名是否已存在
         if User.query.filter_by(username=username).first():

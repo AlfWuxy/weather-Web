@@ -272,6 +272,7 @@ def configure_app(app, logger):
     # 请求体限制由 Werkzeug 在读取流时执行，覆盖 JSON 和表单。
     for name, default in {
         'MAX_CONTENT_LENGTH': 1024 * 1024,
+        'REGISTER_MAX_CONTENT_LENGTH': 8 * 1024,
         'EVENT_META_MAX_BYTES': 2048, 'EVENT_META_MAX_DEPTH': 5, 'EVENT_META_MAX_FIELDS': 64,
         'PAIR_MAX_PER_USER': 20, 'PAIR_LIST_PAGE_SIZE': 20,
         'AI_USER_DAILY_LIMIT': 60, 'AI_DAILY_LIMIT': 300, 'AI_MONTHLY_LIMIT': 5000,
@@ -392,6 +393,7 @@ def configure_app(app, logger):
     app.config.setdefault('RATE_LIMIT_ML', os.getenv('RATE_LIMIT_ML', app.config['RATE_LIMITS']))
     app.config.setdefault('RATE_LIMIT_AI', os.getenv('RATE_LIMIT_AI', '30 per hour'))
     app.config.setdefault('RATE_LIMIT_LOGIN', os.getenv('RATE_LIMIT_LOGIN', '5 per 5 minutes'))
+    app.config.setdefault('RATE_LIMIT_REGISTER', os.getenv('RATE_LIMIT_REGISTER', '5 per 10 minutes'))
     app.config.setdefault('LOGIN_MAX_FAILURES', parse_int(os.getenv('LOGIN_MAX_FAILURES', '5'), default=5))
     app.config.setdefault('LOGIN_LOCKOUT_SECONDS', parse_int(os.getenv('LOGIN_LOCKOUT_SECONDS', '300'), default=300))
     app.config.setdefault('RATE_LIMIT_SHORT_CODE', os.getenv('RATE_LIMIT_SHORT_CODE', '3 per hour'))
