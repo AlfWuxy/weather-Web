@@ -41,6 +41,61 @@ def test_oversize_body_rejected_before_auth_or_parsing(app, client, db_session):
     assert UsageEvent.query.count() == 0
 
 
+@pytest.mark.parametrize('chunked', [False, True])
+@pytest.mark.parametrize('limit', [8 * 1024, 1024])
+def test_register_body_limit_before_csrf(app, client, monkeypatch, chunked, limit):
+    import io
+
+    # 同时覆盖注册默认上限和更严格的全站上限。
+    if limit < 8 * 1024:
+        app.config['MAX_CONTENT_LENGTH'] = limit
+    monkeypatch.setattr('core.hooks.validate_csrf', lambda: pytest.fail('超限请求进入了 CSRF 校验'))
+    body = b'x' * (limit + 1)
+    overrides = {}
+    if chunked:
+        overrides = {'wsgi.input': io.BytesIO(body), 'wsgi.input_terminated': True,
+                     'CONTENT_LENGTH': ''}
+    response = client.post('/register', data=body, environ_overrides=overrides,
+                           content_type='application/x-www-form-urlencoded')
+    assert response.status_code == 413
+
+
+def test_register_rejects_long_community_before_cleaning(client, db_session, monkeypatch):
+    from core.db_models import User
+
+    def unexpected_clean(*args, **kwargs):
+        pytest.fail('超长社区名进入了清洗逻辑')
+
+    monkeypatch.setattr('services.public_service.sanitize_input', unexpected_clean)
+    with client.session_transaction() as session:
+        session['_csrf_token'] = 'test-token'
+    response = client.post('/register', data={
+        'csrf_token': 'test-token', 'username': 'boundary', 'password': 'River9!cloud',
+        'community': '社' * 101,
+    })
+    assert response.status_code == 302
+    assert response.location.endswith('/register')
+    with client.session_transaction() as session:
+        assert ('error', '所属社区内容过长') in session['_flashes']
+    assert User.query.filter_by(username='boundary').first() is None
+
+
+def test_register_accepts_exact_limits(app, client, db_session):
+    from urllib.parse import urlencode
+    from core.db_models import User
+
+    community = '社' * 100
+    with client.session_transaction() as session:
+        session['_csrf_token'] = 'test-token'
+    body = urlencode({'csrf_token': 'test-token', 'username': 'boundary',
+                      'password': 'River9!cloud', 'community': community}) + '&padding='
+    response = client.post('/register', data=body.ljust(app.config['REGISTER_MAX_CONTENT_LENGTH'], 'x'),
+                           content_type='application/x-www-form-urlencoded')
+    assert response.status_code == 302
+    assert response.location.endswith('/login')
+    assert User.query.filter_by(username='boundary').one().community == community
+
+
 def test_chunked_body_and_deep_json_are_bounded(app, authenticated_client, db_session):
     import io
     from core.db_models import UsageEvent

@@ -272,6 +272,7 @@ def configure_app(app, logger):
     # 请求体限制由 Werkzeug 在读取流时执行，覆盖 JSON 和表单。
     for name, default in {
         'MAX_CONTENT_LENGTH': 1024 * 1024,
+        'REGISTER_MAX_CONTENT_LENGTH': 8 * 1024,
         'EVENT_META_MAX_BYTES': 2048, 'EVENT_META_MAX_DEPTH': 5, 'EVENT_META_MAX_FIELDS': 64,
         'PAIR_MAX_PER_USER': 20, 'PAIR_LIST_PAGE_SIZE': 20,
         'AI_USER_DAILY_LIMIT': 60, 'AI_DAILY_LIMIT': 300, 'AI_MONTHLY_LIMIT': 5000,

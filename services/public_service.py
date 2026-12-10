@@ -1566,10 +1566,11 @@ def handle_register():
 
         # 社区信息：超长原文在清洗前直接拒绝，避免先截断再入库。
         raw_community = request.form.get('community')
-        if isinstance(raw_community, str) and len(raw_community) > 200:
+        community_limit = User.community.type.length
+        if raw_community and len(raw_community) > community_limit:
             flash('所属社区内容过长', 'error')
             return redirect(url_for('public.register'))
-        community = sanitize_input(raw_community, max_length=100)
+        community = sanitize_input(raw_community, max_length=community_limit)
 
         # 检查用户名是否已存在
         if User.query.filter_by(username=username).first():
