@@ -21,7 +21,10 @@
 
     // 取回时间用于限制页面保留时长，不能把它当成上游发布时刻。
     function flagged(value) {
-        return ['is_mock', 'is_stale', 'is_demo', 'error'].some(k => k in value && value[k] !== false);
+        return ['is_mock', 'is_stale', 'stale', 'is_demo', 'error', 'temperature_estimated']
+            .some(k => k in value && value[k] !== false) ||
+            ('success' in value && value.success !== true) ||
+            ['source', 'data_source'].some(k => k in value && value[k] !== 'Open-Meteo');
     }
 
     function read(data, count, now) {

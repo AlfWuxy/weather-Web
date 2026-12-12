@@ -119,6 +119,14 @@ def test_bad_one_hour_reading_never_becomes_zero(value):
     assert x['rain_window'] is x['rain_windows'] is x['peak'] is None
 
 
+@pytest.mark.parametrize('key', ['hourly', 'hourly_units'])
+def test_nested_source_conflicts_are_not_erased(key):
+    for field, value in [('is_stale', True), ('source', 'unknown'), ('receipt', {}), ('success', None)]:
+        data = batch()
+        data[key][field] = value
+        unavailable(normalized(data))
+
+
 def test_dimension_specific_limits():
     sample = batch()
     raw = sample['hourly']
@@ -151,6 +159,9 @@ def test_unverified_fields_do_not_supplant_verified_ones():
 @pytest.mark.parametrize('key,value', [
     ('timezone', 'Asia/Tokyo'), ('utc_offset_seconds', 0), ('utc_offset_seconds', '28800'),
     ('is_mock', True), ('is_demo', True), ('is_stale', True), ('error', True),
+    ('available', False), ('success', False), ('success', 1), ('stale', True),
+    ('expires_at', '2020-01-01T10:00:00+08:00'), ('source', 'Other'), ('data_source', 'Other'),
+    ('temperature_estimated', True), ('temperature_unit', 'F'), ('precipitation_unit', 'in'),
     ('longitude', True), ('latitude', None), ('latitude', '29.27'), ('longitude', float('nan')),
     ('latitude', float('inf')), ('longitude', 116.6), ('latitude', 29.41),
     ('hourly', None), ('hourly_units', {}), ('hourly', {}),

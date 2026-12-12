@@ -57,7 +57,8 @@ test('部分缺测不能报整段峰值，真实零值保留', () => {
 });
 
 test('拒收时钟、网格、单位范围或来源有问题的记录', () => {
-    for (const change of [{available: 1}, {is_mock: true}, {is_stale: true}, {schema: 'unknown'}, {source: 'other'}, {issued_at: at(start)},
+    for (const change of [{available: 1}, {is_mock: true}, {stale: true}, {success: false},
+        {data_source: 'Other'}, {temperature_estimated: true}, {is_stale: true}, {schema: 'unknown'}, {source: 'other'}, {issued_at: at(start)},
         {offset_km: '3'}, {offset_km: -1}, {offset_km: 15.01}, {reference: 'unscoped'}, {generated_at: null},
         {expires_at: at(now + hour)}]) {
         assert.equal(read({...payload(), ...change}, 24, now), null);

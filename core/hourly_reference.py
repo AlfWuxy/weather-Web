@@ -92,21 +92,33 @@ def _summary(rows):
     return info
 
 
+def _source_consistent(data):
+    # 气象供应商原始回包不能伪装为已经核过的本地缓存，或声明相反的来源和状态。
+    return (isinstance(data, dict)
+            and data.get('source', _SOURCE) == data.get('data_source', _SOURCE) == _SOURCE
+            and data.get('success', True) is True and data.get('available', True) is True
+            and data.get('temperature_unit', 'celsius') in ('°C', 'C', 'celsius')
+            and data.get('precipitation_unit', 'mm') == 'mm'
+            and not any(k in data for k in ('expires_at', 'receipt', 'cache_fetched_at_utc',
+                                            'cache_valid_until_utc', 'valid_until_utc', 'fetched_at_utc'))
+            and all(data.get(k, False) is False for k in (
+                'error', 'is_mock', 'is_demo', 'stale', 'is_stale', 'temperature_estimated')))
+
+
 def _normalize(payload, point, hours, started, received):
     start, end = _local(started), _local(received)
     anchor = _hour(start)
     if end < start or _hour(end) != anchor:
         return unavailable('clock_changed')
-    if (type(hours) is not int or hours not in ALLOWED_HOURS or not isinstance(payload, dict)
+    if (type(hours) is not int or hours not in ALLOWED_HOURS or not _source_consistent(payload)
             or payload.get('timezone') != 'Asia/Shanghai'
-            or type(payload.get('utc_offset_seconds')) is not int or payload['utc_offset_seconds'] != 28800
-            or any(payload.get(k, False) is not False for k in ('error', 'is_mock', 'is_demo', 'is_stale'))):
+            or type(payload.get('utc_offset_seconds')) is not int or payload['utc_offset_seconds'] != 28800):
         return unavailable('metadata_mismatch')
     distance = _distance(point, payload)
     if not _number(distance, 0, 15):
         return unavailable('point_mismatch')
     units, batch = payload.get('hourly_units'), payload.get('hourly')
-    if not isinstance(batch, dict) or not isinstance(units, dict) or units.get('time') != 'iso8601':
+    if not _source_consistent(batch) or not _source_consistent(units) or units.get('time') != 'iso8601':
         return unavailable('metadata_mismatch')
     clock = [anchor + i*_HOUR for i in range(hours+1)]
     if batch.get('time') != [t.strftime('%Y-%m-%dT%H:%M') for t in clock]:
