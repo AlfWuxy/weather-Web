@@ -9,7 +9,8 @@ from flask_login import current_user
 from core.db_models import Community, DailyStatus, Debrief, FamilyMember, Pair, PairLink
 from core.extensions import db
 from core.guest import is_guest_user
-from core.time_utils import today_local, utcnow, local_datetime_to_utc
+from core.time_utils import now_local, today_local, utcnow, local_datetime_to_utc
+from core.constants import DEFAULT_CITY_LABEL
 from core.heat_inputs import checked_weather, heat_ready, heat_notice, outdoor_notices
 from core.weather import (
     verified_heat_window,
@@ -19,7 +20,6 @@ from core.weather import (
 from core.usage import log_usage_event
 from core.resource_budget import ResourceLimitError, setting
 from services.heat_action_service import HeatActionService
-from services.location_resolver import resolve_location
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
 from utils.parsers import json_or_none, safe_json_loads
@@ -55,17 +55,12 @@ def _heat_weather_available(weather_data):
     return heat_ready(weather_data)
 
 
-def _build_weather_waiting_message(pair, action_link, signals=()):
-    """天气不可用时只保留行动入口，不生成风险结论或风险建议。"""
-    location = (pair.location_query or pair.community_code or '').strip()
-    lines = [
-        '【天气更新中】',
-        '风险等级暂不显示。仍可打开行动页完成安全确认或求助。',
-        *signals,
-    ]
-    if location:
-        lines.append(f'地点：{location}')
-    lines.append(f'（可选）行动页：{action_link}  短码：{pair.short_code}')
+def _build_weather_waiting_message(signals):
+    """公开话术与私人行动链接分开复制。"""
+    lines = ['【天气更新中】', '风险等级暂不显示。先核对当地官方预警和去程、回程天气。']
+    if signals:
+        lines.extend([f'都昌县参考点 · QWeather · {now_local():%m月%d日 %H:%M} 整理（北京时间）', *signals])
+    lines.append('家人可单独发来行动链接。需要帮助时请直接联系家人或社区。')
     return '\n'.join(lines)
 
 
@@ -154,12 +149,25 @@ def _build_pair_management_context(caregiver_mode=False):
         Pair.created_at.desc(), Pair.id.desc()).offset((page - 1) * page_size).limit(page_size + 1).all()
     has_more = len(pairs) > page_size
     pairs = pairs[:page_size]
-    # 地点解析使用独立短事务，必须发生在行动 token 等页面写操作之前。
-    resolved_by_label = {}
-    for pair in pairs:
-        label = (pair.location_query or pair.community_code or '').strip()
-        if label not in resolved_by_label:
-            resolved_by_label[label] = resolve_location(label)
+    # 先完成县级天气读取，再生成私人行动链接。全页只取一次，不对老人住址做地理编码。
+    raw = None
+    if pairs:
+        try:
+            raw, _ = get_weather_with_cache(DEFAULT_CITY_LABEL)
+        except Exception as exc:
+            logger.warning("加载县级天气失败，异常类型=%s", type(exc).__name__)
+    heat_signal, notices = heat_notice(raw), outdoor_notices(raw)
+    weather_data = checked_weather(raw)
+    heat_result, level = {}, None
+    if weather_data is not None:
+        try:
+            window = verified_heat_window(DEFAULT_CITY_LABEL, weather_data, status_date)
+            heat_result = HeatActionService().calculate_heat_risk(weather_data, consecutive_hot_days=window)
+            level = HEAT_RISK_LABELS.get(heat_result.get('risk_level'))
+        except (TypeError, ValueError, OverflowError):
+            logger.warning("热环境依据不完整，暂不分档")
+    weather_available = level is not None
+    risk_label = level or _WEATHER_WAITING_LABEL
     communities = Community.query.order_by(Community.name).all()
     family_members = []
     try:
@@ -182,26 +190,6 @@ def _build_pair_management_context(caregiver_mode=False):
     if created_pair:
         created_action_link = _build_pair_action_link(created_pair)
 
-    # Resolve per-location once (supports arbitrary CN input via AMap)
-    location_meta = {}
-    weather_by_code = {}
-    if pairs:
-        for pair in pairs:
-            label = (pair.location_query or pair.community_code or '').strip()
-            resolved = resolved_by_label[label]
-            code = resolved.get('location_code') or ''
-            if not code:
-                continue
-            if code not in location_meta:
-                location_meta[code] = resolved
-        for code in list(location_meta.keys()):
-            try:
-                weather_data, _ = get_weather_with_cache(code)
-                weather_by_code[code] = weather_data or {}
-            except Exception as exc:
-                weather_by_code[code] = {}
-                logger.warning("加载天气缓存失败，异常类型=%s", type(exc).__name__)
-
     pair_cards = []
     now = utcnow()
     # 计算本地时间晚上8点的 UTC 时间
@@ -220,37 +208,8 @@ def _build_pair_management_context(caregiver_mode=False):
             db.session.rollback()
             logger.warning("加载成员映射失败，已降级为空映射", exc_info=True)
 
-    heat_service = HeatActionService()
-
     for pair in pairs:
         status = status_map.get(pair.id)
-
-        label = (pair.location_query or pair.community_code or '').strip()
-        resolved = resolved_by_label[label]
-        code = resolved.get('location_code') or ''
-        display_name = resolved.get('display_name') or label or code
-        weather_data = weather_by_code.get(code, {}) if code else {}
-
-        heat_signal = heat_notice(weather_data)
-        notices = outdoor_notices(weather_data)
-        weather_data = checked_weather(weather_data)
-        weather_available = weather_data is not None
-        risk_label = _WEATHER_WAITING_LABEL
-        heat_result = {}
-        if weather_available:
-            try:
-                window = verified_heat_window(code or normalize_location_name(pair.community_code), weather_data)
-                heat_result = heat_service.calculate_heat_risk(weather_data, consecutive_hot_days=window)
-                level = HEAT_RISK_LABELS.get(heat_result.get('risk_level'))
-                weather_available = level is not None
-                risk_label = level or _WEATHER_WAITING_LABEL
-            except Exception:
-                weather_available = False
-                heat_result = {}
-                risk_label = _WEATHER_WAITING_LABEL
-                logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
-
-        # Pilot alert label (heat/cold threshold)
         alert_kind = None
         alert_label = '天气待更新'
         if weather_available:
@@ -260,6 +219,8 @@ def _build_pair_management_context(caregiver_mode=False):
             elif 'cold' in notices:
                 alert_kind = 'cold'
                 alert_label = '低温参考'
+            elif 'wind' in notices:
+                alert_label = '风速参考'
             else:
                 alert_label = '请核对当地预警'
 
@@ -272,16 +233,10 @@ def _build_pair_management_context(caregiver_mode=False):
         member = member_map.get(pair.member_id) if getattr(pair, 'member_id', None) else None
         action_link = _build_pair_action_link(pair)
         reminder_message = (
-            _build_caregiver_message(
-                pair,
-                alert_kind=alert_kind,
-                weather_data=weather_data,
-                member=member,
-                action_link=action_link
-            )
+            _build_caregiver_message(weather_data)
             if weather_available
             else _build_weather_waiting_message(
-                pair, action_link, ([heat_signal] if heat_signal else []) + list(notices.values())
+                ([heat_signal] if heat_signal else []) + list(notices.values())
             )
         )
         pair_cards.append({
@@ -294,7 +249,7 @@ def _build_pair_management_context(caregiver_mode=False):
             'weather_available': weather_available,
             'alert_kind': alert_kind,
             'alert_label': alert_label,
-            'location_display': display_name,
+            'location_display': '都昌县参考点',
             'temperature_max': weather_data.get('temperature_max') if weather_available else None,
             'temperature_min': weather_data.get('temperature_min') if weather_available else None,
             'elder_name': (member.name if member else None),

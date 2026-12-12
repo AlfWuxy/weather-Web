@@ -21,6 +21,7 @@
             <h5 class="mb-0">可直接转发的文本</h5>
         </div>
         <div class="card-body">
+            {% include 'partials/heat_evidence.html' %}
             {% if weather_available %}
             <textarea class="form-control" rows="10" id="wechatMessage" readonly>{{ message }}</textarea>
             <button class="btn btn-primary mt-3" type="button" id="copyMessage">

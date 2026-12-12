@@ -67,11 +67,8 @@ def _create_pair(db_session, user_id, short_code='31415926'):
 
 def _patch_caregiver_location(monkeypatch):
     monkeypatch.setattr(
-        'services.user.caregiver_service.resolve_location',
-        lambda _label: {
-            'location_code': '101240201',
-            'display_name': '都昌',
-        },
+        'services.location_resolver.resolve_location',
+        lambda *_args, **_kwargs: pytest.fail('县级天气不能使用个人地址做地理编码'),
     )
 
 
@@ -251,3 +248,53 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
     assert 'id="groupMessage-1"' in community_body
     assert '今日热风险：极高' in community_body
     assert '天气更新中' not in community_body
+
+
+@pytest.mark.parametrize('complete', [True, False])
+def test_independent_signals_survive_missing_heat_grade_without_disclosing_family_details(
+    complete, client, db_session, monkeypatch,
+):
+    import html
+    import re
+
+    user = _create_user(db_session, 'message_modes', 'admin')
+    pair = _create_pair(db_session, user.id, short_code='16180339')
+    pair.location_query = '合成地点仅内部查看'
+    db_session.add(Community(name='都昌', population=800))
+    db_session.commit()
+    _login_as(client, user.id)
+    _patch_caregiver_location(monkeypatch)
+    calls = []
+
+    def get_weather(label):
+        calls.append(label)
+        return dict(_real_weather(), temperature=21, temperature_max=39, temperature_min=3,
+                    wind_speed=14, wind_speed_unit='m/s', humidity=43 if complete else None), False
+
+    for module in ('caregiver_service', 'community_service'):
+        monkeypatch.setattr(f'services.user.{module}.get_weather_with_cache', get_weather)
+        monkeypatch.setattr(f'services.user.{module}.verified_heat_window', lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(
+        'services.heat_action_service.HeatActionService.calculate_heat_risk',
+        lambda *_args, **_kwargs: {'risk_level': 'low', 'score': 4},
+    )
+    response = client.get('/caregiver')
+    assert response.status_code == 200 and calls == ['都昌县']
+    page = response.get_data(as_text=True)
+    assert '复制私人行动链接' in page and 'data-private-link=' in page
+    text = html.unescape(re.search(r'data-message="([^"]+)"', page).group(1))
+    for item in ('预报最高 39°C', '风速 14.0 m/s', '预报最低 3°C', 'QWeather', '都昌县参考点'):
+        assert item in text
+    for item in ('16180339', '合成地点', 'http', '低风险'):
+        assert item not in text
+    for url in ('/community', '/community/都昌/wechat', '/community/announce?community=都昌'):
+        res = client.get(url)
+        assert res.status_code == 200
+        page = res.get_data(as_text=True)
+        assert '预报最高 39°C' in page and '预报最低 3°C' in page and '风速 14.0 m/s' in page
+        messages = re.findall(r'<textarea[^>]*id="(?:groupMessage-[0-9]+|wechatMessage|announce[A-Za-z]+)"[^>]*>(.*?)</textarea>', page, flags=re.DOTALL)
+        assert bool(messages) is complete
+        for message in messages:
+            assert '预报最高 39°C' in message and '风速 14.0 m/s' in message
+            assert '低风险' not in message and 'QWeather' in message and '16180339' not in message
+    assert DailyStatus.query.count() == 0

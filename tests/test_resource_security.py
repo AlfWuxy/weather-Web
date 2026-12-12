@@ -65,14 +65,16 @@ def test_web_pair_limit_and_pagination(app, authenticated_client, db_session, mo
     db_session.commit()
     app.config.update(PAIR_LIST_PAGE_SIZE=2, PAIR_MAX_PER_USER=3)
     calls = []
-    monkeypatch.setattr('services.user.caregiver_service.resolve_location',
-                        lambda label: calls.append(label) or {'location_code': '', 'display_name': label})
+    monkeypatch.setattr('services.user.caregiver_service.get_weather_with_cache',
+                        lambda label: calls.append(label) or (None, False))
     first = authenticated_client.get('/pairs')
-    assert first.status_code == 200 and len(calls) == 2
+    assert first.status_code == 200 and calls == ['都昌县']
+    assert first.get_data(as_text=True).count('class="btn btn-outline-primary btn-sm copy-reminder"') == 2
     assert '下一页' in first.get_data(as_text=True)
     calls.clear()
     second = authenticated_client.get('/pairs?page=2')
-    assert second.status_code == 200 and len(calls) == 1
+    assert second.status_code == 200 and calls == ['都昌县']
+    assert second.get_data(as_text=True).count('class="btn btn-outline-primary btn-sm copy-reminder"') == 1
     with authenticated_client.session_transaction() as session:
         csrf = session['_csrf_token']
     response = authenticated_client.post('/pairs', data={'csrf_token': csrf, 'location_query': '另一地点'})
