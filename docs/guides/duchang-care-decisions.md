@@ -14,6 +14,16 @@
 
 这些温度、风速、天数、权重及截止时间是站内规则。当地正式预警、突发不适、路线实际状况及医嘱优先。有关出行与用药提示的边界可查 [WHO 高温问答](https://www.who.int/news-room/questions-and-answers/item/heatwaves-how-to-stay-cool) 和 [CDC 高温与用药资料](https://www.cdc.gov/heat-health/hcp/clinical-guidance/heat-and-medications-guidance-for-clinicians.html)。网页不能代拨电话或调整药量。
 
+## 出发与回家怎样分开核对
+
+七日预报仍只用原先的和风天气日预报。在同一页点“查看小时预报”会独立取一批 24 小时的 Open-Meteo 参考。可以选两个不交叠的 3 小时段，也可以只选回家。选择只留在当前页面，不写入账户、查询参数或消息队列。每段从下一个尚未开始的整点或更晚开始。3 小时是方便核对的展示长度，不能解释成安全活动时长。
+
+- [Open-Meteo 小时变量](https://open-meteo.com/en/docs)中，气温对应整点，降水量和概率对应此前一小时。显示 08–09 时的一行使用 08 时气温和 09 时返回的降水字段。末行也需要后一整点。逐小时最高降水概率不等同于整段降水概率。气温为整点值，不能据此声称捕捉到小时内的峰值。已停止混用来源语义不同的天气代码。
+- `/api/v1/weather/nowcast` 与现有兼容路径只使用服务端县级参考点，忽略来访者的位置参数。时长为单个 1 至 24 的整数，默认 6。检查返回点、北京时间、单位与连续性。用于拦截明显错点的粗略经纬度外框和偏移不超过 15 公里的条件不能证明格点代表到访地点。非经纬度的站点编号不能直接使用这条路径。
+- 查询失败、演示模式或资料不可信时，`available=false` 并返回空序列。部分变量缺失则对应值为 null，其他可核对的变量保留，相关时段的整段摘要暂停。旧的 `condition`、`risk_level` 为 null。旧雨窗结束时间是区间右端，弃用旧标签含义。仅在整段概率完整时保留旧接口的雨窗与峰值，40% 仅为旧版分组线，页面不据此触发动作。
+- `generated_at` 指取回时间，`issued_at` 保持未知。禁止缓存。刷新期限取 30 分钟和下个整点中较早者。设备时钟错误时应另查正式预警。小时记录不进入个人评分、七日健康估计、官方预警或推送。历史分析页只显示当前小时和随后五小时，同样独立于历史筛选。
+- 联调前对照 [服务条款](https://open-meteo.com/en/terms)核实用途、授权、配额和署名。核对真实环境服务端配置的点位、单位、响应时间及权限。测试只使用固定响应，未核实真实上游的每一批资料或渠道可用性。
+
 ## 热环境从哪里来
 
 1. `core/heat_inputs.py` 分开核对实况、日极值、小时片段和空气。实况工程期限 2 小时，日预报最多 12 小时，并核对日期。七日卡还检查本批有效期。风速统一为 m/s，旧接口的 km/h 除以 3.6。标准、时间和来源不足的空气资料不能由气象观测时间代替，见 [Current Air Quality](https://dev.qweather.com/en/docs/api/air-quality/air-current/)。
@@ -33,6 +43,8 @@
 ## 复核方法
 
 ```bash
+python3 -m pytest -q tests/test_hourly_reference.py tests/test_hourly_api.py
+node --test tests/test_hourly_reference_frontend.js
 python3 -m pytest -q tests/test_heat_inputs.py tests/test_web_weather_fail_closed.py
 python3 -m pytest -q tests/test_family_members_page.py tests/test_action_help_receipt.py
 python3 -m pytest -q tests/test_assessment_priority.py tests/test_health_assessment_page.py

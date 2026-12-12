@@ -1,0 +1,20 @@
+<section class="hour-ref{% if hours == 24 %} yl-section mb-4{% endif %}" data-hour-reference data-count="{{ hours }}"
+         data-url="{{ url_for('api.api_v1_weather_nowcast') }}" aria-labelledby="hourHeading">
+    <div class="hour-top">
+        <h3 id="hourHeading">{% if hours == 24 %}出发和回家，分别看一看{% else %}都昌县参考点 · 当前和随后五小时{% endif %}</h3>
+        <button type="button" data-hour="load" hidden>查看小时预报</button>
+    </div>
+    <p class="hour-info">
+        {% if hours == 24 %}这里单独查询都昌县参考点的小时预报。你选的时段只留在本页。{% else %}这是现在的县级预报，与上方历史筛选无关。{% endif %}
+        出门还要查当地正式预警、路况和接送安排。
+    </p>
+    <p role="status" data-hour="notice"></p>
+    <div data-hour="output" hidden></div>
+    <p class="hour-info">北京时间。气温是开始整点的预报，降水概率指该小时降水超过 0.1 毫米的可能性。
+        {% if hours == 24 %}逐小时的最高概率不能代表整段概率。{% endif %}格点预报与实际地点可能不同，发布时间未知。
+        数据取自 <a href="https://open-meteo.com/en/docs" rel="noreferrer noopener" target="_blank">Open-Meteo</a>
+        （<a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer noopener" target="_blank">CC BY 4.0</a>），按时段重排。
+    </p>
+    <noscript>小时预报需要浏览器启用 JavaScript，或请另查当地预报。</noscript>
+</section>
+<script src="{{ url_for('static', filename='js/hourly-reference.js') }}" defer></script>

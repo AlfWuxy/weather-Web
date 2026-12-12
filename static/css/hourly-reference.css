@@ -1,0 +1,57 @@
+/* 小时参考与七日卡片的来源、时刻和操作分开。 */
+.hour-ref {container-type:inline-size;color:#233730;line-height:1.65;overflow-wrap:anywhere;font-size:1rem}
+.hour-ref [hidden] {display:none!important}
+.hour-ref .hour-top {display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.hour-ref h3,.hour-ref h4 {margin:0;color:#183e37;font-size:1.13rem;font-weight:700;line-height:1.5}
+.hour-ref p {margin:8px 0}
+.hour-ref .hour-info {color:#4f625d;font-size:.94rem;margin-bottom:0}
+.hour-ref .hour-info a {color:#075e55;text-decoration:underline;text-underline-offset:2px}
+.hour-ref summary {padding:10px 0;color:#00594d;font-weight:600;cursor:pointer}
+.hour-ref button,.hour-ref select {font:inherit;min-height:46px;border-radius:10px}
+.hour-ref button {background:#076456;color:white;padding:8px 16px;font-weight:600;border:none;cursor:pointer}
+.hour-ref button:disabled {color:#3e504c;background:#dee8e2;cursor:wait}
+.hour-ref :is(a,button,select,summary):focus-visible {outline:3px solid #995011;outline-offset:3px}
+.hour-ref .hour-pickers,.hour-ref .hour-columns {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.hour-ref label {font-weight:600;display:block;min-width:0}
+.hour-ref select {background:white;color:#183e37;border:1px solid #668781;display:block;width:100%;padding:6px 9px;margin-top:4px}
+.hour-ref .hour-trip {padding:16px;border-radius:14px;background:#eff7f2;color:#233730;min-width:0}
+.hour-ref .hour-trip:last-child {background:#fcf5e7}
+.hour-ref .hour-period {font-weight:650}
+.hour-ref .hour-unknown {color:#7c3d13;font-weight:650}
+.hour-ref .hour-table {border-collapse:collapse;table-layout:fixed;text-align:center;width:100%;font-variant-numeric:tabular-nums;font-size:.94rem;line-height:1.55}
+.hour-ref .hour-table caption {caption-side:top;font-size:.9rem;color:#485d53}
+.hour-ref .hour-table th,.hour-ref .hour-table td {color:inherit;border-top:1px solid #bacbc4;padding:7px 4px}
+.hour-ref .hour-table th:first-child {width:36%;text-align:left}
+.hour-ref .hour-table td.hour-unknown {color:#7c3d13}
+.hour-ref .hour-table th[scope=row] {font-weight:550}
+.hour-ref .hour-table :is(th,td) {vertical-align:middle}
+.hour-ref .hour-table th[scope=row] span {display:inline-block;max-width:100%;overflow-wrap:anywhere}
+.hour-ref .hour-table th[scope=row] span:first-child {margin-right:4px}
+.hour-ref [data-hour=notice] {font-size:.97rem}
+@media(max-width:990px){
+ .hour-ref .hour-pickers,.hour-ref .hour-columns {gap:10px}
+ .hour-ref .hour-columns {grid-template-columns:minmax(0,1fr)}
+ .hour-ref .hour-trip {padding:12px}
+}
+@media(max-width:480px){
+ .hour-ref .hour-pickers {grid-template-columns:minmax(0,1fr)}
+ .hour-ref .hour-table {font-size:.89rem}
+ .hour-ref .hour-table :is(th,td) {padding:7px 2px}
+ .hour-ref .hour-trip {padding:11px 9px}
+ .hour-ref button {width:100%}
+}
+@media print{.hour-ref{display:none}}
+
+/* 手机和窄栏中，每个小时占一行，数值与单位保持相邻。 */
+.hour-ref .hour-cell-label {display:none}
+@container (max-width:430px) {
+ .hour-ref .hour-table {display:block;width:100%}
+ .hour-ref .hour-table caption {display:block}
+ .hour-ref .hour-table thead {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ .hour-ref .hour-table tbody {display:block}
+ .hour-ref .hour-table tr {display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+ .hour-ref .hour-table th:first-child {grid-column:1/-1;width:100%;text-align:left}
+ .hour-ref .hour-table td {min-width:0;padding:0 0 9px;border-top:0;line-height:1.6;font-size:.93rem}
+ .hour-ref .hour-table td+td {border-left:1px solid #ccd4ca}
+ .hour-ref .hour-cell-label {display:block;font-weight:500;font-size:.86rem;color:#43534c}
+}
