@@ -1,0 +1,15 @@
+{# 家人列表和详情共用。同一人的气温已触发时，空气资料仍可能待核实。 #}
+{% if weather_check.state == 'paused' %}
+    <span class="text-muted">天气提醒已暂停</span>
+{% elif weather_check.state == 'unset' %}
+    <span class="text-muted">尚未设置天气阈值</span>
+{% elif weather_check.state == 'clear' %}
+    <span>本次核对的阈值均未触发</span>
+{% else %}
+    {% if weather_check.alerts %}
+        <strong class="d-block text-danger">触发：{{ weather_check.alerts|join('、') }}</strong>
+    {% endif %}
+    {% if weather_check.pending %}
+        <span class="d-block text-warning-emphasis">待核实：{{ weather_check.pending|join('、') }}</span>
+    {% endif %}
+{% endif %}
