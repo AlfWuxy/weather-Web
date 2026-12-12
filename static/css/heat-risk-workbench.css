@@ -136,16 +136,22 @@
 
 .hrw-daystrip-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     margin-bottom: 12px;
 }
 
 .hrw-daystrip-source {
+    max-width: 100%;
+    overflow-wrap: anywhere;
     margin-left: auto;
     color: var(--hrw-muted);
     font-size: .8rem;
 }
+
+#hrwRefresh { min-height: 34px; padding: 4px 8px; white-space: nowrap; }
+#hrwRefresh:disabled { opacity: .72; cursor: wait; }
 
 .hrw-days {
     display: grid;
@@ -155,6 +161,8 @@
 
 .hrw-day {
     display: grid;
+    min-width: 0;
+    overflow-wrap: anywhere;
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: "date flag" "level level" "temp temp";
     align-items: center;
@@ -176,7 +184,7 @@
     box-shadow: 0 0 0 1px var(--hrw-brand) inset;
 }
 
-.hrw-day-date { grid-area: date; color: var(--hrw-muted); font-size: .78rem; }
+.hrw-day-date { grid-area: date; white-space: nowrap; color: var(--hrw-muted); font-size: .78rem; }
 .hrw-day strong { grid-area: level; display: flex; align-items: center; gap: 6px; font-size: .9rem; }
 .hrw-day strong i { flex: none; width: 12px; height: 12px; border-radius: 4px; }
 .hrw-day-temp { grid-area: temp; color: var(--hrw-ink-soft); font-size: .82rem; }
@@ -185,6 +193,7 @@
 
 .hrw-day-flag {
     grid-area: flag;
+    justify-self: start;
     padding: 1px 7px;
     border-radius: 999px;
     background: var(--yl-danger-50, #F9E1DA);
@@ -194,6 +203,7 @@
 }
 
 .hrw-empty { margin: 0; color: var(--hrw-muted); font-size: .9rem; list-style: none; }
+.hrw-days > .hrw-empty { grid-column: 1 / -1; }
 
 /* 工作区 */
 .hrw-workspace {
@@ -771,11 +781,15 @@
     .hrw-method-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+@media (min-width: 720px) and (max-width: 1179px) {
+    .hrw-daystrip .hrw-days { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+
 @media (max-width: 860px) {
     .heat-risk-workbench-page .page-shell { padding: 12px 12px 8px !important; }
     .hrw-header { flex-direction: column; align-items: stretch; padding: 20px 18px; }
     .hrw-header-actions { justify-content: flex-start; }
-    .hrw-days { grid-template-columns: repeat(7, minmax(136px, 1fr)); overflow-x: auto; padding-bottom: 4px; }
+    .hrw-days { grid-template-columns: repeat(7, minmax(158px, 1fr)); overflow-x: auto; padding-bottom: 4px; }
     .hrw-workspace { grid-template-columns: minmax(0, 1fr); }
     .hrw-panel { max-height: none; }
     .hrw-map-stage { min-height: 520px; }

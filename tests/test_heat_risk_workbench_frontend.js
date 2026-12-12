@@ -126,7 +126,7 @@ async function page(search = '', options = {}) {
     const context = vm.createContext({
         document, window, URL, URLSearchParams, Intl, Date: TestDate, TextDecoder, AbortController,
         console: {error: (...args) => errors.push(args)},
-        fetch: (url) => {
+        fetch: (url, init) => {
             if (options.comparison && url !== 'daily') {
                 const key = url === 'geojson' ? 'grid' : url;
                 const data = sourceBytes[key];
@@ -139,11 +139,11 @@ async function page(search = '', options = {}) {
             }
             if (url === 'geojson') return Promise.resolve({ok: true, json: async () => options.geodata || geojson});
             if (url === 'workbench') return Promise.resolve({ok: true, json: async () => options.bench || workbench});
-            return new Promise((resolve, reject) => requests.push({resolve, reject}));
+            return new Promise((resolve, reject) => requests.push({resolve, reject, init}));
         }
     });
     // 仅测试运行时暴露闭包；业务文件不添加测试开关，也不重写风险算法。
-    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, printSheet, renderVillages, fillFor, tooltipFor, refreshAfterMidnight, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell, cellLatLngs, locateCell, toMap, fromMap, selectAt, hotspotSegments};\n    Promise.all([');
+    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, loadDaily, printSheet, renderVillages, fillFor, tooltipFor, refreshAfterMidnight, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell, cellLatLngs, locateCell, toMap, fromMap, selectAt, hotspotSegments};\n    Promise.all([');
     if (options.comparison) vm.runInContext(comparisonCode, context, {filename: 'heat-risk-comparison.js'});
     vm.runInContext(exposed, context, {filename: 'heat-risk-workbench.js'});
     await flush();
@@ -316,28 +316,49 @@ test('占水一半的正人口格保留核查提示，其他缺人口格也不�
 });
 
 function payload(options = {}) {
-    const day = {
-        date: '2026-09-27', level: 0, label: '较低', temperature_max: 30, temperature_min: 22,
-        escalated: false, hot_night: false, reasons: [], ...options.day
-    };
-    const village = {
+    const first = options.day?.date || '2026-09-27';
+    const days = Array.from({length: 7}, (_, i) => ({
+        date: new Date(Date.parse(first + 'T00:00:00Z') + i * 86400000).toISOString().slice(0, 10),
+        level: 0, base_level: 0, label: '未达关注线', temperature_max: 30, temperature_min: 22,
+        minimum_level: 0, maximum_level: 0, history_uncertain: false,
+        escalated: false, hot_night: false, reasons: [], ...(i === 0 ? options.day : {})
+    }));
+    const v = {
         id: 'test:village', name: '测试村', township: '测试乡', lon_wgs84: 116.2, lat_wgs84: 29.3,
-        static_level: 3, static_score: 65, daily_level: day.level === 0 ? 0 : Math.min(day.level + 1, 4), reasons: []
+        static_level: 3, static_score: 65, daily_level: 0, reasons: [], priority_eligible: true
+    };
+    const issued = options.generated || '2026-09-27T04:00:00Z';
+    const after = (mins) => new Date(Date.parse(issued) + mins * 60000).toISOString();
+    const status = options.payload?.forecast_status || 'ok';
+    const forecast_receipt = {
+        provider: status === 'fallback' ? 'Open-Meteo' : status === 'demo' ? 'Demo' : 'QWeather',
+        issued_at_utc: status === 'ok' ? after(-60) : null,
+        fetched_at_utc: after(-1), valid_until_utc: after(19)
     };
     return {
-        forecast_status: 'ok', forecast_source: '和风天气 7 天预报', forecast_notice: '', hot_night_tmin_c: 26,
-        days: [day], priority: [{date: day.date, villages: [village]}], villages: [village],
+        forecast_receipt, generated_at_utc: issued, forecast_status: 'ok',
+        forecast_source: status === 'demo' ? '演示数据' : '和风天气 7 天预报', forecast_notice: '', hot_night_tmin_c: 26.5,
+        days, priority: days.map(({date}) => ({date, villages: [v]})), villages: [v],
         cooling_resources: [{name: '测试避暑点', lon_wgs84: 116.2, lat_wgs84: 29.3}],
         action_cards: workbench.metadata.action_cards, ...options.payload
     };
 }
+
+const hotDay = {
+    level: 3, base_level: 2, minimum_level: 3, maximum_level: 3, escalated: true,
+    temperature_max: 36, temperature_min: 26.5, hot_night: true
+};
+const uncertain = {
+    level: null, base_level: 2, minimum_level: 2, maximum_level: 3, history_uncertain: true,
+    temperature_max: 35, temperature_min: 26.4
+};
 
 test('昼夜与人口对照的 18 个组合各自保留相同的 1,606 格，天气返回不改排名', async () => {
     const h = await page('?layer=compare', {comparison: true});
     const field = (id) => h.get('hrwCmp' + id);
     assert.equal(h.state.layer, 'compare');
     assert.equal(field('Shared').textContent, '29 / 100 格');
-    const data = payload({day: {level: 3, temperature_max: 38}});
+    const data = payload({day: hotDay});
     h.requests[0].resolve({ok: true, json: async () => data});
     await flush();
     assert.equal(h.state.layer, 'compare');
@@ -425,7 +446,7 @@ test('首个预报晚到时不覆盖主动选中的地图位置和图层，未�
         h.selectCell(500);
         h.setLayer('score');
         const data = poiPayload();
-        data.days[0].level = 2;
+        Object.assign(data.days[0], hotDay, {base_level: 1, level: 2, temperature_max: 34, minimum_level: 2, maximum_level: 2});
         h.requests[0].resolve({ok: true, json: async () => data});
         await flush();
         assert.equal(h.state.selected, 500);
@@ -490,7 +511,8 @@ test('晚到的对照响应不能覆盖已经切回的工作台', async () => {
 
 function assertUnknown(h) {
     assert.equal(h.currentHazard(), null);
-    assert.equal(h.ui.title.textContent, unknown);
+    if (h.state.daily?.days?.[h.state.dayIndex]?.history_uncertain) assert.match(h.ui.title.textContent, /预报 .+ °C/);
+    else assert.equal(h.ui.title.textContent, unknown);
     assert.equal(h.ui.dailyChip.textContent, unknown);
     assert.match(h.ui.actionCard.textContent, /风险暂不可判定/);
     assert.doesNotMatch(h.ui.actionCard.textContent, /常规随访|0 级/);
@@ -559,18 +581,20 @@ test('请求失败后撤下旧结论，并保留已加载静态资源', async ()
     assert.equal(h.state.daily.cooling_resources.length, 1);
 });
 
-test('真实 0 级保持无高温与常规随访，旧版有效 payload 仍兼容', async () => {
+test('已核验的 0 级保持常规随访，缺少来源状态时不定级', async () => {
     const h = await page();
     const data = payload();
-    delete data.forecast_status;
     h.applyDaily(data);
     assert.equal(h.currentHazard(), 0);
     assert.match(h.ui.dailyChip.textContent, /0 级/);
     assert.match(h.ui.actionCard.textContent, /常规随访/);
-    assert.match(h.ui.lede.textContent, /无高温/);
+    assert.match(h.ui.lede.textContent, /未达本站/);
     assert.equal(h.ui.layerTabs[0].disabled, false);
     h.setLayer('daily');
     assert.equal(h.state.layer, 'daily');
+    delete data.forecast_status;
+    h.applyDaily(data);
+    assertUnknown(h);
 });
 
 test('备用预报和演示数据在页面与打印中明确标记', async () => {
@@ -586,16 +610,11 @@ test('备用预报和演示数据在页面与打印中明确标记', async () =>
     assert.match(h.ui.printSheet.textContent, /演示数据，仅供演示/);
 });
 
-test('首项是未来日期时不能称今天，切换到缺损日期撤下结论', async () => {
+test('首项为未来日期则整组不展示，包括未过期的明天', async () => {
     const h = await page();
     const data = payload({day: {date: '2026-09-28'}});
-    data.days.push({...data.days[0], date: '2026-09-29', level: null});
     h.applyDaily(data);
-    assert.doesNotMatch(h.ui.days.children[0].textContent, /今天/);
-    assert.match(h.ui.metaDay.textContent, /9\/28/);
-    assert.doesNotMatch(h.ui.title.textContent, /今天/);
-    h.setLayer('daily');
-    h.setDay(1);
+    assert.doesNotMatch(h.ui.days.textContent, /今天|°|9\/28/);
     assertUnknown(h);
 });
 
@@ -609,7 +628,7 @@ test('跨午夜先撤下昨天判断再刷新，刷新前打印也不会带出�
     assert.equal(h.requests.length, 2);
     assertUnknown(h);
     assert.doesNotMatch(h.ui.days.textContent, /今天/);
-    h.requests[1].resolve({ok: true, json: async () => payload({day: {date: '2026-09-28'}})});
+    h.requests[1].resolve({ok: true, json: async () => payload({day: {date: '2026-09-28'}, generated: '2026-09-27T16:01:00Z'})});
     await flush();
     assert.equal(h.currentHazard(), 0);
     assert.match(h.ui.metaDay.textContent, /今天 9\/28/);
@@ -622,6 +641,176 @@ test('null 日期项和错误来源状态按不可判定处理', async () => {
     assertUnknown(h);
     h.applyDaily(payload({payload: {forecast_status: 'unavailable'}}));
     assertUnknown(h);
+});
+
+test('整批核对包括第七天、来源与有效期，出现矛盾不能只留下看似正常的第一天', async () => {
+    const h = await page();
+    const cases = [
+        (d) => { delete d.forecast_receipt; },
+        (d) => { d.forecast_receipt.provider = 'Demo'; },
+        (d) => { d.forecast_source = '演示数据'; },
+        (d) => { d.forecast_status = 'error'; },
+        (d) => { d.days.pop(); },
+        (d) => { d.days[6] = {...d.days[5]}; },
+        (d) => { d.days[6].temperature_max = true; },
+        (d) => { d.days[6].temperature_max = 66; },
+        (d) => { d.days[1].temperature_max = 39; },
+        (d) => { d.days[2].minimum_level = 3; },
+        (d) => { d.days[3].history_uncertain = true; },
+        (d) => { d.hot_night_tmin_c = null; },
+        (d) => { d.forecast_receipt.fetched_at_utc = '2026-09-27T04:00:01Z'; },
+        (d) => { d.forecast_receipt.valid_until_utc = '2026-09-27T04:00:00Z'; },
+        (d) => { d.forecast_receipt.valid_until_utc = '2026-09-27T06:00:00Z'; },
+        (d) => { d.forecast_receipt.issued_at_utc = '2026-09-26T15:59:59Z'; },
+        (d) => { d.forecast_receipt.issued_at_utc = '2026-09-27T04:00:00Z'; },
+        (d) => { d.generated_at_utc = '2026-09-27T04:00:00'; },
+        (d) => { d.generated_at_utc = '2026-09-27T04:00:01Z'; }
+    ];
+    for (const alter of cases) {
+        const data = payload();
+        alter(data);
+        h.applyDaily(data);
+        assertUnknown(h);
+        assert.doesNotMatch(h.ui.days.textContent, /30°|22°/);
+        assert.equal(h.state.daily.days.length, 0);
+        assert.equal(h.priorityForDay().length, 0);
+    }
+});
+
+test('前期高温记录缺失时标出可能范围，但连续第三天能定级', async () => {
+    const h = await page();
+    const data = payload({day: uncertain});
+    Object.assign(data.days[1], uncertain);
+    Object.assign(data.days[2], hotDay, {temperature_min: 26.4, hot_night: false});
+    h.applyDaily(data);
+    assertUnknown(h);
+    assert.match(h.ui.days.textContent, /35° \/ 26.4°/);
+    for (const node of [h.ui.lede, h.ui.priorityNote, h.ui.printSheet]) assert.match(node.textContent, /2–3 级/);
+    assert.match(h.ui.actionCard.textContent, /最热时段/);
+    assert.equal(h.priorityForDay().length, 0);
+    h.setDay(2);
+    assert.equal(h.currentHazard(), 3);
+    assert.equal(h.ui.printSheet.textContent, '');
+    assert.match(h.ui.days.textContent, /连续高温/);
+    assert.equal(h.priorityForDay()[0].daily_level, 4);
+    // 榜首村网格被调为 4 级，县级照护参考仍采用 3 级。
+    assert.match(h.ui.actionCard.textContent, /3 级/);
+    assert.doesNotMatch(h.ui.actionCard.textContent, /4 级/);
+    h.setDay(1);
+    assertUnknown(h);
+});
+
+test('印刷和屏幕不把 32.9 度四舍五入为 33 度', async () => {
+    const h = await page();
+    const data = payload({day: {temperature_max: 32.9, temperature_min: 26.5, hot_night: true}});
+    h.applyDaily(data);
+    h.printSheet();
+    for (const node of [h.ui.lede, h.ui.days, h.ui.printSheet]) assert.match(node.textContent, /32\.9/);
+    assert.match(h.ui.printSheet.textContent, /最低 26\.5/);
+    assert.equal(h.currentHazard(), 0);
+    assert.match(h.ui.forecastSource.textContent, /北京时间.*12:19/);
+});
+
+test('跨午夜时即使正在看后天，也先撤下全部结论，更新后保留相同日期', async () => {
+    const h = await page('?layer=daily&day=2');
+    h.applyDaily(payload());
+    assert.equal(h.state.dayIndex, 2);
+    h.printSheet();
+    assert.match(h.ui.printSheet.textContent, /9\/29/);
+    h.advance('2026-09-27T16:01:00Z');
+    h.refreshAfterMidnight();
+    assert.equal(h.ui.printSheet.textContent, '');
+    assertUnknown(h);
+    const tomorrow = payload({day: {date: '2026-09-28'}, generated: '2026-09-27T16:01:00Z'});
+    h.requests[1].resolve({ok: true, json: async () => tomorrow});
+    await flush();
+    assert.equal(h.state.dayIndex, 1);
+    assert.match(h.ui.metaDay.textContent, /9\/29/);
+});
+
+test('缓存失效时撤下分级、打印和温度；刷新失败只允许有限次数自动重试', async () => {
+    const h = await page();
+    h.requests[0].resolve({ok: true, json: async () => payload()});
+    await flush();
+    h.advance('2026-09-27T04:19:00Z');
+    assert.equal(h.currentHazard(), null);
+    h.printSheet();
+    assert.doesNotMatch(h.ui.printSheet.textContent, /热危险 0 级|常规随访/);
+    h.refreshAfterMidnight();
+    assertUnknown(h);
+    const requests = h.requests;
+    requests[1].reject(new Error('offline'));
+    await flush();
+    h.refreshAfterMidnight();
+    assert.equal(requests.length, 2);
+    for (const instant of ['04:20', '04:25']) {
+        h.advance('2026-09-27T' + instant + ':00Z');
+        h.refreshAfterMidnight();
+        requests.at(-1).reject(new Error('offline'));
+        await flush();
+    }
+    h.advance('2026-09-27T08:30:00Z');
+    h.refreshAfterMidnight();
+    assert.equal(requests.length, 4);
+    assert.equal(h.ui.refresh.disabled, false);
+    h.ui.refresh.listeners.click();
+    requests[4].resolve({ok: true, json: async () => payload({generated: '2026-09-27T08:30:00Z'})});
+    await flush();
+    assert.equal(h.currentHazard(), 0);
+});
+
+test('请求乱序时只接收最后一批，不复用浏览器缓存', async () => {
+    const h = await page();
+    const earlier = h.requests[0];
+    const res = h.loadDaily();
+    assert.equal(earlier.init.signal.aborted, true);
+    assert.equal(h.requests[1].init.cache, 'no-store');
+    h.requests[1].resolve({ok: true, json: async () => payload({day: hotDay})});
+    await res;
+    assert.equal(h.currentHazard(), 3);
+    earlier.resolve({ok: true, json: async () => payload()});
+    await flush();
+    assert.equal(h.currentHazard(), 3);
+    assert.match(h.ui.days.textContent, /最低温高/);
+});
+
+test('村资料异常不遗留旧等级，不把上次村表混入本批巡访清单', async () => {
+    const h = await page();
+    const old = payload({day: hotDay});
+    h.applyDaily(old);
+    assert.equal(h.currentHazard(), 3);
+    assert.equal(h.priorityForDay().length, 1);
+    const data = payload({payload: {poi_coverage: [null], poi_metadata: {sources: [null]}, unmapped_resources: [null]}});
+    delete data.villages;
+    h.applyDaily(data);
+    assert.equal(h.currentHazard(), 0);
+    assert.equal(h.state.daily.villages.length, 1);
+    assert.equal(h.priorityForDay().length, 0);
+    assert.doesNotMatch(h.ui.actionCard.textContent, /3 级|4 级/);
+    h.applyDaily({...old, villages: [null, ...old.villages]});
+    assert.equal(h.priorityForDay().length, 0);
+    h.applyDaily({...old, villages: [...old.villages, ...old.villages]});
+    assert.equal(h.priorityForDay().length, 0);
+    h.applyDaily({...old, villages: [{...old.villages[0], priority_eligible: null}]});
+    assert.equal(h.priorityForDay().length, 0);
+    h.applyDaily({...data, generated_at_utc: '2026-09-27T04:00:00.001Z'});
+    assertUnknown(h);
+    assert.match(h.ui.forecastSource.textContent, /核对设备/);
+});
+
+test('初次失败和到期重试保留日期与逐日意图，主动选择的静态层优先', async () => {
+    const h = await page('?layer=daily&day=1');
+    h.applyDaily(null);
+    assertUnknown(h);
+    h.applyDaily(payload());
+    assert.equal(h.state.layer, 'daily');
+    assert.equal(h.state.dayIndex, 1);
+    h.applyDaily(null);
+    assertUnknown(h);
+    h.setLayer('score');
+    h.applyDaily(payload());
+    assert.equal(h.state.layer, 'score');
+    assert.equal(h.state.dayIndex, 1);
 });
 
 test('正常 0–4 级组合矩阵保持不变', async () => {

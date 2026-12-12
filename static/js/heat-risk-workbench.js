@@ -45,6 +45,7 @@
         lede: document.getElementById('hrwLede'),
         days: document.getElementById('hrwDays'),
         forecastSource: document.getElementById('hrwForecastSource'),
+        refresh: document.getElementById('hrwRefresh'),
         priorityList: document.getElementById('hrwPriorityList'),
         priorityNote: document.getElementById('hrwPriorityNote'),
         actionCard: document.getElementById('hrwActionCard'),
@@ -136,8 +137,17 @@
         measurePoints: [],
         tileStats: {errors: 0, loads: 0},
         dailyLoaded: false,
-        earlyChoice: {cell: false, layer: false, town: false},
-        forecastDate: null
+        earlyChoice: {cell: false, town: false},
+        preferredLayer: null,
+        forecastDate: null,
+        selectedDate: null,
+        validFrom: 0,
+        validUntil: 0,
+        requestVersion: 0,
+        dailyRequest: null,
+        expiryTimer: null,
+        retryAfter: 0,
+        retryCount: 0
     };
 
     // ------------------------------------------------------------------
@@ -264,16 +274,68 @@
         return cachedLocalDate;
     }
 
+    // 服务端统一输出 UTC ISO 时间。拒绝无时区、非法日期与跨日缓存。
+    function utcMillis(value) {
+        if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(value)) return NaN;
+        const raw = Date.parse(value);
+        return Number.isFinite(raw) && new Date(raw).toISOString().slice(0, 19) === value.slice(0, 19) ? raw : NaN;
+    }
+
+    const HOUR = 3600000;
+    const DAY = 24 * HOUR;
+
+    function forecastWindow(payload) {
+        const receipt = payload.forecast_receipt;
+        const status = payload.forecast_status;
+        const provider = status === 'ok' ? 'QWeather' : status === 'fallback' ? 'Open-Meteo' : status === 'demo' ? 'Demo' : '';
+        const title = status === 'ok' ? '和风天气 7 天预报' : status === 'fallback' ? 'Open-Meteo（备用预报）' : '演示数据';
+        if (!provider || !receipt || receipt.provider !== provider || payload.forecast_source !== title) return null;
+        const now = Date.now();
+        const start = Date.parse(localDate() + 'T00:00:00+08:00');
+        const generated = utcMillis(payload.generated_at_utc);
+        const fetched = utcMillis(receipt.fetched_at_utc);
+        const until = utcMillis(receipt.valid_until_utc);
+        if (!(start <= fetched && fetched <= generated && generated <= now && now < until &&
+              until <= start + DAY && until <= fetched + 2 * HOUR)) return null;
+        if (status === 'ok') {
+            const issued = utcMillis(receipt.issued_at_utc);
+            if (!(issued <= fetched && until <= issued + 12 * HOUR)) return null;
+        } else if (receipt.issued_at_utc !== null) return null;
+
+        const threshold = payload.hot_night_tmin_c;
+        const days = payload.days;
+        if (!isNum(threshold) || threshold !== state.meta.daily.hot_night_tmin_c ||
+            !Array.isArray(days) || days.length !== 7) return null;
+        // 逐日接口没有附带已核实的前两日观测。不能把历史空缺悄悄改成零天高温。
+        let minRun = 0, maxRun = 2;
+        for (let i = 0; i < 7; i += 1) {
+            const d = days[i];
+            if (!d || d.date !== new Date(start + i * DAY + 8 * HOUR).toISOString().slice(0, 10)) return null;
+            const high = d.temperature_max, low = d.temperature_min;
+            if (!isNum(high) || !isNum(low) || low < -65 || high > 65 || low > high) return null;
+            const base = [33, 35, 37, 40].filter((line) => high >= line).length;
+            minRun = high >= 35 ? minRun + 1 : 0;
+            maxRun = high >= 35 ? maxRun + 1 : 0;
+            const grade = (n) => base > 0 && (low >= threshold || n >= 3) ? Math.min(4, base + 1) : base;
+            const lo = grade(minRun), hi = grade(maxRun);
+            if (d.base_level !== base || d.minimum_level !== lo || d.maximum_level !== hi ||
+                d.history_uncertain !== (lo !== hi) || d.level !== (lo === hi ? lo : null) ||
+                d.escalated !== (lo === hi && lo > base) || d.hot_night !== (low >= threshold)) return null;
+        }
+        return {generated, until};
+    }
+
+    function isCurrent() {
+        const now = Date.now();
+        return state.daily && state.validFrom <= now && now < state.validUntil && state.forecastDate === localDate();
+    }
+
     function currentDay() {
-        return state.daily && state.daily.days[state.dayIndex] ? state.daily.days[state.dayIndex] : null;
+        return isCurrent() ? state.daily.days[state.dayIndex] : null;
     }
 
     function dayHazard(day) {
-        const status = state.daily && state.daily.forecast_status;
-        if (status && !['ok', 'fallback', 'demo'].includes(status)) return null;
-        if (!day || !isLevel(day.level) || !isNum(day.temperature_max) || !isNum(day.temperature_min)) return null;
-        if (day.temperature_max < day.temperature_min || !/^\d{4}-\d{2}-\d{2}$/.test(day.date) || day.date < localDate()) return null;
-        return day.level;
+        return isCurrent() && day && isLevel(day.level) ? day.level : null;
     }
 
     function currentHazard() {
@@ -281,21 +343,37 @@
     }
 
     function demoPrefix() {
-        return state.daily && state.daily.forecast_status === 'demo' ? '演示 · ' : '';
+        return isCurrent() && state.daily.forecast_status === 'demo' ? '演示 · ' : '';
+    }
+
+    function localTime(ms) {
+        return new Date(ms + 8 * HOUR).toISOString().slice(5, 19).replace('T', ' ');
     }
 
     function forecastSourceText() {
         if (!state.daily) return '正在读取天气预报。';
+        if (!isCurrent()) return state.daily.forecast_status === 'unavailable' && state.daily.forecast_notice ||
+            '本轮预报已失效，暂不分级。请核对最新气象预警。';
         const status = state.daily.forecast_status;
         const prefix = status === 'demo' ? '演示数据，仅供演示 · ' : status === 'fallback' ? '备用预报 · ' : '';
-        const source = state.daily.forecast_source ? `来源：${state.daily.forecast_source}` : '天气预报不可用';
-        const threshold = isNum(state.daily.hot_night_tmin_c) ? ` · 热夜阈值 ${fmt(state.daily.hot_night_tmin_c, 1)} °C` : '';
-        const notice = state.daily.forecast_notice ? ` · ${state.daily.forecast_notice}` : '';
-        return `${prefix}${source}${threshold}${notice}`;
+        const fetched = utcMillis(state.daily.forecast_receipt.fetched_at_utc);
+        const notice = state.daily.forecast_notice ? ' · ' + state.daily.forecast_notice : '';
+        return prefix + state.daily.forecast_source + notice + ' · 北京时间 ' + localTime(fetched) +
+            ' 获取 · ' + localTime(state.validUntil) + ' 失效';
     }
 
     function dayReasons(day) {
-        return day && Array.isArray(day.reasons) ? day.reasons : [];
+        return isCurrent() && day && Array.isArray(day.reasons) ? day.reasons : [];
+    }
+
+    function uncertainText(day) {
+        if (!isCurrent() || !day?.history_uncertain) return '';
+        return demoPrefix() + '预报最高 ' + day.temperature_max + ' °C。前期高温记录不全，可能为 ' +
+            day.minimum_level + '–' + day.maximum_level + ' 级，暂不列巡访顺序。';
+    }
+
+    function dayTitle(day) {
+        return day.level === 0 ? '未达关注线' : state.meta.daily.hazard_levels[day.level].label;
     }
 
     function dayLabel(isoDate) {
@@ -764,7 +842,7 @@
     }
 
     function villageDailyLevel(point) {
-        if (point.risk_data_status === 'no_grid_data' || !isLevel(point.static_level)) return null;
+        if (!state.daily?.freshVillages || point.risk_data_status === 'no_grid_data' || !isLevel(point.static_level)) return null;
         return combineDailyLevel(currentHazard(), point.static_level);
     }
 
@@ -1105,7 +1183,7 @@
             state.meta.score_method.levels.slice().reverse().forEach((info) => {
                 const range = state.layer === 'score'
                     ? ['< 20', '20 至 < 40', '40 至 < 60', '60 至 < 80', '≥ 80'][info.level]
-                    : ['无高温', '', '', '', ''][info.level];
+                    : ['未达关注线', '', '', '', ''][info.level];
                 nodes.push(legendRow(info.color, `${info.level} 级 ${info.label}${range ? ` · ${range}` : ''}`));
             });
         } else if (state.layer === 'bivariate') {
@@ -1476,7 +1554,7 @@
         const metadata = state.daily && state.daily.poi_metadata;
         ui.poiCoverageNote.textContent = `${metadata && metadata.coverage_note || '这里比较点位收录数量，不是行政村完整覆盖率。0 表示尚未收录，不代表当地没有村或机构。'}${unknown || unknownDirectory ? ` 另有 ${unknown} 个地图点、${unknownDirectory} 条待定位资料的乡镇归属待核验。` : ''}`;
         ui.poiSources.replaceChildren();
-        (metadata && Array.isArray(metadata.sources) ? metadata.sources : []).forEach((source) => {
+        (metadata && Array.isArray(metadata.sources) ? metadata.sources : []).filter(isRecord).forEach((source) => {
             const li = el('li');
             li.append(sourceLink(source.name || source.id, source.url), el('span', null, source.license ? ` · ${source.license}` : ''));
             ui.poiSources.appendChild(li);
@@ -1577,8 +1655,8 @@
     function renderDays() {
         ui.days.replaceChildren();
         ui.forecastSource.textContent = forecastSourceText();
-        if (!state.daily || !state.daily.days.length) {
-            ui.days.appendChild(el('p', 'hrw-empty', `${UNKNOWN_RISK}：地图显示静态综合风险。`));
+        if (!isCurrent()) {
+            ui.days.appendChild(el('p', 'hrw-empty', `${UNKNOWN_RISK}。仍可查阅静态地图。`));
             return;
         }
         state.daily.days.forEach((day, index) => {
@@ -1591,21 +1669,24 @@
             const swatch = el('i');
             swatch.style.backgroundColor = info.color;
             const levelText = el('strong');
-            levelText.append(swatch, document.createTextNode(isLevel(hazard) ? `${demoPrefix()}${hazard} 级 ${day.label || levelInfo(hazard).label}` : UNKNOWN_RISK));
-            const temps = `${fmt(day.temperature_max, 0)}° / ${fmt(day.temperature_min, 0)}°`;
+            levelText.append(swatch, document.createTextNode(isLevel(hazard) ? `${demoPrefix()}${hazard} 级 ${dayTitle(day)}` : (day.history_uncertain ? `可能 ${day.minimum_level}–${day.maximum_level} 级` : UNKNOWN_RISK)));
+            const temps = `${day.temperature_max}° / ${day.temperature_min}°`;
             button.append(
                 el('span', 'hrw-day-date', dayLabel(day.date)),
-                el('span', 'hrw-day-flag', isLevel(hazard) && day.escalated ? (day.hot_night ? '热夜 +1' : '热浪 +1') : ''),
+                el('span', 'hrw-day-flag', isLevel(hazard) && day.escalated ? (day.hot_night ? '最低温高' : '连续高温') : (day.history_uncertain ? '待核' : '')),
                 levelText,
                 el('span', 'hrw-day-temp', temps)
             );
-            button.title = isLevel(hazard) ? `${demoPrefix()}${dayReasons(day).join('；') || (hazard === 0 ? '无高温' : day.label || '热危险')}` : UNKNOWN_RISK;
+            button.title = isLevel(hazard) ? demoPrefix() + (dayReasons(day).join('，') || dayTitle(day)) : uncertainText(day) || UNKNOWN_RISK;
             button.addEventListener('click', () => setDay(index));
             ui.days.appendChild(button);
         });
     }
 
     function setDay(index) {
+        if (!isCurrent() || !state.daily.days[index]) return refreshAfterMidnight();
+        ui.printSheet.replaceChildren();
+        state.selectedDate = state.daily.days[index].date;
         state.dayIndex = index;
         syncDailyLayer();
         Array.from(ui.days.querySelectorAll('.hrw-day')).forEach((button, k) => button.setAttribute('aria-selected', String(k === index)));
@@ -1641,7 +1722,7 @@
             if (!record || record.kind !== 'villages') continue;
             const point = record.point;
             if (!matchesTown(point) || typeof point.name !== 'string' || !point.name ||
-                point.potential_duplicate || point.priority_eligible === false ||
+                point.potential_duplicate || point.priority_eligible !== true || point.priority_exclusion_reason ||
                 !isNum(point.static_score) || point.static_score < 0 || point.static_score > 100) continue;
             const level = villageDailyLevel(point);
             if (!isLevel(level)) continue;
@@ -1663,7 +1744,7 @@
         const ranked = priorityForDay(0);
         const villages = ranked.slice(0, 5);
         const known = isLevel(currentHazard());
-        ui.priorityNote.textContent = known ? `${demoPrefix()}${state.townFilter && state.townFilter !== '__unknown__' ? state.townFilter + ' · ' : ''}按当日等级、静态分排序。同分按名称和编号列示。村级人口待核实，不参与排序。疑似重复点暂不入选。` : '仅保留静态风险参考，天气恢复后生成当日巡访顺序。';
+        ui.priorityNote.textContent = known ? `${demoPrefix()}${state.townFilter && state.townFilter !== '__unknown__' ? state.townFilter + ' · ' : ''}按当日等级、静态分排序。同分按名称和编号列示。村级人口待核实，不参与排序。疑似重复点暂不入选。` : uncertainText(currentDay()) || '仅保留静态风险参考，天气恢复后生成当日巡访顺序。';
         if (ranked.length > 5) {
             const last = villages[4];
             const tied = ranked.slice(5).filter((point) => point.daily_level === last.daily_level &&
@@ -1686,47 +1767,55 @@
             item.appendChild(button);
             ui.priorityList.appendChild(item);
         });
-        renderActionCard(villages.length ? villages[0].daily_level : currentHazard());
+        // 城乡筛选和榜首村庄不得改变全县照护提示。
+        renderActionCard(currentHazard());
     }
 
     function renderActionCard(level) {
-        const cards = (state.daily && state.daily.action_cards) || state.meta.action_cards || {};
+        const cards = (state.daily && state.daily.action_cards) || {};
         const card = isLevel(level) && isLevel(currentHazard()) ? cards[String(level)] : null;
-        if (!card) {
+        if (!card || !Array.isArray(card.doctor) || !Array.isArray(card.caregiver)) {
             ui.actionCard.replaceChildren(
                 el('div', 'hrw-action-title', UNKNOWN_RISK),
-                el('p', 'hrw-empty', '有效天气预报恢复前，暂不生成当日分级行动卡。静态风险、村点和避暑点仍可查阅。')
+                el('p', 'hrw-empty', uncertainText(currentDay()) ?
+                    '已知预报气温偏高。尽量避开最热时段外出，约好谁去看看老人。请另查当地最新预警。' :
+                    '暂不生成分级行动卡。出门前请另查当地最新预警，静态图不能判断今天的天气。')
             );
             return;
         }
         const title = el('div', 'hrw-action-title');
         const chip = el('span', 'hrw-level-chip hrw-level-chip--small');
         levelChip(chip, level, demoPrefix());
-        title.append(el('strong', null, `行动卡 · ${card.title}`), chip);
+        title.append(el('strong', null, `县级照护参考 · ${card.title}`), chip);
         const doctor = el('ul');
         card.doctor.forEach((line) => doctor.appendChild(el('li', null, line)));
         const caregiver = el('ul');
         card.caregiver.forEach((line) => caregiver.appendChild(el('li', null, line)));
-        ui.actionCard.replaceChildren(title, el('h3', null, '医生'), doctor, el('h3', null, '家属与照护者'), caregiver);
+        ui.actionCard.replaceChildren(title, el('h3', null, '家属与照护者'), caregiver, el('h3', null, '医生'), doctor);
     }
 
     function updateHeader() {
         const day = currentDay();
         if (ui.metaDay) ui.metaDay.textContent = day ? dayLabel(day.date) : '预报不可用';
+        const when = day ? (day.date === localDate() ? '今天' : dayLabel(day.date)) : '';
         if (!isLevel(currentHazard())) {
-            ui.title.textContent = UNKNOWN_RISK;
-            ui.lede.textContent = '有效天气预报暂不可用，地图显示静态综合热风险分；暂不生成当日等级和巡访顺序。';
+            ui.title.textContent = day?.history_uncertain ? demoPrefix() + when + '预报 ' + day.temperature_max + ' °C' : UNKNOWN_RISK;
+            ui.lede.textContent = day?.history_uncertain ?
+                '尽量避开最热时段外出，约好谁去看看老人。前期记录不全，热危险可能为 ' +
+                day.minimum_level + '–' + day.maximum_level + ' 级，暂不列巡访顺序。' :
+                '当前没有可核实的预报。请另查当地最新预警。静态地图仅供参考，暂不生成当日等级和巡访顺序。';
             return;
         }
         const top = priorityForDay()[0];
-        const when = day.date === localDate() ? '今天' : dayLabel(day.date);
-        ui.title.textContent = `${demoPrefix()}${when}先去哪几个村`;
+        ui.title.textContent = demoPrefix() + when + '的都昌热风险';
         const reasons = dayReasons(day).length ? `（${dayReasons(day).join('，')}）` : '';
         if (!day.level) {
-            ui.lede.textContent = `${demoPrefix()}${when}都昌无高温（最高 ${fmt(day.temperature_max, 0)} °C），按常规随访。${top ? `静态风险最高的已收录聚落点：${top.name}（综合分 ${fmt(top.static_score, 1)}）。` : ''}`;
+            ui.lede.textContent = `${demoPrefix()}${when}预报最高 ${day.temperature_max} °C，未达本站 33 °C 关注线。仍需留意当地预警和室内情况。${top ? `静态风险最高的已收录聚落点：${top.name}（综合分 ${fmt(top.static_score, 1)}）。` : ''}`;
             return;
         }
-        ui.lede.textContent = `${demoPrefix()}${when}都昌热危险 ${day.level} 级 · ${day.label}${reasons}。${top ? `优先：${top.name}（当日 ${top.daily_level} 级）。` : ''}`;
+        const plan = day.level >= 3 ? '尽量推迟高温时段的非必要外出，落实陪护和降温安排。' :
+            '买菜、散步尽量选较凉时段，提前约好联系时间。';
+        ui.lede.textContent = `${demoPrefix()}${plan}县级热危险 ${day.level} 级${reasons}。${top ? `巡访参考首位为${top.name}（网格 ${top.daily_level} 级）。` : ''}`;
     }
 
     // ------------------------------------------------------------------
@@ -1833,6 +1922,12 @@
 
     function printSheet() {
         if (state.layer === 'compare') return;
+        preparePrint();
+        window.print();
+    }
+
+    function preparePrint() {
+        if (state.layer === 'compare') return;
         syncDailyLayer();
         renderPriority();
         const day = currentDay();
@@ -1841,9 +1936,9 @@
         sheet.replaceChildren();
         sheet.appendChild(el('h1', null, `都昌县热风险巡访单 · ${day ? dayLabel(day.date) : '静态风险'}`));
         if (isLevel(currentHazard())) {
-            sheet.appendChild(el('p', null, `${demoPrefix()}热危险 ${day.level} 级 ${day.label}；最高 ${fmt(day.temperature_max, 0)} °C，最低 ${fmt(day.temperature_min, 0)} °C。${dayReasons(day).join('；')}`));
+            sheet.appendChild(el('p', null, `${demoPrefix()}热危险 ${day.level} 级 ${dayTitle(day)}。最高 ${day.temperature_max} °C，最低 ${day.temperature_min} °C。${dayReasons(day).join('；')}`));
         } else {
-            sheet.appendChild(el('p', null, `${UNKNOWN_RISK}，暂不生成当日等级和巡访顺序。`));
+            sheet.appendChild(el('p', null, uncertainText(day) || `${UNKNOWN_RISK}，暂不生成当日等级和巡访顺序。`));
         }
         sheet.appendChild(el('p', null, forecastSourceText()));
         const table = el('table');
@@ -1858,8 +1953,7 @@
         sheet.appendChild(table);
         if (villages.length) sheet.appendChild(el('p', null, ui.priorityNote.textContent));
         sheet.appendChild(ui.actionCard.cloneNode(true));
-        sheet.appendChild(el('p', 'hrw-print-foot', `生成于 ${new Date().toLocaleString('zh-CN')} · 宜老天气通热风险工作台 · 排序为辅助判断，需结合实地情况`));
-        window.print();
+        sheet.appendChild(el('p', 'hrw-print-foot', `北京时间 ${new Date().toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai'})} · 宜老天气通热风险工作台 · 排序仅供参考`));
     }
 
     function updateUrl() {
@@ -1879,7 +1973,7 @@
     }
 
     function setLayer(layer, initial = false) {
-        if (!initial && !state.dailyLoaded) state.earlyChoice.layer = true;
+        if (!initial) state.preferredLayer = layer;
         if (layer === 'daily' && !isLevel(currentHazard())) layer = 'score';
         if (layer === 'compare' && !comparison) layer = 'score';
         const compare = layer === 'compare';
@@ -1969,6 +2063,8 @@
             if (event.key === 'Enter') runSearch();
         });
         ui.print.addEventListener('click', printSheet);
+        window.addEventListener('beforeprint', preparePrint);
+        ui.refresh.addEventListener('click', loadDaily);
         ui.controlsToggle.addEventListener('click', () => {
             const open = !app.classList.contains('hrw-controls-open');
             app.classList.toggle('hrw-controls-open', open);
@@ -2008,28 +2104,72 @@
     }
 
     function syncDailyLayer() {
-        const unavailable = !isLevel(currentHazard());
+        const hazard = currentHazard();
+        const unavailable = !isLevel(hazard);
         ui.layerTabs.find((button) => button.dataset.layer === 'daily').disabled = unavailable;
-        if (unavailable && state.layer === 'daily') setLayer('score');
+        if (unavailable && state.layer === 'daily') setLayer('score', true);
+        const wantsDaily = state.preferredLayer === 'daily' || (!state.preferredLayer && hazard > 0);
+        if (!unavailable && wantsDaily && state.layer === 'score') setLayer('daily', true);
+    }
+
+    function isRecord(row) {
+        return row && typeof row === 'object' && !Array.isArray(row);
+    }
+
+    function isMapped(row) {
+        return isRecord(row) && typeof row.name === 'string' && row.name.trim() &&
+            isNum(row.lon_wgs84) && Math.abs(row.lon_wgs84) <= 180 &&
+            isNum(row.lat_wgs84) && Math.abs(row.lat_wgs84) <= 90 &&
+            (!row.township || typeof row.township === 'string');
     }
 
     function applyDaily(daily) {
+        // 防止新批次部分字段格式错误时，页面残留上一批行动卡和清单。
+        try {
+            replaceDaily(daily);
+        } catch (_) {
+            state.daily = null;
+            state.validUntil = 0;
+            ui.printSheet.replaceChildren();
+            ui.actionCard.replaceChildren();
+            ui.priorityList.replaceChildren();
+            ui.days.replaceChildren();
+            replaceDaily(null);
+        }
+    }
+
+    function replaceDaily(daily) {
         // 即使无预报也保留村点、避暑点；请求失败时保留已载入的静态资源。
         const previous = state.daily;
-        const payload = daily && typeof daily === 'object' ? daily : {
-            forecast_status: 'unavailable', forecast_notice: '天气预报请求失败，请稍后重试。'
+        const incoming = daily && typeof daily === 'object' ? daily : {};
+        const checked = forecastWindow(incoming);
+        state.validFrom = checked?.generated || 0;
+        state.validUntil = checked?.until || 0;
+        ui.printSheet.replaceChildren();
+        const slowClock = utcMillis(incoming.generated_at_utc) > Date.now();
+        const payload = checked ? incoming : {
+            ...incoming, forecast_status: 'unavailable', forecast_source: null, forecast_receipt: null,
+            forecast_notice: incoming.forecast_status === 'unavailable' && incoming.forecast_notice ||
+                (slowClock ? '设备时间早于预报生成时间，请先核对设备的自动校时设置。' : '预报未通过核对或已过期，请核对最新气象预警。'),
+            days: [], priority: [], action_cards: {}
         };
+        const rows = (key, accept = isRecord) => Array.isArray(payload[key]) ?
+            payload[key].filter(accept) : (previous?.[key] || []);
+        const villages = rows('villages', isMapped);
+        // 静态目录允许保留；只有整批一致的当次村表才能承接新预报、参与排序。
+        const freshVillages = Array.isArray(payload.villages) && villages.length === payload.villages.length &&
+            new Set(villages.map((p) => p.id)).size === villages.length;
         state.daily = {
             ...payload,
-            days: Array.isArray(payload.days) ? payload.days.map((day) => day && typeof day === 'object' ? day : {}) : [],
-            priority: Array.isArray(payload.priority) ? payload.priority : [],
-            villages: Array.isArray(payload.villages) ? payload.villages : (previous ? previous.villages : []),
-            cooling_resources: Array.isArray(payload.cooling_resources) ? payload.cooling_resources : (previous ? previous.cooling_resources : []),
-            medical_pois: Array.isArray(payload.medical_pois) ? payload.medical_pois : (previous ? previous.medical_pois : []),
-            cooling_candidates: Array.isArray(payload.cooling_candidates) ? payload.cooling_candidates : (previous ? previous.cooling_candidates : []),
-            poi_coverage: Array.isArray(payload.poi_coverage) ? payload.poi_coverage : (previous ? previous.poi_coverage : []),
-            poi_metadata: payload.poi_metadata || (previous ? previous.poi_metadata : null),
-            unmapped_resources: Array.isArray(payload.unmapped_resources) ? payload.unmapped_resources : (previous ? previous.unmapped_resources : [])
+            days: payload.days,
+            priority: freshVillages && Array.isArray(payload.priority) ? payload.priority : [],
+            villages, freshVillages,
+            cooling_resources: rows('cooling_resources', isMapped),
+            medical_pois: rows('medical_pois', isMapped),
+            cooling_candidates: rows('cooling_candidates', isMapped),
+            poi_coverage: rows('poi_coverage'),
+            poi_metadata: isRecord(payload.poi_metadata) ? payload.poi_metadata : previous?.poi_metadata || null,
+            unmapped_resources: rows('unmapped_resources', (p) => isRecord(p) && typeof p.name === 'string')
         };
         buildPoiCatalog();
         const firstLoad = !state.dailyLoaded;
@@ -2042,12 +2182,17 @@
         renderPoiCoverage();
         state.dailyLoaded = true;
         state.forecastDate = localDate();
-        const requestedDay = firstLoad ? Number(initialParams.get('day')) : state.dayIndex;
-        state.dayIndex = Number.isInteger(requestedDay) && requestedDay >= 0 && requestedDay < state.daily.days.length ? requestedDay : 0;
-        syncDailyLayer();
-        if (firstLoad && !state.earlyChoice.layer && state.layer === 'score' && isLevel(currentHazard()) && (!initialParams.get('layer') || initialParams.get('layer') === 'daily')) {
-            setLayer(initialParams.get('layer') === 'daily' || currentHazard() > 0 ? 'daily' : 'score');
+        if (firstLoad && !state.selectedDate) {
+            const index = Number(initialParams.get('day'));
+            if (Number.isInteger(index) && index >= 0 && index < 7) {
+                state.selectedDate = new Date(Date.parse(localDate() + 'T00:00:00Z') + index * DAY).toISOString().slice(0, 10);
+            }
         }
+        const offset = (Date.parse(state.selectedDate) - Date.parse(localDate())) / DAY;
+        state.dayIndex = Number.isInteger(offset) && offset >= 0 && offset < 7 ? offset : 0;
+        if (checked) state.selectedDate = state.daily.days[state.dayIndex].date;
+        scheduleExpiry();
+        syncDailyLayer();
         renderDays();
         renderVillages();
         renderPriority();
@@ -2067,26 +2212,57 @@
         updateUrl();
     }
 
+    function scheduleExpiry() {
+        if (state.expiryTimer !== null) window.clearTimeout(state.expiryTimer);
+        state.expiryTimer = null;
+        if (state.validUntil) {
+            state.expiryTimer = window.setTimeout(refreshAfterMidnight, Math.max(1, state.validUntil - Date.now() + 1));
+        }
+    }
+
     function loadDaily() {
-        return fetch(app.dataset.dailyUrl, {headers: {Accept: 'application/json'}, credentials: 'same-origin'})
-            .then((response) => (response.ok ? response.json() : null))
+        // 上次请求较慢时，旧响应不能覆盖更新后的日期和有效期。
+        const version = ++state.requestVersion;
+        state.dailyRequest?.abort();
+        const controller = new AbortController();
+        state.dailyRequest = controller;
+        ui.refresh.disabled = true;
+        ui.refresh.textContent = '正在读取';
+        const timer = window.setTimeout(() => controller.abort(), 30000);
+        return fetch(app.dataset.dailyUrl, {
+            headers: {Accept: 'application/json'}, credentials: 'same-origin', cache: 'no-store', signal: controller.signal
+        }).then((response) => (response.ok ? response.json() : null))
             .catch(() => null)
-            .then(applyDaily);
+            .then((data) => {
+                if (version !== state.requestVersion) return;
+                state.dailyRequest = null;
+                ui.refresh.disabled = false;
+                ui.refresh.textContent = '重新读取';
+                applyDaily(data);
+                if (isCurrent()) {
+                    state.retryAfter = 0;
+                    state.retryCount = 0;
+                } else {
+                    // 失败后自动重试两次。避免长期开页持续请求无效数据。
+                    state.retryCount += 1;
+                    state.retryAfter = Date.now() + (state.retryCount === 1 ? 60000 : 300000);
+                }
+            }).finally(() => window.clearTimeout(timer));
     }
 
     function refreshAfterMidnight() {
-        if (!state.dailyLoaded || state.forecastDate === localDate()) return;
-        state.forecastDate = localDate();
-        // 长期开启的页面先撤下昨天结论、降级过期资源，再读取新日期预报。
-        buildPoiCatalog();
-        renderPoiCoverage();
-        syncDailyLayer();
-        renderDays();
-        renderVillages();
-        renderPriority();
-        updateInspector();
-        updateHeader();
-        loadDaily();
+        if (!state.dailyLoaded) return;
+        const rolled = state.forecastDate !== localDate();
+        const expired = state.validUntil && !isCurrent();
+        if (rolled || expired) {
+            // 先撤下整批等级、旧巡访单和行动卡。切换日期时同步重核避暑资源。
+            applyDaily(null);
+            state.retryAfter = 0;
+            state.retryCount = 0;
+        }
+        if (document.hidden) return;
+        const retry = !isCurrent() && state.retryCount <= 2 && Date.now() >= state.retryAfter;
+        if (rolled || expired || (retry && !state.dailyRequest)) return loadDaily();
     }
 
     function fail(error) {
@@ -2123,7 +2299,7 @@
     const requestedLayer = params.get('layer');
     if (requestedLayer && [RAW_LAYERS, LAYER_TITLES].some((source) =>
         Object.prototype.hasOwnProperty.call(source, requestedLayer))) {
-        state.layer = requestedLayer;
+        state.preferredLayer = state.layer = requestedLayer;
     }
 
     Promise.all([
@@ -2156,6 +2332,7 @@
         syncDailyLayer();
         window.setInterval(refreshAfterMidnight, 60000);
         window.addEventListener('focus', refreshAfterMidnight);
+        window.addEventListener('pageshow', refreshAfterMidnight);
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden) refreshAfterMidnight();
         });

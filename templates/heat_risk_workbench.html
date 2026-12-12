@@ -47,7 +47,8 @@
         <div class="hrw-daystrip-head">
             <span class="hrw-pill">7 天热危险等级</span>
             {{ metric_info('gis_daily_level') }}
-            <span class="hrw-daystrip-source" id="hrwForecastSource"></span>
+            <span class="hrw-daystrip-source" id="hrwForecastSource" role="status"></span>
+            <button class="hrw-link-button" type="button" id="hrwRefresh" disabled>正在读取</button>
         </div>
         <div class="hrw-days" id="hrwDays" role="tablist" aria-label="选择日期"></div>
     </section>
@@ -246,7 +247,7 @@
             <div>
                 <span class="hrw-pill">可追溯</span>
                 <h2 id="hrwMethodTitle">方法与来源</h2>
-                <p>综合风险分、逐日等级和巡访排序全部可追溯到公开数据与公式。科研版视图保留原始七个图层、原生几何与 SHA-256 指纹。</p>
+                <p>综合分、逐日等级和巡访排序采用不同输入。科研版视图保留原始七个图层、原生几何与 SHA-256 指纹。</p>
             </div>
         </div>
         <div class="hrw-method-grid">
@@ -264,7 +265,9 @@
             </article>
             <article>
                 <h3>4. 逐日等级与行动 {{ metric_info('gis_daily_level') }}</h3>
-                <p>预报最高气温按中国气象局 35/37/40 °C 口径分级；最低气温达到都昌全年第 95 百分位（热夜）或连续 3 个高温日时上调一级。再与静态风险组合为当日 0–4 级，并给出医生与照护者行动卡。</p>
+                <p>本站按最高温 33、35、37、40 °C 分档。至少 1 级且日最低温达到都昌全年第 95 百分位，或至少连续 3 天最高温达到 35 °C，上调一级，最高 4 级。日最低温不能说明整夜情况。若缺少前期记录会影响等级，只显示范围，暂不排序。</p>
+                <p>一个预报点供全县参考。行动卡跟随该点热危险等级，网格调整只用于巡访排序。未用个人或村级结局校准。出行前另查当地气象部门预警。</p>
+                <p>照护参考见 <a href="https://www.who.int/news-room/questions-and-answers/item/heatwaves-how-to-stay-cool" target="_blank" rel="noreferrer">世界卫生组织防暑建议</a>和 <a href="https://www.cdc.gov/heat-health/risk-factors/heat-and-older-adults-aged-65.html" target="_blank" rel="noreferrer">CDC 老年人照护建议</a>。</p>
             </article>
         </div>
         <div class="hrw-matrix-wrap">
