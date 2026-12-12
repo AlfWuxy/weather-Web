@@ -515,6 +515,9 @@ def test_boolean_is_not_temperature():
 
 
 @pytest.mark.parametrize("field,value", [
+    ("is_stale", True), ("temperature_unit", "F"), ("temperature_unit", None),
+    ("unit", "i"), ("temperature_estimated", True), ("temperature_estimated", "False"),
+    ("temperature_max", 19), ("temperature_min", -2), ("temperature_mean", 50),
     ("tempMax", "4_0"), ("tempMax", "4e1"), ("tempMin", False), ("humidity", -2), ("humidity", 101),
     ("is_mock", True), ("is_demo", True), ("stale", True), ("data_source", "Demo"), ("source", "Other"),
     ("cache_fetched_at_utc", "2026-06-01T00:00:00Z"), ("stale", None),
@@ -548,6 +551,15 @@ def test_raw_provider_cannot_sanitize_invalid_fields(app, monkeypatch, field, va
             raw["daily"][3] = prev
             raw[field] = value
             assert service.get_qweather_daily_forecast("都昌县")["daily"] == []
+
+
+def test_cached_temperature_alias_must_agree_with_normalized_fields():
+    from utils.daily_weather_fields import valid_qweather_numbers
+
+    data = dict(temperature_min=0, temperature_mean=18, temperature_max=36, humidity=50)
+    assert valid_qweather_numbers(dict(data, tempMin="0", tempMax="36.0"))
+    for other in (dict(tempMin=False), dict(tempMin=None), dict(tempMax=19), dict(tempMin=-5)):
+        assert not valid_qweather_numbers(dict(data, **other))
 
 
 def test_missing_or_conflicting_cache_cannot_block_primary_refresh(app, db_session, monkeypatch):
