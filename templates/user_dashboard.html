@@ -33,7 +33,7 @@
 {% endif %}
 {% set risk_score = heat_result.risk_score if heat_result else none %}
 {% set risk_level = heat_result.risk_level if heat_result else none %}
-{% set risk_score_class = 'is-risk-high' if risk_level in ['high', 'extreme'] else 'is-risk-mid' if risk_level == 'medium' else 'is-risk-low' %}
+{% set risk_score_class = 'is-risk-high' if risk_level in ['high', 'extreme'] else 'is-risk-mid' if risk_level == 'medium' else 'is-risk-low' if risk_level == 'low' else '' %}
 {% set risk_bar_width = risk_score if risk_score is not none else 0 %}
 {% set hero_temperature = weather.temperature if weather_available and weather.temperature is not none else none %}
 {% set hero_motion_risk = 'high' if risk_level in ['high', 'extreme'] else 'cold' if hero_temperature is not none and hero_temperature|float < 10 else '' %}
@@ -42,7 +42,7 @@
     '综合分': risk_score if risk_score is not none else '--',
     '体感热': ((heat_result.heat_index|string) ~ '°C') if heat_result and heat_result.heat_index is not none else '--',
     '夜间最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
-    '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '0天'
+    '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '--'
 } %}
 <div class="yl-dashboard-shell">
 
@@ -63,19 +63,26 @@
                 </div>
                 <h1>
                     {% if risk_level in ['high', 'extreme'] %}
-                        今天先把外出和补水安排好。
+                        今天先把外出和防暑安排好。
+                    {% elif hot_peak %}
+                        今天气温较高，出发前先看回程。
                     {% elif risk_level == 'medium' %}
                         今天适合提前做一点防护。
                     {% elif not weather_available %}
                         天气正在更新，先按日常防护安排。
+                    {% elif risk_level == 'low' %}
+                        出门前再看一次天气和当地预警。
                     {% else %}
-                        今天风险较低，保持日常照护。
+                        热环境资料还需要核实。
                     {% endif %}
                 </h1>
                 <p>
                     {% if weather_available %}
                         当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，
-                        今日天气健康风险为 {{ heat_risk_label or '待计算' }}。先完成下方行动，需要时再查看详细指标。
+                        今日热环境参考为 {{ heat_risk_label or '待计算' }}。身体不适时请先求助。
+                        {% if hot_peak %}
+                            <strong>气温达到站内高温参考线，请核对去程、返程和接送安排。</strong>
+                        {% endif %}
                     {% else %}
                         天气正在更新，风险等级暂不显示。你仍可查看通用防护和附近避暑资源。
                     {% endif %}
@@ -132,7 +139,7 @@
 
                 <div class="yl-risk-meter">
                     <div class="yl-risk-meter-head">
-                        <span>健康风险 {{ metric_info('heat_risk_score', heat_context) }}</span>
+                        <span>热环境参考 {{ metric_info('heat_risk_score', heat_context) }}</span>
                         <strong class="{{ risk_score_class }}">
                             {% if risk_score is not none %}
                                 <span class="yl-count" data-target="{{ risk_score }}" data-decimals="0">{{ risk_score }}</span>
@@ -141,12 +148,14 @@
                             {% endif %}
                         </strong>
                     </div>
+                    {% if risk_score is not none %}
                     <div class="yl-risk-track" aria-hidden="true">
                         <span style="width: {{ risk_bar_width }}%;"></span>
                     </div>
                     <div class="yl-risk-scale">
                         <span>低</span><span>中</span><span>高</span>
                     </div>
+                    {% endif %}
                     <div class="yl-risk-label">
                         {% if risk_level in ['high', 'extreme'] %}
                             高风险，优先执行今日行动
@@ -154,8 +163,10 @@
                             中等风险，提前准备更稳
                         {% elif not weather_available %}
                             天气更新中
+                        {% elif risk_level == 'low' %}
+                            当前热环境分数较低
                         {% else %}
-                            低风险，保持日常节奏
+                            热环境分数待核实
                         {% endif %}
                     </div>
                 </div>
@@ -186,8 +197,8 @@
         {% if alerts %}
         <section class="yl-section yl-fade-up yl-fade-up-d1 mb-3 yl-panel yl-panel-wide yl-panel-alerts">
             <div class="section-heading compact">
-                <span class="section-kicker"><i class="bi bi-exclamation-triangle"></i> 进行中的预警</span>
-                <h3 style="font-size:1.2rem; margin:4px 0 0;">共 {{ alerts|length }} 条需要关注</h3>
+                <span class="section-kicker"><i class="bi bi-exclamation-triangle"></i> 近 24 小时的天气记录</span>
+                <h3 style="font-size:1.2rem; margin:4px 0 0;">共 {{ alerts|length }} 条，当前状态请查最新正式预警</h3>
             </div>
             <div class="yl-alert-list mt-3">
                 {% for a in alerts %}
@@ -238,11 +249,7 @@
                     </div>
                     {% endfor %}
                 {% else %}
-                    {# 兜底，保证页面始终有内容可看 #}
-                    <div class="yl-action"><i class="bi bi-cup-hot"></i><div><strong>多喝温水</strong><div class="detail">建议 1.5L，少量多次</div></div></div>
-                    <div class="yl-action"><i class="bi bi-sun"></i><div><strong>避开午后外出</strong><div class="detail">11:00–15:00 紫外线强</div></div></div>
-                    <div class="yl-action"><i class="bi bi-heart-pulse"></i><div><strong>关注血压</strong><div class="detail">早晚各测一次</div></div></div>
-                    <div class="yl-action"><i class="bi bi-capsule"></i><div><strong>按时服药</strong><div class="detail">别漏降压药</div></div></div>
+                    <p>今天的具体防护建议待核实。请先核对最新预警和来回的天气。</p>
                 {% endif %}
             </div>
         </section>

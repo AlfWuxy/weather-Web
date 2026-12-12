@@ -127,3 +127,74 @@ def test_stopped_attempt_does_not_show_an_old_result(
     assert result.status_code == 200 and 'href="tel:120"' in text
     assert '旧建议测试' not in text and 'invalid_entry' not in text and '最新评估结果' not in text
     assert HealthRiskAssessment.query.count() == 1
+
+
+@pytest.mark.parametrize('path', ['/dashboard', '/elder-mode'])
+@pytest.mark.parametrize('status', ['low', 'high', 'unknown', 'no_weather'])
+def test_current_checklist_never_recycles_a_dated_assessment(
+    authenticated_client, db_session, monkeypatch, path, status
+):
+    from core.db_models import MedicationReminder, WeatherData
+    from core.time_utils import today_local
+    from services.user import dashboard_service as srv
+
+    old_record(db_session, delta=timedelta(days=110))
+    user = User.query.filter_by(username='testuser').first()
+    user.has_chronic_disease = True
+    reminder = MedicationReminder(
+        user_id=user.id, medicine_name='合成提示项', weather_triggers='{"high_temp": 22}',
+        is_active=True, last_notified_at=None,
+    )
+    db_session.add(reminder)
+    saved = WeatherData(
+        date=today_local(), location='都昌', temperature=32, temperature_min=23,
+        temperature_max=36, weather_condition='上一时次天气', humidity=85, is_extreme=False,
+    )
+    db_session.add(saved)
+    db_session.commit()
+
+    now = dict(temperature='24', temperature_max=37, temperature_min=22, humidity=70, aqi=40,
+               weather_condition='合成新时次', data_source='QWeather')
+    monkeypatch.setattr(srv, 'ensure_user_location_valid', lambda: '都昌')
+    monkeypatch.setattr(srv, 'get_weather_with_cache',
+                        lambda *_: (None if status == 'no_weather' else now, True))
+    monkeypatch.setattr(srv, 'get_consecutive_hot_days', lambda *_a, **_k: 1)
+    monkeypatch.setattr(srv, '_dashboard_forecast_days', lambda *_a, **_k: [])
+    monkeypatch.setattr('services.weather_service.WeatherService.identify_extreme_weather',
+                        lambda *_a: dict(conditions=[], is_extreme=False))
+    monkeypatch.setattr(srv.HeatActionService, 'calculate_heat_risk', lambda *_a, **_k: {
+        'risk_level': status, 'risk_score': {'low': 0., 'high': 61., 'unknown': None}.get(status),
+        'consecutive_hot_days': 1, 'heat_index': 24., 'night_min': 22.,
+    })
+    response = authenticated_client.get(path)
+    body = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert '上次建议测试' not in body and '旧建议测试' not in body and '上一时次天气' not in body
+    assert '今天风险较低' not in body and '可以按平常来' not in body and '合成提示项' not in body
+    if status == 'no_weather':
+        assert '天气更新中' in body and '合成新时次' not in body
+    else:
+        assert '合成新时次' in body and '请核对去程、返程和接送安排' in body
+    if status == 'unknown':
+        assert '热环境分数待核实' in body or '热环境参考为暂不可用' in body
+        assert '规律补水' not in body
+    if status == 'high':
+        assert '尽量待在阴凉通风处' in body and '安排每日确认' in body
+    if status == 'low':
+        assert '回程' in body and '规律补水' in body
+    db_session.refresh(reminder)
+    db_session.refresh(saved)
+    assert reminder.last_notified_at is None
+    assert saved.temperature == 32 and saved.weather_condition == '上一时次天气'
+
+
+@pytest.mark.parametrize('changes', [
+    {'humidity': True}, {'humidity': -1}, {'humidity': 101},
+    {'temperature_max': 'nan'}, {'temperature_min': 36},
+    {'data_source': 'Mock'}, {'is_mock': True}, {'temperature': 10 ** 500},
+])
+def test_rejects_corrupt_dashboard_inputs(changes):
+    from services.user.dashboard_service import _dashboard_weather_available
+    data = dict(temperature=22., temperature_min=15., temperature_max=35., humidity=63., data_source='QWeather')
+    assert _dashboard_weather_available(data)
+    assert not _dashboard_weather_available({**data, **changes})
