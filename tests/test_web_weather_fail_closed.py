@@ -348,3 +348,29 @@ def test_family_share_page_and_dashboard_agree(case, client, db_session, monkeyp
         assert '预报最高 39°C' in text and '风速 14.0 m/s' in text and '热风险：' not in text
     if case in ('missing', 'stale'):
         assert '天气更新中' in text and '39°C' not in text
+
+
+@pytest.mark.parametrize('offset,shown', [(0, True), (-1440, False), (1440, False), (1, False)])
+def test_caregiver_confirmation_clock(offset, shown, client, db_session, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from services.user import caregiver_service as svc
+
+    at = datetime(2026, 7, 13, 12, 1, tzinfo=timezone.utc)
+    day = at.date()
+    monkeypatch.setattr(svc, 'today_local', lambda: day)
+    monkeypatch.setattr(svc, 'utcnow', lambda: at)
+    monkeypatch.setattr(svc, 'get_weather_with_cache', lambda _: (None, False))
+    user = _create_user(db_session, 'clock-example', 'caregiver')
+    pair = _create_pair(db_session, user.id)
+    other = _create_pair(db_session, user.id, short_code='11223366')
+    other.status = 'inactive'
+    db_session.add(DailyStatus(pair_id=pair.id, community_code=pair.community_code, status_date=day,
+                               confirmed_at=at + timedelta(minutes=offset)))
+    db_session.commit()
+    _login_as(client, user.id)
+    home = client.get('/caregiver').get_data(as_text=True)
+    detail = client.get(f'/caregiver/pair/{pair.id}').get_data(as_text=True)
+    assert '11223366' not in home
+    assert ('20:01（北京时间）' in home) is shown
+    assert ('20:01（北京时间）' in detail) is shown
+    assert ('data-deadline="2026-07-13T12:00:00+00:00"' in home) is not shown

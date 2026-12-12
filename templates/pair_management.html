@@ -131,7 +131,7 @@
                 <div class="card-header bg-light">
                     <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
                         <h5 class="mb-0"><i class="bi bi-list-check"></i> 老人卡片（{{ status_date.strftime('%Y-%m-%d') }}）</h5>
-                        <span class="text-muted small">倒计时默认至每日 20:00</span>
+                        <span class="text-muted small">北京时间 20:00 前核对</span>
                     </div>
                 </div>
                 <div class="card-body">
@@ -176,16 +176,18 @@
                                                     {% endif %}
                                                 </div>
                                                 <div class="text-end">
-                                                    {% if status and status.confirmed_at %}
+                                                    {% if item.confirmed_local %}
                                                         <span class="badge bg-success">已确认</span>
-                                                        <div class="text-muted small">{{ status.confirmed_at.strftime('%H:%M') }}</div>
+                                                        <div class="text-muted small">{{ item.confirmed_local }}（北京时间）</div>
                                                     {% else %}
                                                         <span class="badge bg-secondary">未确认</span>
                                                     {% endif %}
                                                 </div>
                                             </div>
                                             <div class="text-muted small mt-2">
-                                                倒计时 <span class="countdown" data-deadline-hour="20"></span>
+                                                {% if not item.confirmed_local %}
+                                                <span class="countdown" data-deadline="{{ confirmation_deadline }}">当天 20:00（北京时间）前核对</span>
+                                                {% endif %}
                                             </div>
                                             {% if item.help_flag or item.relay_stage_label or item.is_overdue %}
                                                 <div class="d-flex flex-wrap gap-2 mt-2">
@@ -335,22 +337,25 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     const updateCountdowns = () => {
-        const now = new Date();
+        const now = Date.now();
         document.querySelectorAll('.countdown').forEach(el => {
-            const hour = parseInt(el.dataset.deadlineHour || '20', 10);
-            const deadline = new Date();
-            deadline.setHours(hour, 0, 0, 0);
-            if (deadline < now) {
-                deadline.setDate(deadline.getDate() + 1);
+            const diff = Date.parse(el.dataset.deadline) - now;
+            if (!Number.isFinite(diff)) {
+                el.textContent = '时间待核实，请刷新查看';
+            } else if (diff <= -4 * 3600000) {
+                el.textContent = '已过零点，请刷新查看今天的记录';
+            } else if (diff <= 0) {
+                el.textContent = '已过当天 20:00，请核对家人是否已确认';
+            } else {
+                const minutes = Math.ceil(diff / 60000);
+                el.textContent = '距核对时间还有 ' + Math.floor(minutes / 60) + ' 小时 ' + minutes % 60 + ' 分钟';
             }
-            const diff = Math.max(0, deadline - now);
-            const hours = Math.floor(diff / (1000 * 60 * 60));
-            const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-            el.textContent = `${hours}小时${minutes}分钟`;
         });
     };
     updateCountdowns();
-    setInterval(updateCountdowns, 60000);
+    setInterval(updateCountdowns, 15000);
+    window.addEventListener('pageshow', updateCountdowns);
+    document.addEventListener('visibilitychange', updateCountdowns);
 
     const csrfTokenEl = document.querySelector('meta[name="csrf-token"]');
     const csrfToken = csrfTokenEl ? (csrfTokenEl.getAttribute('content') || '') : '';

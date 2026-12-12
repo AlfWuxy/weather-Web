@@ -9,9 +9,9 @@ from flask_login import current_user
 from core.db_models import Community, DailyStatus, Debrief, FamilyMember, Pair, PairLink
 from core.extensions import db
 from core.guest import is_guest_user
-from core.time_utils import now_local, today_local, utcnow, local_datetime_to_utc
+from core.time_utils import ensure_utc_aware, now_local, today_local, utcnow, local_datetime_to_utc
 from core.constants import DEFAULT_CITY_LABEL
-from core.heat_inputs import checked_weather, heat_ready, heat_notice, outdoor_notices
+from core.heat_inputs import LOCAL, checked_weather, heat_ready, heat_notice, outdoor_notices
 from core.weather import (
     verified_heat_window,
     get_weather_with_cache,
@@ -149,12 +149,26 @@ def _load_created_pair():
     return created_pair
 
 
+def _local_stamp(value, *, on_day=None):
+    """数据库按 UTC 存储，照护端只显示核对过的北京时间。"""
+    try:
+        stamp = ensure_utc_aware(value)
+        if not stamp or stamp > utcnow():
+            return None
+        local = stamp.astimezone(LOCAL)
+        if on_day is not None:
+            return local.strftime('%H:%M') if local.date() == on_day else None
+        return local.strftime('%Y-%m-%d %H:%M')
+    except (AttributeError, OverflowError, ValueError, TypeError):
+        return None
+
+
 def _build_pair_management_context(caregiver_mode=False):
     created_pair = _load_created_pair()
     status_date = today_local()
     page_size = min(50, max(1, setting("PAIR_LIST_PAGE_SIZE", 20)))
     page = max(1, min(request.args.get("page", 1, type=int), 10000))
-    pairs = Pair.query.filter_by(caregiver_id=current_user.id).order_by(
+    pairs = Pair.query.filter_by(caregiver_id=current_user.id, status='active').order_by(
         Pair.created_at.desc(), Pair.id.desc()).offset((page - 1) * page_size).limit(page_size + 1).all()
     has_more = len(pairs) > page_size
     pairs = pairs[:page_size]
@@ -219,8 +233,8 @@ def _build_pair_management_context(caregiver_mode=False):
             else:
                 alert_label = '请核对当地预警'
 
-        confirmed = bool(status and status.confirmed_at)
-        is_overdue = bool(now >= deadline and not confirmed)
+        confirmation = _local_stamp(status.confirmed_at, on_day=status_date) if status else None
+        is_overdue = bool(now >= deadline and not confirmation)
         relay_stage = status.relay_stage if status else None
         relay_stage_label = None
         if relay_stage and relay_stage != 'none':
@@ -244,6 +258,7 @@ def _build_pair_management_context(caregiver_mode=False):
             'action_link': action_link,
             'reminder_message': reminder_message,
             'help_flag': bool(status and status.help_flag),
+            'confirmed_local': confirmation,
             'is_overdue': is_overdue,
             'relay_stage': relay_stage,
             'relay_stage_label': relay_stage_label
@@ -262,6 +277,7 @@ def _build_pair_management_context(caregiver_mode=False):
         'communities': communities,
         'family_members': family_members,
         'status_date': status_date,
+        'confirmation_deadline': deadline.isoformat(timespec='seconds'),
         'push_channel_ready': push_channel_ready,
         'pair_page': page,
         'pair_has_more': has_more,
@@ -405,6 +421,9 @@ def caregiver_pair_detail(pair_id):
         debrief_today=debrief_today,
         community_snapshot=community_snapshot,
         status_date=status_date,
+        pair_created=_local_stamp(pair.created_at),
+        pair_active=_local_stamp(pair.last_active_at),
+        confirmed_local=_local_stamp(status_today.confirmed_at, on_day=status_date) if status_today else None,
         wechat_template_url=wechat_template_url,
         action_options=CARE_ACTION_OPTIONS,
         actions_today=actions_today,
@@ -454,7 +473,7 @@ def caregiver_action_log(pair_id):
         meta={'caregiver_actions_count': len(actions), 'has_note': bool(note)},
     )
     if weather_waiting:
-        flash('行动记录已保存。天气更新后会补充今日风险。', 'warning')
+        flash('行动记录已保存。本次天气未核实，请另行核对当地预警。', 'warning')
     else:
         flash('行动记录已保存。', 'success')
     return redirect(url_for('user.caregiver_pair_detail', pair_id=pair.id))
