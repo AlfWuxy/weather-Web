@@ -457,9 +457,10 @@ class HealthRiskService:
 
     def _community_recent_burden(self, community_name, population, window_days=30):
         try:
-            start_time = utcnow() - timedelta(days=max(7, int(window_days or 30)))
+            end_time = utcnow()
+            start_time = end_time - timedelta(days=max(7, int(window_days or 30)))
             query = MedicalRecord.query.filter(MedicalRecord.community == community_name)
-            query = query.filter(MedicalRecord.visit_time >= start_time)
+            query = query.filter(MedicalRecord.visit_time >= start_time, MedicalRecord.visit_time <= end_time)
             cases = int(query.count())
         except Exception:
             return {

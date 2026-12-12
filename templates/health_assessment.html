@@ -20,11 +20,11 @@
         </section>
         <a class="btn btn-outline-secondary" href="{{ url_for('user.health_assessment') }}">重新填写</a>
     {% else %}
-    <div class="alert alert-light border" role="note">
+    <div class="alert alert-light border" role="note" data-score-only>
         {% include 'partials/assessment_help.html' %}
     </div>
     {% if assessment_pause %}
-        <p class="alert alert-warning" role="alert">
+        <p class="alert alert-warning" role="alert" data-score-only>
         {% if assessment_pause == 'incomplete' %}
             五项都需要各选一个有效答案。这次没有评分，请核对选项。
         {% elif assessment_pause == 'unknown_date' %}
@@ -49,7 +49,7 @@
     <form method="POST" action="{{ url_for('user.health_assessment') }}" id="assessForm" class="yl-fade-up yl-fade-up-d2">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
-        <div class="alert alert-light border small" role="note">
+        <div class="alert alert-light border small" role="note" data-score-only>
             <i class="bi bi-cloud-check me-1" aria-hidden="true"></i>
             如需评分，请每项选一个答案。资料不全时暂停评估。
         </div>
@@ -73,9 +73,9 @@
             #assessmentRecord summary {cursor: pointer; font-weight: 600; line-height: 1.6; padding-block: 12px}
         </style>
 
-        <div class="section-heading mb-3">
+        <div class="section-heading mb-3" data-score-only>
             <span class="section-kicker"><i class="bi bi-clipboard2-pulse"></i> 即时状态筛查 {{ metric_info('screening_score') }}</span>
-            <p>根据你今天的状态与近几天感受,快速完成这份筛查。</p>
+            <p>请按你今天的情况和近几天的感受填写。</p>
         </div>
 
         {% set questions = [
@@ -125,15 +125,14 @@
         {% if assessment %}
         <details id="assessmentRecord">
         <summary>查看 {{ assessment_stamp }}（北京时间）保存的评估</summary>
-        {% set explain = assessment_explain if assessment_explain else {} %}
-        {% set recommendations = assessment.recommendations|from_json if assessment.recommendations else [] %}
-        {% set weather_ref = explain.get('academic_profile', {}).get('weather', {}) if explain else {} %}
+        {% set recommendations = assessment_recommendations %}
+        {% set weather_ref = assessment_academic.get('weather', {}) %}
         {% set model_paths = assessment_academic.get('model_paths', []) if assessment_academic else [] %}
         {% set fusion_breakdown = assessment_academic.get('fusion_breakdown', {}) if assessment_academic else {} %}
         {% set sensitivity = assessment_academic.get('path_sensitivity') if assessment_academic else none %}
         {% set community_context = assessment_academic.get('community_context', {}) if assessment_academic else {} %}
         {% set health_context = {
-            '最终分': assessment.risk_score|round(1) if assessment.risk_score is not none else '--',
+            '最终分': assessment_score|round(1) if assessment_score is not none else '--',
             'A/B/C融合分': fusion_breakdown.get('path_fused_score', '--'),
             '慢病专项分': fusion_breakdown.get('chronic_overall_score', '--')
         } %}
@@ -142,9 +141,9 @@
                 <div class="card h-100 border-0 shadow-sm">
                     <div class="card-body">
                         <div class="text-muted small mb-2">当时的参考档位 {{ metric_info('personal_health_score', health_context) }}</div>
-                        <div class="display-6 fw-bold mb-2">{{ assessment.risk_level or '待评估' }}</div>
+                        <div class="display-6 fw-bold mb-2">{{ assessment_level or '未记录' }}</div>
                         <div class="text-muted small">
-                            风险得分 {{ assessment.risk_score|round(1) if assessment.risk_score is not none else '--' }}
+                            风险得分 {{ assessment_score|round(1) if assessment_score is not none else '--' }}
                         </div>
                     </div>
                 </div>
@@ -153,7 +152,7 @@
                 <div class="card h-100 border-0 shadow-sm">
                     <div class="card-body">
                         <div class="text-muted small mb-2">天气参考</div>
-                        <div class="fw-semibold mb-2">{{ weather_ref.get('condition', '以最近一次可用天气为准') }}</div>
+                        <div class="fw-semibold mb-2">{{ weather_ref.get('condition', '当时天气未记录') }}</div>
                         <div class="text-muted small">
                             温度 {{ weather_ref.get('temperature', '--') }}°C / 湿度 {{ weather_ref.get('humidity', '--') }}%
                         </div>
@@ -231,11 +230,11 @@
                 {% if recommendations %}
                 <ul class="mb-0 ps-3">
                     {% for item in recommendations[:4] %}
-                    <li class="mb-2">{% if item is mapping %}{{ item.get('advice') or item.get('description') or item.get('category') or '请关注今日健康状态' }}{% else %}{{ item }}{% endif %}</li>
+                    <li class="mb-2">{{ item }}</li>
                     {% endfor %}
                 </ul>
                 {% else %}
-                <p class="text-muted mb-0">本次评估暂无额外建议,请继续保持日常观察。</p>
+                <p class="text-muted mb-0">没有可显示的历史建议。</p>
                 {% endif %}
             </div>
         </div>
@@ -270,8 +269,7 @@
                 <div class="card h-100 border-0 shadow-sm">
                     <div class="card-body">
                         <div class="fw-semibold mb-3">少算一项，档位会变吗？ {{ metric_info('personal_impact_likelihood') }}</div>
-                        {% if sensitivity is mapping and sensitivity.get('scenarios') is sequence
-                              and sensitivity.get('scenarios')|length == 4 %}
+                        {% if sensitivity %}
                         <p class="small">
                             {% if sensitivity.get('changed_count') == 0 %}
                                 依次去掉一项，四次的档位都没变。

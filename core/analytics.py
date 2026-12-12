@@ -4,6 +4,7 @@ import math
 from datetime import timedelta
 
 from core.db_models import HealthRiskAssessment
+from core.time_utils import date_to_utc_start, utc_to_local_date, utcnow
 
 
 def pearson_corr(x_values, y_values):
@@ -21,27 +22,26 @@ def pearson_corr(x_values, y_values):
 
 
 def get_high_risk_streak(user_id, max_days=14):
-    """计算连续高风险天数"""
-    if not user_id:
+    """从当地今天起，逐日按最后一条有效时刻的评估计算，缺一天即停。"""
+    if not user_id or type(max_days) is not int or max_days < 1:
         return 0
-    assessments = HealthRiskAssessment.query.filter_by(
-        user_id=user_id
-    ).order_by(HealthRiskAssessment.assessment_date.desc()).limit(max_days * 2).all()
-    if not assessments:
-        return 0
+    end = utcnow()
+    today = utc_to_local_date(end)
+    start = date_to_utc_start(today - timedelta(days=max_days - 1))
+    model = HealthRiskAssessment
+    rows = model.query.with_entities(model.assessment_date, model.risk_level).filter(
+        model.user_id == user_id, model.assessment_date >= start, model.assessment_date <= end
+    ).order_by(model.assessment_date.desc(), model.id.desc())
     streak = 0
-    latest_date = assessments[0].assessment_date.date()
-    expected_date = latest_date
-    seen = set()
-    for assessment in assessments:
-        day = assessment.assessment_date.date()
-        if day in seen:
+    expected = today
+    for date, level in rows:
+        day = utc_to_local_date(date)
+        if day > expected:
             continue
-        seen.add(day)
-        if day != expected_date:
-            break
-        if assessment.risk_level != '高风险':
+        if day != expected or level != '高风险':
             break
         streak += 1
-        expected_date = expected_date - timedelta(days=1)
+        if streak >= max_days:
+            break
+        expected -= timedelta(days=1)
     return streak

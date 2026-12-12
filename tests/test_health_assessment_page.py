@@ -97,6 +97,8 @@ def test_health_assessment_post_persists_academic_payload(
     assert '最新评估结果' in html
     assert '评估依据' in html
     assert '少算一项，档位会变吗' in html
+    assert '去掉天气与自评' in html and '无法复核当时' not in html
+    assert '多云' in html and '温度 31' in html
     assert '发生可能性' not in html and '综合位置' not in html
 
     assessment = HealthRiskAssessment.query.order_by(HealthRiskAssessment.id.desc()).first()

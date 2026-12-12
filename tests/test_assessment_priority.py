@@ -275,3 +275,75 @@ def test_scored_range_after_priority_check():
     assert len(scores) == 216
     assert (min(scores), max(scores)) == pytest.approx((3.75, 44.30))
     assert [round(x * .85 * .30 * .25, 2) for x in (min(scores), max(scores))] == [.24, 2.82]
+
+
+@pytest.mark.parametrize('academic', [
+    None, 'bad', {'weather': None, 'fusion_breakdown': None, 'community_context': None},
+    {'model_paths': [None] * 4, 'path_sensitivity': {'scenarios': 'abcd'}},
+    {'model_paths': [{'weight': 'oops'}] * 4, 'path_sensitivity': {'scenarios': [None] * 4}},
+])
+def test_partial_legacy_fields_do_not_restore_missing_details(academic, authenticated_client, db_session):
+    record = old_record(db_session)
+    record.explain = json.dumps({'academic_profile': academic})
+    record.recommendations = '{"advice": "结构错误项"}'
+    db_session.commit()
+    response = authenticated_client.get(ENDPOINT)
+    assert response.status_code == 200
+    text = response.get_data(as_text=True)
+    assert '结构错误项' not in text and '无法复核当时' in text
+    assert '当时天气未记录' in text and '以最近一次可用天气为准' not in text
+    assert '四次中有' not in text and '四次的档位都没变' not in text
+
+
+def test_valid_record_after_a_future_clock_error(authenticated_client, db_session):
+    later = old_record(db_session, timedelta(days=-250))
+    later.recommendations = '["未来记录测试"]'
+    db_session.commit()
+    assert '时间无法核实' in authenticated_client.get(ENDPOINT).get_data(as_text=True)
+    previous = old_record(db_session)
+    previous.explain = json.dumps({'academic_profile': {'weather': {
+        'temperature': 0, 'weather_condition': '当时阴天', 'condition': '旧键值'
+    }}})
+    db_session.commit()
+    text = authenticated_client.get(ENDPOINT).get_data(as_text=True)
+    assert '当时阴天' in text and '温度 0°C' in text and '旧建议测试' in text
+    assert '未来记录测试' not in text and '旧键值' not in text
+    assert HealthRiskAssessment.query.count() == 2
+
+
+def test_streak_has_local_cutoff_and_no_row_count_truncation(authenticated_client, db_session, monkeypatch):
+    from core import analytics
+    from core.db_models import MedicalRecord
+
+    now = datetime(2026, 4, 3, 16, 4, tzinfo=timezone.utc)
+    monkeypatch.setattr(analytics, 'utcnow', lambda: now)
+    monkeypatch.setattr('services.health_risk_service.utcnow', lambda: now)
+    uid = User.query.filter_by(username='testuser').first().id
+
+    def add(minutes, level='高风险'):
+        db_session.add(HealthRiskAssessment(
+            user_id=uid, assessment_date=now - timedelta(minutes=minutes),
+            weather_condition='{}', risk_score=77, risk_level=level,
+            disease_risks='{}', recommendations='[]', explain='{}',
+        ))
+
+    add(-1500)
+    add(5)
+    add(1450)
+    db_session.flush()
+    assert analytics.get_high_risk_streak(uid) == 0
+    for _ in range(30):
+        add(2)
+    db_session.flush()
+    assert analytics.get_high_risk_streak(uid) == 3
+    assert analytics.get_high_risk_streak(uid, 2) == 2
+    add(5, '中风险')
+    db_session.flush()
+    assert analytics.get_high_risk_streak(uid) == 1
+    add(2, '低风险')
+    for minutes in (-1, 0, 30 * 1440, 30 * 1440 + 1):
+        db_session.add(MedicalRecord(patient_name='合成', community='测试甲',
+                                     visit_time=now - timedelta(minutes=minutes)))
+    db_session.commit()
+    assert analytics.get_high_risk_streak(uid) == 0
+    assert HealthRiskService()._community_recent_burden('测试甲', 250)['cases'] == 2

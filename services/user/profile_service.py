@@ -16,6 +16,7 @@ from core.guest import (
     get_guest_assessment, guest_experience_error_response, is_guest_user,
     update_guest_profile,
 )
+from services.assessment_history import history_context
 from services.assessment_inputs import check_screening
 from services.guest_experience import GuestExperienceError, save_guest_assessment
 from core.notifications import create_notification
@@ -221,38 +222,19 @@ def health_assessment():
         except GuestExperienceError as exc:
             return guest_experience_error_response(exc)
     else:
-        latest_assessment = HealthRiskAssessment.query.filter_by(
-            user_id=current_user.id
-        ).order_by(
+        records = HealthRiskAssessment.query.filter_by(user_id=current_user.id)
+        latest_assessment = records.filter(HealthRiskAssessment.assessment_date <= utcnow()).order_by(
             HealthRiskAssessment.assessment_date.desc(), HealthRiskAssessment.id.desc()
         ).first()
+        if not latest_assessment and records.first():
+            return _assessment_pause('unknown_date')
 
     stamp = _assessment_stamp(latest_assessment) if latest_assessment else None
     if latest_assessment and not stamp:
         return _assessment_pause('unknown_date')
-    explain_data = {}
-    disease_risks_data = {}
-    academic_profile = {}
-    if latest_assessment and getattr(latest_assessment, 'explain', None):
-        explain_data = safe_json_loads(latest_assessment.explain, {})
-    if latest_assessment and getattr(latest_assessment, 'disease_risks', None):
-        disease_risks_data = safe_json_loads(latest_assessment.disease_risks, {})
-    if isinstance(explain_data, dict):
-        academic_profile = explain_data.get('academic_profile', {})
-    if not isinstance(academic_profile, dict):
-        academic_profile = {}
-    if not isinstance(explain_data, dict):
-        explain_data = {}
-    if not isinstance(disease_risks_data, dict):
-        disease_risks_data = {}
-
     return render_template(
-        'health_assessment.html',
-        assessment=latest_assessment,
-        assessment_stamp=stamp,
-        assessment_explain=explain_data,
-        assessment_disease_risks=disease_risks_data,
-        assessment_academic=academic_profile
+        'health_assessment.html', assessment=latest_assessment, assessment_stamp=stamp,
+        **history_context(latest_assessment)
     )
 
 
