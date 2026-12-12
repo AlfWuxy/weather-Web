@@ -6,7 +6,7 @@ import math
 from flask import current_app
 
 from core.constants import DEFAULT_CITY_LABEL
-from core.heat_inputs import DAILY_LIMIT, LOCAL, hot_threshold, measurement, parse_stamp, trusted
+from core.heat_inputs import DAILY_LIMIT, LOCAL, measurement, parse_stamp, trusted
 from core.time_utils import utcnow
 from utils.parsers import parse_float
 
@@ -127,7 +127,7 @@ def verified_weather_week(entries, meta, start_date):
             or not timedelta(0) <= now - issued < DAILY_LIMIT
             or not _same_week(meta, issued, point, now) or not _batch_current(meta, issued, now)):
         return []
-    threshold = hot_threshold()
+    threshold = 35
     cards = []
     for offset, entry in enumerate(entries):
         day = start_date + timedelta(days=offset)
@@ -155,7 +155,7 @@ def verified_weather_week(entries, meta, start_date):
             'temp_low': int(low) if low.is_integer() else low,
             'temp_mean': mean, 'humidity': humidity,
             'condition': condition if isinstance(condition, str) and condition in _CONDITIONS else '天气现象待核实',
-            'heat_threshold': threshold, 'heat': high >= threshold if threshold is not None else None,
+            'heat_threshold': threshold, 'heat': high >= threshold,
             'cold': low <= 5, 'issued_at': issued.astimezone(LOCAL).isoformat(),
         })
     return cards

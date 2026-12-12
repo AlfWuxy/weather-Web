@@ -10,8 +10,8 @@
                 <span class="section-kicker"><i class="bi bi-calculator"></i> 计算方法与透明度</span>
                 <h1 class="h2 mt-2">每一个风险数字都应该能被解释</h1>
                 <p class="text-muted mb-3">
-                    本页公开网站当前实际执行的公式、变量、权重、阈值、时间窗口、缺失值处理和局限。
-                    页面数字旁的 <i class="bi bi-info-circle" aria-hidden="true"></i> 可以先看短解释，再回到这里核对完整方法。
+                    要决定今天几点出门，先核对家人所在地、去程和回程的天气及当地官方预警。
+                    数字旁的 <i class="bi bi-info-circle" aria-hidden="true"></i> 可以查看简要说明。本页列出指标的计算条件、用途和局限。
                 </p>
                 <div class="yl-transparency-nav" aria-label="计算方法目录">
                     {% for group in metric_explanation_groups %}
@@ -24,10 +24,9 @@
             <div class="col-lg-4">
                 <div class="card border-0 shadow-sm">
                     <div class="card-body">
-                        <div class="fw-semibold mb-2"><i class="bi bi-question-circle text-warning me-1"></i>为什么同样 10°C 会有不同结果？</div>
+                        <div class="fw-semibold mb-2"><i class="bi bi-question-circle text-warning me-1"></i>为什么有气温，却没有评分？</div>
                         <p class="small text-muted mb-0">
-                            温度只是一个输入。湿度、夜间最低温、前几天温度、年龄、慢病、社区脆弱性、历史病例窗口和数据完整度都可能改变结果。
-                            主要风险与行动结果页会同时展示本次使用的关键输入，便于逐项核对。
+                            例如，今天的最高气温已经核实，湿度却还在更新。家人仍能看见高温提示，综合热风险要等资料齐全才能计算。没有评分不能理解为风险低。
                         </p>
                     </div>
                 </div>
@@ -36,7 +35,9 @@
     </section>
 
     <div class="alert alert-warning" role="note">
-        <strong>适用范围：</strong>所有分数用于公共健康行动提醒、家庭照护或社区资源排序。它们不提供医疗诊断、处方或治疗建议；出现明显不适时应及时寻求专业帮助。
+        <strong>身体不适时先寻求帮助，无需等评分。</strong>
+        本站提供天气和照护参考，不能判断个人是否适合出门，也不能替代诊断或治疗。
+        求助登记成功只说明网站保存了记录，不能确认家人已看到，请直接联系家人或身边的人。
     </div>
 
     {% for group in metric_explanation_groups %}
@@ -60,7 +61,7 @@
                             <p class="text-muted">{{ metric.summary }}</p>
 
                             <div class="yl-method-formula mb-3">
-                                <div class="small text-muted fw-semibold mb-1">当前公式</div>
+                                <div class="small text-muted fw-semibold mb-1">计算方法</div>
                                 <code>{{ metric.formula }}</code>
                             </div>
 
@@ -89,10 +90,10 @@
 
                             {% if metric.limitations %}
                             <div class="small">
-                                <span class="text-muted fw-semibold">局限：</span>{{ metric.limitations|join('；') }}
+                                <span class="text-muted fw-semibold d-block">解读时请注意</span>{{ metric.limitations|join('。') }}
                             </div>
                             {% endif %}
-                            <div class="small text-muted mt-2">实现位置：<code>{{ metric.source_file }}</code></div>
+                            <div class="small text-muted mt-2">实现文件 <code>{{ metric.source_file }}</code></div>
                         </div>
                     </article>
                 </div>
@@ -104,8 +105,8 @@
 
     <section class="my-5 yl-method-group" id="data-provenance">
         <div class="section-heading mb-3">
-            <span class="section-kicker"><i class="bi bi-database-check"></i> 数据与模型版本</span>
-            <h2 class="h3">输入从哪里来，在线到底算什么</h2>
+            <span class="section-kicker"><i class="bi bi-database-check"></i> 数据与版本</span>
+            <h2 class="h3">这些资料能回答什么问题？</h2>
         </div>
         <div class="row g-3">
             <div class="col-lg-6">
@@ -113,11 +114,10 @@
                     <div class="card-body p-4">
                         <h3 class="h5"><i class="bi bi-cloud-sun me-1"></i>天气与空气质量</h3>
                         <ul class="small text-muted mb-0">
-                            <li>实时天气和 7 天预报以和风天气（QWeather）为主要来源。</li>
-                            <li>部分非核心天气读取允许 Open-Meteo 兜底；页面会标记来源、缓存和更新时间。</li>
-                            <li>公开风险、行动、照护、社区、个人评估、慢病和 ML 等生产风险链在天气不可用时停止输出结论，不用演示天气代替。</li>
-                            <li>和风 7 日预报逐日最高温、最低温、平均温或湿度缺失、NaN、无穷时，整组预报会被拒绝，不缓存也不计算风险。</li>
-                            <li>PM2.5 依次使用未来日直接值、当前实况 PM2.5、未来日 AQI 代理、当前实况 AQI 代理；这些都缺失时才使用“默认 AQI 50 代理”，浮层会显示具体分支。</li>
+                            <li>家庭天气取自和风天气（QWeather）的都昌县参考点。县内各地有差异。Open-Meteo 等其他来源不能补成该点的和风实况。</li>
+                            <li>当天热风险需要同一天的气温、湿度和日预报。实况最多回看 2 小时，当天预报最多回看 12 小时。两者按北京时间分别核实。</li>
+                            <li>七日预报核对同一批次连续七天的日期、高低温、均温与湿度。高低温标记供家人提前商量行程。最低温不能说明整夜的温度。</li>
+                            <li>今天的空气观测不代表未来七天。缺少逐日空气预报和可靠的就诊基线时，家庭七日页只列天气，不给出健康评分、门诊量或超量概率。</li>
                         </ul>
                     </div>
                 </div>
@@ -125,13 +125,12 @@
             <div class="col-lg-6">
                 <div class="card shadow-sm h-100">
                     <div class="card-body p-4">
-                        <h3 class="h5"><i class="bi bi-activity me-1"></i>DLNM 在线链路</h3>
+                        <h3 class="h5"><i class="bi bi-activity me-1"></i>个人自评与家人提醒</h3>
                         <ul class="small text-muted mb-0">
-                            <li>离线模型属于 quasi-Poisson 广义线性回归，DLNM cross-basis 表达温度的非线性和滞后效应。</li>
-                            <li>网站在线请求不会重新拟合回归；它读取 <code>final_single_model_ar1_profile.json</code> 中导出的温度–RR 曲线并插值。</li>
-                            <li>当前 profile 版本为 2026-02-11，参考温度 MMT 为 23.8°C；profile 元数据记录冷效应最长 14 天，网站当前在线滞后循环实际使用 0–7 天。</li>
-                            <li>当前 production profile 的单日 RR 上限为 2.6，profile 未加载时文献先验单日上限为 2.2；累计上限均为 3.5。</li>
-                            <li>模型未训练时使用 RR=1+0.015×|T−20| 的简化分支，并跳过病种与年龄修正；结果明细会标记该分支。</li>
+                            <li>自评先看身体感受。选了“中等”或“明显或严重”的不适时，直接显示求助提示，不等天气，也不打分。</li>
+                            <li>五项回答齐全后，还要核对个人档案、社区资料、天气和模型结果。风速单位、空气质量标准或独立观测时间无法核实时，暂停评分。仍可参考已核实的天气和行动清单。</li>
+                            <li>家庭成员档案分只根据已填写的资料计算。当天提醒会另查气温、湿度和空气质量。高温已触发、空气质量待核实可以同时出现。暂停提醒、没有设置、资料不足与未触发是不同状态。</li>
+                            <li>个人分数用于核对照护安排。删去一项再计算可以看出分档对该项是否敏感，无法证明判断准确。</li>
                         </ul>
                     </div>
                 </div>
@@ -141,11 +140,10 @@
                     <div class="card-body p-4">
                         <h3 class="h5"><i class="bi bi-hospital me-1"></i>健康与社区数据</h3>
                         <ul class="small text-muted mb-0">
-                            <li>历史模型数据覆盖 2023-12-13 至 2025-01-30，共 2,258 条门诊记录；60 岁以上 1,213 条。</li>
+                            <li>社区地图按门诊记录条数统计。同一个人可能有多条记录。未查到记录时还要核对资料是否完整。</li>
                             <li>社区风险使用社区人口、老龄率、慢病率、绿地、热岛、医疗可达性和历史病例。</li>
-                            <li>Community 表为空或查询失败时，社区地图返回空结果并显示数据不可用，不加载内置 8 村演示档案。</li>
-                            <li>已有社区缺少实测绿地、热岛和医疗可达性时，系统使用稳定的中性代理值，并在页面标明局限。</li>
-                            <li>病例覆盖率只表示社区字段成功匹配比例，不代表诊断编码已完全验证。</li>
+                            <li>社区资料表为空或查询失败时，不给出社区排名。单个社区缺少绿地、热岛或医疗可达性资料时，社区模型可能使用代理值，需另行核查。</li>
+                            <li>病例覆盖率只表示记录中社区字段成功匹配的比例。它不能衡量全县居民中有多少人被记录，也不能说明某位老人患病的可能性。</li>
                         </ul>
                     </div>
                 </div>
@@ -153,12 +151,11 @@
             <div class="col-lg-6">
                 <div class="card shadow-sm h-100">
                     <div class="card-body p-4">
-                        <h3 class="h5"><i class="bi bi-cpu me-1"></i>RandomForest 分类器</h3>
+                        <h3 class="h5"><i class="bi bi-cpu me-1"></i>怎样理解研究模型？</h3>
                         <ul class="small text-muted mb-0">
-                            <li>模型为 13 类疾病多分类器，输入包括年龄、性别、时间和天气特征。</li>
-                            <li>现有模型元数据记录准确率约 65.3%，F1 约 64.2%。</li>
-                            <li>原始 RandomForest 输出是类别概率；天气规则调整后没有再次归一化，页面因此显示“关注分”，不会把它解释为未来发病概率。</li>
-                            <li>没有真实推理结果时，页面不会再展示虚构的示例贡献条。</li>
+                            <li>分布滞后非线性模型（DLNM）研究气温与一段时间内门诊量的关联。相对风险（RR）比较某种温度条件与参考温度下的模型估计，不能直接换算为个人患病概率。</li>
+                            <li>随机森林（RandomForest）比较疾病类别。天气规则调整后的关注分没有再统一到总和为 100，不能读成各病种的发病概率。</li>
+                            <li>评价提醒前要先约定哪些日子需要行动。应提醒的日子里，有多少比例及时提醒了？这叫召回率。发出提醒的日子里，有多少比例确实达到了约定条件？这叫精确率。</li>
                         </ul>
                     </div>
                 </div>
@@ -174,12 +171,10 @@
         <div class="card shadow-sm">
             <div class="card-body p-4">
                 <ul class="mb-0 text-muted">
-                    <li>当前 production RR profile 的残差仍存在自相关，应该继续做按时间切分的回测与校准。</li>
-                    <li>仓库内可复现的 v1 DLNM 报告把 MMT 标记为搜索边界值，不应直接替换线上 profile。</li>
+                    <li>回测要按时间先后分开训练和验证，只用做决定时已发布的资料。事后取得的实况不能代替当时可见的预报。结果未知的日子应单列。全县门诊量的回测不能说明地图排序或个人提醒的准确率。</li>
                     <li>社区原始脆弱性字段存在 0–1 与 0–100 单位混用警告，绿地、热岛、慢病率和医疗可达性仍需更可靠的实测数据。</li>
-                    <li>个人、慢病和 7 天评分包含人工设定的可审计权重；这些权重用于行动筛查，尚未完成临床校准。</li>
-                    <li>慢病评分当前叠乘 DLNM 年龄修正与慢病层年龄修正，页面会逐层显示，真实试点前仍需校准这一双层放大。</li>
-                    <li>数据缺失、代理值、模型回退或天气 API 不可用时，页面必须显示状态，不能把默认值包装成真实观测。</li>
+                    <li>个人和慢病参考分包含人工设定的权重。年龄等资料可能在不同计算步骤重复使用，权重与分档仍需独立验证。</li>
+                    <li>家庭确认、登记求助和社区跟进只记录相应操作。单凭这些记录无法判断健康状况是否改善。</li>
                 </ul>
             </div>
         </div>
@@ -194,17 +189,16 @@
             <div class="card-body p-4">
                 <ul class="mb-0 text-muted">
                     <li>注册与照护功能会在账号权限范围内保存用户名、家庭成员档案、健康字段、评估记录和行动记录。</li>
-                    <li>短码和行动令牌使用哈希与有效期保护；公开页面不应暴露原始健康档案。</li>
+                    <li>转发天气时请用提醒话术。私人行动链接和短码只单独发给相应家人，避免发到群里。</li>
                     <li>个人阈值拨片只保存在当前浏览器，不上传服务器。</li>
-                    <li>历史建模输出应使用去标识或聚合数据；原始病历字段不进入公开页面和公开报告。</li>
-                    <li>“分享给医生/社区”的字段不等同于完整授权体系，真实医生试点前仍需补充角色、授权、审计和数据最小化。</li>
+                    <li>公开资料应只包含去标识或汇总结果。分享设置不能代替本人授权和接收方身份核对。</li>
                 </ul>
             </div>
         </div>
     </section>
 
     <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center border-top pt-4">
-        <p class="text-muted small mb-0">发现公式、数值或页面解释不一致时，请附上页面、指标名、时间和截图。</p>
+        <p class="text-muted small mb-0">反馈数据问题时，请说明页面、指标名和时间。请勿发送姓名、住址、病历、短码或私人链接。</p>
         <a class="btn btn-outline-primary btn-sm" href="mailto:wuxy.alf2024@gdhfi.com">
             <i class="bi bi-envelope me-1"></i>反馈数据问题
         </a>
