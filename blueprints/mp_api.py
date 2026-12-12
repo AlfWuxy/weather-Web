@@ -13,27 +13,82 @@ Endpoints:
 from __future__ import annotations
 
 import json
+import re
+from datetime import timedelta, timezone
 from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, request
 
 from core.audit import _get_client_ip
-from core.db_models import FamilyMember, FamilyMemberProfile, Pair, User
+from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
+from core.db_models import FamilyMember, FamilyMemberProfile, Pair, User, WeatherCache
 from core.extensions import db, limiter
 from core.security import hash_identifier
-from core.time_utils import utcnow
+from core.time_utils import ensure_utc_aware, utcnow
 from core.usage import log_usage_event, verify_api_token
 from core.input_limits import validate_event_meta
 from core.resource_budget import ResourceLimitError, setting
-from core.weather import get_weather_with_cache, is_qweather_online_weather
+from core.weather import get_weather_with_cache
+from services.alert_temperature import validated_point, verified_daily
 from services.api_service import PILOT_EVENT_TYPES
-from services.location_resolver import resolve_location
-from services.warning_service import get_qweather_warnings
+from services.warning_service import get_warning_snapshot
 from services.user._common import _create_pair_record
 from utils.parsers import safe_json_loads
 from utils.validators import sanitize_input
 
 bp = Blueprint("mp_api", __name__, url_prefix="/mp/api/v1")
+_BEIJING = timezone(timedelta(hours=8))
+_REFERENCE = "都昌县参考点"
+
+
+def _reference_point():
+    """只取服务器为都昌配置的公共点，不读取家庭档案地点或设备定位。"""
+    point = current_app.config.get("QWEATHER_CANONICAL_LOCATION") or current_app.config.get("DEFAULT_LOCATION")
+    return validated_point(point)
+
+
+def _daily_weather(point, *, cache_only=False):
+    """预警详情只读已有的日预报，避免为补充温度等待实况、空气等多个接口。"""
+    if not point:
+        return {}
+    try:
+        if not cache_only:
+            return get_weather_with_cache(point)[0]
+        row = WeatherCache.query.filter_by(location=DEFAULT_CITY_LABEL).first()
+        ttl = current_app.config.get("WEATHER_CACHE_TTL_MINUTES", WEATHER_CACHE_TTL_MINUTES)
+        if (row and row.is_mock is False and row.fetched_at
+                and timedelta(0) <= utcnow() - ensure_utc_aware(row.fetched_at) < timedelta(minutes=ttl)):
+            return safe_json_loads(row.payload)
+    except Exception:
+        # 不记录地址、供应商响应或异常文本。不让补充信息失败覆盖预警。
+        current_app.logger.warning("小程序暂时不能核对参考点的日预报")
+    return {}
+
+
+def _daily_summary(data, point, now):
+    """温度只作站内参考。旧缓存没有参考点、预报日或更新时间时不补值。"""
+    data = data if isinstance(data, dict) else {}
+    evidence = verified_daily(data, point, now)
+    if evidence is None:
+        return dict(weather_available=False, is_mock=data.get("is_mock") is True,
+                    temperature_min=None, temperature_max=None, trigger=None, triggers=[],
+                    forecast_date=None, updated_at=None, expires_at=None)
+    low, high, stamp = evidence
+    local = now.astimezone(_BEIJING)
+    today = local.date().isoformat()
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    expires = min(midnight.astimezone(timezone.utc), stamp + timedelta(hours=12))
+    # 站内当日参考线固定为 35°C 和 5°C，独立于连续高温日配置。单值只表达一项。
+    triggers = [code for code, reached in (("heat", high >= 35), ("cold", low <= 5)) if reached]
+    return dict(weather_available=True, is_mock=False, temperature_min=low, temperature_max=high,
+                trigger=triggers[0] if len(triggers) == 1 else None, triggers=triggers,
+                forecast_date=today, updated_at=stamp.isoformat(), expires_at=expires.isoformat())
+
+
+def _private_json(data, now, **extra):
+    response = jsonify(success=True, data=data, served_at=now.isoformat(), **extra)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _bearer_token() -> str:
@@ -71,11 +126,16 @@ def require_api_token(fn):
     return wrapper
 
 
+def _owned_pairs():
+    """分页前核对绑定和成员的归属。允许未建档的绑定，排除错连或丢失的档案。"""
+    return Pair.query.outerjoin(FamilyMember, FamilyMember.id == Pair.member_id).filter(
+        Pair.caregiver_id == g.api_user_id,
+        Pair.member_id.is_(None) | (FamilyMember.user_id == g.api_user_id),
+    )
+
+
 def _pair_for_user(pair_id: int):
-    q = Pair.query.filter_by(id=pair_id)
-    # admin token is not supported in pilot; restrict to owner
-    q = q.filter_by(caregiver_id=g.api_user_id)
-    return q.first()
+    return _owned_pairs().filter(Pair.id == pair_id).first()
 
 
 @bp.route('/token/revoke', methods=['POST'], endpoint='revoke_token')
@@ -116,10 +176,13 @@ def me_patch():
     user = db.session.get(User, g.api_user_id)
     if not user:
         return jsonify({"success": False, "error": "user_not_found"}), 404
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
+    # 推送需要明确的开关选择，字符串 "false" 和数字均不能作为同意。
+    if not isinstance(payload, dict) or type(payload.get("push_enabled")) is not bool:
+        return jsonify({"success": False, "error": "invalid_push_enabled"}), 400
     wx_uid = sanitize_input(payload.get("wxpusher_uid"), max_length=80)
     wx_uid = (wx_uid.strip() if isinstance(wx_uid, str) else None) or None
-    push_enabled = bool(payload.get("push_enabled"))
+    push_enabled = payload["push_enabled"]
     if push_enabled and not wx_uid:
         push_enabled = False
 
@@ -141,7 +204,7 @@ def me_patch():
 def elders_list():
     page = max(1, min(request.args.get("page", 1, type=int), 10000))
     page_size = min(50, max(1, setting("PAIR_LIST_PAGE_SIZE", 20)))
-    query = Pair.query.filter_by(caregiver_id=g.api_user_id, status="active")
+    query = _owned_pairs().add_entity(FamilyMember).filter(Pair.status == "active")
     if "pair_id" in request.args:
         pair_id = request.args.get("pair_id", type=int)
         if pair_id is None or not 0 < pair_id <= 9223372036854775807:
@@ -153,42 +216,14 @@ def elders_list():
         (page - 1) * page_size).limit(page_size + 1).all()
     has_more = len(pairs) > page_size
     pairs = pairs[:page_size]
-    member_ids = [p.member_id for p in pairs if p.member_id]
-    members = (
-        FamilyMember.query.filter(FamilyMember.id.in_(member_ids)).all() if member_ids else []
-    )
-    member_map = {m.id: m for m in members}
 
+    # 一页的所有家人共享一次县级参考点查询，空页不请求天气。
+    point = _reference_point()
+    data = _daily_weather(point) if pairs else {}
+    now = utcnow()
+    summary = _daily_summary(data, point, now)
     result = []
-    for p in pairs:
-        label = (p.location_query or p.community_code or "").strip()
-        resolved = resolve_location(label)
-        code = resolved.get("location_code") or ""
-        weather_data, _ = get_weather_with_cache(code or label)
-        # Lightweight summary; detailed warnings via /alerts
-        trigger = None
-        tmax_value = None
-        tmin_value = None
-        try:
-            tmax = weather_data.get("temperature_max")
-            tmin = weather_data.get("temperature_min")
-            tmax_value = float(tmax) if tmax is not None else None
-            tmin_value = float(tmin) if tmin is not None else None
-        except (AttributeError, TypeError, ValueError):
-            tmax_value = None
-            tmin_value = None
-        weather_available = (
-            is_qweather_online_weather(weather_data)
-            and tmax_value is not None
-            and tmin_value is not None
-        )
-        if weather_available:
-            if tmax_value >= 35:
-                trigger = "heat"
-            elif tmin_value <= 5:
-                trigger = "cold"
-
-        member = member_map.get(p.member_id) if p.member_id else None
+    for p, member in pairs:
         result.append(
             {
                 "pair_id": p.id,
@@ -206,17 +241,11 @@ def elders_list():
                     if member
                     else None
                 ),
-                "today": {
-                    "trigger": trigger,
-                    "temperature_max": tmax_value if weather_available else None,
-                    "temperature_min": tmin_value if weather_available else None,
-                    "weather_available": weather_available,
-                    "is_mock": bool(weather_data.get("is_mock")),
-                },
+                "today": summary,
             }
         )
 
-    return jsonify({"success": True, "data": result, "page": page, "has_more": has_more})
+    return _private_json(result, now, page=page, has_more=has_more)
 
 
 @bp.route("/elders", methods=["POST"], endpoint="elders_create")
@@ -331,35 +360,23 @@ def elders_patch(pair_id: int):
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_MP_ALERTS", "30 per minute"), key_func=_mp_rate_limit_key)
 @require_api_token
 def alerts_list():
-    pair_id = request.args.get("pair_id", type=int)
-    if not pair_id:
-        return jsonify({"success": False, "error": "missing pair_id"}), 400
-    pair = _pair_for_user(pair_id)
-    if not pair:
+    ids = request.args.getlist("pair_id")
+    if (len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]{0,18}", ids[0])
+            or int(ids[0]) > 9223372036854775807):
+        return jsonify({"success": False, "error": "invalid_pair_id"}), 400
+    pair = _pair_for_user(int(ids[0]))
+    if not pair or pair.status != "active":
         return jsonify({"success": False, "error": "not_found"}), 404
 
-    label = (pair.location_query or pair.community_code or "").strip()
-    resolved = resolve_location(label)
-    code = resolved.get("location_code") or ""
-    warnings = get_qweather_warnings(code) if code else []
-    weather_data, _ = get_weather_with_cache(code or label)
-    weather_available = is_qweather_online_weather(weather_data)
-
-    return jsonify(
-        {
-            "success": True,
-            "data": {
-                "location": {"query": label, "code": code, "provider": resolved.get("provider")},
-                "warnings": warnings,
-                "weather": {
-                    "temperature_max": weather_data.get("temperature_max") if weather_available else None,
-                    "temperature_min": weather_data.get("temperature_min") if weather_available else None,
-                    "weather_available": weather_available,
-                    "is_mock": bool(weather_data.get("is_mock")),
-                },
-            },
-        }
-    )
+    point = _reference_point()
+    weather = _daily_weather(point, cache_only=True)
+    snapshot = get_warning_snapshot(point)
+    now = utcnow()
+    return _private_json({
+        **snapshot,
+        "location": {"query": _REFERENCE, "code": None, "provider": "QWeather"},
+        "weather": _daily_summary(weather, point, now),
+    }, now)
 
 
 @bp.route("/events", methods=["POST"], endpoint="events")

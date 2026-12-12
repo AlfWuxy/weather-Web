@@ -1,4 +1,24 @@
 # -*- coding: utf-8 -*-
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def offline(app, monkeypatch):
+    from services.push import dispatch
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("离线测试不得访问网络或发消息")
+
+    def resolve(name, **_kwargs):
+        assert name == "都昌县"
+        return {"provider": "map", "location_code": "116.20,29.27"}
+
+    app.config["DEMO_MODE"] = False
+    monkeypatch.setattr("requests.sessions.Session.request", unexpected)
+    monkeypatch.setattr(dispatch, "wxpusher_send", unexpected)
+    monkeypatch.setattr(dispatch, "resolve_location", resolve)
+    monkeypatch.setattr(dispatch, "get_warning_snapshot", unexpected)
+    monkeypatch.setattr(dispatch, "get_weather_with_cache", unexpected)
 
 
 def test_dispatch_alerts_dedupes_success(app, db_session, monkeypatch):
@@ -8,7 +28,6 @@ def test_dispatch_alerts_dedupes_success(app, db_session, monkeypatch):
     from services.push import dispatch as dispatch_mod
 
     with app.app_context():
-        # user with push enabled
         user = User(username="u1", role="user", wxpusher_uid="UID_TEST", push_enabled=True)
         user.set_password("pw123456")
         db_session.add(user)
@@ -29,33 +48,21 @@ def test_dispatch_alerts_dedupes_success(app, db_session, monkeypatch):
 
         app.config["PUBLIC_BASE_URL"] = "https://example.com"
 
-        # Force WxPusher send success without network
         monkeypatch.setattr(dispatch_mod, "wxpusher_send", lambda *args, **kwargs: {"ok": True, "msg_id": "1"})
-        monkeypatch.setattr(dispatch_mod, "get_qweather_warnings", lambda _location: [])
-        monkeypatch.setattr(
-            dispatch_mod,
-            "get_weather_with_cache",
-            lambda _location: ({
-                "temperature": 36,
-                "temperature_max": 38,
-                "temperature_min": 27,
-                "data_source": "QWeather",
-                "is_mock": False,
-            }, False),
-        )
+        _stub_dispatch_weather(monkeypatch, dispatch_mod)
 
         result1 = dispatch_mod.dispatch_alerts()
         assert result1["deliveries"] == 1
         assert AlertDelivery.query.count() == 1
         assert UsageEvent.query.filter_by(event_type="push_sent").count() == 1
 
-        # second run should dedupe (no new delivery)
         result2 = dispatch_mod.dispatch_alerts()
         assert AlertDelivery.query.count() == 1
         assert result2["deliveries"] == 0 or result2["sent"] == 0
 
 
-def test_threshold_alert_rejects_mock_weather():
+def test_threshold_alert_rejects_mock_weather(db_session):
+    from core.time_utils import utcnow
     from services.push.dispatch import _threshold_alert
 
     assert _threshold_alert({
@@ -65,6 +72,8 @@ def test_threshold_alert_rejects_mock_weather():
         "is_mock": True,
     }) is None
     assert _threshold_alert({
+        "location": "都昌县",
+        "update_time": utcnow().isoformat(),
         "temperature": 36,
         "temperature_max": 39,
         "temperature_min": 29,
@@ -131,11 +140,18 @@ def test_tracking_route_marks_clicked(client, app, db_session):
 
 
 def _stub_dispatch_weather(monkeypatch, dispatch_mod):
-    monkeypatch.setattr(dispatch_mod, "get_qweather_warnings", lambda _location: [])
+    from core.time_utils import utcnow
+
+    monkeypatch.setattr(dispatch_mod, "get_warning_snapshot", lambda _location: {
+        "status": "unavailable", "warnings": [], "changes": [], "attributions": [],
+        "checked_at": None, "expires_at": None,
+    })
     monkeypatch.setattr(
         dispatch_mod,
         "get_weather_with_cache",
         lambda _location: ({
+            "location": "都昌县",
+            "update_time": utcnow().isoformat(),
             "temperature": 36,
             "temperature_max": 38,
             "temperature_min": 27,
@@ -242,15 +258,6 @@ def test_dispatch_minimizes_identity_data_sent_to_third_party(app, db_session, m
             return {"ok": True}
 
         monkeypatch.setattr(dispatch_mod, "wxpusher_send", fake_send)
-        monkeypatch.setattr(
-            dispatch_mod,
-            "resolve_location",
-            lambda _query, **_kwargs: {
-                "location_code": "101240201",
-                "provider": "amap",
-                "display_name": "都昌某路123号",
-            },
-        )
         _stub_dispatch_weather(monkeypatch, dispatch_mod)
 
         result = dispatch_mod.dispatch_alerts()
@@ -258,4 +265,4 @@ def test_dispatch_minimizes_identity_data_sent_to_third_party(app, db_session, m
         assert result["deliveries"] == 1
         assert "不应外发的姓名" not in captured["content"]
         assert "都昌某路123号" not in captured["content"]
-        assert "地点：所在地区" in captured["content"]
+        assert "都昌县参考点" in captured["content"]

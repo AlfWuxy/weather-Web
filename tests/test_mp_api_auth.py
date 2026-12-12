@@ -1,9 +1,39 @@
 # -*- coding: utf-8 -*-
+import json
+
+import pytest
 
 
 def test_mp_api_requires_token(client):
     resp = client.get("/mp/api/v1/me")
     assert resp.status_code == 401
+
+
+@pytest.mark.parametrize("initial", [False, True])
+def test_mp_push_needs_boolean_and_false_unsubscribes(client, db_session, monkeypatch, initial):
+    from core.db_models import UsageEvent, User
+    from core.usage import create_api_token
+
+    monkeypatch.setattr("requests.sessions.Session.request", lambda *_a, **_k: pytest.fail("设置不能发起外部请求"))
+    user = User(username="mp-push-fixture", password_hash="unused", wxpusher_uid="UID_fixture", push_enabled=initial)
+    db_session.add(user)
+    db_session.commit()
+    headers = {"Authorization": f"Bearer {create_api_token(user.id)}"}
+    path = "/mp/api/v1/me"
+    invalid = [{"push_enabled": value, "wxpusher_uid": "UID_other"}
+               for value in ("false", "true", 1, 0, None, [], {}, "")]
+    for payload in [*invalid, {}, ["push_enabled"]]:
+        result = client.patch(path, headers=headers, json=payload)
+        assert result.status_code == 400 and result.get_json()["error"] == "invalid_push_enabled"
+    stored = client.get(path, headers=headers).get_json()["data"]
+    assert stored["push_enabled"] is initial and stored["wxpusher_uid"] == "UID_fixture"
+    assert UsageEvent.query.filter_by(user_id=user.id, event_type="settings_updated").count() == 0
+
+    result = client.patch(path, headers=headers, json={"push_enabled": False, "wxpusher_uid": "UID_fixture"})
+    assert result.status_code == 200 and result.get_json()["data"]["push_enabled"] is False
+    assert client.get(path, headers=headers).get_json()["data"]["push_enabled"] is False
+    event = UsageEvent.query.filter_by(user_id=user.id, event_type="settings_updated").one()
+    assert json.loads(event.meta_json) == {"fields": ["push_enabled", "wxpusher_uid"]}
 
 
 def test_mp_api_me_and_patch(app, client, db_session):
@@ -185,10 +215,6 @@ def test_mp_elders_does_not_create_trigger_from_mock_weather(app, client, db_ses
         plain = create_api_token(user.id, name="mock-weather")
 
     monkeypatch.setattr(
-        'blueprints.mp_api.resolve_location',
-        lambda _label: {'location_code': '101240201', 'provider': 'QWeather'},
-    )
-    monkeypatch.setattr(
         'blueprints.mp_api.get_weather_with_cache',
         lambda _location: ({
             'temperature': 37,
@@ -212,12 +238,16 @@ def test_mp_elders_does_not_create_trigger_from_mock_weather(app, client, db_ses
     assert today['temperature_min'] is None
     assert today['is_mock'] is True
 
-    monkeypatch.setattr('blueprints.mp_api.get_qweather_warnings', lambda _code: [])
+    monkeypatch.setattr('blueprints.mp_api.get_warning_snapshot', lambda _point: {
+        'status': 'unavailable', 'warnings': [], 'changes': [], 'attributions': [],
+        'checked_at': None, 'expires_at': None,
+    })
     alerts_response = client.get(
         f'/mp/api/v1/alerts?pair_id={pair_id}',
         headers={'Authorization': f'Bearer {plain}'},
     )
     alert_weather = alerts_response.get_json()['data']['weather']
+    assert alerts_response.get_json()['data']['status'] == 'unavailable'
     assert alert_weather['weather_available'] is False
     assert alert_weather['temperature_max'] is None
     assert alert_weather['temperature_min'] is None
