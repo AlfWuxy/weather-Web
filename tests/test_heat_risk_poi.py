@@ -368,3 +368,27 @@ def test_amap_inventory_sources_keep_platform_attribution():
                     if source.get("url", "").startswith("https://www.amap.com/place/")]
     assert len(amap_sources) >= 50
     assert all("高德" in source["name"] and "官方列名" not in source["name"] for source in amap_sources)
+
+
+def test_public_candidates_match_actual_cells_and_exclude_pending_points():
+    villages = poi.build_poi_payload(_legacy())["villages"]
+    pending = [v for v in villages if v["verification_status"] == "pending"]
+    assert len(pending) == 16
+    assert all(not v["priority_eligible"] and "来源待核验" in v["priority_exclusion_reason"] for v in pending)
+    fields = workbench.load_workbench()["cells"]
+    row = {key: i for i, key in enumerate(fields["cell_id"])}
+    for v in villages:
+        cell = workbench.locate_cell(v["lon_wgs84"], v["lat_wgs84"])
+        assert cell == v["cell_id"]
+        if v["priority_eligible"]:
+            i = row[cell]
+            assert v["static_level"] == fields["level"][i]
+            assert v["static_score"] == fields["score"][i]
+            assert v["verification_status"] == "publicly_listed"
+            assert v["risk_data_status"] == "available" and not v.get("potential_duplicate")
+    candidates = {v["id"] for v in villages if v["priority_eligible"]}
+    assert len(candidates) == 439
+    for level in range(5):
+        ranked = workbench.rank_villages(villages, {"level": level}, limit=0)
+        assert {v["id"] for v in ranked} == candidates
+        assert len(ranked) == len(candidates)

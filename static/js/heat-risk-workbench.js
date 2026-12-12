@@ -48,6 +48,7 @@
         refresh: document.getElementById('hrwRefresh'),
         priorityList: document.getElementById('hrwPriorityList'),
         priorityNote: document.getElementById('hrwPriorityNote'),
+        actionDate: document.getElementById('hrwActionDate'),
         actionCard: document.getElementById('hrwActionCard'),
         layerTabs: Array.from(document.querySelectorAll('#hrwLayerTabs [data-layer]')),
         moreLayers: document.getElementById('hrwMoreLayers'),
@@ -477,10 +478,12 @@
             const water = p.permanent_water_pct;
             const ageKnown = isNum(p.age65_share_pct) && p.age65_share_pct >= 0 && p.age65_share_pct <= 100;
             const complete = p.positive_population_support && ageKnown && isNum(p.q3_lst_c_mean);
-            const validScore = isNum(score) && score >= 0 && score <= 100 && isLevel(fields.level[i]);
+            const percent = (v) => isNum(v) && v >= 0 && v <= 100;
+            const validScore = percent(score) && Number.isInteger(score * 10) &&
+                fields.level[i] === [20, 40, 60, 80].filter((v) => score >= v).length;
             if (!isNum(water) || water < 0 || water > 100 || typeof p.positive_population_support !== 'boolean' ||
                 land !== Number(water < 50) || scored !== Number(land && complete) ||
-                (scored ? !validScore || !isNum(p.tree_cover_pct) || !isNum(p.built_up_pct)
+                (scored ? !validScore || !percent(p.tree_cover_pct) || !percent(p.built_up_pct)
                     : score !== null || fields.level[i] !== null)) {
                 throw new Error('网格评分范围或缺测状态不符');
             }
@@ -841,9 +844,20 @@
         return !state.townFilter || (state.townFilter === '__unknown__' ? !point.township : point.township === state.townFilter);
     }
 
+    function villageCell(point) {
+        // 以本页原生网格为准。旧目录、近似坐标和错位的分数不能用于当日着色或巡访单。
+        if (!['verified', 'publicly_listed'].includes(point.verification_status) ||
+            point.coordinate_system !== 'WGS84' || !point.cell_id) return null;
+        const cell = locateCell(point.lon_wgs84, point.lat_wgs84);
+        if (!cell || cell.id !== point.cell_id || point.static_score !== cell.score ||
+            point.static_level !== cell.level ||
+            point.risk_data_status !== (cell.scored ? 'available' : 'no_grid_data')) return null;
+        return cell;
+    }
+
     function villageDailyLevel(point) {
-        if (!state.daily?.freshVillages || point.risk_data_status === 'no_grid_data' || !isLevel(point.static_level)) return null;
-        return combineDailyLevel(currentHazard(), point.static_level);
+        const cell = state.daily?.freshVillages && villageCell(point);
+        return cell?.scored ? combineDailyLevel(currentHazard(), cell.level) : null;
     }
 
     function buildPoiCatalog() {
@@ -1400,7 +1414,7 @@
         const point = entry.point;
         // 有对应格但未评分时仍需显示水域或缺测理由。标为缺资料的点不可借用别格的有效分。
         const index = state.cellById.get(point.cell_id);
-        const cell = state.cells[index];
+        const cell = entry.kind === 'villages' ? villageCell(point) : state.cells[index];
         state.selected = cell && (!cell.scored || point.risk_data_status !== 'no_grid_data') ? index : -1;
     }
 
@@ -1475,8 +1489,10 @@
             fact(details, '村常住人口', '待补充（未知）');
             fact(details, '村老年人口比例', '待核实，不从网格换算');
             fact(details, '距已收录医疗机构', isNum(p.nearest_medical_km) ? `${fmt(p.nearest_medical_km, 1)} km（直线）` : '暂无可用记录，不代表附近无机构');
-            if (!isLevel(p.static_level)) {
-                const cell = state.cells[state.cellById.get(p.cell_id)];
+            if (!villageCell(p) && isLevel(p.static_level)) {
+                fact(details, '风险数据', '点位来源或网格对应关系待核对，暂不按此点分级。');
+            } else if (!isLevel(p.static_level)) {
+                const cell = villageCell(p);
                 fact(details, '风险数据', cell && !cell.scored
                     ? missingReason(cell) + '，暂不评分，仅供县级天气参考'
                     : '网格数据缺失，仅供县级天气参考');
@@ -1727,9 +1743,10 @@
             const level = villageDailyLevel(point);
             if (!isLevel(level)) continue;
             const reasons = [`静态风险分 ${fmt(point.static_score, 1)}`];
-            if (isNum(point.hotspot) && point.hotspot > 0) reasons.push('位于统计显著热点');
-            if (isNum(point.facility_km) && point.facility_km >= 3) {
-                reasons.push(`距可达性参考点 ${fmt(point.facility_km, 1)} km（直线）`);
+            const cell = state.cells[state.cellById.get(point.cell_id)];
+            if (cell.gi_bin > 0) reasons.push('位于统计显著热点');
+            if (isNum(cell.facility_km) && cell.facility_km >= 3) {
+                reasons.push(`距可达性参考点 ${fmt(cell.facility_km, 1)} km（直线）`);
             }
             ranked.push({id, name: point.name, township: point.township, cell_id: point.cell_id,
                 static_score: point.static_score, daily_level: level, reasons});
@@ -1744,7 +1761,9 @@
         const ranked = priorityForDay(0);
         const villages = ranked.slice(0, 5);
         const known = isLevel(currentHazard());
-        ui.priorityNote.textContent = known ? `${demoPrefix()}${state.townFilter && state.townFilter !== '__unknown__' ? state.townFilter + ' · ' : ''}按当日等级、静态分排序。同分按名称和编号列示。村级人口待核实，不参与排序。疑似重复点暂不入选。` : uncertainText(currentDay()) || '仅保留静态风险参考，天气恢复后生成当日巡访顺序。';
+        const day = currentDay();
+        ui.actionDate.textContent = day ? dayLabel(day.date) + ' 行动' : '等待预报';
+        ui.priorityNote.textContent = known ? `${demoPrefix()}${state.townFilter && state.townFilter !== '__unknown__' ? state.townFilter + ' · ' : ''}按当日等级、静态分排序。同分按名称和编号列示。村级人口待核实，不参与排序。来源待核、疑似重复或网格不符的点暂不入选。公开点请先核实。` : uncertainText(currentDay()) || '仅保留静态风险参考，天气恢复后生成当日巡访顺序。';
         if (ranked.length > 5) {
             const last = villages[4];
             const tied = ranked.slice(5).filter((point) => point.daily_level === last.daily_level &&
@@ -1779,7 +1798,7 @@
                 el('div', 'hrw-action-title', UNKNOWN_RISK),
                 el('p', 'hrw-empty', uncertainText(currentDay()) ?
                     '已知预报气温偏高。尽量避开最热时段外出，约好谁去看看老人。请另查当地最新预警。' :
-                    '暂不生成分级行动卡。出门前请另查当地最新预警，静态图不能判断今天的天气。')
+                    '暂不生成分级行动卡。出门前请另查当地最新预警，静态图不能判断所选日期的天气。')
             );
             return;
         }
@@ -1943,11 +1962,11 @@
         sheet.appendChild(el('p', null, forecastSourceText()));
         const table = el('table');
         const head = el('tr');
-        ['序号', '村', '乡镇', '当日等级', '理由', '已巡访 / 备注'].forEach((h) => head.appendChild(el('th', null, h)));
+        ['序号', '村', '乡镇', '当日等级', '理由', '核查进度'].forEach((h) => head.appendChild(el('th', null, h)));
         table.appendChild(head);
         villages.forEach((village, index) => {
             const tr = el('tr');
-            [String(index + 1), village.name, village.township || '', `${village.daily_level} 级`, village.reasons.join('；'), ''].forEach((text) => tr.appendChild(el('td', null, text)));
+            [String(index + 1), village.name, village.township || '', `${village.daily_level} 级`, village.reasons.join('；'), '□ 已巡访　□ 待核实'].forEach((text) => tr.appendChild(el('td', null, text)));
             table.appendChild(tr);
         });
         sheet.appendChild(table);
@@ -2158,6 +2177,7 @@
         const villages = rows('villages', isMapped);
         // 静态目录允许保留；只有整批一致的当次村表才能承接新预报、参与排序。
         const freshVillages = Array.isArray(payload.villages) && villages.length === payload.villages.length &&
+            villages.every((p) => typeof p.id === 'string' && p.id.trim()) &&
             new Set(villages.map((p) => p.id)).size === villages.length;
         state.daily = {
             ...payload,

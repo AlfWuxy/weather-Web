@@ -195,6 +195,9 @@ def test_rank_villages_orders_by_daily_then_static():
         {"name": "乙", "static_level": 3, "static_score": 65, "population": 50, "elderly_ratio": 0.4},
         {"name": "丙", "static_level": 3, "static_score": 65, "population": 200, "elderly_ratio": 0.4},
     ]
+    for i, village in enumerate(villages):
+        village.update(verification_status="publicly_listed", cell_id=f"cell-{i}",
+                       risk_data_status="available", priority_eligible=True)
     ranked = rank_villages(villages, {"level": 2, "reasons": []}, limit=0)
     assert [v["name"] for v in ranked] == ["丙", "乙", "甲"]
     assert [v["daily_level"] for v in ranked] == [3, 3, 1]
@@ -209,10 +212,16 @@ def test_rank_villages_orders_by_daily_then_static():
 @pytest.mark.parametrize("field,value", [
     ("static_level", True), ("static_level", -1), ("static_level", 5),
     ("static_score", True), ("static_score", None), ("static_score", float("nan")),
-    ("static_score", -1), ("static_score", 101),
+    ("static_score", -1), ("static_score", 101), ("static_score", 70), ("static_level", 0),
+    ("risk_data_status", "no_grid_data"), ("risk_data_status", None), ("cell_id", None),
+    ("verification_status", "pending"), ("verification_status", "needs_review"),
+    ("verification_status", "unverified"), ("verification_status", None),
+    ("priority_eligible", None), ("priority_exclusion_reason", "等待复核"),
 ])
 def test_unverified_scores_cannot_fill_a_priority_slot(field, value):
-    village = {"name": "甲", "static_level": 2, "static_score": 42}
+    village = {"name": "甲", "static_level": 2, "static_score": 42, "cell_id": "grid",
+               "verification_status": "verified", "risk_data_status": "available", "priority_eligible": True}
+    assert len(rank_villages([village], {"level": 1})) == 1
     assert rank_villages([{**village, field: value}], {"level": 1}) == []
     assert rank_villages([village], {"level": True}) == []
 

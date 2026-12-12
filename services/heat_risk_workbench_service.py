@@ -86,7 +86,7 @@ ACTION_CARDS = {
     2: {
         "title": "调整时段，约好联系",
         "doctor": ["先联系缺少降温条件或平时独居的人，确认家属何时能到。", FLUID_NOTE],
-        "caregiver": ["避开当天最热时段外出或干重活，约好谁去看看老人。", "先确认纳凉处今天开放、往返方便。", FLUID_NOTE],
+        "caregiver": ["避开当天最热时段外出或干重活，约好谁去看看老人。", "出发前先确认纳凉处在计划到访时段开放、往返方便。", FLUID_NOTE],
     },
     3: {
         "title": "减少外出，落实照看",
@@ -796,14 +796,15 @@ def village_points(coords_gcj: dict[str, Any]) -> list[dict[str, Any]]:
     for name, coords in (coords_gcj or {}).items():
         if not coords or len(coords) != 2:
             continue
-        lon, lat = gcj02_to_wgs84(float(coords[0]), float(coords[1]))
+        # 先统一到发给页面的坐标精度，服务端与客户端按同一个点落格。
+        lon, lat = (round(v, 6) for v in gcj02_to_wgs84(float(coords[0]), float(coords[1])))
         cell_id = locate_cell(lon, lat)
         i = index.get(cell_id) if cell_id else None
         villages.append({
             "id": stable_legacy_id(name),
             "name": name,
-            "lon_wgs84": round(lon, 6),
-            "lat_wgs84": round(lat, 6),
+            "lon_wgs84": lon,
+            "lat_wgs84": lat,
             "coordinate_source": "站内高德坐标（GCJ-02）换算",
             "coordinate_system": "WGS84",
             "coordinate_precision": "approximate",
@@ -834,11 +835,13 @@ def rank_villages(villages: list[dict[str, Any]], day: dict[str, Any] | None, li
         return []
     ranked = []
     for village in villages:
-        if priority_exclusion_reason(village) or village.get("priority_eligible") is False:
+        if (village.get("priority_eligible") is not True or village.get("priority_exclusion_reason")
+                or priority_exclusion_reason(village)):
             continue
         level, score = village.get("static_level"), village.get("static_score")
         if (type(level) is not int or not 0 <= level <= 4
-                or type(score) not in (float, int) or not 0 <= score <= 100):
+                or type(score) not in (float, int) or not 0 <= score <= 100
+                or level != sum(score >= cut for cut in LEVEL_BREAKS)):
             continue
         daily = combine_daily_level(hazard, level)
         reasons = [f"静态风险分 {score:.1f}"]

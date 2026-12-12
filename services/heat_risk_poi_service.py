@@ -27,9 +27,12 @@ def stable_legacy_id(name):
 def priority_exclusion_reason(village):
     """身份未核验或网格数据缺失时保留地图展示，暂不自动安排巡访。"""
     reasons = []
+    if village.get("verification_status") not in ("publicly_listed", "verified"):
+        reasons.append("点位来源待核验，只作位置参考，暂不进入自动巡访排名")
     if village.get("potential_duplicate"):
         reasons.append("疑似同名点身份或坐标待核验，暂不进入自动巡访排名")
-    if village.get("static_level") is None or village.get("risk_data_status") == "no_grid_data":
+    if (not isinstance(village.get("cell_id"), str) or not village["cell_id"].strip()
+            or village.get("static_level") is None or village.get("risk_data_status") != "available"):
         reasons.append("网格数据缺失，仅供县级天气参考，暂不进入自动巡访排名")
     return "；".join(reasons) or None
 

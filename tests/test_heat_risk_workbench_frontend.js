@@ -154,7 +154,7 @@ async function page(search = '', options = {}) {
     assert.deepEqual(errors, [], '脚本初始化不应异常');
     assert.equal(requests.length, 1, '应完成静态数据初始化并请求逐日预报');
     const api = context.hrw;
-    api.state.selected = api.state.cells.findIndex((cell) => cell.scored);
+    if (!options.keepSelection) api.state.selected = api.state.cells.findIndex((cell) => cell.scored);
     return {...api, requests, window, get: getElement, advance: (value) => { now = Date.parse(value); }};
 }
 
@@ -323,9 +323,15 @@ function payload(options = {}) {
         minimum_level: 0, maximum_level: 0, history_uncertain: false,
         escalated: false, hot_night: false, reasons: [], ...(i === 0 ? options.day : {})
     }));
+    // 模拟点使用真实网格格心及对应发布分，不以合成分代替空间校验。
+    const i = workbench.cells.level.indexOf(3);
+    const id = workbench.cells.cell_id[i];
+    const p = geojson.features.find((f) => f.properties.cell_id === id).properties;
     const v = {
-        id: 'test:village', name: '测试村', township: '测试乡', lon_wgs84: 116.2, lat_wgs84: 29.3,
-        static_level: 3, static_score: 65, daily_level: 0, reasons: [], priority_eligible: true
+        id: 'test:village', name: '测试村', township: '测试乡', lon_wgs84: p.center_lon_wgs84,
+        lat_wgs84: p.center_lat_wgs84, cell_id: id, verification_status: 'publicly_listed',
+        coordinate_system: 'WGS84', risk_data_status: 'available', potential_duplicate: false,
+        static_level: 3, static_score: workbench.cells.score[i], daily_level: 0, reasons: [], priority_eligible: true
     };
     const issued = options.generated || '2026-09-27T04:00:00Z';
     const after = (mins) => new Date(Date.parse(issued) + mins * 60000).toISOString();
@@ -823,12 +829,11 @@ test('正常 0–4 级组合矩阵保持不变', async () => {
 function poiPayload() {
     const data = payload();
     const towns = workbench.townships.features.slice(0, 2).map((town) => town.properties.name_zh);
-    const scored = workbench.cells.scored.findIndex(Boolean);
-    const village = {...data.villages[0], name: '同名村', township: towns[0], cell_id: workbench.cells.cell_id[scored],
+    const village = {...data.villages[0], name: '同名村', township: towns[0],
         population: null, elderly_ratio: null, source_url: 'https://www.geonames.org/123', source_label: 'GeoNames',
-        coordinate_precision: 'approximate', settlement_level: 'unknown', verification_status: 'unverified',
+        coordinate_precision: 'approximate', settlement_level: 'unknown', verification_status: 'publicly_listed',
         source_updated_at: '2021-06-01', potential_duplicate: false};
-    data.villages = [village, {...village, id: 'test:second', township: towns[1], lon_wgs84: 116.25}];
+    data.villages = [village, {...village, id: 'test:second', township: towns[1], lon_wgs84: village.lon_wgs84 + .0001}];
     data.priority[0].villages = [{...village, daily_level: 0, reasons: []}];
     data.priority[0].village_ids = ['test:village', 'test:second'];
     data.medical_pois = [{...village, id: 'medical:one', name: '真实来源医疗机构', source_url: 'https://www.openstreetmap.org/node/123'}];
@@ -875,7 +880,7 @@ test('村级同分不读未核验人口，旧榜单、重复编号和无效分�
     const data = poiPayload();
     data.villages = Array.from({length: 7}, (_, i) => ({
         ...data.villages[0], name: '同名点', id: 'site' + i,
-        static_score: i < 6 ? 65 : null, population: 1230 + i, elderly_ratio: .9,
+        static_score: i < 6 ? data.villages[0].static_score : null, population: 1230 + i, elderly_ratio: .9,
         reasons: ['约 8888 位老人']
     }));
     data.priority[0].village_ids = ['test:village', 'medical:one', 'site6', 'site5', 'site5',
@@ -998,7 +1003,13 @@ test('同ID刷新后重取网格，无网格、删除或移出筛选都清除旧
     assert.notEqual(h.ui.score.textContent, '—');
     const originalSelection = h.state.layers.selection;
     const otherCell = h.state.cells.find((cell) => cell.scored && cell.id !== data.villages[0].cell_id);
+    // 只改 ID 时暂停，坐标、等级、分值同步更新后才恢复。
     data.villages[0] = {...data.villages[0], cell_id: otherCell.id};
+    h.applyDaily(data);
+    assert.equal(h.state.selected, -1);
+    assert.equal(h.ui.score.textContent, '—');
+    Object.assign(data.villages[0], {lon_wgs84: otherCell.lon, lat_wgs84: otherCell.lat,
+        static_score: otherCell.score, static_level: otherCell.level});
     h.applyDaily(data);
     assert.equal(h.state.selected, h.state.cellById.get(otherCell.id));
     assert.equal(originalSelection.removed, true);
@@ -1252,4 +1263,42 @@ test('地点核验说明仍通过文字节点输出，不能注入HTML', async (
     h.selectPoi('candidate:one', {pan: false});
     assert.ok(h.ui.poiDetails.textContent.includes(malicious));
     assert.equal(descendantNodes(h.ui.poiDetails).some((node) => node.tagName === 'img'), false);
+});
+
+
+test('村点的坐标、来源、格号、等级和分值需同时吻合；过期表不能用于筛选或打印', async () => {
+    const h = await page();
+    const data = poiPayload();
+    const origin = data.villages[0];
+    data.priority[0].village_ids = [origin.id];
+    h.applyDaily(data);
+    assert.equal(h.priorityForDay().length, 1);
+    for (const conflict of [
+        {static_score: 91.1}, {static_level: 4}, {lon_wgs84: origin.lon_wgs84 + 0.2},
+        {coordinate_system: 'GCJ-02'}, {cell_id: null}, {cell_id: '未知'},
+        {risk_data_status: undefined}, {verification_status: 'pending'}, {verification_status: 'needs_review'}
+    ]) {
+        data.villages[0] = {...origin, ...conflict};
+        h.applyDaily(data);
+        assert.equal(h.priorityForDay().length, 0);
+        h.selectPoi(origin.id);
+        assert.equal(h.state.selected, -1);
+        assert.equal(h.ui.score.textContent, '—');
+        assert.match(h.ui.poiDetails.textContent, /对应关系待核对/);
+        h.printSheet();
+        assert.doesNotMatch(h.ui.printSheet.textContent, /同名村/);
+    }
+});
+
+test('未来日的行动标题、预报与纸面核查单保持一致', async () => {
+    const h = await page();
+    h.applyDaily(payload());
+    assert.match(h.ui.actionDate.textContent, /今天/);
+    h.setDay(3);
+    assert.match(h.ui.actionDate.textContent, /9\/30/);
+    assert.doesNotMatch(h.ui.actionDate.textContent, /今天|今日/);
+    h.printSheet();
+    assert.match(h.ui.printSheet.textContent, /9\/30/);
+    assert.match(h.ui.printSheet.textContent, /□ 待核实/);
+    assert.doesNotMatch(h.ui.printSheet.textContent, /备注/);
 });
