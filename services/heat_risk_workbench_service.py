@@ -20,7 +20,7 @@ import csv
 import hashlib
 import json
 import math
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
@@ -69,43 +69,34 @@ HAZARD_LEVELS = [
 HEATWAVE_MIN_DAYS = 3
 HOT_DAY_C = 35.0
 
+# 照护提示跟随县级逐日预报。静态网格用于安排复核，不能给个人开具处置方案。
+FLUID_NOTE = "补水按个人医嘱。限水或服用利尿剂者先问医生，不自行改水量或用药。"
+EMERGENCY_NOTE = "高温中出现意识模糊、昏倒或抽搐，立即拨 120，移至阴凉处并尽快降温。有人陪着，不给意识不清者喂水。热射病有汗也可能发生。"
 ACTION_CARDS = {
     0: {
         "title": "常规随访",
-        "doctor": ["按常规随访计划执行", "核对高龄独居老人联系方式是否有效"],
-        "caregiver": ["按个人医嘱补水；心衰、肾病或已限水者先与医生确认饮水量", "留意天气预报变化"],
+        "doctor": ["维持原有随访安排，另看官方预警与个人情况。"],
+        "caregiver": ["出发前再查目的地和返程天气，留意屋内是否闷热。", FLUID_NOTE],
     },
     1: {
-        "title": "提醒关注",
-        "doctor": ["电话提醒高龄、慢病老人午间避暑", "核对降压药、利尿剂使用者的个体补水计划，心衰、肾病及限水患者遵个人医嘱"],
-        "caregiver": ["11–15 时减少户外劳作", "主动少量多次补水；心衰、肾病或已限水者遵个人医嘱，不自行增加饮水量"],
+        "title": "出门前再核对",
+        "doctor": ["与独居、行动不便者确认联系时间和可纳凉地点。"],
+        "caregiver": ["把散步、买菜尽量挪到较凉时段，安排途中休息。", FLUID_NOTE],
     },
     2: {
-        "title": "重点电话随访",
-        "doctor": [
-            "当天电话联系名单内全部 75 岁以上独居老人",
-            "对心脑血管、肾病、糖尿病患者核对用药与补水医嘱，限水患者不自行增加饮水量",
-            "确认最近避暑点开放时间",
-        ],
-        "caregiver": ["每天至少两次查看老人（中午、傍晚）", "室温超过 32 °C 时陪同去阴凉处或避暑点"],
+        "title": "调整时段，约好联系",
+        "doctor": ["先联系缺少降温条件或平时独居的人，确认家属何时能到。", FLUID_NOTE],
+        "caregiver": ["避开当天最热时段外出或干重活，约好谁去看看老人。", "出发前先确认纳凉处在计划到访时段开放、往返方便。", FLUID_NOTE],
     },
     3: {
-        "title": "当日上门巡访",
-        "doctor": [
-            "优先上门巡访清单前列村庄的高龄、失能、独居老人",
-            "携带口服补液盐与电子体温计",
-            "出现意识模糊、昏厥等疑似热射病表现，立即拨打 120 并降温；有汗也可能发生，不等待体温或出汗变化",
-        ],
-        "caregiver": ["中午和夜间都要查看老人", "夜间室温高时安排去有空调的亲友家或避暑点"],
+        "title": "减少外出，落实照看",
+        "doctor": ["结合实际情况核对独居者和出行困难者的照护安排，必要时协调上门。", EMERGENCY_NOTE],
+        "caregiver": ["尽量推迟非必要外出。屋里持续闷热时，陪老人去已确认开放、有降温条件的地方。", "晚上再看看屋里是否凉下来。", FLUID_NOTE],
     },
     4: {
-        "title": "应急响应",
-        "doctor": [
-            "启动村医与村委联动，逐户确认高风险老人状态",
-            "提前联系乡镇卫生院预留中暑转诊通道",
-            "停止老人一切午间户外活动与劳作",
-        ],
-        "caregiver": ["全天有人陪护高龄与失能老人", "出现头晕、呕吐、意识改变立即拨打 120"],
+        "title": "优先安排降温和陪护",
+        "doctor": ["核对当地应急安排，优先确认失联、独居或无降温条件者是否需要帮助。", EMERGENCY_NOTE],
+        "caregiver": ["避开高温时段外出和劳作，必要出行先安排接送。", "确认有凉快的地方可去，并约好白天和晚上由谁照看。", FLUID_NOTE],
     },
 }
 
@@ -575,7 +566,7 @@ def _to_float(value):
             return None
         result = float(value)
         return result if math.isfinite(result) else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -594,58 +585,81 @@ def base_hazard_level(tmax: float | None) -> int | None:
     return 0
 
 
+HotHistory = int | tuple[bool | None, bool | None] | None
+
+
+def _advance_run(bounds, hot):
+    """沿完整日历递推能影响第 3 天分档的连热天数上下界。"""
+    lo, hi = bounds
+    if hot is False:
+        return 0, 0
+    return (lo + 1 if hot is True else 0), hi + 1
+
+
+def _previous_runs(history: HotHistory) -> tuple[int, int]:
+    """可显式传入已核天数或前日、昨日的高温标记。未知绝不能填零。"""
+    if type(history) is int and history >= 0:
+        return history, history
+    if isinstance(history, tuple) and len(history) == HEATWAVE_MIN_DAYS - 1:
+        bounds = (0, 0)
+        for hot in history:
+            bounds = _advance_run(bounds, hot)
+        return bounds
+    return 0, HEATWAVE_MIN_DAYS - 1
+
+
 def classify_daily_hazard(
     forecast: Iterable[dict[str, Any]],
     hot_night_tmin_c: float,
-    prior_hot_days: int = 0,
+    prior_hot_days: HotHistory = None,
 ) -> list[dict[str, Any]]:
-    """把预报逐日转换为 0–4 级危险等级。
+    """同一天所有可行历史得出同一等级时才给出定级。
 
-    prior_hot_days 为预报首日之前已连续出现的高温日数，用于跨越观测与预报识别热浪。
+    仅回溯分档需要的最近两天。区间表示模型可能分档，不是概率区间。
+    hot_night 字段保留兼容性，依据是日最低温，不能据此还原整夜暴露。
     """
     results = []
-    run = max(int(prior_hot_days or 0), 0)
+    bounds = _previous_runs(prior_hot_days)
+    threshold = _to_float(hot_night_tmin_c)
     for entry in forecast:
         tmax = _to_float(entry.get("temperature_max"))
         tmin = _to_float(entry.get("temperature_min"))
-        if tmax is None or tmin is None or tmax < tmin:
-            run = 0
-            results.append({
-                "date": str(entry.get("forecast_date") or entry.get("date") or ""),
-                "temperature_max": tmax, "temperature_min": tmin,
-                "humidity": _to_float(entry.get("humidity")),
-                "base_level": None, "level": None, "label": "风险暂不可判定",
-                "hot_night": None, "hot_day_run": None, "escalated": False,
-                "reasons": ["预报温度不完整或无效"],
-            })
-            continue
-        run = run + 1 if tmax is not None and tmax >= HOT_DAY_C else 0
-        base = base_hazard_level(tmax)
-        reasons = []
-        if tmax is not None and base > 0:
-            reasons.append(f"最高气温 {tmax:.0f} °C")
-        hot_night = tmin is not None and tmin >= hot_night_tmin_c
-        heatwave = run >= HEATWAVE_MIN_DAYS
-        level = base
-        if base >= 1 and (hot_night or heatwave):
-            level = min(base + 1, 4)
-        if hot_night and base >= 1:
-            reasons.append(f"热夜：最低气温 {tmin:.0f} °C ≥ {hot_night_tmin_c:.1f} °C")
-        if heatwave:
-            reasons.append(f"连续第 {run} 个高温日")
-        results.append({
+        result = {
             "date": str(entry.get("forecast_date") or entry.get("date") or ""),
-            "temperature_max": tmax,
-            "temperature_min": tmin,
+            "temperature_max": tmax, "temperature_min": tmin,
             "humidity": _to_float(entry.get("humidity")),
-            "base_level": base,
-            "level": level,
-            "label": HAZARD_LEVELS[level]["label"],
-            "hot_night": bool(hot_night),
-            "hot_day_run": run,
-            "escalated": level > base,
-            "reasons": reasons,
-        })
+            "base_level": None, "level": None, "label": "风险暂不可判定",
+            "minimum_level": None, "maximum_level": None,
+            "hot_night": None, "hot_day_run": None, "escalated": False,
+            "history_uncertain": False, "reasons": [],
+        }
+        if (tmax is None or tmin is None or not -65 <= tmin <= tmax <= 65
+                or threshold is None or not -65 <= threshold <= 65):
+            bounds = _advance_run(bounds, None)
+            result["reasons"] = ["预报温度或分档阈值不完整或无效"]
+            results.append(result)
+            continue
+        bounds = _advance_run(bounds, tmax >= HOT_DAY_C)
+        base = base_hazard_level(tmax)
+        high_minimum = tmin >= threshold
+        lo, hi = (min(base + 1, 4) if base > 0 and (high_minimum or run >= HEATWAVE_MIN_DAYS)
+                  else base for run in bounds)
+        reasons = []
+        if base > 0:
+            reasons.append(f"最高气温 {tmax} °C")
+        if high_minimum and base > 0:
+            reasons.append(f"日最低温 {tmin} °C ≥ {threshold} °C")
+        if bounds[0] >= HEATWAVE_MIN_DAYS:
+            reasons.append(f"已观测或预报至少连续 {bounds[0]} 天最高温 ≥ 35 °C")
+        if lo != hi:
+            reasons.append(f"前期高温记录不足，可能为 {lo}–{hi} 级，暂不列巡访顺序")
+        else:
+            result.update(level=lo, label=HAZARD_LEVELS[lo]["label"], escalated=lo > base)
+        result.update(base_level=base, minimum_level=lo, maximum_level=hi,
+                      history_uncertain=lo != hi, hot_night=high_minimum,
+                      hot_day_run=bounds[0] if bounds[0] == bounds[1] else None,
+                      reasons=reasons)
+        results.append(result)
     return results
 
 
@@ -721,6 +735,23 @@ def _geometry_covers(lon, lat, geometry):
     return False
 
 
+@lru_cache(maxsize=2)
+def _study_boundary(mtime):
+    collection = json.loads(static_asset_path(CELLS_GEOJSON_FILENAME).read_text(encoding="utf-8"))
+    boundaries = [f["geometry"] for f in collection["features"]
+                  if f["properties"].get("feature_type") == "study_boundary"]
+    if len(boundaries) == 1 and boundaries[0].get("type") in ("Polygon", "MultiPolygon"):
+        return boundaries[0]
+    return None
+
+
+def county_contains(lon, lat):
+    """县级天气请求点必须位于发布地图的研究范围内。"""
+    path = static_asset_path(CELLS_GEOJSON_FILENAME)
+    boundary = _study_boundary(path.stat().st_mtime_ns)
+    return bool(boundary and _geometry_covers(lon, lat, boundary))
+
+
 @lru_cache(maxsize=4)
 def _cell_polygons(mtime):
     collection = json.loads(static_asset_path(CELLS_GEOJSON_FILENAME).read_text(encoding="utf-8"))
@@ -753,28 +784,27 @@ def locate_township(lon, lat, townships):
     return None
 
 
-def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = ()) -> list[dict[str, Any]]:
-    """把站内高德坐标（GCJ-02）村点换算为 WGS84，并挂接网格风险与村档案。"""
+def village_points(coords_gcj: dict[str, Any]) -> list[dict[str, Any]]:
+    """把站内村坐标换算为 WGS84，只挂接对应网格的资料。"""
     from services.heat_risk_poi_service import stable_legacy_id
 
     workbench = load_workbench()
     fields = workbench["cells"]
     index = {cell_id: i for i, cell_id in enumerate(fields["cell_id"])}
     townships = workbench["townships"]["features"]
-    profiles = {getattr(row, "name", None): row for row in community_rows}
     villages = []
     for name, coords in (coords_gcj or {}).items():
         if not coords or len(coords) != 2:
             continue
-        lon, lat = gcj02_to_wgs84(float(coords[0]), float(coords[1]))
+        # 先统一到发给页面的坐标精度，服务端与客户端按同一个点落格。
+        lon, lat = (round(v, 6) for v in gcj02_to_wgs84(float(coords[0]), float(coords[1])))
         cell_id = locate_cell(lon, lat)
         i = index.get(cell_id) if cell_id else None
-        profile = profiles.get(name)
         villages.append({
             "id": stable_legacy_id(name),
             "name": name,
-            "lon_wgs84": round(lon, 6),
-            "lat_wgs84": round(lat, 6),
+            "lon_wgs84": lon,
+            "lat_wgs84": lat,
             "coordinate_source": "站内高德坐标（GCJ-02）换算",
             "coordinate_system": "WGS84",
             "coordinate_precision": "approximate",
@@ -789,50 +819,59 @@ def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (
             "risk_data_status": "available" if i is not None and fields["level"][i] is not None else "no_grid_data",
             "hotspot": fields["gi_bin"][i] if i is not None else 0,
             "facility_km": fields["facility_km"][i] if i is not None else None,
-            "population": getattr(profile, "population", None) if profile else None,
-            "elderly_ratio": getattr(profile, "elderly_ratio", None) if profile else None,
+            # 同名档案可能只统计就诊记录，暂不推断村级常住人口与年龄结构。
+            "population": None,
+            "elderly_ratio": None,
         })
     return villages
 
 
 def rank_villages(villages: list[dict[str, Any]], day: dict[str, Any] | None, limit: int = 5) -> list[dict[str, Any]]:
-    """按当日风险、静态风险分、老人数排序，生成巡访优先清单。"""
+    """按当日等级、静态分列出巡访参考。同分按名称与编号稳定列示。"""
     from services.heat_risk_poi_service import priority_exclusion_reason
 
     hazard = day.get("level") if day else None
-    if hazard is None:
+    if type(hazard) is not int or not 0 <= hazard <= 4:
         return []
     ranked = []
     for village in villages:
-        if priority_exclusion_reason(village) or village.get("priority_eligible") is False:
+        if (village.get("priority_eligible") is not True or village.get("priority_exclusion_reason")
+                or priority_exclusion_reason(village)):
             continue
-        daily = combine_daily_level(hazard, village.get("static_level"))
-        elderly = None
-        if village.get("population") and village.get("elderly_ratio") is not None:
-            elderly = round(village["population"] * village["elderly_ratio"])
-        reasons = []
-        if village.get("static_score") is not None:
-            reasons.append(f"静态风险分 {village['static_score']:.0f}")
+        level, score = village.get("static_level"), village.get("static_score")
+        if (type(level) is not int or not 0 <= level <= 4
+                or type(score) not in (float, int) or not 0 <= score <= 100
+                or level != sum(score >= cut for cut in LEVEL_BREAKS)):
+            continue
+        daily = combine_daily_level(hazard, level)
+        reasons = [f"静态风险分 {score:.1f}"]
         if village.get("hotspot", 0) > 0:
             reasons.append("位于统计显著热点")
-        if elderly:
-            reasons.append(f"约 {elderly} 位老人")
         if village.get("facility_km") is not None and village["facility_km"] >= 3:
             reasons.append(f"距可达性参考点 {village['facility_km']:.1f} km")
-        ranked.append({**village, "daily_level": daily, "elderly_estimate": elderly, "reasons": reasons})
+        ranked.append({**village, "daily_level": daily, "reasons": reasons,
+                       "population": None, "elderly_ratio": None, "elderly_estimate": None})
     ranked.sort(key=lambda v: (
         -v["daily_level"],
-        -(v.get("static_score") or 0),
-        -(v.get("elderly_estimate") or 0),
+        -v["static_score"],
         v["name"], v.get("id", ""),
     ))
     return ranked[:limit] if limit else ranked
 
 
-def build_daily_payload(forecast: list[dict[str, Any]], prior_hot_days: int, villages, cooling, source: str,
+def build_daily_payload(forecast: list[dict[str, Any]], prior_hot_days: HotHistory, villages, cooling, source: str,
                         status: str = "ok", notice: str = ""):
+    from core.time_utils import utcnow
+    from services.heat_risk_workbench_forecast import UNAVAILABLE, receipt_for_response
+
     workbench = load_workbench()
     threshold = workbench["metadata"]["daily"]["hot_night_tmin_c"]
+    # 空间资料加载可能跨过缓存到期时间或本地午夜。
+    now = utcnow()
+    receipt = receipt_for_response(forecast, status, source, now)
+    if receipt is None:
+        forecast = []
+        status, source, notice = UNAVAILABLE
     days = classify_daily_hazard(forecast, threshold, prior_hot_days)
     priority = []
     for day in days:
@@ -840,7 +879,8 @@ def build_daily_payload(forecast: list[dict[str, Any]], prior_hot_days: int, vil
         priority.append({"date": day["date"], "villages": ranked[:5],
                          "village_ids": [v["id"] for v in ranked if v.get("id")]})
     return {
-        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "generated_at_utc": now.isoformat(),
+        "forecast_receipt": receipt,
         "forecast_source": source,
         "forecast_status": status,
         "forecast_notice": notice,
@@ -849,7 +889,8 @@ def build_daily_payload(forecast: list[dict[str, Any]], prior_hot_days: int, vil
         "villages": villages,
         "priority": priority,
         "cooling_resources": cooling,
-        "action_cards": workbench["metadata"]["action_cards"],
+        # 早期静态文件保留用于复核当时版本，行动建议由本次响应统一提供。
+        "action_cards": ACTION_CARDS,
     }
 
 
@@ -860,32 +901,23 @@ def _cooling_points(rows) -> list[dict[str, Any]]:
 
 
 def daily_payload_for_request():
-    """供路由调用：读取预报、村档案与避暑点，返回逐日工作台数据。"""
+    """读取预报、村点与避暑点，返回逐日工作台数据。"""
     from flask import current_app
 
-    from core.db_models import Community, CoolingResource
-    from core.weather import _weather_cache_location, get_consecutive_hot_days
+    from core.db_models import CoolingResource
+    from core.weather import _weather_cache_location
     from services.heat_risk_workbench_forecast import get_workbench_forecast
     from services.heat_risk_poi_service import build_poi_payload
 
     location = _weather_cache_location(current_app.config.get("HEAT_WORKBENCH_LOCATION") or "都昌")
     forecast, status, source, notice = get_workbench_forecast(location)
-    prior = 0
-    try:
-        if forecast and status != "demo":
-            previous_day = date.fromisoformat(forecast[0]["forecast_date"]) - timedelta(days=1)
-            prior = max(int(get_consecutive_hot_days(location, target_date=previous_day, threshold=HOT_DAY_C) or 0), 0)
-    except Exception:
-        prior = 0
-    try:
-        communities = Community.query.all()
-    except Exception:
-        communities = []
+    # 旧天气表没有观测来源标记，不能证明昨日、前日为实测值。
+    prior = None
     try:
         cooling_rows = CoolingResource.query.filter_by(is_active=True).all()
     except Exception:
         cooling_rows = []
-    villages = village_points(current_app.config.get("COMMUNITY_COORDS_GCJ") or {}, communities)
+    villages = village_points(current_app.config.get("COMMUNITY_COORDS_GCJ") or {})
     points = build_poi_payload(villages, cooling_rows)
     payload = build_daily_payload(forecast, prior, points["villages"], points["cooling_resources"], source, status, notice)
     payload.update(points)
@@ -925,6 +957,8 @@ def render_heat_risk_workbench():
         gis_data_url=_versioned_static(CELLS_GEOJSON_FILENAME),
         workbench_data_url=_versioned_static(WORKBENCH_FILENAME),
         workbench_js_url=_versioned_static("js/heat-risk-workbench.js"),
+        comparison_data_url=_versioned_static("data/gis/duchang_heat_comparison.json"),
+        comparison_js_url=_versioned_static("js/heat-risk-comparison.js"),
         workbench_css_url=_versioned_static("css/heat-risk-workbench.css"),
         daily_url=url_for("user.heat_exposure_gis_daily"),
         default_cell_id=DEFAULT_CELL_ID,

@@ -39,6 +39,7 @@ def test_heat_exposure_gis_page_has_academic_contract(authenticated_client):
     assert "250,270" in html
     assert "SHA-256" in html
     assert "MYD11A1.061" in html
+    assert "7500" in html and "高两位" in html and "平均误差等级 ≤2 K" in html
     assert "ASPECT" in html
     assert "WorldCover" in html
     assert "Copernicus DEM" in html

@@ -5,12 +5,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {createHash} = require('node:crypto');
 const test = require('node:test');
 
 const root = path.resolve(__dirname, '..');
 const script = fs.readFileSync(path.join(root, 'static/js/heat-risk-workbench.js'), 'utf8');
 const geojson = JSON.parse(fs.readFileSync(path.join(root, 'static/data/gis/duchang_heat_exposure_cells.geojson'), 'utf8'));
 const workbench = JSON.parse(fs.readFileSync(path.join(root, 'static/data/gis/duchang_heat_risk_workbench.json'), 'utf8'));
+const comparisonCode = fs.readFileSync(path.join(root, 'static/js/heat-risk-comparison.js'), 'utf8');
+const sourceBytes = Object.fromEntries(Object.entries({
+    grid: 'duchang_heat_exposure_cells.geojson', workbench: 'duchang_heat_risk_workbench.json',
+    comparison: 'duchang_heat_comparison.json'
+}).map(([key, file]) => [key, fs.readFileSync(path.join(root, 'static/data/gis', file))]));
 const unknown = '风险暂不可判定';
 
 class Element {
@@ -53,6 +59,7 @@ class Element {
         return result;
     }
     scrollIntoView() {}
+    focus() {}
     cloneNode(deep) {
         const clone = new Element(this.tagName);
         clone._text = this._text;
@@ -64,7 +71,7 @@ class Element {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-async function page(search = '') {
+async function page(search = '', options = {}) {
     const elements = new Map();
     const getElement = (id) => {
         if (!elements.has(id)) elements.set(id, new Element());
@@ -75,12 +82,29 @@ async function page(search = '') {
         button.dataset.layer = layer;
         return button;
     });
-    getElement('heatRiskWorkbench').dataset = {geojsonUrl: 'geojson', workbenchUrl: 'workbench', dailyUrl: 'daily'};
+    if (options.comparison) {
+        const button = new Element('button');
+        button.dataset.layer = 'compare';
+        buttons.push(button);
+    }
+    getElement('heatRiskWorkbench').dataset = {
+        geojsonUrl: 'geojson', workbenchUrl: 'workbench', dailyUrl: 'daily', comparisonUrl: 'comparison'
+    };
     const document = {
         getElementById: getElement,
         createElement: (tag) => new Element(tag),
         createTextNode: (text) => { const node = new Element('#text'); node.textContent = text; return node; },
-        querySelectorAll: (selector) => selector.includes('#hrwLayerTabs') ? buttons : [],
+        querySelectorAll: (selector) => {
+            if (selector.includes('#hrwLayerTabs')) return buttons;
+            if (selector.includes('#hrwBasemap')) {
+                return ['map', 'imagery', 'none'].map((basemap) => {
+                    const button = new Element('button');
+                    button.dataset.basemap = basemap;
+                    return button;
+                });
+            }
+            return [];
+        },
         addEventListener() {}
     };
     let now = Date.parse('2026-09-27T04:00:00Z');
@@ -92,50 +116,416 @@ async function page(search = '') {
     const errors = [];
     const window = {
         location: {search, href: `https://weather.example/heat-exposure-gis${search}`},
-        history: {replaceState() {}},
+        history: {replaceState(_, __, url) { window.location.href = String(url); }},
         matchMedia: () => ({matches: false}),
-        addEventListener() {}, setInterval() {}, setTimeout() {}, print() {}
+        addEventListener() {}, setInterval() {}, setTimeout() {}, clearTimeout() {}, print() {},
+        crypto: options.altered === 'noCrypto' ? undefined : {
+            subtle: {digest: async (_, buffer) => createHash('sha256').update(buffer).digest()}
+        }
     };
     const context = vm.createContext({
-        document, window, URL, URLSearchParams, Intl, Date: TestDate,
+        document, window, URL, URLSearchParams, Intl, Date: TestDate, TextDecoder, AbortController,
         console: {error: (...args) => errors.push(args)},
-        fetch: (url) => {
-            if (url === 'geojson') return Promise.resolve({ok: true, json: async () => geojson});
-            if (url === 'workbench') return Promise.resolve({ok: true, json: async () => workbench});
-            return new Promise((resolve, reject) => requests.push({resolve, reject}));
+        fetch: (url, init) => {
+            if (options.comparison && url !== 'daily') {
+                const key = url === 'geojson' ? 'grid' : url;
+                const data = sourceBytes[key];
+                const raw = options.altered === key ? Buffer.concat([data, Buffer.from(' ')])
+                    : options.changed === key ? Buffer.from(JSON.stringify({...JSON.parse(data), extra: true})) : data;
+                const response = {ok: true, json: async () => JSON.parse(raw), arrayBuffer: async () => raw};
+                if (key === 'comparison' && options.pending) {
+                    return new Promise((resolve) => { options.pending.resolve = () => resolve(response); });
+                }
+                return Promise.resolve(response);
+            }
+            if (url === 'geojson') return Promise.resolve({ok: true, json: async () => options.geodata || geojson});
+            if (url === 'workbench') return Promise.resolve({ok: true, json: async () => options.bench || workbench});
+            return new Promise((resolve, reject) => requests.push({resolve, reject, init}));
         }
     });
     // 仅测试运行时暴露闭包；业务文件不添加测试开关，也不重写风险算法。
-    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, printSheet, renderVillages, fillFor, tooltipFor, refreshAfterMidnight, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    Promise.all([');
+    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, loadDaily, printSheet, renderVillages, fillFor, tooltipFor, refreshAfterMidnight, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell, cellLatLngs, locateCell, toMap, fromMap, selectAt, hotspotSegments};\n    Promise.all([');
+    if (options.comparison) vm.runInContext(comparisonCode, context, {filename: 'heat-risk-comparison.js'});
     vm.runInContext(exposed, context, {filename: 'heat-risk-workbench.js'});
     await flush();
+    if (options.reject) {
+        assert.equal(errors.length, 1, '应拒绝不合法的网格数据');
+        return {...context.hrw, requests};
+    }
     assert.deepEqual(errors, [], '脚本初始化不应异常');
     assert.equal(requests.length, 1, '应完成静态数据初始化并请求逐日预报');
     const api = context.hrw;
-    api.state.selected = api.state.cells.findIndex((cell) => cell.scored);
-    return {...api, requests, window, advance: (value) => { now = Date.parse(value); }};
+    if (!options.keepSelection) api.state.selected = api.state.cells.findIndex((cell) => cell.scored);
+    return {...api, requests, window, get: getElement, advance: (value) => { now = Date.parse(value); }};
 }
 
+// 独立用两侧边的线性内插判断横截面，避免用被测函数给自己生成期望值。
+function pointInReleaseRings(lon, lat) {
+    for (const f of geojson.features) {
+        if (f.properties.feature_type !== 'modis_cell') continue;
+        const [nw, ne, se, sw] = f.geometry.coordinates[0];
+        if (lat < sw[1] || lat > nw[1]) continue;
+        const t = (lat - sw[1]) / (nw[1] - sw[1]);
+        if (lon >= sw[0] + t * (nw[0] - sw[0]) && lon <= se[0] + t * (ne[0] - se[0])) {
+            return f.properties.cell_id;
+        }
+    }
+    return null;
+}
+
+test('原生四角、格心、点位与两种底图使用同一边界', async () => {
+    const h = await page();
+    const features = new Map(geojson.features.map((e) => [e.properties.cell_id, e]));
+    const marks = ['settlements', 'resources'].flatMap((name) =>
+        JSON.parse(fs.readFileSync(path.join(root, 'data/gis/duchang_' + name + '.geojson'), 'utf8')).features);
+    assert.equal(h.state.cells.length, features.size - 1);
+    const expected = marks.map(({geometry}) => pointInReleaseRings(...geometry.coordinates));
+    for (const gcj of [false, true]) {
+        h.state.gcj = gcj;
+        for (const cell of h.state.cells) {
+            const coords = features.get(cell.id).geometry.coordinates[0].slice(0, 4);
+            assert.deepEqual(Array.from(h.cellLatLngs(cell), (p) => Array.from(p)),
+                coords.map(([x, y]) => Array.from(h.toMap(x, y))));
+            assert.equal(h.locateCell(cell.lon, cell.lat)?.id, cell.id);
+        }
+        marks.forEach((m, i) => {
+            const [lat, lng] = h.toMap(...m.geometry.coordinates);
+            const w = h.fromMap({lat, lng});
+            assert.equal(h.locateCell(w.lon, w.lat)?.id ?? null, expected[i]);
+        });
+    }
+    assert.equal(h.locateCell(null, 29), null);
+    assert.equal(h.locateCell(0, 0), null);
+});
+
+test('共边点按格号确定归属，点击不受绘制次序影响，点位事件不重复选格', async () => {
+    const h = await page();
+    const cell = h.state.cells.find((c) => h.state.cellByRowCol.has(`${c.row}:${c.col + 1}`));
+    const east = h.state.cells[h.state.cellByRowCol.get(`${cell.row}:${cell.col + 1}`)];
+    const [, ne, se] = cell.corners;
+    const mx = (ne[0]+se[0])/2;
+    const my = (ne[1]+se[1])/2;
+    assert.equal(h.locateCell(mx, my).id, [cell.id, east.id].sort()[0]);
+    for (const gcj of [false, true]) {
+        h.state.gcj = gcj;
+        for (const [dx, expected] of [[1e-6,east],[-1e-6,cell],[0,cell]]) {
+            const [lat,lng] = h.toMap(mx+dx,my);
+            h.selectAt({latlng:{lat,lng}});
+            assert.equal(h.state.selected, expected.i);
+        }
+        const [lat,lng] = h.toMap(east.lon,east.lat);
+        h.selectAt({latlng:{lat,lng}, propagatedFrom:{}});
+        assert.equal(h.state.selected, cell.i);
+        h.selectAt({latlng:{lat:0,lng:0}});
+        assert.equal(h.state.selected, cell.i);
+    }
+});
+
+test('统计热点的每条外缘都是同一批原生角的共边', async () => {
+    const h = await page();
+    h.state.gcj = false;
+    const segmentKey = (p, q) => [p.join(','), q.join(',')].sort().join('|');
+    const exterior = new Set();
+    for (const c of h.state.cells.filter((c) => c.gi_bin > 0)) {
+        const ring = h.cellLatLngs(c);
+        ring.forEach((p, j) => {
+            const k = segmentKey(p, ring[(j+1)%4]);
+            if (exterior.has(k)) exterior.delete(k);
+            else exterior.add(k);
+        });
+    }
+    const segments = Object.values(h.hotspotSegments()).flat();
+    assert.equal(segments.length, exterior.size);
+    assert.deepEqual(new Set(segments.map((pq) => segmentKey(...pq))), exterior);
+});
+
+test('缺角、倒置、重号、掩膜冲突或高分缺级都不能以矩形或低风险代替', async () => {
+    for (const change of [
+        (g) => { delete g.geometry; },
+        (g) => { g.geometry.coordinates[0].pop(); },
+        (g) => { g.geometry.coordinates[0].reverse(); },
+        (g) => { g.geometry.coordinates[0][2][0] = null; },
+        (g) => { g.properties.center_lat_wgs84 = 0; },
+        (g, b) => { b.cell_id[1] = b.cell_id[0]; },
+        (g, b) => { b.scored[0] = 1 - b.scored[0]; },
+        (g, b) => { b.level[b.scored.indexOf(1)] = null; }
+    ]) {
+        const geodata = structuredClone(geojson);
+        const bench = structuredClone(workbench);
+        change(geodata.features.find((f) => f.properties.feature_type === 'modis_cell'), bench.cells);
+        const h = await page('', {geodata, bench, reject: true});
+        assert.equal(h.ui.mapFallback.hidden, false);
+        assert.equal(h.requests.length, 0);
+        assert.match(h.ui.lede.textContent, /数据载入失败/);
+    }
+});
+
+test('温度缺测时拒绝旧分，已同步停评时仍能单独查看其他格', async () => {
+    const geodata = structuredClone(geojson);
+    const bench = structuredClone(workbench);
+    const i = bench.cells.scored.indexOf(1);
+    const feature = geodata.features.find((f) => f.properties.cell_id === bench.cells.cell_id[i]);
+    feature.properties.q3_lst_c_mean = null;
+    await page('', {geodata, bench, reject: true});
+    bench.cells.scored[i] = 0;
+    for (const k of ['score','level','bivariate','gi_z','gi_bin','hazard_pct','exposure_pct','vulnerability_pct',
+            'shade_deficit_pct','access_pct','built_pct','top_pct','top_pct_p05','top_pct_p95']) bench.cells[k][i] = null;
+    const h = await page('', {geodata, bench});
+    h.selectCell(i);
+    assert.equal(h.ui.score.textContent, '—');
+    assert.match(h.ui.levelChip.textContent, /温度缺测/);
+    assert.ok(h.state.cells[h.state.selected].land);
+    h.selectCell(bench.cells.scored.indexOf(1));
+    assert.notEqual(h.ui.score.textContent, '—');
+});
+
+test('水域边界两侧分别按原精度显示，点位匹配屏蔽格只展示位置与停评原因', async () => {
+    const h = await page();
+    for (const c of h.state.cells.filter((cell) => Math.abs(cell.p.permanent_water_pct - 50) < 0.05)) {
+        h.selectCell(c.i);
+        assert.ok(h.ui.facts.textContent.includes(c.p.permanent_water_pct.toFixed(4) + '%'));
+    }
+    const wet = h.state.cells.find((c) => !c.land && c.p.positive_population_support);
+    const data = poiPayload();
+    Object.assign(data.villages[1], {cell_id: wet.id, lon_wgs84: wet.lon, lat_wgs84: wet.lat,
+        risk_data_status: 'no_grid_data', static_level: null, static_score: null, priority_eligible: false});
+    h.applyDaily(data);
+    h.selectPoi('test:second', {pan: false});
+    assert.equal(h.state.selected, wet.i);
+    assert.match(h.ui.poiDetails.textContent, /水域占比/);
+    assert.equal(h.ui.score.textContent, '—');
+    assert.equal(h.ui.dailyChip.textContent, '—');
+    assert.equal(h.priorityForDay().some((entry) => entry.id === 'test:second'), false);
+});
+
+test('占水一半的正人口格保留核查提示，其他缺人口格也不推定无人居住，临界值保留一位小数', async () => {
+    const h = await page();
+    const wet = h.state.cells.find((c) => !c.land && c.p.positive_population_support);
+    const missing = h.state.cells.find((c) => c.land && !c.scored);
+    h.selectCell(wet.i);
+    assert.match(h.ui.scoreSub.textContent, /有人口模型值/);
+    h.selectCell(missing.i);
+    assert.match(h.ui.scoreSub.textContent, /无法确认/);
+    const border = h.state.cells.filter((c) => c.scored && Math.floor(Math.round(c.score)/20) > c.level);
+    assert.ok(border.length > 0);
+    for (const c of border) {
+        h.selectCell(c.i);
+        assert.equal(h.ui.score.textContent, c.score.toFixed(1));
+        assert.ok(Number(h.ui.score.textContent) < (c.level + 1)*20);
+        assert.ok(h.tooltipFor(c, 'score').textContent.includes(c.score.toFixed(1)));
+    }
+});
+
 function payload(options = {}) {
-    const day = {
-        date: '2026-09-27', level: 0, label: '较低', temperature_max: 30, temperature_min: 22,
-        escalated: false, hot_night: false, reasons: [], ...options.day
+    const first = options.day?.date || '2026-09-27';
+    const days = Array.from({length: 7}, (_, i) => ({
+        date: new Date(Date.parse(first + 'T00:00:00Z') + i * 86400000).toISOString().slice(0, 10),
+        level: 0, base_level: 0, label: '未达关注线', temperature_max: 30, temperature_min: 22,
+        minimum_level: 0, maximum_level: 0, history_uncertain: false,
+        escalated: false, hot_night: false, reasons: [], ...(i === 0 ? options.day : {})
+    }));
+    // 模拟点使用真实网格格心及对应发布分，不以合成分代替空间校验。
+    const i = workbench.cells.level.indexOf(3);
+    const id = workbench.cells.cell_id[i];
+    const p = geojson.features.find((f) => f.properties.cell_id === id).properties;
+    const v = {
+        id: 'test:village', name: '测试村', township: '测试乡', lon_wgs84: p.center_lon_wgs84,
+        lat_wgs84: p.center_lat_wgs84, cell_id: id, verification_status: 'publicly_listed',
+        coordinate_system: 'WGS84', risk_data_status: 'available', potential_duplicate: false,
+        static_level: 3, static_score: workbench.cells.score[i], daily_level: 0, reasons: [], priority_eligible: true
     };
-    const village = {
-        id: 'test:village', name: '测试村', township: '测试乡', lon_wgs84: 116.2, lat_wgs84: 29.3,
-        static_level: 3, static_score: 65, daily_level: day.level === 0 ? 0 : Math.min(day.level + 1, 4), reasons: []
+    const issued = options.generated || '2026-09-27T04:00:00Z';
+    const after = (mins) => new Date(Date.parse(issued) + mins * 60000).toISOString();
+    const status = options.payload?.forecast_status || 'ok';
+    const forecast_receipt = {
+        provider: status === 'fallback' ? 'Open-Meteo' : status === 'demo' ? 'Demo' : 'QWeather',
+        issued_at_utc: status === 'ok' ? after(-60) : null,
+        fetched_at_utc: after(-1), valid_until_utc: after(19)
     };
     return {
-        forecast_status: 'ok', forecast_source: '和风天气 7 天预报', forecast_notice: '', hot_night_tmin_c: 26,
-        days: [day], priority: [{date: day.date, villages: [village]}], villages: [village],
+        forecast_receipt, generated_at_utc: issued, forecast_status: 'ok',
+        forecast_source: status === 'demo' ? '演示数据' : '和风天气 7 天预报', forecast_notice: '', hot_night_tmin_c: 26.5,
+        days, priority: days.map(({date}) => ({date, villages: [v]})), villages: [v],
         cooling_resources: [{name: '测试避暑点', lon_wgs84: 116.2, lat_wgs84: 29.3}],
         action_cards: workbench.metadata.action_cards, ...options.payload
     };
 }
 
+const hotDay = {
+    level: 3, base_level: 2, minimum_level: 3, maximum_level: 3, escalated: true,
+    temperature_max: 36, temperature_min: 26.5, hot_night: true
+};
+const uncertain = {
+    level: null, base_level: 2, minimum_level: 2, maximum_level: 3, history_uncertain: true,
+    temperature_max: 35, temperature_min: 26.4
+};
+
+test('昼夜与人口对照的 24 个组合各自保留相同的 1,606 格，天气返回不改排名', async () => {
+    const h = await page('?layer=compare', {comparison: true});
+    const field = (id) => h.get('hrwCmp' + id);
+    assert.equal(h.state.layer, 'compare');
+    assert.equal(field('Shared').textContent, '29 / 100 格');
+    const data = payload({day: hotDay});
+    h.requests[0].resolve({ok: true, json: async () => data});
+    await flush();
+    assert.equal(h.state.layer, 'compare');
+    assert.equal(h.currentHazard(), 3);
+    const matches = {
+        day: {reference: [7, 25, 82], surface: [6, 22, 78]},
+        night: {reference: [6, 25, 81], surface: [8, 32, 91]},
+        both: {reference: [8, 23, 81], surface: [7, 29, 81]},
+        paired: {reference: [9, 31, 89], surface: [9, 31, 89]}
+    };
+    for (const [period, cases] of Object.entries(matches)) {
+        for (const [context, shared] of Object.entries(cases)) {
+            [50, 100, 200].forEach((k, j) => {
+                field('Period').value = period;
+                field('Context').value = context;
+                field('Budget').value = String(k);
+                field('Budget').listeners.change();
+                assert.equal(field('Shared').textContent, shared[j] + ' / ' + k + ' 格');
+                const sampling = field('Sampling');
+                assert.equal(sampling.hidden, ['day', 'night'].includes(period));
+                if (!sampling.hidden && context === 'surface' && k === 100) {
+                    assert.match(sampling.textContent, /占比名单换了 20 格，估计量名单换了 15 格/);
+                }
+                const counts = {};
+                h.state.cells.forEach((cell) => {
+                    const fill = h.fillFor(cell, 'compare');
+                    if (!cell.scored) {
+                        assert.ok(fill.nodata || fill.water);
+                        return;
+                    }
+                    counts[fill.color] = (counts[fill.color] || 0) + 1;
+                });
+                const buttons = field('Groups').children;
+                assert.deepEqual(buttons.map((btn) => counts[btn.children[0].style.backgroundColor]),
+                    [shared[j], k - shared[j], k - shared[j], 1606 - 2*k + shared[j]]);
+            });
+        }
+    }
+    h.printSheet();
+    assert.equal(h.ui.printSheet.textContent, '');
+    h.setLayer('daily');
+    assert.equal(h.currentHazard(), 3);
+    assert.equal(h.state.layer, 'daily');
+    assert.match(h.ui.dailyChip.textContent, /级/);
+});
+
+test('点击占比与估计量组分别定位网格，混合水域和未入模格不借邻格数值', async () => {
+    const h = await page('?layer=compare&period=unknown&k=3&context=unknown', {comparison: true});
+    const node = (id) => h.get('hrwCmp' + id);
+    node('Preset').listeners.click();
+    assert.equal(node('Shared').textContent, '25 / 100 格');
+    assert.match(node('Robust').textContent, /47 格/);
+    node('Preset').listeners.click();
+    const labels = ['共同入选', '仅占比入选', '仅估计量入选', '均未入选'];
+    node('Groups').children.forEach((button, j) => {
+        button.listeners.click();
+        const i = h.state.selected;
+        assert.ok(node('Peek').textContent.includes(labels[j]));
+        assert.ok(h.tooltipFor(h.state.cells[i], 'compare').textContent.includes(node('Peek').textContent));
+        button.listeners.click();
+        assert.notEqual(h.state.selected, i);
+    });
+    const coastal = h.state.cells.find((cell) => cell.scored && cell.p.permanent_water_pct >= 20);
+    h.selectCell(coastal.i);
+    assert.match(node('Evidence').textContent, /水陆混合/);
+    for (const c of h.state.cells.filter((cell) => !cell.scored)) {
+        h.selectCell(c.i);
+        assert.doesNotMatch(node('Evidence').textContent, /排名第|估计量口径|相对位置/);
+        if (c.p.positive_population_support) assert.match(node('Peek').textContent, /有人口模型值/);
+    }
+});
+
+for (const altered of ['grid', 'workbench', 'comparison', 'noCrypto']) {
+    test('底图或对照包未通过核验时保留独立的逐日功能 · ' + altered, async () => {
+        const h = await page('?layer=compare', {comparison: true, altered});
+        assert.ok(h.get('hrwCmpResult').hidden);
+        assert.match(h.get('hrwCmpStatus').textContent, /核实|暂停/);
+        const cell = h.state.cells[h.state.selected];
+        assert.ok(h.fillFor(cell, 'compare').nodata);
+        h.applyDaily(payload());
+        h.setLayer('daily');
+        assert.equal(h.currentHazard(), 0);
+        assert.equal(h.state.layer, 'daily');
+        assert.doesNotMatch(h.ui.dailyChip.textContent, /不可判定/);
+    });
+}
+
+test('首个预报晚到时不覆盖主动选中的地图位置和图层，未交互时保留点位链接', async () => {
+    for (const search of ['?layer=compare&poi=test%3Avillage', '?layer=compare', '']) {
+        const h = await page(search, {comparison: true});
+        h.selectCell(500);
+        h.setLayer('score');
+        const data = poiPayload();
+        Object.assign(data.days[0], hotDay, {base_level: 1, level: 2, temperature_max: 34, minimum_level: 2, maximum_level: 2});
+        h.requests[0].resolve({ok: true, json: async () => data});
+        await flush();
+        assert.equal(h.state.selected, 500);
+        assert.equal(h.state.selectedPoiId, null);
+        assert.equal(h.state.layer, 'score');
+        assert.equal(h.currentHazard(), 2);
+    }
+    const direct = await page('?layer=compare&poi=test%3Avillage', {comparison: true});
+    direct.applyDaily(poiPayload());
+    assert.equal(direct.state.selectedPoiId, 'test:village');
+});
+
+test('跨乡镇搜索返回逐日时保留所在网格和原筛选，只清出范围点位', async () => {
+    for (const id of ['test:village', 'test:second']) {
+        const h = await page('', {comparison: true});
+        const data = poiPayload();
+        h.applyDaily(data);
+        h.setTownFilter(data.villages[0].township, false);
+        h.setLayer('compare');
+        await flush();
+        h.ui.search.value = h.ui.searchOptions.children.find((option) => option.dataset.poiId === id).value;
+        h.runSearch();
+        const index = h.state.selected;
+        assert.ok(index >= 0);
+        assert.equal(h.state.selectedPoiId, id);
+        h.setLayer('daily');
+        assert.equal(h.state.townFilter, data.villages[0].township);
+        assert.equal(h.state.selected, index);
+        assert.equal(h.state.selectedPoiId, id === 'test:second' ? null : id);
+        assert.equal(h.ui.search.value === '', id === 'test:second');
+    }
+});
+
+test('地图组件不可用时关闭地图工具，仍可查阅网格对照', async () => {
+    const h = await page('?layer=compare', {comparison: true});
+    const {ui} = h;
+    assert.equal(ui.basemapButtons.length, 3);
+    for (const mode of ['score', 'compare']) {
+        h.setLayer(mode);
+        for (const button of [ui.measure, ui.swipe, ui.reset, ui.controlsToggle, ui.opacity, ...ui.basemapButtons]) {
+            assert.equal(button.disabled, true);
+        }
+        ui.measure.listeners.click();
+        ui.basemapButtons[1].listeners.click();
+        assert.equal(Boolean(h.state.measuring), false);
+    }
+    assert.equal(h.get('hrwCmpShared').textContent, '29 / 100 格');
+});
+
+test('晚到的对照响应不能覆盖已经切回的工作台', async () => {
+    const pending = {};
+    const h = await page('', {comparison: true, pending});
+    assert.equal(pending.resolve, undefined);
+    h.setLayer('compare');
+    h.setLayer('score');
+    pending.resolve();
+    await flush();
+    assert.equal(h.state.layer, 'score');
+    h.setLayer('compare');
+    assert.equal(h.get('hrwCmpShared').textContent, '29 / 100 格');
+});
+
 function assertUnknown(h) {
     assert.equal(h.currentHazard(), null);
-    assert.equal(h.ui.title.textContent, unknown);
+    if (h.state.daily?.days?.[h.state.dayIndex]?.history_uncertain) assert.match(h.ui.title.textContent, /预报 .+ °C/);
+    else assert.equal(h.ui.title.textContent, unknown);
     assert.equal(h.ui.dailyChip.textContent, unknown);
     assert.match(h.ui.actionCard.textContent, /风险暂不可判定/);
     assert.doesNotMatch(h.ui.actionCard.textContent, /常规随访|0 级/);
@@ -204,18 +594,20 @@ test('请求失败后撤下旧结论，并保留已加载静态资源', async ()
     assert.equal(h.state.daily.cooling_resources.length, 1);
 });
 
-test('真实 0 级保持无高温与常规随访，旧版有效 payload 仍兼容', async () => {
+test('已核验的 0 级保持常规随访，缺少来源状态时不定级', async () => {
     const h = await page();
     const data = payload();
-    delete data.forecast_status;
     h.applyDaily(data);
     assert.equal(h.currentHazard(), 0);
     assert.match(h.ui.dailyChip.textContent, /0 级/);
     assert.match(h.ui.actionCard.textContent, /常规随访/);
-    assert.match(h.ui.lede.textContent, /无高温/);
+    assert.match(h.ui.lede.textContent, /未达本站/);
     assert.equal(h.ui.layerTabs[0].disabled, false);
     h.setLayer('daily');
     assert.equal(h.state.layer, 'daily');
+    delete data.forecast_status;
+    h.applyDaily(data);
+    assertUnknown(h);
 });
 
 test('备用预报和演示数据在页面与打印中明确标记', async () => {
@@ -231,16 +623,11 @@ test('备用预报和演示数据在页面与打印中明确标记', async () =>
     assert.match(h.ui.printSheet.textContent, /演示数据，仅供演示/);
 });
 
-test('首项是未来日期时不能称今天，切换到缺损日期撤下结论', async () => {
+test('首项为未来日期则整组不展示，包括未过期的明天', async () => {
     const h = await page();
     const data = payload({day: {date: '2026-09-28'}});
-    data.days.push({...data.days[0], date: '2026-09-29', level: null});
     h.applyDaily(data);
-    assert.doesNotMatch(h.ui.days.children[0].textContent, /今天/);
-    assert.match(h.ui.metaDay.textContent, /9\/28/);
-    assert.doesNotMatch(h.ui.title.textContent, /今天/);
-    h.setLayer('daily');
-    h.setDay(1);
+    assert.doesNotMatch(h.ui.days.textContent, /今天|°|9\/28/);
     assertUnknown(h);
 });
 
@@ -254,7 +641,7 @@ test('跨午夜先撤下昨天判断再刷新，刷新前打印也不会带出�
     assert.equal(h.requests.length, 2);
     assertUnknown(h);
     assert.doesNotMatch(h.ui.days.textContent, /今天/);
-    h.requests[1].resolve({ok: true, json: async () => payload({day: {date: '2026-09-28'}})});
+    h.requests[1].resolve({ok: true, json: async () => payload({day: {date: '2026-09-28'}, generated: '2026-09-27T16:01:00Z'})});
     await flush();
     assert.equal(h.currentHazard(), 0);
     assert.match(h.ui.metaDay.textContent, /今天 9\/28/);
@@ -269,6 +656,176 @@ test('null 日期项和错误来源状态按不可判定处理', async () => {
     assertUnknown(h);
 });
 
+test('整批核对包括第七天、来源与有效期，出现矛盾不能只留下看似正常的第一天', async () => {
+    const h = await page();
+    const cases = [
+        (d) => { delete d.forecast_receipt; },
+        (d) => { d.forecast_receipt.provider = 'Demo'; },
+        (d) => { d.forecast_source = '演示数据'; },
+        (d) => { d.forecast_status = 'error'; },
+        (d) => { d.days.pop(); },
+        (d) => { d.days[6] = {...d.days[5]}; },
+        (d) => { d.days[6].temperature_max = true; },
+        (d) => { d.days[6].temperature_max = 66; },
+        (d) => { d.days[1].temperature_max = 39; },
+        (d) => { d.days[2].minimum_level = 3; },
+        (d) => { d.days[3].history_uncertain = true; },
+        (d) => { d.hot_night_tmin_c = null; },
+        (d) => { d.forecast_receipt.fetched_at_utc = '2026-09-27T04:00:01Z'; },
+        (d) => { d.forecast_receipt.valid_until_utc = '2026-09-27T04:00:00Z'; },
+        (d) => { d.forecast_receipt.valid_until_utc = '2026-09-27T06:00:00Z'; },
+        (d) => { d.forecast_receipt.issued_at_utc = '2026-09-26T15:59:59Z'; },
+        (d) => { d.forecast_receipt.issued_at_utc = '2026-09-27T04:00:00Z'; },
+        (d) => { d.generated_at_utc = '2026-09-27T04:00:00'; },
+        (d) => { d.generated_at_utc = '2026-09-27T04:00:01Z'; }
+    ];
+    for (const alter of cases) {
+        const data = payload();
+        alter(data);
+        h.applyDaily(data);
+        assertUnknown(h);
+        assert.doesNotMatch(h.ui.days.textContent, /30°|22°/);
+        assert.equal(h.state.daily.days.length, 0);
+        assert.equal(h.priorityForDay().length, 0);
+    }
+});
+
+test('前期高温记录缺失时标出可能范围，但连续第三天能定级', async () => {
+    const h = await page();
+    const data = payload({day: uncertain});
+    Object.assign(data.days[1], uncertain);
+    Object.assign(data.days[2], hotDay, {temperature_min: 26.4, hot_night: false});
+    h.applyDaily(data);
+    assertUnknown(h);
+    assert.match(h.ui.days.textContent, /35° \/ 26.4°/);
+    for (const node of [h.ui.lede, h.ui.priorityNote, h.ui.printSheet]) assert.match(node.textContent, /2–3 级/);
+    assert.match(h.ui.actionCard.textContent, /最热时段/);
+    assert.equal(h.priorityForDay().length, 0);
+    h.setDay(2);
+    assert.equal(h.currentHazard(), 3);
+    assert.equal(h.ui.printSheet.textContent, '');
+    assert.match(h.ui.days.textContent, /连续高温/);
+    assert.equal(h.priorityForDay()[0].daily_level, 4);
+    // 榜首村网格被调为 4 级，县级照护参考仍采用 3 级。
+    assert.match(h.ui.actionCard.textContent, /3 级/);
+    assert.doesNotMatch(h.ui.actionCard.textContent, /4 级/);
+    h.setDay(1);
+    assertUnknown(h);
+});
+
+test('印刷和屏幕不把 32.9 度四舍五入为 33 度', async () => {
+    const h = await page();
+    const data = payload({day: {temperature_max: 32.9, temperature_min: 26.5, hot_night: true}});
+    h.applyDaily(data);
+    h.printSheet();
+    for (const node of [h.ui.lede, h.ui.days, h.ui.printSheet]) assert.match(node.textContent, /32\.9/);
+    assert.match(h.ui.printSheet.textContent, /最低 26\.5/);
+    assert.equal(h.currentHazard(), 0);
+    assert.match(h.ui.forecastSource.textContent, /北京时间.*12:19/);
+});
+
+test('跨午夜时即使正在看后天，也先撤下全部结论，更新后保留相同日期', async () => {
+    const h = await page('?layer=daily&day=2');
+    h.applyDaily(payload());
+    assert.equal(h.state.dayIndex, 2);
+    h.printSheet();
+    assert.match(h.ui.printSheet.textContent, /9\/29/);
+    h.advance('2026-09-27T16:01:00Z');
+    h.refreshAfterMidnight();
+    assert.equal(h.ui.printSheet.textContent, '');
+    assertUnknown(h);
+    const tomorrow = payload({day: {date: '2026-09-28'}, generated: '2026-09-27T16:01:00Z'});
+    h.requests[1].resolve({ok: true, json: async () => tomorrow});
+    await flush();
+    assert.equal(h.state.dayIndex, 1);
+    assert.match(h.ui.metaDay.textContent, /9\/29/);
+});
+
+test('缓存失效时撤下分级、打印和温度；刷新失败只允许有限次数自动重试', async () => {
+    const h = await page();
+    h.requests[0].resolve({ok: true, json: async () => payload()});
+    await flush();
+    h.advance('2026-09-27T04:19:00Z');
+    assert.equal(h.currentHazard(), null);
+    h.printSheet();
+    assert.doesNotMatch(h.ui.printSheet.textContent, /热危险 0 级|常规随访/);
+    h.refreshAfterMidnight();
+    assertUnknown(h);
+    const requests = h.requests;
+    requests[1].reject(new Error('offline'));
+    await flush();
+    h.refreshAfterMidnight();
+    assert.equal(requests.length, 2);
+    for (const instant of ['04:20', '04:25']) {
+        h.advance('2026-09-27T' + instant + ':00Z');
+        h.refreshAfterMidnight();
+        requests.at(-1).reject(new Error('offline'));
+        await flush();
+    }
+    h.advance('2026-09-27T08:30:00Z');
+    h.refreshAfterMidnight();
+    assert.equal(requests.length, 4);
+    assert.equal(h.ui.refresh.disabled, false);
+    h.ui.refresh.listeners.click();
+    requests[4].resolve({ok: true, json: async () => payload({generated: '2026-09-27T08:30:00Z'})});
+    await flush();
+    assert.equal(h.currentHazard(), 0);
+});
+
+test('请求乱序时只接收最后一批，不复用浏览器缓存', async () => {
+    const h = await page();
+    const earlier = h.requests[0];
+    const res = h.loadDaily();
+    assert.equal(earlier.init.signal.aborted, true);
+    assert.equal(h.requests[1].init.cache, 'no-store');
+    h.requests[1].resolve({ok: true, json: async () => payload({day: hotDay})});
+    await res;
+    assert.equal(h.currentHazard(), 3);
+    earlier.resolve({ok: true, json: async () => payload()});
+    await flush();
+    assert.equal(h.currentHazard(), 3);
+    assert.match(h.ui.days.textContent, /最低温高/);
+});
+
+test('村资料异常不遗留旧等级，不把上次村表混入本批巡访清单', async () => {
+    const h = await page();
+    const old = payload({day: hotDay});
+    h.applyDaily(old);
+    assert.equal(h.currentHazard(), 3);
+    assert.equal(h.priorityForDay().length, 1);
+    const data = payload({payload: {poi_coverage: [null], poi_metadata: {sources: [null]}, unmapped_resources: [null]}});
+    delete data.villages;
+    h.applyDaily(data);
+    assert.equal(h.currentHazard(), 0);
+    assert.equal(h.state.daily.villages.length, 1);
+    assert.equal(h.priorityForDay().length, 0);
+    assert.doesNotMatch(h.ui.actionCard.textContent, /3 级|4 级/);
+    h.applyDaily({...old, villages: [null, ...old.villages]});
+    assert.equal(h.priorityForDay().length, 0);
+    h.applyDaily({...old, villages: [...old.villages, ...old.villages]});
+    assert.equal(h.priorityForDay().length, 0);
+    h.applyDaily({...old, villages: [{...old.villages[0], priority_eligible: null}]});
+    assert.equal(h.priorityForDay().length, 0);
+    h.applyDaily({...data, generated_at_utc: '2026-09-27T04:00:00.001Z'});
+    assertUnknown(h);
+    assert.match(h.ui.forecastSource.textContent, /核对设备/);
+});
+
+test('初次失败和到期重试保留日期与逐日意图，主动选择的静态层优先', async () => {
+    const h = await page('?layer=daily&day=1');
+    h.applyDaily(null);
+    assertUnknown(h);
+    h.applyDaily(payload());
+    assert.equal(h.state.layer, 'daily');
+    assert.equal(h.state.dayIndex, 1);
+    h.applyDaily(null);
+    assertUnknown(h);
+    h.setLayer('score');
+    h.applyDaily(payload());
+    assert.equal(h.state.layer, 'score');
+    assert.equal(h.state.dayIndex, 1);
+});
+
 test('正常 0–4 级组合矩阵保持不变', async () => {
     const h = await page();
     const expected = [[0, 0, 0, 0, 0], [1, 1, 1, 2, 2], [1, 1, 2, 3, 3], [2, 2, 3, 4, 4], [3, 3, 4, 4, 4]];
@@ -279,12 +836,11 @@ test('正常 0–4 级组合矩阵保持不变', async () => {
 function poiPayload() {
     const data = payload();
     const towns = workbench.townships.features.slice(0, 2).map((town) => town.properties.name_zh);
-    const scored = workbench.cells.scored.findIndex(Boolean);
-    const village = {...data.villages[0], name: '同名村', township: towns[0], cell_id: workbench.cells.cell_id[scored],
+    const village = {...data.villages[0], name: '同名村', township: towns[0],
         population: null, elderly_ratio: null, source_url: 'https://www.geonames.org/123', source_label: 'GeoNames',
-        coordinate_precision: 'approximate', settlement_level: 'unknown', verification_status: 'unverified',
+        coordinate_precision: 'approximate', settlement_level: 'unknown', verification_status: 'publicly_listed',
         source_updated_at: '2021-06-01', potential_duplicate: false};
-    data.villages = [village, {...village, id: 'test:second', township: towns[1], lon_wgs84: 116.25}];
+    data.villages = [village, {...village, id: 'test:second', township: towns[1], lon_wgs84: village.lon_wgs84 + .0001}];
     data.priority[0].villages = [{...village, daily_level: 0, reasons: []}];
     data.priority[0].village_ids = ['test:village', 'test:second'];
     data.medical_pois = [{...village, id: 'medical:one', name: '真实来源医疗机构', source_url: 'https://www.openstreetmap.org/node/123'}];
@@ -324,6 +880,26 @@ test('同名跨乡点位以稳定ID选择；未知人口不显示成0', async ()
     assert.match(h.ui.poiDetails.textContent, /疑似同名点，暂不参与巡访排序，待核验/);
     assert.match(h.ui.poiDetails.textContent, /来源更新时间2021-06-01/);
     assert.doesNotMatch(h.ui.poiDetails.textContent, /人口0 人/);
+});
+
+test('村级同分不读未核验人口，旧榜单、重复编号和无效分数不能进入打印单', async () => {
+    const h = await page();
+    const data = poiPayload();
+    data.villages = Array.from({length: 7}, (_, i) => ({
+        ...data.villages[0], name: '同名点', id: 'site' + i,
+        static_score: i < 6 ? data.villages[0].static_score : null, population: 1230 + i, elderly_ratio: .9,
+        reasons: ['约 8888 位老人']
+    }));
+    data.priority[0].village_ids = ['test:village', 'medical:one', 'site6', 'site5', 'site5',
+        'site4', 'site3', 'site2', 'site1', 'site0'];
+    h.applyDaily(data);
+    assert.deepEqual([...h.priorityForDay()].map((v) => v.id), ['site0', 'site1', 'site2', 'site3', 'site4']);
+    h.selectPoi('site0', {pan: false});
+    assert.doesNotMatch(h.ui.poiDetails.textContent, /1230|90.0%/);
+    assert.match(h.ui.priorityNote.textContent, /另有 1 个点与第 5 位同分/);
+    h.printSheet();
+    assert.match(h.ui.printSheet.textContent, /另有 1 个点与第 5 位同分/);
+    assert.doesNotMatch(h.ui.printSheet.textContent, /8888|估计老人/);
 });
 
 test('按乡镇筛选全量排序ID，能选出县级top5之外的村点', async () => {
@@ -434,7 +1010,13 @@ test('同ID刷新后重取网格，无网格、删除或移出筛选都清除旧
     assert.notEqual(h.ui.score.textContent, '—');
     const originalSelection = h.state.layers.selection;
     const otherCell = h.state.cells.find((cell) => cell.scored && cell.id !== data.villages[0].cell_id);
+    // 只改 ID 时暂停，坐标、等级、分值同步更新后才恢复。
     data.villages[0] = {...data.villages[0], cell_id: otherCell.id};
+    h.applyDaily(data);
+    assert.equal(h.state.selected, -1);
+    assert.equal(h.ui.score.textContent, '—');
+    Object.assign(data.villages[0], {lon_wgs84: otherCell.lon, lat_wgs84: otherCell.lat,
+        static_score: otherCell.score, static_level: otherCell.level});
     h.applyDaily(data);
     assert.equal(h.state.selected, h.state.cellById.get(otherCell.id));
     assert.equal(originalSelection.removed, true);
@@ -688,4 +1270,87 @@ test('地点核验说明仍通过文字节点输出，不能注入HTML', async (
     h.selectPoi('candidate:one', {pan: false});
     assert.ok(h.ui.poiDetails.textContent.includes(malicious));
     assert.equal(descendantNodes(h.ui.poiDetails).some((node) => node.tagName === 'img'), false);
+});
+
+
+test('村点的坐标、来源、格号、等级和分值需同时吻合；过期表不能用于筛选或打印', async () => {
+    const h = await page();
+    const data = poiPayload();
+    const origin = data.villages[0];
+    data.priority[0].village_ids = [origin.id];
+    h.applyDaily(data);
+    assert.equal(h.priorityForDay().length, 1);
+    for (const conflict of [
+        {static_score: 91.1}, {static_level: 4}, {lon_wgs84: origin.lon_wgs84 + 0.2},
+        {coordinate_system: 'GCJ-02'}, {cell_id: null}, {cell_id: '未知'},
+        {risk_data_status: undefined}, {verification_status: 'pending'}, {verification_status: 'needs_review'}
+    ]) {
+        data.villages[0] = {...origin, ...conflict};
+        h.applyDaily(data);
+        assert.equal(h.priorityForDay().length, 0);
+        h.selectPoi(origin.id);
+        assert.equal(h.state.selected, -1);
+        assert.equal(h.ui.score.textContent, '—');
+        assert.match(h.ui.poiDetails.textContent, /对应关系待核对/);
+        h.printSheet();
+        assert.doesNotMatch(h.ui.printSheet.textContent, /同名村/);
+    }
+});
+
+test('未来日的行动标题、预报与纸面核查单保持一致', async () => {
+    const h = await page();
+    h.applyDaily(payload());
+    assert.match(h.ui.actionDate.textContent, /今天/);
+    h.setDay(3);
+    assert.match(h.ui.actionDate.textContent, /9\/30/);
+    assert.doesNotMatch(h.ui.actionDate.textContent, /今天|今日/);
+    h.printSheet();
+    assert.match(h.ui.printSheet.textContent, /9\/30/);
+    assert.match(h.ui.printSheet.textContent, /□ 待核实/);
+    assert.doesNotMatch(h.ui.printSheet.textContent, /备注/);
+});
+
+
+test('明确的旧链接不跳至第一个网格或榜首，资料恢复后可重新匹配', async () => {
+    for (const query of ['?layer=score&cell=missing', '?layer=compare&cell=missing&poi=old', '?poi=old']) {
+        const h = await page(query, {comparison: true, keepSelection: true});
+        h.applyDaily(poiPayload());
+        assert.equal(h.state.selected, -1);
+        assert.equal(h.state.selectedPoiId, null);
+        assert.match(h.ui.searchNote.textContent, /未找到链接/);
+        const url = new URL(h.window.location.href).searchParams;
+        if (query.includes('cell')) assert.equal(url.get('cell'), 'missing');
+        if (query.includes('poi')) assert.equal(url.get('poi'), 'old');
+        h.selectCell(6);
+        assert.equal(h.state.selected, 6);
+        assert.doesNotMatch(h.ui.searchNote.textContent, /未找到链接/);
+        const correct = new URL(h.window.location.href).searchParams;
+        assert.equal(correct.get('cell'), h.state.cells[6].id);
+        assert.equal(correct.has('poi'), false);
+    }
+    const h = await page('?poi=test%3Avillage', {keepSelection: true});
+    h.applyDaily(null);
+    assert.equal(h.state.selected, -1);
+    h.applyDaily(poiPayload());
+    assert.equal(h.state.selectedPoiId, 'test:village');
+    const option = h.ui.searchOptions.children.find((x) => x.dataset.poiId === h.state.selectedPoiId);
+    h.ui.search.value = option.value;
+    h.selectCell(3);
+    assert.equal(h.ui.search.value, '');
+});
+
+test('可核对但内容发生变化的底图和分值暂停加载', async () => {
+    for (const changed of ['grid', 'workbench']) {
+        const h = await page('', {comparison: true, changed, reject: true});
+        assert.equal(h.requests.length, 0);
+    }
+    const i = workbench.cells.scored.indexOf(1);
+    const bench = structuredClone(workbench);
+    bench.cells.level[i] = (bench.cells.level[i] + 1) % 5;
+    await page('', {bench, reject: true});
+    for (const key of ['built_up_pct', 'tree_cover_pct']) {
+        const geodata = structuredClone(geojson);
+        geodata.features.find((f) => f.properties.cell_id === workbench.cells.cell_id[i]).properties[key] = 101;
+        await page('', {geodata, reject: true});
+    }
 });

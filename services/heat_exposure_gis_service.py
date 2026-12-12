@@ -389,7 +389,7 @@ def build_public_geojson(
             "independent_validation": "pass",
             "hard_failures": hard_failure_count,
             "q3_valid_cell_days": total_q3_cell_days,
-            "q3_definition": "Q3 包含 mandatory QA 00 或 01 且 LST 原始编码有效的 Aqua 白天晴空观测",
+            "q3_definition": "Q3 要求 LST_Day_1km 原始编码 ≥7500，QC_Day 第 0–1 位和第 6–7 位分别为 00 或 01（平均误差等级 ≤2 K）",
         },
         "interpretation_ceiling": [
             "地表温度不等同于 2 米气温、室内温度或人体体感温度。",

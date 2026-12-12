@@ -14,6 +14,7 @@ from core.guest import is_guest_user
 from core.extensions import db
 from core.db_models import Community, ForecastCache, WeatherCache, WeatherData
 from core.time_utils import today_local, utcnow, ensure_utc_aware
+from utils.daily_weather_fields import consistent_source, has_cache_receipt, valid_qweather_numbers
 from utils.parsers import parse_bool, safe_json_loads
 
 logger = logging.getLogger(__name__)
@@ -492,19 +493,9 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
     if expected_start_date is not None:
         expected_start_date = _qweather_forecast_date(expected_start_date)
     for index, item in enumerate(forecast_data[:days or len(forecast_data)]):
-        if not isinstance(item, dict):
+        if (not consistent_source(item, 'QWeather') or item.get('data_source') != 'QWeather'
+                or not valid_qweather_numbers(item)):
             return False
-        if item.get('is_mock'):
-            return False
-        if item.get('data_source') != 'QWeather':
-            return False
-        for field in ('temperature_max', 'temperature_min', 'temperature_mean', 'humidity'):
-            try:
-                value = float(item.get(field))
-            except (TypeError, ValueError):
-                return False
-            if not math.isfinite(value):
-                return False
         if expected_start_date is not None:
             item_date = _qweather_forecast_date(item.get('date') or item.get('forecast_date'))
             if item_date != expected_start_date + timedelta(days=index):
@@ -512,11 +503,16 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
     return True
 
 
-def _parse_qweather_only_cache_payload(payload, days, expected_start_date=None):
-    if not isinstance(payload, dict):
+def _parse_qweather_only_cache_payload(payload, days, expected_start_date=None, *, strict=False):
+    if not consistent_source(payload, 'QWeather') or has_cache_receipt(payload) or 'expires_at' in payload:
         return None, None
     forecast_data = payload.get('daily') or payload.get('forecast')
-    meta = payload.get('meta') or {}
+    meta = payload.get('meta', {})
+    if not consistent_source(meta, 'QWeather'):
+        return None, None
+    if strict and (set(payload) != {'daily', 'meta'} or not isinstance(forecast_data, list)
+                   or len(forecast_data) != days):
+        return None, None
     if not _valid_qweather_only_forecast(
         forecast_data,
         days=days,
@@ -526,7 +522,7 @@ def _parse_qweather_only_cache_payload(payload, days, expected_start_date=None):
     return forecast_data[:days], meta
 
 
-def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
+def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None, *, cache_validator=None):
     """获取和风-only天气预报，失败时返回空数据而不是模拟预报。"""
     try:
         days = max(1, min(int(days or 7), 7))
@@ -543,13 +539,19 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
     expected_start_date = today_local()
     redis_client = _get_redis_client()
     redis_key = _redis_cache_key('weather:qweather_forecast', location, days)
+
+    def usable(rows, info, stored_at=None):
+        # 工作台需要更完整的批次凭据。不合格的缓存不能阻止下一层读取和重新抓取。
+        return rows is not None and (cache_validator is None or cache_validator(rows, info, stored_at))
+
     redis_payload = _redis_get_json(redis_client, redis_key, {})
     forecast_data, meta = _parse_qweather_only_cache_payload(
         redis_payload,
         days,
         expected_start_date=expected_start_date,
+        strict=cache_validator is not None,
     )
-    if forecast_data is not None:
+    if usable(forecast_data, meta):
         return forecast_data, True, meta
 
     now = utcnow()
@@ -560,13 +562,14 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
             ForecastCache.id.desc()
         ).first()
         if cache and cache.fetched_at:
-            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
+            if not cache.is_mock and timedelta(0) <= now - ensure_utc_aware(cache.fetched_at) < timedelta(minutes=ttl_minutes):
                 forecast_data, meta = _parse_qweather_only_cache_payload(
                     safe_json_loads(cache.payload, {}),
                     days,
                     expected_start_date=expected_start_date,
+                    strict=cache_validator is not None,
                 )
-                if forecast_data is not None:
+                if usable(forecast_data, meta, cache.fetched_at):
                     return forecast_data, True, meta
     except Exception as exc:
         logger.warning("和风-only预报缓存不可用，已跳过缓存: %s", exc)
@@ -582,8 +585,11 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
         if isinstance(result, dict):
             forecast_data = result.get('daily') or []
             meta = result.get('meta') or meta
-            if not result.get('success') and not forecast_data:
-                return [], False, meta
+            if not isinstance(meta, dict):
+                return [], False, {'source': 'QWeather', 'error': 'fetch_failed'}
+            if (not consistent_source(result, 'QWeather') or not consistent_source(meta, 'QWeather')
+                    or has_cache_receipt(result) or 'expires_at' in result or has_cache_receipt(meta)):
+                return [], False, {**meta, 'error': meta.get('error') or 'fetch_failed'}
         else:
             forecast_data = result or []
     except Exception as exc:
@@ -598,6 +604,13 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
         meta.setdefault('error', 'qweather_data_incomplete')
         return [], False, meta
 
+    # 按实际取回时间为整批留痕。读取任一层缓存时都不能把读取时间当作新抓取时间。
+    now = utcnow()
+    meta = dict(meta, cache_fetched_at_utc=now.isoformat(),
+                cache_valid_until_utc=(now + timedelta(seconds=ttl_seconds)).isoformat())
+    # 工作台对新数据也先核同一批次，避免无效响应进入与其他页面共享的缓存。
+    if not usable(forecast_data[:days], meta, now) or any(has_cache_receipt(row) for row in forecast_data[:days]):
+        return [], False, {'source': 'QWeather', 'error': 'qweather_batch_invalid'}
     cache_payload = {
         'daily': forecast_data[:days],
         'meta': meta,

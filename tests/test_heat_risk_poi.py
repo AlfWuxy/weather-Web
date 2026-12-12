@@ -56,10 +56,6 @@ def test_imported_wgs84_is_not_converted_again(catalogs, monkeypatch):
 
 def test_only_same_name_same_township_nearby_merges(catalogs):
     legacy = _legacy()
-    profile = SimpleNamespace(name=legacy[0]["name"], population=123, elderly_ratio=0.2)
-    from config import COMMUNITY_COORDS_GCJ
-
-    legacy = workbench.village_points(COMMUNITY_COORDS_GCJ, [profile])
     other_town = next(v for v in legacy if v["township"] != legacy[0]["township"])
     catalogs([
         _feature("settlement:near", legacy[0]["name"], legacy[0], potential_duplicate=True, potential_duplicate_ids=["settlement:far"]),
@@ -68,7 +64,7 @@ def test_only_same_name_same_township_nearby_merges(catalogs):
     ])
     villages = poi.build_poi_payload(legacy)["villages"]
     original = next(v for v in villages if v["id"] == legacy[0]["id"])
-    assert original["population"] == 123 and original["elderly_ratio"] == 0.2
+    assert original["population"] is None and original["elderly_ratio"] is None
     assert original["potential_duplicate"] and original["potential_duplicate_ids"] == ["settlement:far"]
     assert original["cell_id"] == legacy[0]["cell_id"]
     assert len(villages) == len(legacy) + 2
@@ -234,18 +230,17 @@ def test_suspected_duplicate_villages_remain_on_map_but_do_not_take_priority_slo
 
 def test_expanded_daily_uses_one_county_forecast(authenticated_client, monkeypatch):
     from services import heat_risk_workbench_forecast as forecast
-    from core.time_utils import today_local
-
+    get_batch = forecast.get_workbench_forecast
     calls = []
 
     def get_forecast(location):
         calls.append(location)
-        return ([{"forecast_date": (today_local() + timedelta(days=i)).isoformat(),
-                  "temperature_max": 36, "temperature_min": 24} for i in range(7)], "demo", "演示数据", "演示")
+        return get_batch(location)
 
     monkeypatch.setattr(forecast, "get_workbench_forecast", get_forecast)
     payload = authenticated_client.get("/heat-exposure-gis/daily.json").get_json()
     assert len(calls) == 1
+    assert len(payload["priority"]) == 7
     assert len(payload["poi_coverage"]) == 24
     ids = {v["id"] for v in payload["villages"]}
     assert len(ids) == len(payload["villages"])
@@ -373,3 +368,27 @@ def test_amap_inventory_sources_keep_platform_attribution():
                     if source.get("url", "").startswith("https://www.amap.com/place/")]
     assert len(amap_sources) >= 50
     assert all("高德" in source["name"] and "官方列名" not in source["name"] for source in amap_sources)
+
+
+def test_public_candidates_match_actual_cells_and_exclude_pending_points():
+    villages = poi.build_poi_payload(_legacy())["villages"]
+    pending = [v for v in villages if v["verification_status"] == "pending"]
+    assert len(pending) == 16
+    assert all(not v["priority_eligible"] and "来源待核验" in v["priority_exclusion_reason"] for v in pending)
+    fields = workbench.load_workbench()["cells"]
+    row = {key: i for i, key in enumerate(fields["cell_id"])}
+    for v in villages:
+        cell = workbench.locate_cell(v["lon_wgs84"], v["lat_wgs84"])
+        assert cell == v["cell_id"]
+        if v["priority_eligible"]:
+            i = row[cell]
+            assert v["static_level"] == fields["level"][i]
+            assert v["static_score"] == fields["score"][i]
+            assert v["verification_status"] == "publicly_listed"
+            assert v["risk_data_status"] == "available" and not v.get("potential_duplicate")
+    candidates = {v["id"] for v in villages if v["priority_eligible"]}
+    assert len(candidates) == 439
+    for level in range(5):
+        ranked = workbench.rank_villages(villages, {"level": level}, limit=0)
+        assert {v["id"] for v in ranked} == candidates
+        assert len(ranked) == len(candidates)

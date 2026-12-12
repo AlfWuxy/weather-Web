@@ -172,7 +172,10 @@ def heat_exposure_gis_daily():
 
     from services.heat_risk_workbench_service import daily_payload_for_request
 
-    return jsonify(daily_payload_for_request())
+    response = jsonify(daily_payload_for_request())
+    # 等级与巡访建议按整批有效期复核，不能被浏览器或共享代理续期。
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @bp.route('/profile', methods=['GET', 'POST'], endpoint='profile')

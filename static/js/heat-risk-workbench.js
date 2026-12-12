@@ -24,11 +24,13 @@
         daily: '当日热风险等级',
         score: '综合热风险分（静态）',
         bivariate: '高温 × 高龄',
+        compare: '昼夜与人口对照',
         facility_km: '距可达性参考点（直线）'
     };
     const POI_KINDS = {villages: '聚落点', medical: '医疗机构', candidates: '避暑候选', cooling: '已发布避暑资源'};
     const WATER_FILL = '#a9cfe3';
     const NODATA_FILL = '#c9cdc6';
+    const COMPARISON_UNKNOWN = '#a7b4b6';
     const UNKNOWN_RISK = '风险暂不可判定';
     const LOCAL_DATE_FORMAT = new Intl.DateTimeFormat('en-US', {
         timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
@@ -43,8 +45,10 @@
         lede: document.getElementById('hrwLede'),
         days: document.getElementById('hrwDays'),
         forecastSource: document.getElementById('hrwForecastSource'),
+        refresh: document.getElementById('hrwRefresh'),
         priorityList: document.getElementById('hrwPriorityList'),
         priorityNote: document.getElementById('hrwPriorityNote'),
+        actionDate: document.getElementById('hrwActionDate'),
         actionCard: document.getElementById('hrwActionCard'),
         layerTabs: Array.from(document.querySelectorAll('#hrwLayerTabs [data-layer]')),
         moreLayers: document.getElementById('hrwMoreLayers'),
@@ -103,6 +107,7 @@
         cells: [],
         cellById: new Map(),
         cellByRowCol: new Map(),
+        cellsByLatitude: new Map(),
         townships: [],
         facilities: [],
         boundary: null,
@@ -111,6 +116,7 @@
         layer: 'score',
         overlays: {hotspot: true, townships: true, villages: true, references: false, medical: true, candidates: true, cooling: true},
         townFilter: '',
+        unresolvedLink: '',
         selectedPoiId: null,
         poiById: new Map(),
         poiMarkers: new Map(),
@@ -133,7 +139,17 @@
         measurePoints: [],
         tileStats: {errors: 0, loads: 0},
         dailyLoaded: false,
-        forecastDate: null
+        earlyChoice: {cell: false, town: false},
+        preferredLayer: null,
+        forecastDate: null,
+        selectedDate: null,
+        validFrom: 0,
+        validUntil: 0,
+        requestVersion: 0,
+        dailyRequest: null,
+        expiryTimer: null,
+        retryAfter: 0,
+        retryCount: 0
     };
 
     // ------------------------------------------------------------------
@@ -260,16 +276,68 @@
         return cachedLocalDate;
     }
 
+    // 服务端统一输出 UTC ISO 时间。拒绝无时区、非法日期与跨日缓存。
+    function utcMillis(value) {
+        if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(value)) return NaN;
+        const raw = Date.parse(value);
+        return Number.isFinite(raw) && new Date(raw).toISOString().slice(0, 19) === value.slice(0, 19) ? raw : NaN;
+    }
+
+    const HOUR = 3600000;
+    const DAY = 24 * HOUR;
+
+    function forecastWindow(payload) {
+        const receipt = payload.forecast_receipt;
+        const status = payload.forecast_status;
+        const provider = status === 'ok' ? 'QWeather' : status === 'fallback' ? 'Open-Meteo' : status === 'demo' ? 'Demo' : '';
+        const title = status === 'ok' ? '和风天气 7 天预报' : status === 'fallback' ? 'Open-Meteo（备用预报）' : '演示数据';
+        if (!provider || !receipt || receipt.provider !== provider || payload.forecast_source !== title) return null;
+        const now = Date.now();
+        const start = Date.parse(localDate() + 'T00:00:00+08:00');
+        const generated = utcMillis(payload.generated_at_utc);
+        const fetched = utcMillis(receipt.fetched_at_utc);
+        const until = utcMillis(receipt.valid_until_utc);
+        if (!(start <= fetched && fetched <= generated && generated <= now && now < until &&
+              until <= start + DAY && until <= fetched + 2 * HOUR)) return null;
+        if (status === 'ok') {
+            const issued = utcMillis(receipt.issued_at_utc);
+            if (!(issued <= fetched && until <= issued + 12 * HOUR)) return null;
+        } else if (receipt.issued_at_utc !== null) return null;
+
+        const threshold = payload.hot_night_tmin_c;
+        const days = payload.days;
+        if (!isNum(threshold) || threshold !== state.meta.daily.hot_night_tmin_c ||
+            !Array.isArray(days) || days.length !== 7) return null;
+        // 逐日接口没有附带已核实的前两日观测。不能把历史空缺悄悄改成零天高温。
+        let minRun = 0, maxRun = 2;
+        for (let i = 0; i < 7; i += 1) {
+            const d = days[i];
+            if (!d || d.date !== new Date(start + i * DAY + 8 * HOUR).toISOString().slice(0, 10)) return null;
+            const high = d.temperature_max, low = d.temperature_min;
+            if (!isNum(high) || !isNum(low) || low < -65 || high > 65 || low > high) return null;
+            const base = [33, 35, 37, 40].filter((line) => high >= line).length;
+            minRun = high >= 35 ? minRun + 1 : 0;
+            maxRun = high >= 35 ? maxRun + 1 : 0;
+            const grade = (n) => base > 0 && (low >= threshold || n >= 3) ? Math.min(4, base + 1) : base;
+            const lo = grade(minRun), hi = grade(maxRun);
+            if (d.base_level !== base || d.minimum_level !== lo || d.maximum_level !== hi ||
+                d.history_uncertain !== (lo !== hi) || d.level !== (lo === hi ? lo : null) ||
+                d.escalated !== (lo === hi && lo > base) || d.hot_night !== (low >= threshold)) return null;
+        }
+        return {generated, until};
+    }
+
+    function isCurrent() {
+        const now = Date.now();
+        return state.daily && state.validFrom <= now && now < state.validUntil && state.forecastDate === localDate();
+    }
+
     function currentDay() {
-        return state.daily && state.daily.days[state.dayIndex] ? state.daily.days[state.dayIndex] : null;
+        return isCurrent() ? state.daily.days[state.dayIndex] : null;
     }
 
     function dayHazard(day) {
-        const status = state.daily && state.daily.forecast_status;
-        if (status && !['ok', 'fallback', 'demo'].includes(status)) return null;
-        if (!day || !isLevel(day.level) || !isNum(day.temperature_max) || !isNum(day.temperature_min)) return null;
-        if (day.temperature_max < day.temperature_min || !/^\d{4}-\d{2}-\d{2}$/.test(day.date) || day.date < localDate()) return null;
-        return day.level;
+        return isCurrent() && day && isLevel(day.level) ? day.level : null;
     }
 
     function currentHazard() {
@@ -277,21 +345,37 @@
     }
 
     function demoPrefix() {
-        return state.daily && state.daily.forecast_status === 'demo' ? '演示 · ' : '';
+        return isCurrent() && state.daily.forecast_status === 'demo' ? '演示 · ' : '';
+    }
+
+    function localTime(ms) {
+        return new Date(ms + 8 * HOUR).toISOString().slice(5, 19).replace('T', ' ');
     }
 
     function forecastSourceText() {
         if (!state.daily) return '正在读取天气预报。';
+        if (!isCurrent()) return state.daily.forecast_status === 'unavailable' && state.daily.forecast_notice ||
+            '本轮预报已失效，暂不分级。请核对最新气象预警。';
         const status = state.daily.forecast_status;
         const prefix = status === 'demo' ? '演示数据，仅供演示 · ' : status === 'fallback' ? '备用预报 · ' : '';
-        const source = state.daily.forecast_source ? `来源：${state.daily.forecast_source}` : '天气预报不可用';
-        const threshold = isNum(state.daily.hot_night_tmin_c) ? ` · 热夜阈值 ${fmt(state.daily.hot_night_tmin_c, 1)} °C` : '';
-        const notice = state.daily.forecast_notice ? ` · ${state.daily.forecast_notice}` : '';
-        return `${prefix}${source}${threshold}${notice}`;
+        const fetched = utcMillis(state.daily.forecast_receipt.fetched_at_utc);
+        const notice = state.daily.forecast_notice ? ' · ' + state.daily.forecast_notice : '';
+        return prefix + state.daily.forecast_source + notice + ' · 北京时间 ' + localTime(fetched) +
+            ' 获取 · ' + localTime(state.validUntil) + ' 失效';
     }
 
     function dayReasons(day) {
-        return day && Array.isArray(day.reasons) ? day.reasons : [];
+        return isCurrent() && day && Array.isArray(day.reasons) ? day.reasons : [];
+    }
+
+    function uncertainText(day) {
+        if (!isCurrent() || !day?.history_uncertain) return '';
+        return demoPrefix() + '预报最高 ' + day.temperature_max + ' °C。前期高温记录不全，可能为 ' +
+            day.minimum_level + '–' + day.maximum_level + ' 级，暂不列巡访顺序。';
+    }
+
+    function dayTitle(day) {
+        return day.level === 0 ? '未达关注线' : state.meta.daily.hazard_levels[day.level].label;
     }
 
     function dayLabel(isoDate) {
@@ -317,6 +401,50 @@
     // ------------------------------------------------------------------
     // 数据
     // ------------------------------------------------------------------
+    // 网格按西北、东北、东南、西南四个原生角绘制。缺几何或形状不合约时停止，避免点落错格。
+    function nativeCorners(feature) {
+        const geom = feature.geometry;
+        const ring = geom?.coordinates?.[0];
+        if (geom?.type !== 'Polygon' || geom.coordinates?.length !== 1 ||
+            !Array.isArray(ring) || ring.length !== 5 ||
+            !ring.every((p) => Array.isArray(p) && p.length === 2 && p.every(isNum) &&
+                p[0] >= -180 && p[0] <= 180 && p[1] >= -90 && p[1] <= 90)) {
+            throw new Error('原生网格几何不完整');
+        }
+        const [nw, ne, se, sw, end] = ring;
+        if (nw[0] !== end[0] || nw[1] !== end[1] || nw[1] !== ne[1] || sw[1] !== se[1] ||
+            nw[1] <= sw[1] || nw[0] >= ne[0] || sw[0] >= se[0]) {
+            throw new Error('原生网格四角顺序或闭合错误');
+        }
+        const {center_lon_wgs84: lon, center_lat_wgs84: lat} = feature.properties;
+        if (!isNum(lon) || !isNum(lat) || !coversPoint(ring, lon, lat)) throw new Error('网格中心与边界不符');
+        return ring.slice(0, 4);
+    }
+
+    // 与后端 _ring_relation 使用相同的边界容差，保留原始 WGS84 坐标做计算。
+    function coversPoint(corners, lon, lat) {
+        let inside = false;
+        for (let i = 0; i < 4; i += 1) {
+            const [ax, ay] = corners[i];
+            const [bx, by] = corners[(i + 1) % 4];
+            const cross = (lon - ax) * (by - ay) - (lat - ay) * (bx - ax);
+            if (Math.abs(cross) <= 1e-12 && lon >= Math.min(ax, bx) - 1e-10 && lon <= Math.max(ax, bx) + 1e-10 &&
+                lat >= Math.min(ay, by) - 1e-10 && lat <= Math.max(ay, by) + 1e-10) return true;
+            if ((ay > lat) !== (by > lat) && lon < (bx - ax) * (lat - ay) / (by - ay) + ax) inside = !inside;
+        }
+        return inside;
+    }
+
+    function locateCell(lon, lat) {
+        if (!isNum(lon) || !isNum(lat)) return null;
+        const row = state.cellsByLatitude.get(Math.floor(lat * 100)) || [];
+        let best = null;
+        for (const cell of row) {
+            if ((!best || cell.id < best.id) && coversPoint(cell.corners, lon, lat)) best = cell;
+        }
+        return best;
+    }
+
     function prepareData(geojson, workbench) {
         if (!geojson || geojson.type !== 'FeatureCollection' || !Array.isArray(geojson.features)) {
             throw new Error('网格 GeoJSON 无效');
@@ -330,16 +458,36 @@
         const features = geojson.features.filter((f) => f.properties.feature_type === 'modis_cell');
         const fields = workbench.cells;
         const byId = new Map(features.map((f) => [f.properties.cell_id, f]));
-        if (fields.cell_id.length !== features.length) throw new Error('风险分与网格数量不一致');
-
-        const spatial = geojson.metadata.spatial_definition;
-        const halfLat = spatial.native_nominal_resolution_m / (2 * spatial.native_sphere_radius_m) * 180 / Math.PI;
+        if (!features.length || byId.size !== features.length || fields.cell_id.length !== features.length ||
+            new Set(fields.cell_id).size !== features.length ||
+            Object.values(fields).some((c) => !Array.isArray(c) || c.length !== features.length)) {
+            throw new Error('风险分与网格编号或列长不一致');
+        }
 
         fields.cell_id.forEach((cellId, i) => {
             const feature = byId.get(cellId);
             if (!feature) throw new Error(`网格缺失：${cellId}`);
             const p = feature.properties;
-            const halfLon = halfLat / Math.cos(p.center_lat_wgs84 * Math.PI / 180);
+            const address = `${p.modis_row_0based}:${p.modis_col_0based}`;
+            if (!Number.isInteger(p.modis_row_0based) || !Number.isInteger(p.modis_col_0based) ||
+                state.cellByRowCol.has(address) || typeof cellId !== 'string' || !cellId) {
+                throw new Error('网格行列缺失或重复');
+            }
+            const land = fields.land[i];
+            const scored = fields.scored[i];
+            const score = fields.score[i];
+            const water = p.permanent_water_pct;
+            const ageKnown = isNum(p.age65_share_pct) && p.age65_share_pct >= 0 && p.age65_share_pct <= 100;
+            const complete = p.positive_population_support && ageKnown && isNum(p.q3_lst_c_mean);
+            const percent = (v) => isNum(v) && v >= 0 && v <= 100;
+            const validScore = percent(score) && Number.isInteger(score * 10) &&
+                fields.level[i] === [20, 40, 60, 80].filter((v) => score >= v).length;
+            if (!isNum(water) || water < 0 || water > 100 || typeof p.positive_population_support !== 'boolean' ||
+                land !== Number(water < 50) || scored !== Number(land && complete) ||
+                (scored ? !validScore || !percent(p.tree_cover_pct) || !percent(p.built_up_pct)
+                    : score !== null || fields.level[i] !== null)) {
+                throw new Error('网格评分范围或缺测状态不符');
+            }
             const cell = {
                 i,
                 id: cellId,
@@ -348,10 +496,7 @@
                 lat: p.center_lat_wgs84,
                 row: p.modis_row_0based,
                 col: p.modis_col_0based,
-                west: p.center_lon_wgs84 - halfLon,
-                east: p.center_lon_wgs84 + halfLon,
-                south: p.center_lat_wgs84 - halfLat,
-                north: p.center_lat_wgs84 + halfLat,
+                corners: nativeCorners(feature),
                 township: fields.township[i],
                 townshipMethod: fields.township_method[i],
                 land: fields.land[i] === 1,
@@ -375,7 +520,13 @@
             };
             state.cells.push(cell);
             state.cellById.set(cellId, i);
-            state.cellByRowCol.set(`${cell.row}:${cell.col}`, i);
+            state.cellByRowCol.set(address, i);
+            const south = Math.floor((cell.corners[2][1] - 1e-10) * 100);
+            const north = Math.floor((cell.corners[0][1] + 1e-10) * 100);
+            for (let band = south; band <= north; band += 1) {
+                if (!state.cellsByLatitude.has(band)) state.cellsByLatitude.set(band, []);
+                state.cellsByLatitude.get(band).push(cell);
+            }
         });
         state.townships = workbench.townships.features;
         state.facilities = workbench.facilities;
@@ -396,6 +547,10 @@
 
     function fillFor(cell, layer) {
         if (!cell.land) return {color: WATER_FILL, water: true};
+        if (layer === 'compare') {
+            const group = comparison?.groupFor(cell);
+            return group ? {color: group.color} : {color: COMPARISON_UNKNOWN, nodata: true};
+        }
         if (layer === 'daily' || layer === 'score' || layer === 'bivariate') {
             if (!cell.scored) return {color: NODATA_FILL, nodata: true};
             if (layer === 'bivariate') return {color: state.meta.bivariate.palette[cell.bivariate]};
@@ -414,7 +569,7 @@
         const basemapOn = state.basemap !== 'none';
         let fillOpacity = state.opacity;
         if (fill.water) fillOpacity = basemapOn ? 0 : 0.55;
-        else if (fill.nodata) fillOpacity = state.opacity * 0.45;
+        else if (fill.nodata && layer !== 'compare') fillOpacity = state.opacity * 0.45;
         return {
             stroke: !fill.water,
             color: '#ffffff',
@@ -459,6 +614,7 @@
     }
 
     function setBasemap(mode) {
+        if (!state.map || !window.L) return;
         state.basemap = mode;
         ['basemapBase', 'basemapLabels'].forEach((name) => {
             if (state.layers[name]) {
@@ -497,25 +653,67 @@
     }
 
     function cellLatLngs(cell) {
-        return [
-            toMap(cell.west, cell.north),
-            toMap(cell.east, cell.north),
-            toMap(cell.east, cell.south),
-            toMap(cell.west, cell.south)
-        ];
+        return cell.corners.map(([lon, lat]) => toMap(lon, lat));
+    }
+
+    // 低缩放时一格只有数像素。按鼠标坐标反投影，绕过画布描边与点击容差引起的邻格误选。
+    let hovered = null;
+    let hoveredMarker = null;
+    function updateReadout(w) {
+        ui.readout.textContent = `${w.lon.toFixed(5)}°E · ${w.lat.toFixed(5)}°N · WGS84${state.gcj && state.basemap !== 'none' ? ' · 高德底图已纠偏' : ''}`;
+    }
+    function hideGridTip() {
+        if (hovered) hovered.tip.remove();
+        hovered = null;
+    }
+
+    function showGridTip(event, position) {
+        if (state.measuring || hoveredMarker || event.propagatedFrom || event.layer) return hideGridTip();
+        const cell = locateCell(position.lon, position.lat);
+        if (!cell) return hideGridTip();
+        const layer = state.swipe && event.containerPoint.x >= state.swipeX ? 'age65_share_pct' : activeLeftLayer();
+        // 跨格复用同一个提示，避免淡出时叠上上一格的数字。
+        if (!hovered) {
+            const tip = window.L.tooltip({className: 'hrw-tooltip', direction: 'top', offset: [0, -6]})
+                .setLatLng(event.latlng).setContent(tooltipFor(cell, layer)).addTo(state.map);
+            hovered = {cell, layer, tip};
+        } else {
+            if (hovered.cell !== cell || hovered.layer !== layer) {
+                hovered.tip.setContent(tooltipFor(cell, layer));
+                hovered.cell = cell;
+                hovered.layer = layer;
+            }
+            hovered.tip.setLatLng(event.latlng);
+        }
+    }
+
+    function selectAt(event) {
+        if (state.measuring) return onMeasureClick(event);
+        if (event.propagatedFrom || event.layer) return;
+        const position = fromMap(event.latlng);
+        updateReadout(position);
+        if (hovered) showGridTip(event, position);
+        const cell = locateCell(position.lon, position.lat);
+        if (cell) selectCell(cell.i, {pan: false});
     }
 
     function buildCellPolygons(renderer, pane, layerGetter, store) {
         const L = window.L;
         const group = L.layerGroup();
         state.cells.forEach((cell) => {
-            const polygon = L.polygon(cellLatLngs(cell), {...styleFor(cell, layerGetter()), renderer, pane});
-            polygon.on('click', () => selectCell(cell.i, {pan: false}));
-            polygon.bindTooltip(() => tooltipFor(cell, layerGetter()), {sticky: true, className: 'hrw-tooltip', direction: 'top'});
+            const polygon = L.polygon(cellLatLngs(cell), {
+                ...styleFor(cell, layerGetter()), renderer, pane, interactive: false
+            });
             store.push(polygon);
             group.addLayer(polygon);
         });
         return group;
+    }
+
+    function missingReason(cell) {
+        if (!cell.land) return '水域占比 ≥ 50%';
+        if (!cell.p.positive_population_support || !isNum(cell.p.age65_share_pct)) return '人口资料不足';
+        return '地表温度缺测';
     }
 
     function tooltipFor(cell, layer) {
@@ -523,10 +721,12 @@
         const town = state.townships[cell.township];
         wrapper.appendChild(el('strong', null, town ? town.properties.name_zh : '都昌县'));
         let text;
-        if (!cell.land) text = '湖面（不评分）';
-        else if (layer === 'daily') text = !isLevel(currentHazard()) ? UNKNOWN_RISK : cell.scored ? `${demoPrefix()}当日 ${combineDailyLevel(currentHazard(), cell.level)} 级 · 综合分 ${fmt(cell.score, 0)}` : '无常住人口';
-        else if (layer === 'score') text = cell.scored ? `综合分 ${fmt(cell.score, 0)} · ${levelInfo(cell.level).label}` : '无常住人口';
-        else if (layer === 'bivariate') text = cell.scored ? `${cell.bivariate.toUpperCase()} · 地表 ${fmt(cell.p.q3_lst_c_mean, 1)} °C · 65+ ${fmt(cell.p.age65_share_pct, 1)}%` : '无常住人口';
+        if (!cell.land || (!cell.scored && ['score', 'daily', 'bivariate', 'compare'].includes(layer))) {
+            text = missingReason(cell) + '（不评分）';
+        } else if (layer === 'compare') text = comparison.tooltip(cell);
+        else if (layer === 'daily') text = !isLevel(currentHazard()) ? UNKNOWN_RISK : `${demoPrefix()}当日 ${combineDailyLevel(currentHazard(), cell.level)} 级 · 综合分 ${fmt(cell.score, 1)}`;
+        else if (layer === 'score') text = `综合分 ${fmt(cell.score, 1)} · ${levelInfo(cell.level).label}`;
+        else if (layer === 'bivariate') text = `${cell.bivariate.toUpperCase()} · 地表 ${fmt(cell.p.q3_lst_c_mean, 1)} °C · 65+ ${fmt(cell.p.age65_share_pct, 1)}%`;
         else if (layer === 'facility_km') text = `距可达性参考点 ${fmt(cell.facility_km, 1)} km（直线）`;
         else {
             const spec = RAW_LAYERS[layer];
@@ -541,6 +741,7 @@
     }
 
     function restyleCells() {
+        hideGridTip();
         const left = activeLeftLayer();
         state.polygonsLeft.forEach((polygon, i) => polygon.setStyle(styleFor(state.cells[i], left)));
         if (state.swipe) {
@@ -558,10 +759,11 @@
                 return index !== undefined && state.cells[index].gi_bin > 0;
             };
             const bucket = segments[cell.gi_bin >= 2 ? 2 : 1];
-            if (!neighbor(-1, 0)) bucket.push([toMap(cell.west, cell.north), toMap(cell.east, cell.north)]);
-            if (!neighbor(1, 0)) bucket.push([toMap(cell.west, cell.south), toMap(cell.east, cell.south)]);
-            if (!neighbor(0, -1)) bucket.push([toMap(cell.west, cell.north), toMap(cell.west, cell.south)]);
-            if (!neighbor(0, 1)) bucket.push([toMap(cell.east, cell.north), toMap(cell.east, cell.south)]);
+            const [nw, ne, se, sw] = cellLatLngs(cell);
+            if (!neighbor(-1, 0)) bucket.push([nw, ne]);
+            if (!neighbor(1, 0)) bucket.push([sw, se]);
+            if (!neighbor(0, -1)) bucket.push([nw, sw]);
+            if (!neighbor(0, 1)) bucket.push([ne, se]);
         });
         return segments;
     }
@@ -628,7 +830,7 @@
         Object.keys(state.overlays).forEach((key) => {
             const layer = state.layers[key];
             if (!layer) return;
-            if (state.overlays[key]) layer.addTo(state.map);
+            if (state.overlays[key] && (state.layer !== 'compare' || key === 'townships')) layer.addTo(state.map);
             else layer.remove();
         });
         renderPoiLabels();
@@ -643,9 +845,20 @@
         return !state.townFilter || (state.townFilter === '__unknown__' ? !point.township : point.township === state.townFilter);
     }
 
+    function villageCell(point) {
+        // 以本页原生网格为准。旧目录、近似坐标和错位的分数不能用于当日着色或巡访单。
+        if (!['verified', 'publicly_listed'].includes(point.verification_status) ||
+            point.coordinate_system !== 'WGS84' || !point.cell_id) return null;
+        const cell = locateCell(point.lon_wgs84, point.lat_wgs84);
+        if (!cell || cell.id !== point.cell_id || point.static_score !== cell.score ||
+            point.static_level !== cell.level ||
+            point.risk_data_status !== (cell.scored ? 'available' : 'no_grid_data')) return null;
+        return cell;
+    }
+
     function villageDailyLevel(point) {
-        if (point.risk_data_status === 'no_grid_data' || !isLevel(point.static_level)) return null;
-        return combineDailyLevel(currentHazard(), point.static_level);
+        const cell = state.daily?.freshVillages && villageCell(point);
+        return cell?.scored ? combineDailyLevel(currentHazard(), cell.level) : null;
     }
 
     function buildPoiCatalog() {
@@ -675,7 +888,7 @@
         } else if (entry.kind === 'candidates') color = '#258896';
         else if (entry.kind === 'cooling') color = '#2466b0';
         return {
-            pane: 'pointPane', renderer: state.poiRenderer,
+            pane: 'pointPane', renderer: state.poiRenderer, bubblingMouseEvents: false,
             radius: selected ? 8 : entry.kind === 'villages' ? 4.5 : 6,
             color: selected ? '#a74407' : entry.kind === 'candidates' ? color : '#fff',
             weight: selected ? 3 : 1.8, fillColor: color,
@@ -703,8 +916,18 @@
         state.poiById.forEach((entry) => {
             if (!matchesTown(entry.point)) return;
             const marker = window.L.circleMarker(toMap(entry.point.lon_wgs84, entry.point.lat_wgs84), poiStyle(entry));
+            marker.on('mouseover', () => {
+                hoveredMarker = marker;
+                hideGridTip();
+            });
+            marker.on('mouseout remove', () => {
+                if (hoveredMarker === marker) hoveredMarker = null;
+            });
             marker.bindTooltip(() => poiTooltip(entry), {direction: 'top', className: 'hrw-tooltip'});
-            marker.on('click', () => selectPoi(entry.id, {reveal: true}));
+            marker.on('click', () => {
+                if (state.measuring) onMeasureClick({latlng: marker.getLatLng()});
+                else selectPoi(entry.id, {reveal: true});
+            });
             state.layers[entry.kind].addLayer(marker);
             state.poiMarkers.set(entry.id, marker);
         });
@@ -714,6 +937,7 @@
     function renderPoiLabels() {
         if (!state.map || !state.layers.poiLabels) return;
         state.layers.poiLabels.clearLayers();
+        if (state.layer === 'compare') return;
         if (!isNum(state.map.getZoom()) || state.map.getZoom() < 14) return;
         const bounds = state.map.getBounds();
         const occupied = new Set();
@@ -778,29 +1002,49 @@
         state.panes.labelPane.style.pointerEvents = 'none';
         state.panes.labelTextPane.style.pointerEvents = 'none';
 
-        state.rendererLeft = L.canvas({padding: 0.5, tolerance: 4, pane: 'cellPane'});
+        state.rendererLeft = L.canvas({padding: 0.5, pane: 'cellPane'});
         state.layers.cells = buildCellPolygons(state.rendererLeft, 'cellPane', activeLeftLayer, state.polygonsLeft).addTo(state.map);
         buildOverlays();
 
-        const bounds = L.latLngBounds(state.cells.map((cell) => toMap(cell.lon, cell.lat)));
+        const bounds = L.latLngBounds(state.cells.flatMap(cellLatLngs));
         state.countyBounds = bounds;
         state.map.fitBounds(bounds, {padding: [16, 16]});
         state.map.setMaxBounds(bounds.pad(0.6));
         L.control.scale({position: 'bottomleft', imperial: false, maxWidth: 120}).addTo(state.map);
         L.control.attribution({position: 'bottomright', prefix: false}).addTo(state.map).addAttribution(attributionText());
 
+        // 无交互点时，直接用原生鼠标事件。画布会节流移动，快速划过后提示可能停在前一格。
+        const showPoints = () => state.layer !== 'compare' &&
+            Object.keys(POI_KINDS).some((kind) => state.overlays[kind]);
+        ui.map.addEventListener('mousemove', (event) => {
+            const latlng = state.map.mouseEventToLatLng(event);
+            const position = fromMap(latlng);
+            updateReadout(position);
+            if (showPoints()) return;
+            if (event.buttons || event.target.closest('.leaflet-control, .leaflet-marker-icon')) return hideGridTip();
+            const containerPoint = state.map.mouseEventToContainerPoint(event);
+            showGridTip({latlng, containerPoint}, position);
+        }, {passive: true, capture: true});
+        ui.map.addEventListener('pointerleave', () => {
+            hoveredMarker = null;
+            hideGridTip();
+        });
         state.map.on('mousemove', (event) => {
-            const w = fromMap(event.latlng);
-            ui.readout.textContent = `${w.lon.toFixed(5)}°E · ${w.lat.toFixed(5)}°N · WGS84${state.gcj ? ' · 高德底图已纠偏' : ''}`;
+            if (showPoints()) showGridTip(event, fromMap(event.latlng));
         });
         state.map.on('zoomend', updateZoomClasses);
         state.map.on('zoomend moveend', renderPoiLabels);
         state.map.on('move zoom resize', updateSwipeClip);
-        state.map.on('click', onMeasureClick);
+        state.map.on('mouseout movestart zoomstart', hideGridTip);
+        state.map.on('click', selectAt);
         state.map.on('dblclick', finishMeasure);
         updateZoomClasses();
         setBasemap(state.basemap);
         ui.mapLoading.hidden = true;
+        if (window.ResizeObserver) {
+            const resize = new window.ResizeObserver(() => state.map.invalidateSize({debounceMoveend: true}));
+            resize.observe(ui.map);
+        }
         window.setTimeout(() => state.map.invalidateSize(), 80);
     }
 
@@ -814,13 +1058,14 @@
     // 卷帘对比
     // ------------------------------------------------------------------
     function setSwipe(enabled) {
+        if (enabled && (state.layer === 'compare' || !state.map)) return;
         state.swipe = enabled;
         ui.swipe.setAttribute('aria-pressed', String(enabled));
         ui.swipeHandle.hidden = !enabled;
         app.classList.toggle('hrw-swiping', enabled);
         if (enabled) {
             if (!state.layers.cellsRight) {
-                state.rendererRight = window.L.canvas({padding: 0.5, tolerance: 4, pane: 'cellPaneRight'});
+                state.rendererRight = window.L.canvas({padding: 0.5, pane: 'cellPaneRight'});
                 state.layers.cellsRight = buildCellPolygons(state.rendererRight, 'cellPaneRight', () => 'age65_share_pct', state.polygonsRight);
             }
             state.layers.cellsRight.addTo(state.map);
@@ -880,7 +1125,9 @@
     // 测距
     // ------------------------------------------------------------------
     function setMeasure(enabled) {
+        if (!state.map) return;
         state.measuring = enabled;
+        hideGridTip();
         ui.measure.setAttribute('aria-pressed', String(enabled));
         app.classList.toggle('hrw-measuring', enabled);
         if (enabled) state.map.doubleClickZoom.disable();
@@ -909,7 +1156,7 @@
         const dots = state.measurePoints.map((point) => L.circleMarker(point, {pane: 'selectionPane', radius: 4, color: '#A74407', fillColor: '#fff', fillOpacity: 1, weight: 2, interactive: false}));
         const label = L.tooltip({permanent: true, direction: 'right', className: 'hrw-measure-label', offset: [8, 0]})
             .setLatLng(event.latlng)
-            .setContent(state.measurePoints.length > 1 ? `${fmt(total, 2)} km（双击结束）` : '继续点击下一点');
+            .setContent(state.measurePoints.length > 1 ? `${fmt(total, 2)} km（分段直线，双击结束）` : '继续点击下一点');
         state.layers.measure = L.layerGroup([line, ...dots, label]).addTo(state.map);
     }
 
@@ -938,13 +1185,20 @@
         if (state.swipe) {
             nodes.push(el('div', 'hrw-legend-title', '卷帘对比'));
             nodes.push(el('p', 'hrw-legend-note', '左：晴空地表温度；右：65+ 人口比例。拖动中线比较。'));
+        } else if (state.layer === 'compare') {
+            nodes.push(el('div', 'hrw-legend-title', comparison.title()));
+            comparison.legend().forEach((row) => nodes.push(legendRow(row.color, row.label)));
+            nodes.push(legendRow(COMPARISON_UNKNOWN, '无可比资料', 'is-muted'));
+            if (state.basemap === 'none') nodes.push(legendRow(WATER_FILL, '水域达到一半', 'is-muted'));
+            ui.legend.replaceChildren(...nodes);
+            return;
         } else if (state.layer === 'daily' || state.layer === 'score') {
             const day = currentDay();
             nodes.push(el('div', 'hrw-legend-title', state.layer === 'daily' ? `当日风险 · ${day ? dayLabel(day.date) : '预报不可用'}` : '综合热风险分'));
             state.meta.score_method.levels.slice().reverse().forEach((info) => {
                 const range = state.layer === 'score'
-                    ? ['< 20', '20–40', '40–60', '60–80', '≥ 80'][info.level]
-                    : ['无高温', '', '', '', ''][info.level];
+                    ? ['< 20', '20 至 < 40', '40 至 < 60', '60 至 < 80', '≥ 80'][info.level]
+                    : ['未达关注线', '', '', '', ''][info.level];
                 nodes.push(legendRow(info.color, `${info.level} 级 ${info.label}${range ? ` · ${range}` : ''}`));
             });
         } else if (state.layer === 'bivariate') {
@@ -975,8 +1229,8 @@
             });
             nodes.push(el('p', 'hrw-legend-note', '全县六分位，相对比较'));
         }
-        nodes.push(legendRow(NODATA_FILL, '无常住人口 / 无数据', 'is-muted'));
-        if (state.basemap === 'none') nodes.push(legendRow(WATER_FILL, '湖面（不评分）', 'is-muted'));
+        nodes.push(legendRow(NODATA_FILL, '人口资料不足或缺数据', 'is-muted'));
+        if (state.basemap === 'none') nodes.push(legendRow(WATER_FILL, '水域占比 ≥ 50%（不评分）', 'is-muted'));
         if (state.overlays.hotspot) {
             const row = el('div', 'hrw-legend-row hrw-legend-line');
             row.append(el('i', 'is-hotspot'), el('span', null, '统计热点（实线强显著）'));
@@ -1022,8 +1276,14 @@
     }
 
     function updateInspector() {
-        renderPoiDetails();
         const cell = state.cells[state.selected];
+        if (state.layer === 'compare') {
+            const reason = cell && !cell.scored ? missingReason(cell) +
+                (!cell.land && cell.p.positive_population_support ? '，有人口模型值，请核对位置。' : '，暂不排名。') : '';
+            comparison.details(cell, reason);
+            return;
+        }
+        renderPoiDetails();
         if (!cell) {
             ui.place.textContent = '未匹配评分网格';
             ui.coords.textContent = '';
@@ -1044,27 +1304,31 @@
         ui.coords.textContent = `${cell.lon.toFixed(5)}°E · ${cell.lat.toFixed(5)}°N（网格中心，WGS84）`;
 
         if (!cell.land) {
-            ui.score.textContent = '湖面';
+            ui.score.textContent = '—';
             ui.levelChip.textContent = '不评分';
             ui.levelChip.style.backgroundColor = WATER_FILL;
             ui.levelChip.style.color = '#10324a';
-            ui.scoreSub.textContent = '近似永久水域 ≥ 50%，不参与评分与排名。';
+            ui.scoreSub.textContent = cell.p.positive_population_support
+                ? '水域占比 ≥ 50%。该格有人口模型值，须核对陆地与聚落位置，暂不排名。'
+                : '水域占比 ≥ 50%，且人口资料不足，暂不排名。';
             ui.dailyChip.textContent = '—';
             ui.dailyChip.style.backgroundColor = '';
         } else if (!cell.scored) {
             ui.score.textContent = '—';
-            ui.levelChip.textContent = '无常住人口';
+            ui.levelChip.textContent = missingReason(cell);
             ui.levelChip.style.backgroundColor = NODATA_FILL;
             ui.levelChip.style.color = '#2A2620';
-            ui.scoreSub.textContent = 'ASPECT 模型显示该格无常住人口，不参与评分。';
+            ui.scoreSub.textContent = !cell.p.positive_population_support
+                ? '人口模型缺少正值支持，无法确认这里是否有人居住，暂不排名。'
+                : '缺少评分所需的观测或人口结构资料，暂不排名。';
             ui.dailyChip.textContent = '—';
             ui.dailyChip.style.backgroundColor = '';
         } else {
-            ui.score.textContent = fmt(cell.score, 0);
+            ui.score.textContent = fmt(cell.score, 1);
             levelChip(ui.levelChip, cell.level);
             const span = cell.top_pct_p95 - cell.top_pct_p05;
             const stable = span <= state.meta.stability.stable_span_pct;
-            ui.scoreSub.textContent = `全县前 ${fmt(cell.top_pct, 0)}%；权重扰动区间 前 ${fmt(cell.top_pct_p05, 0)}–${fmt(cell.top_pct_p95, 0)}%，${stable ? '排名稳定' : '排名对权重较敏感'}`;
+            ui.scoreSub.textContent = `可评分格中前 ${fmt(cell.top_pct, 1)}%。权重变化时为前 ${fmt(cell.top_pct_p05, 1)}–${fmt(cell.top_pct_p95, 1)}%，${stable ? '在此扰动范围内较稳定' : '排名对权重较敏感'}`;
             levelChip(ui.dailyChip, combineDailyLevel(currentHazard(), cell.level), demoPrefix());
         }
 
@@ -1085,7 +1349,9 @@
                 : cell.gi_bin <= -1 ? '显著冷点' : '不显著';
         fact(ui.facts, '统计热点', cell.scored ? `${hotspotText} · z = ${fmt(cell.gi_z, 2)}` : '—');
         fact(ui.facts, '模型可达性参考点', facility ? `${referenceName(facility)} · ${fmt(cell.facility_km, 1)} km（直线）` : '—');
-        fact(ui.facts, '近似永久水域', `${fmt(cell.p.permanent_water_pct, 1)}%`);
+        const water = cell.p.permanent_water_pct;
+        // 接近水域阈值时保留输入精度，避免两侧都显示为 50.0%。
+        fact(ui.facts, '近似永久水域', `${fmt(water, Math.abs(water - 50) < 0.05 ? 4 : 1)}%`);
         fact(ui.facts, '表面高程', `${fmt(cell.p.mean_elevation_m, 0)} m`);
         fact(ui.facts, 'Q3 合格观测', `${cell.p.q3_dates} / ${cell.p.local_available_dates} 天`);
 
@@ -1093,12 +1359,15 @@
         fact(ui.provenance, 'cell ID', cell.id);
         fact(ui.provenance, 'MODIS row / col', `${cell.row} / ${cell.col}`);
         fact(ui.provenance, '乡镇归属', cell.townshipMethod === 'polygon' ? 'OSM 多边形' : '最近乡镇驻地（多边形缝隙）');
-        fact(ui.provenance, '显示几何', '中心保持正交近似格');
+        fact(ui.provenance, '显示几何', 'MODIS 原生四角，与点落格一致');
     }
 
     function selectCell(index, options) {
         if (index < 0 || index >= state.cells.length) return;
         state.selected = index;
+        ui.search.value = '';
+        clearLinkWarning();
+        if (!state.dailyLoaded) state.earlyChoice.cell = true;
         if (!options || !options.keepPoi) {
             const previous = state.selectedPoiId;
             state.selectedPoiId = null;
@@ -1122,6 +1391,9 @@
         if (!entry) return;
         const previous = state.selectedPoiId;
         state.selectedPoiId = id;
+        clearLinkWarning();
+        // 手动改选时也别把上一处的地名留在搜索框内。
+        if (state.searchByLabel.get(ui.search.value) !== id) ui.search.value = '';
         syncSelectedPoi();
         [previous, id].forEach((key) => {
             if (state.poiMarkers.has(key)) state.poiMarkers.get(key).setStyle(poiStyle(state.poiById.get(key)));
@@ -1132,7 +1404,7 @@
         if (state.map && options.pan !== false) {
             state.map.flyTo(toMap(entry.point.lon_wgs84, entry.point.lat_wgs84), Math.max(state.map.getZoom(), 14), {duration: 0.6});
         }
-        if (options.reveal && window.matchMedia && window.matchMedia('(max-width: 1280px)').matches) {
+        if (options.reveal && state.layer !== 'compare' && window.matchMedia && window.matchMedia('(max-width: 1280px)').matches) {
             ui.poiDetails.scrollIntoView({behavior: 'smooth', block: 'start'});
         }
     }
@@ -1140,14 +1412,16 @@
     function syncSelectedPoi() {
         if (!state.selectedPoiId) return;
         const entry = state.poiById.get(state.selectedPoiId);
-        if (!entry || !matchesTown(entry.point)) {
+        if (!entry || (state.layer !== 'compare' && !matchesTown(entry.point))) {
             state.selectedPoiId = null;
             state.selected = -1;
             return;
         }
         const point = entry.point;
-        const index = point.risk_data_status !== 'no_grid_data' && point.cell_id ? state.cellById.get(point.cell_id) : undefined;
-        state.selected = index === undefined ? -1 : index;
+        // 有对应格但未评分时仍需显示水域或缺测理由。标为缺资料的点不可借用别格的有效分。
+        const index = state.cellById.get(point.cell_id);
+        const cell = entry.kind === 'villages' ? villageCell(point) : state.cells[index];
+        state.selected = cell && (!cell.scored || point.risk_data_status !== 'no_grid_data') ? index : -1;
     }
 
     function safeSourceUrl(value) {
@@ -1218,10 +1492,17 @@
         if (p.verification_note && (!locationVerified || p.verification_note !== p.location_verification_note)) fact(details, '核验说明', p.verification_note);
         if (entry.kind === 'villages') {
             fact(details, '聚落级别', {administrative_village: '行政村', natural_village: '自然村', hamlet: '小聚落（行政级别待核验）', village: '村落（行政级别待核验）'}[p.settlement_level] || '行政村 / 自然村级别待核验');
-            fact(details, '人口', isNum(p.population) ? `${fmt(p.population, 0)} 人` : '待补充（未知）');
-            fact(details, '老人比例', isNum(p.elderly_ratio) ? `${fmt(p.elderly_ratio * 100, 1)}%` : '待补充（未知）');
+            fact(details, '村常住人口', '待补充（未知）');
+            fact(details, '村老年人口比例', '待核实，不从网格换算');
             fact(details, '距已收录医疗机构', isNum(p.nearest_medical_km) ? `${fmt(p.nearest_medical_km, 1)} km（直线）` : '暂无可用记录，不代表附近无机构');
-            if (!isLevel(p.static_level)) fact(details, '风险数据', '网格数据缺失，仅供县级天气参考');
+            if (!villageCell(p) && isLevel(p.static_level)) {
+                fact(details, '风险数据', '点位来源或网格对应关系待核对，暂不按此点分级。');
+            } else if (!isLevel(p.static_level)) {
+                const cell = villageCell(p);
+                fact(details, '风险数据', cell && !cell.scored
+                    ? missingReason(cell) + '，暂不评分，仅供县级天气参考'
+                    : '网格数据缺失，仅供县级天气参考');
+            }
         } else {
             if (locationVerified) fact(details, '开放时间', p.open_hours || '未提供');
             fact(details, '开放情况', p.open_hours ? `来源记录时段：${p.open_hours}；当前开放情况待核实` : '开放情况待核实');
@@ -1295,7 +1576,7 @@
         const metadata = state.daily && state.daily.poi_metadata;
         ui.poiCoverageNote.textContent = `${metadata && metadata.coverage_note || '这里比较点位收录数量，不是行政村完整覆盖率。0 表示尚未收录，不代表当地没有村或机构。'}${unknown || unknownDirectory ? ` 另有 ${unknown} 个地图点、${unknownDirectory} 条待定位资料的乡镇归属待核验。` : ''}`;
         ui.poiSources.replaceChildren();
-        (metadata && Array.isArray(metadata.sources) ? metadata.sources : []).forEach((source) => {
+        (metadata && Array.isArray(metadata.sources) ? metadata.sources : []).filter(isRecord).forEach((source) => {
             const li = el('li');
             li.append(sourceLink(source.name || source.id, source.url), el('span', null, source.license ? ` · ${source.license}` : ''));
             ui.poiSources.appendChild(li);
@@ -1369,6 +1650,8 @@
     }
 
     function setTownFilter(name, zoom) {
+        if (!state.dailyLoaded) state.earlyChoice.town = true;
+        clearLinkWarning();
         state.townFilter = name;
         state.poiListLimit = 20;
         state.unmappedListLimit = 20;
@@ -1395,8 +1678,8 @@
     function renderDays() {
         ui.days.replaceChildren();
         ui.forecastSource.textContent = forecastSourceText();
-        if (!state.daily || !state.daily.days.length) {
-            ui.days.appendChild(el('p', 'hrw-empty', `${UNKNOWN_RISK}：地图显示静态综合风险。`));
+        if (!isCurrent()) {
+            ui.days.appendChild(el('p', 'hrw-empty', `${UNKNOWN_RISK}。仍可查阅静态地图。`));
             return;
         }
         state.daily.days.forEach((day, index) => {
@@ -1409,21 +1692,24 @@
             const swatch = el('i');
             swatch.style.backgroundColor = info.color;
             const levelText = el('strong');
-            levelText.append(swatch, document.createTextNode(isLevel(hazard) ? `${demoPrefix()}${hazard} 级 ${day.label || levelInfo(hazard).label}` : UNKNOWN_RISK));
-            const temps = `${fmt(day.temperature_max, 0)}° / ${fmt(day.temperature_min, 0)}°`;
+            levelText.append(swatch, document.createTextNode(isLevel(hazard) ? `${demoPrefix()}${hazard} 级 ${dayTitle(day)}` : (day.history_uncertain ? `可能 ${day.minimum_level}–${day.maximum_level} 级` : UNKNOWN_RISK)));
+            const temps = `${day.temperature_max}° / ${day.temperature_min}°`;
             button.append(
                 el('span', 'hrw-day-date', dayLabel(day.date)),
-                el('span', 'hrw-day-flag', isLevel(hazard) && day.escalated ? (day.hot_night ? '热夜 +1' : '热浪 +1') : ''),
+                el('span', 'hrw-day-flag', isLevel(hazard) && day.escalated ? (day.hot_night ? '最低温高' : '连续高温') : (day.history_uncertain ? '待核' : '')),
                 levelText,
                 el('span', 'hrw-day-temp', temps)
             );
-            button.title = isLevel(hazard) ? `${demoPrefix()}${dayReasons(day).join('；') || (hazard === 0 ? '无高温' : day.label || '热危险')}` : UNKNOWN_RISK;
+            button.title = isLevel(hazard) ? demoPrefix() + (dayReasons(day).join('，') || dayTitle(day)) : uncertainText(day) || UNKNOWN_RISK;
             button.addEventListener('click', () => setDay(index));
             ui.days.appendChild(button);
         });
     }
 
     function setDay(index) {
+        if (!isCurrent() || !state.daily.days[index]) return refreshAfterMidnight();
+        ui.printSheet.replaceChildren();
+        state.selectedDate = state.daily.days[index].date;
         state.dayIndex = index;
         syncDailyLayer();
         Array.from(ui.days.querySelectorAll('.hrw-day')).forEach((button, k) => button.setAttribute('aria-selected', String(k === index)));
@@ -1436,28 +1722,61 @@
         updateUrl();
     }
 
-    function priorityForDay() {
+    // 与后端相同的字符顺序。同分仅稳定列示，不从旧缓存的估计人数或理由推断。
+    function byText(a, b) {
+        const x = Array.from(a), y = Array.from(b);
+        for (let i = 0; i < Math.min(x.length, y.length); i += 1) {
+            const delta = x[i].codePointAt(0) - y[i].codePointAt(0);
+            if (delta) return delta;
+        }
+        return x.length - y.length;
+    }
+
+    function priorityForDay(limit = 5) {
         if (!state.daily || !isLevel(currentHazard())) return [];
         const entry = state.daily.priority[state.dayIndex];
         if (!entry || !Array.isArray(entry.villages) || entry.date !== currentDay().date) return [];
-        const ranked = new Map(entry.villages.map((point) => [poiId(point, 'villages'), point]));
-        const ids = Array.isArray(entry.village_ids) ? entry.village_ids : Array.from(ranked.keys());
-        return ids.map((id) => {
+        const ids = Array.isArray(entry.village_ids) ? entry.village_ids :
+            entry.villages.filter(Boolean).map((p) => poiId(p, 'villages'));
+        const ranked = [];
+        for (const id of new Set(ids)) {
+            // 仅使用当前目录中有资格的村点，禁用旧榜单中独有的点和重复编号。
             const record = state.poiById.get(id);
-            const point = record ? {...ranked.get(id), ...record.point} : ranked.get(id);
-            if (!point || !matchesTown(point) || !isLevel(point.static_level) || point.potential_duplicate || point.priority_eligible === false) return null;
-            const reasons = [`静态风险分 ${fmt(point.static_score, 0)}`];
-            if (isNum(point.nearest_medical_km)) reasons.push(`距已收录医疗机构 ${fmt(point.nearest_medical_km, 1)} km（直线）`);
-            const displayReasons = Array.isArray(point.reasons) ? point.reasons.slice() : reasons;
-            return {...point, daily_level: villageDailyLevel(point), reasons: displayReasons};
-        }).filter((point) => point && isLevel(point.daily_level)).slice(0, 5);
+            if (!record || record.kind !== 'villages') continue;
+            const point = record.point;
+            if (!matchesTown(point) || typeof point.name !== 'string' || !point.name ||
+                point.potential_duplicate || point.priority_eligible !== true || point.priority_exclusion_reason ||
+                !isNum(point.static_score) || point.static_score < 0 || point.static_score > 100) continue;
+            const level = villageDailyLevel(point);
+            if (!isLevel(level)) continue;
+            const reasons = [`静态风险分 ${fmt(point.static_score, 1)}`];
+            const cell = state.cells[state.cellById.get(point.cell_id)];
+            if (cell.gi_bin > 0) reasons.push('位于统计显著热点');
+            if (isNum(cell.facility_km) && cell.facility_km >= 3) {
+                reasons.push(`距可达性参考点 ${fmt(cell.facility_km, 1)} km（直线）`);
+            }
+            ranked.push({id, name: point.name, township: point.township, cell_id: point.cell_id,
+                static_score: point.static_score, daily_level: level, reasons});
+        }
+        ranked.sort((a, b) => b.daily_level - a.daily_level || b.static_score - a.static_score ||
+            byText(a.name, b.name) || byText(String(a.id), String(b.id)));
+        return limit ? ranked.slice(0, limit) : ranked;
     }
 
     function renderPriority() {
         ui.priorityList.replaceChildren();
-        const villages = priorityForDay();
+        const ranked = priorityForDay(0);
+        const villages = ranked.slice(0, 5);
         const known = isLevel(currentHazard());
-        ui.priorityNote.textContent = known ? `${demoPrefix()}${state.townFilter && state.townFilter !== '__unknown__' ? state.townFilter + ' · ' : ''}按当日风险、静态风险分、已知老人数排序；人口未知不记为 0，疑似同名点待核验后再参与排序。` : '仅保留静态风险参考，天气恢复后生成当日巡访顺序。';
+        const day = currentDay();
+        ui.actionDate.textContent = day ? dayLabel(day.date) + ' 行动' : '等待预报';
+        ui.priorityNote.textContent = known ? `${demoPrefix()}${state.townFilter && state.townFilter !== '__unknown__' ? state.townFilter + ' · ' : ''}按当日等级、静态分排序。同分按名称和编号列示。村级人口待核实，不参与排序。来源待核、疑似重复或网格不符的点暂不入选。公开点请先核实。` : uncertainText(currentDay()) || '仅保留静态风险参考，天气恢复后生成当日巡访顺序。';
+        if (ranked.length > 5) {
+            const last = villages[4];
+            const tied = ranked.slice(5).filter((point) => point.daily_level === last.daily_level &&
+                point.static_score === last.static_score);
+            if (tied.length) ui.priorityNote.textContent += `另有 ${tied.length} 个点与第 5 位同分。`;
+        }
         if (!villages.length) {
             ui.priorityList.appendChild(el('li', 'hrw-empty', !known ? UNKNOWN_RISK : '当前范围暂无可参与风险排序的村点；可在点位列表查看已收录资料。'));
         }
@@ -1474,47 +1793,55 @@
             item.appendChild(button);
             ui.priorityList.appendChild(item);
         });
-        renderActionCard(villages.length ? villages[0].daily_level : currentHazard());
+        // 城乡筛选和榜首村庄不得改变全县照护提示。
+        renderActionCard(currentHazard());
     }
 
     function renderActionCard(level) {
-        const cards = (state.daily && state.daily.action_cards) || state.meta.action_cards || {};
+        const cards = (state.daily && state.daily.action_cards) || {};
         const card = isLevel(level) && isLevel(currentHazard()) ? cards[String(level)] : null;
-        if (!card) {
+        if (!card || !Array.isArray(card.doctor) || !Array.isArray(card.caregiver)) {
             ui.actionCard.replaceChildren(
                 el('div', 'hrw-action-title', UNKNOWN_RISK),
-                el('p', 'hrw-empty', '有效天气预报恢复前，暂不生成当日分级行动卡。静态风险、村点和避暑点仍可查阅。')
+                el('p', 'hrw-empty', uncertainText(currentDay()) ?
+                    '已知预报气温偏高。尽量避开最热时段外出，约好谁去看看老人。请另查当地最新预警。' :
+                    '暂不生成分级行动卡。出门前请另查当地最新预警，静态图不能判断所选日期的天气。')
             );
             return;
         }
         const title = el('div', 'hrw-action-title');
         const chip = el('span', 'hrw-level-chip hrw-level-chip--small');
         levelChip(chip, level, demoPrefix());
-        title.append(el('strong', null, `行动卡 · ${card.title}`), chip);
+        title.append(el('strong', null, `县级照护参考 · ${card.title}`), chip);
         const doctor = el('ul');
         card.doctor.forEach((line) => doctor.appendChild(el('li', null, line)));
         const caregiver = el('ul');
         card.caregiver.forEach((line) => caregiver.appendChild(el('li', null, line)));
-        ui.actionCard.replaceChildren(title, el('h3', null, '医生'), doctor, el('h3', null, '家属与照护者'), caregiver);
+        ui.actionCard.replaceChildren(title, el('h3', null, '家属与照护者'), caregiver, el('h3', null, '医生'), doctor);
     }
 
     function updateHeader() {
         const day = currentDay();
         if (ui.metaDay) ui.metaDay.textContent = day ? dayLabel(day.date) : '预报不可用';
+        const when = day ? (day.date === localDate() ? '今天' : dayLabel(day.date)) : '';
         if (!isLevel(currentHazard())) {
-            ui.title.textContent = UNKNOWN_RISK;
-            ui.lede.textContent = '有效天气预报暂不可用，地图显示静态综合热风险分；暂不生成当日等级和巡访顺序。';
+            ui.title.textContent = day?.history_uncertain ? demoPrefix() + when + '预报 ' + day.temperature_max + ' °C' : UNKNOWN_RISK;
+            ui.lede.textContent = day?.history_uncertain ?
+                '尽量避开最热时段外出，约好谁去看看老人。前期记录不全，热危险可能为 ' +
+                day.minimum_level + '–' + day.maximum_level + ' 级，暂不列巡访顺序。' :
+                '当前没有可核实的预报。请另查当地最新预警。静态地图仅供参考，暂不生成当日等级和巡访顺序。';
             return;
         }
         const top = priorityForDay()[0];
-        const when = day.date === localDate() ? '今天' : dayLabel(day.date);
-        ui.title.textContent = `${demoPrefix()}${when}先去哪几个村`;
+        ui.title.textContent = demoPrefix() + when + '的都昌热风险';
         const reasons = dayReasons(day).length ? `（${dayReasons(day).join('，')}）` : '';
         if (!day.level) {
-            ui.lede.textContent = `${demoPrefix()}${when}都昌无高温（最高 ${fmt(day.temperature_max, 0)} °C），按常规随访。${top ? `静态风险最高的已收录聚落点：${top.name}（综合分 ${fmt(top.static_score, 0)}）。` : ''}`;
+            ui.lede.textContent = `${demoPrefix()}${when}预报最高 ${day.temperature_max} °C，未达本站 33 °C 关注线。仍需留意当地预警和室内情况。${top ? `静态风险最高的已收录聚落点：${top.name}（综合分 ${fmt(top.static_score, 1)}）。` : ''}`;
             return;
         }
-        ui.lede.textContent = `${demoPrefix()}${when}都昌热危险 ${day.level} 级 · ${day.label}${reasons}。${top ? `优先：${top.name}（当日 ${top.daily_level} 级）。` : ''}`;
+        const plan = day.level >= 3 ? '尽量推迟高温时段的非必要外出，落实陪护和降温安排。' :
+            '买菜、散步尽量选较凉时段，提前约好联系时间。';
+        ui.lede.textContent = `${demoPrefix()}${plan}县级热危险 ${day.level} 级${reasons}。${top ? `巡访参考首位为${top.name}（网格 ${top.daily_level} 级）。` : ''}`;
     }
 
     // ------------------------------------------------------------------
@@ -1533,8 +1860,8 @@
             nameCell.appendChild(button);
             tr.append(
                 nameCell,
-                el('td', null, fmt(p.p90_score, 0)),
-                el('td', null, fmt(p.mean_score, 0)),
+                el('td', null, fmt(p.p90_score, 1)),
+                el('td', null, fmt(p.mean_score, 1)),
                 el('td', null, String(p.high_cells)),
                 el('td', null, String(p.hotspot_cells)),
                 el('td', null, `${p.scored_cells} / ${p.cells}`)
@@ -1574,13 +1901,13 @@
             li.append(el('span', null, `${source.topic}：`), link);
             ui.sources.appendChild(li);
         });
-        ui.build.textContent = `风险分数据构建：${state.meta.generated_at_utc} · schema ${state.meta.schema_version} · 评分网格 ${state.meta.counts.scored_cells} · 湖面屏蔽 ${state.meta.counts.water_masked_cells}`;
+        ui.build.textContent = `风险分数据构建：${state.meta.generated_at_utc} · schema ${state.meta.schema_version} · 评分网格 ${state.meta.counts.scored_cells} · 水域占比达到一半 ${state.meta.counts.water_masked_cells}`;
     }
 
     function buildSearchOptions() {
         ui.searchOptions.replaceChildren();
         state.searchByLabel.clear();
-        const entries = Array.from(state.poiById.values()).filter((entry) => matchesTown(entry.point)).sort((a, b) => a.id.localeCompare(b.id));
+        const entries = Array.from(state.poiById.values()).filter((entry) => state.layer === 'compare' || matchesTown(entry.point)).sort((a, b) => a.id.localeCompare(b.id));
         entries.forEach((entry) => {
             let label = `${entry.point.name} · ${entry.point.township || '乡镇待核验'} · ${POI_KINDS[entry.kind]}`;
             const base = label;
@@ -1597,7 +1924,24 @@
             option.value = town.properties.name_zh;
             ui.searchOptions.appendChild(option);
         });
-        ui.searchNote.textContent = '同名点按乡镇区分；放大地图后显示局部名称，也可从点位列表选择。';
+        describeSearch();
+    }
+
+    function clearLinkWarning() {
+        if (!state.unresolvedLink) return;
+        state.unresolvedLink = '';
+        describeSearch();
+    }
+
+    function describeSearch() {
+        if (state.unresolvedLink) {
+            ui.searchNote.textContent = state.unresolvedLink === 'poi' && !state.dailyLoaded ?
+                '正在核对链接中的点位…' : '未找到链接指定的位置。请重新搜索或直接选择网格。';
+            return;
+        }
+        ui.searchNote.textContent = state.layer === 'compare'
+            ? '搜索全县点位定位网格。对照时暂隐藏点位和原版统计热点。'
+            : '同名点按乡镇区分。放大地图后显示局部名称，也可从点位列表选择。';
     }
 
     function runSearch() {
@@ -1606,13 +1950,25 @@
         const exact = state.searchByLabel.get(query);
         if (exact) { selectPoi(exact, {reveal: true}); return; }
         const town = state.townships.find((feature) => feature.properties.name_zh === query);
-        if (town) { setTownFilter(query, true); return; }
-        const matches = Array.from(state.poiById.values()).filter((entry) => matchesTown(entry.point) && entry.point.name.includes(query));
+        if (town) {
+            if (state.layer === 'compare') zoomToTownship(town);
+            else setTownFilter(query, true);
+            return;
+        }
+        const matches = Array.from(state.poiById.values()).filter((entry) =>
+            (state.layer === 'compare' || matchesTown(entry.point)) && entry.point.name.includes(query));
         if (matches.length === 1) { selectPoi(matches[0].id, {reveal: true}); return; }
         ui.searchNote.textContent = matches.length ? `找到 ${matches.length} 个同名或近似点，请从建议列表选择包含乡镇的完整名称。` : '当前范围未找到；可切换全县或查看乡镇收录表。';
     }
 
     function printSheet() {
+        if (state.layer === 'compare') return;
+        preparePrint();
+        window.print();
+    }
+
+    function preparePrint() {
+        if (state.layer === 'compare') return;
         syncDailyLayer();
         renderPriority();
         const day = currentDay();
@@ -1621,56 +1977,115 @@
         sheet.replaceChildren();
         sheet.appendChild(el('h1', null, `都昌县热风险巡访单 · ${day ? dayLabel(day.date) : '静态风险'}`));
         if (isLevel(currentHazard())) {
-            sheet.appendChild(el('p', null, `${demoPrefix()}热危险 ${day.level} 级 ${day.label}；最高 ${fmt(day.temperature_max, 0)} °C，最低 ${fmt(day.temperature_min, 0)} °C。${dayReasons(day).join('；')}`));
+            sheet.appendChild(el('p', null, `${demoPrefix()}热危险 ${day.level} 级 ${dayTitle(day)}。最高 ${day.temperature_max} °C，最低 ${day.temperature_min} °C。${dayReasons(day).join('；')}`));
         } else {
-            sheet.appendChild(el('p', null, `${UNKNOWN_RISK}，暂不生成当日等级和巡访顺序。`));
+            sheet.appendChild(el('p', null, uncertainText(day) || `${UNKNOWN_RISK}，暂不生成当日等级和巡访顺序。`));
         }
         sheet.appendChild(el('p', null, forecastSourceText()));
         const table = el('table');
         const head = el('tr');
-        ['序号', '村', '乡镇', '当日等级', '理由', '已巡访 / 备注'].forEach((h) => head.appendChild(el('th', null, h)));
+        ['序号', '村', '乡镇', '当日等级', '理由', '核查进度'].forEach((h) => head.appendChild(el('th', null, h)));
         table.appendChild(head);
         villages.forEach((village, index) => {
             const tr = el('tr');
-            [String(index + 1), village.name, village.township || '', `${village.daily_level} 级`, village.reasons.join('；'), ''].forEach((text) => tr.appendChild(el('td', null, text)));
+            [String(index + 1), village.name, village.township || '', `${village.daily_level} 级`, village.reasons.join('；'), '□ 已巡访　□ 待核实'].forEach((text) => tr.appendChild(el('td', null, text)));
             table.appendChild(tr);
         });
         sheet.appendChild(table);
+        if (villages.length) sheet.appendChild(el('p', null, ui.priorityNote.textContent));
         sheet.appendChild(ui.actionCard.cloneNode(true));
-        sheet.appendChild(el('p', 'hrw-print-foot', `生成于 ${new Date().toLocaleString('zh-CN')} · 宜老天气通热风险工作台 · 排序为辅助判断，需结合实地情况`));
-        window.print();
+        sheet.appendChild(el('p', 'hrw-print-foot', `北京时间 ${new Date().toLocaleString('zh-CN', {timeZone: 'Asia/Shanghai'})} · 宜老天气通热风险工作台 · 排序仅供参考`));
     }
 
     function updateUrl() {
         if (!window.history || !window.history.replaceState) return;
         const url = new URL(window.location.href);
         url.searchParams.set('layer', state.layer);
+        comparison?.setParams(url.searchParams, state.layer === 'compare');
+        if (state.layer !== 'compare' && url.hash === '#hrwCmpDetail') url.hash = '';
         url.searchParams.set('day', String(state.dayIndex));
-        if (state.selected >= 0) url.searchParams.set('cell', state.cells[state.selected].id);
-        else url.searchParams.delete('cell');
-        if (state.selectedPoiId) url.searchParams.set('poi', state.selectedPoiId);
-        else url.searchParams.delete('poi');
+        // 旧链接指向已变动的目录时保留原标识，禁止无提示改成第一格或榜首。
+        if (!state.unresolvedLink) {
+            if (state.selected >= 0) url.searchParams.set('cell', state.cells[state.selected].id);
+            else url.searchParams.delete('cell');
+            if (state.selectedPoiId) url.searchParams.set('poi', state.selectedPoiId);
+            else url.searchParams.delete('poi');
+        }
         if (state.townFilter) url.searchParams.set('town', state.townFilter);
         else url.searchParams.delete('town');
         window.history.replaceState({}, '', url);
     }
 
-    function setLayer(layer) {
+    function setLayer(layer, initial = false) {
+        if (!initial) state.preferredLayer = layer;
         if (layer === 'daily' && !isLevel(currentHazard())) layer = 'score';
+        if (layer === 'compare' && !comparison) layer = 'score';
+        const compare = layer === 'compare';
+        const changingMode = compare !== app.classList.contains('hrw-comparing');
         state.layer = layer;
+        app.classList.toggle('hrw-comparing', compare);
         ui.layerTabs.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.layer === layer)));
         ui.moreLayers.value = ui.layerTabs.some((b) => b.dataset.layer === layer) ? '' : layer;
         if (state.swipe) setSwipe(false);
+        ui.swipe.disabled = compare || !window.L;
+        if (compare) comparison.open();
+        if (changingMode) {
+            ui.printSheet.replaceChildren();
+            ui.map.setAttribute('aria-label', compare
+                ? '都昌人口与热环境对照地图。可用各类网格按钮逐格查看。'
+                : '都昌县热风险地图。也可用乡镇表和巡访清单查看。');
+            app.classList.toggle('hrw-controls-open', false);
+            ui.controlsToggle.setAttribute('aria-expanded', 'false');
+            ui.controlsToggle.setAttribute('aria-pressed', 'false');
+            // 保留逐日工作台的叠加选择。历史模式仅显示县、乡镇边界。
+            if (!compare && state.selectedPoiId) {
+                const poi = state.poiById.get(state.selectedPoiId);
+                if (poi && !matchesTown(poi.point)) {
+                    // 乡镇只筛选点位。返回时保留在全县对照页选中的网格。
+                    state.selectedPoiId = null;
+                    ui.search.value = '';
+                } else {
+                    syncSelectedPoi();
+                }
+            }
+            if (state.map) {
+                applyOverlayVisibility();
+                state.map.invalidateSize({pan: false});
+                drawSelection();
+            }
+            if (state.dailyLoaded) buildSearchOptions();
+            updateInspector();
+        }
         restyleCells();
         renderLegend();
         updateUrl();
     }
 
     function bindEvents() {
+        const start = document.getElementById('hrwCmpStart');
+        const tab = ui.layerTabs.find((button) => button.dataset.layer === 'compare');
+        if (comparison && tab) {
+            start.disabled = tab.disabled = false;
+            const enter = () => {
+                setLayer('compare');
+                document.getElementById('hrwCmpHeading').focus({preventScroll: true});
+                document.getElementById('hrwCmpHeader').scrollIntoView({block: 'start'});
+            };
+            start.addEventListener('click', enter);
+            tab.addEventListener('click', enter);
+            document.getElementById('hrwCmpBack').addEventListener('click', () => {
+                setLayer(isLevel(currentHazard()) ? 'daily' : 'score');
+                start.focus();
+            });
+        } else if (tab) {
+            document.getElementById('hrwCmpMissing').hidden = false;
+        }
         ui.townFilter.addEventListener('change', () => setTownFilter(ui.townFilter.value, true));
         ui.poiMore.addEventListener('click', () => { state.poiListLimit += 20; renderPoiCounts(); });
         ui.unmappedMore.addEventListener('click', () => { state.unmappedListLimit += 20; renderUnmappedResources(); });
-        ui.layerTabs.forEach((button) => button.addEventListener('click', () => setLayer(button.dataset.layer)));
+        ui.layerTabs.forEach((button) => {
+            if (button !== tab) button.addEventListener('click', () => setLayer(button.dataset.layer));
+        });
         ui.moreLayers.addEventListener('change', () => {
             if (ui.moreLayers.value) setLayer(ui.moreLayers.value);
         });
@@ -1692,6 +2107,8 @@
             if (event.key === 'Enter') runSearch();
         });
         ui.print.addEventListener('click', printSheet);
+        window.addEventListener('beforeprint', preparePrint);
+        ui.refresh.addEventListener('click', loadDaily);
         ui.controlsToggle.addEventListener('click', () => {
             const open = !app.classList.contains('hrw-controls-open');
             app.classList.toggle('hrw-controls-open', open);
@@ -1731,32 +2148,78 @@
     }
 
     function syncDailyLayer() {
-        const unavailable = !isLevel(currentHazard());
+        const hazard = currentHazard();
+        const unavailable = !isLevel(hazard);
         ui.layerTabs.find((button) => button.dataset.layer === 'daily').disabled = unavailable;
-        if (unavailable && state.layer === 'daily') setLayer('score');
+        if (unavailable && state.layer === 'daily') setLayer('score', true);
+        const wantsDaily = state.preferredLayer === 'daily' || (!state.preferredLayer && hazard > 0);
+        if (!unavailable && wantsDaily && state.layer === 'score') setLayer('daily', true);
+    }
+
+    function isRecord(row) {
+        return row && typeof row === 'object' && !Array.isArray(row);
+    }
+
+    function isMapped(row) {
+        return isRecord(row) && typeof row.name === 'string' && row.name.trim() &&
+            isNum(row.lon_wgs84) && Math.abs(row.lon_wgs84) <= 180 &&
+            isNum(row.lat_wgs84) && Math.abs(row.lat_wgs84) <= 90 &&
+            (!row.township || typeof row.township === 'string');
     }
 
     function applyDaily(daily) {
+        // 防止新批次部分字段格式错误时，页面残留上一批行动卡和清单。
+        try {
+            replaceDaily(daily);
+        } catch (_) {
+            state.daily = null;
+            state.validUntil = 0;
+            ui.printSheet.replaceChildren();
+            ui.actionCard.replaceChildren();
+            ui.priorityList.replaceChildren();
+            ui.days.replaceChildren();
+            replaceDaily(null);
+        }
+    }
+
+    function replaceDaily(daily) {
         // 即使无预报也保留村点、避暑点；请求失败时保留已载入的静态资源。
         const previous = state.daily;
-        const payload = daily && typeof daily === 'object' ? daily : {
-            forecast_status: 'unavailable', forecast_notice: '天气预报请求失败，请稍后重试。'
+        const incoming = daily && typeof daily === 'object' ? daily : {};
+        const checked = forecastWindow(incoming);
+        state.validFrom = checked?.generated || 0;
+        state.validUntil = checked?.until || 0;
+        ui.printSheet.replaceChildren();
+        const slowClock = utcMillis(incoming.generated_at_utc) > Date.now();
+        const payload = checked ? incoming : {
+            ...incoming, forecast_status: 'unavailable', forecast_source: null, forecast_receipt: null,
+            forecast_notice: incoming.forecast_status === 'unavailable' && incoming.forecast_notice ||
+                (slowClock ? '设备时间早于预报生成时间，请先核对设备的自动校时设置。' : '预报未通过核对或已过期，请核对最新气象预警。'),
+            days: [], priority: [], action_cards: {}
         };
+        const rows = (key, accept = isRecord) => Array.isArray(payload[key]) ?
+            payload[key].filter(accept) : (previous?.[key] || []);
+        const villages = rows('villages', isMapped);
+        // 静态目录允许保留；只有整批一致的当次村表才能承接新预报、参与排序。
+        const freshVillages = Array.isArray(payload.villages) && villages.length === payload.villages.length &&
+            villages.every((p) => typeof p.id === 'string' && p.id.trim()) &&
+            new Set(villages.map((p) => p.id)).size === villages.length;
         state.daily = {
             ...payload,
-            days: Array.isArray(payload.days) ? payload.days.map((day) => day && typeof day === 'object' ? day : {}) : [],
-            priority: Array.isArray(payload.priority) ? payload.priority : [],
-            villages: Array.isArray(payload.villages) ? payload.villages : (previous ? previous.villages : []),
-            cooling_resources: Array.isArray(payload.cooling_resources) ? payload.cooling_resources : (previous ? previous.cooling_resources : []),
-            medical_pois: Array.isArray(payload.medical_pois) ? payload.medical_pois : (previous ? previous.medical_pois : []),
-            cooling_candidates: Array.isArray(payload.cooling_candidates) ? payload.cooling_candidates : (previous ? previous.cooling_candidates : []),
-            poi_coverage: Array.isArray(payload.poi_coverage) ? payload.poi_coverage : (previous ? previous.poi_coverage : []),
-            poi_metadata: payload.poi_metadata || (previous ? previous.poi_metadata : null),
-            unmapped_resources: Array.isArray(payload.unmapped_resources) ? payload.unmapped_resources : (previous ? previous.unmapped_resources : [])
+            days: payload.days,
+            priority: freshVillages && Array.isArray(payload.priority) ? payload.priority : [],
+            villages, freshVillages,
+            cooling_resources: rows('cooling_resources', isMapped),
+            medical_pois: rows('medical_pois', isMapped),
+            cooling_candidates: rows('cooling_candidates', isMapped),
+            poi_coverage: rows('poi_coverage'),
+            poi_metadata: isRecord(payload.poi_metadata) ? payload.poi_metadata : previous?.poi_metadata || null,
+            unmapped_resources: rows('unmapped_resources', (p) => isRecord(p) && typeof p.name === 'string')
         };
         buildPoiCatalog();
         const firstLoad = !state.dailyLoaded;
-        if (firstLoad) {
+        // 首次取回逐日资料时，只恢复尚未被主动选择覆盖的深链接。
+        if (firstLoad && !state.earlyChoice.town) {
             const town = initialParams.get('town');
             if (town === '__unknown__' || state.townships.some((feature) => feature.properties.name_zh === town)) state.townFilter = town;
         }
@@ -1764,12 +2227,17 @@
         renderPoiCoverage();
         state.dailyLoaded = true;
         state.forecastDate = localDate();
-        const requestedDay = firstLoad ? Number(initialParams.get('day')) : state.dayIndex;
-        state.dayIndex = Number.isInteger(requestedDay) && requestedDay >= 0 && requestedDay < state.daily.days.length ? requestedDay : 0;
-        syncDailyLayer();
-        if (firstLoad && isLevel(currentHazard()) && (!initialParams.get('layer') || initialParams.get('layer') === 'daily')) {
-            setLayer(initialParams.get('layer') === 'daily' || currentHazard() > 0 ? 'daily' : 'score');
+        if (firstLoad && !state.selectedDate) {
+            const index = Number(initialParams.get('day'));
+            if (Number.isInteger(index) && index >= 0 && index < 7) {
+                state.selectedDate = new Date(Date.parse(localDate() + 'T00:00:00Z') + index * DAY).toISOString().slice(0, 10);
+            }
         }
+        const offset = (Date.parse(state.selectedDate) - Date.parse(localDate())) / DAY;
+        state.dayIndex = Number.isInteger(offset) && offset >= 0 && offset < 7 ? offset : 0;
+        if (checked) state.selectedDate = state.daily.days[state.dayIndex].date;
+        scheduleExpiry();
+        syncDailyLayer();
         renderDays();
         renderVillages();
         renderPriority();
@@ -1777,36 +2245,77 @@
         buildSearchOptions();
         restyleCells();
         renderLegend();
-        if (firstLoad && !initialParams.get('cell')) {
+        if (firstLoad && !state.earlyChoice.cell && state.layer !== 'compare' &&
+            !initialParams.has('cell') && !initialParams.has('poi')) {
             const top = priorityForDay()[0];
             if (top && top.cell_id && state.cellById.has(top.cell_id)) selectCell(state.cellById.get(top.cell_id));
         }
-        if (firstLoad && initialParams.get('poi')) selectPoi(initialParams.get('poi'), {pan: false});
+        if (state.unresolvedLink === 'poi') {
+            const id = initialParams.get('poi');
+            const entry = state.poiById.get(id);
+            if (entry && (state.layer === 'compare' || matchesTown(entry.point))) {
+                selectPoi(id, {pan: false});
+            } else {
+                state.selected = -1;
+                describeSearch();
+            }
+        }
         updateInspector();
         drawSelection();
         updateUrl();
     }
 
+    function scheduleExpiry() {
+        if (state.expiryTimer !== null) window.clearTimeout(state.expiryTimer);
+        state.expiryTimer = null;
+        if (state.validUntil) {
+            state.expiryTimer = window.setTimeout(refreshAfterMidnight, Math.max(1, state.validUntil - Date.now() + 1));
+        }
+    }
+
     function loadDaily() {
-        return fetch(app.dataset.dailyUrl, {headers: {Accept: 'application/json'}, credentials: 'same-origin'})
-            .then((response) => (response.ok ? response.json() : null))
+        // 上次请求较慢时，旧响应不能覆盖更新后的日期和有效期。
+        const version = ++state.requestVersion;
+        state.dailyRequest?.abort();
+        const controller = new AbortController();
+        state.dailyRequest = controller;
+        ui.refresh.disabled = true;
+        ui.refresh.textContent = '正在读取';
+        const timer = window.setTimeout(() => controller.abort(), 30000);
+        return fetch(app.dataset.dailyUrl, {
+            headers: {Accept: 'application/json'}, credentials: 'same-origin', cache: 'no-store', signal: controller.signal
+        }).then((response) => (response.ok ? response.json() : null))
             .catch(() => null)
-            .then(applyDaily);
+            .then((data) => {
+                if (version !== state.requestVersion) return;
+                state.dailyRequest = null;
+                ui.refresh.disabled = false;
+                ui.refresh.textContent = '重新读取';
+                applyDaily(data);
+                if (isCurrent()) {
+                    state.retryAfter = 0;
+                    state.retryCount = 0;
+                } else {
+                    // 失败后自动重试两次。避免长期开页持续请求无效数据。
+                    state.retryCount += 1;
+                    state.retryAfter = Date.now() + (state.retryCount === 1 ? 60000 : 300000);
+                }
+            }).finally(() => window.clearTimeout(timer));
     }
 
     function refreshAfterMidnight() {
-        if (!state.dailyLoaded || state.forecastDate === localDate()) return;
-        state.forecastDate = localDate();
-        // 长期开启的页面先撤下昨天结论、降级过期资源，再读取新日期预报。
-        buildPoiCatalog();
-        renderPoiCoverage();
-        syncDailyLayer();
-        renderDays();
-        renderVillages();
-        renderPriority();
-        updateInspector();
-        updateHeader();
-        loadDaily();
+        if (!state.dailyLoaded) return;
+        const rolled = state.forecastDate !== localDate();
+        const expired = state.validUntil && !isCurrent();
+        if (rolled || expired) {
+            // 先撤下整批等级、旧巡访单和行动卡。切换日期时同步重核避暑资源。
+            applyDaily(null);
+            state.retryAfter = 0;
+            state.retryCount = 0;
+        }
+        if (document.hidden) return;
+        const retry = !isCurrent() && state.retryCount <= 2 && Date.now() >= state.retryAfter;
+        if (rolled || expired || (retry && !state.dailyRequest)) return loadDaily();
     }
 
     function fail(error) {
@@ -1821,30 +2330,57 @@
     // ------------------------------------------------------------------
     const initialParams = new URLSearchParams(window.location.search);
     const params = initialParams;
+    const comparison = window.DuchangComparison?.create({
+        app, params, cells: () => state.cells, node: el,
+        townName: (cell) => state.townships[cell.township]?.properties.name_zh || '都昌县',
+        choose: (id) => {
+            if (!state.cellById.has(id)) return;
+            selectCell(state.cellById.get(id), {zoom: true});
+            if (window.matchMedia?.('(max-width: 860px)').matches) {
+                document.getElementById('hrwCmpPeek').scrollIntoView({block: 'start'});
+            }
+        },
+        changed: () => {
+            if (state.layer !== 'compare') return;
+            restyleCells();
+            renderLegend();
+            updateInspector();
+            updateUrl();
+            state.map?.invalidateSize({pan: false});
+        }
+    });
     const requestedLayer = params.get('layer');
-    if (requestedLayer && (requestedLayer in RAW_LAYERS || requestedLayer in LAYER_TITLES)) state.layer = requestedLayer;
+    if (requestedLayer && [RAW_LAYERS, LAYER_TITLES].some((source) =>
+        Object.prototype.hasOwnProperty.call(source, requestedLayer))) {
+        state.preferredLayer = state.layer = requestedLayer;
+    }
 
     Promise.all([
         fetch(app.dataset.geojsonUrl, {headers: {Accept: 'application/geo+json, application/json'}}).then((r) => {
             if (!r.ok) throw new Error(`GeoJSON HTTP ${r.status}`);
-            return r.json();
+            return comparison ? comparison.readBase(r, 'grid') : r.json();
         }),
         fetch(app.dataset.workbenchUrl, {headers: {Accept: 'application/json'}}).then((r) => {
             if (!r.ok) throw new Error(`Workbench HTTP ${r.status}`);
-            return r.json();
+            return comparison ? comparison.readBase(r, 'workbench') : r.json();
         })
     ]).then(([geojson, workbench]) => {
         prepareData(geojson, workbench);
-        const requestedCell = params.get('cell') || app.dataset.defaultCell;
-        state.selected = state.cellById.has(requestedCell) ? state.cellById.get(requestedCell) : 0;
+        const requestedCell = params.has('cell') ? params.get('cell') : app.dataset.defaultCell;
+        if (params.has('poi')) state.unresolvedLink = 'poi';
+        else if (params.has('cell') && !state.cellById.has(requestedCell)) state.unresolvedLink = 'cell';
+        state.selected = state.unresolvedLink ? -1 : state.cellById.get(requestedCell) ?? 0;
+        describeSearch();
         bindEvents();
         renderTownTable();
         renderMethod();
-        setLayer(state.layer);
+        setLayer(state.layer, true);
         if (window.L) initializeMap();
         else {
             ui.mapLoading.hidden = true;
             ui.mapFallback.hidden = false;
+            [ui.measure, ui.swipe, ui.reset, ui.controlsToggle, ui.opacity,
+                ...ui.overlayInputs, ...ui.basemapButtons].forEach((control) => { control.disabled = true; });
         }
         updateInspector();
         drawSelection();
@@ -1852,6 +2388,7 @@
         syncDailyLayer();
         window.setInterval(refreshAfterMidnight, 60000);
         window.addEventListener('focus', refreshAfterMidnight);
+        window.addEventListener('pageshow', refreshAfterMidnight);
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden) refreshAfterMidnight();
         });

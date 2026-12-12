@@ -109,6 +109,8 @@ def test_daily_api_payload_in_demo_mode(authenticated_client):
 
     assert payload["forecast_source"] == "演示数据"
     assert payload["forecast_status"] == "demo"
+    assert response.cache_control.private and response.cache_control.no_store
+    assert payload["forecast_receipt"]["provider"] == "Demo"
     assert payload["hot_night_tmin_c"] == 26.5
     assert len(payload["days"]) == 7
     # 演示天气：最高 39 °C、最低 29 °C → 基础 3 级，热夜上调为 4 级。
@@ -137,7 +139,7 @@ def _days(*pairs):
     [(None, None), (32.9, 0), (33.0, 1), (34.9, 1), (35.0, 2), (36.9, 2), (37.0, 3), (39.9, 3), (40.0, 4)],
 )
 def test_base_hazard_thresholds(tmax, expected):
-    day = classify_daily_hazard([{"temperature_max": tmax, "temperature_min": 20}], hot_night_tmin_c=26.5)[0]
+    day = classify_daily_hazard([{"temperature_max": tmax, "temperature_min": 20}], hot_night_tmin_c=26.5, prior_hot_days=0)[0]
     assert day["base_level"] == expected
     assert day["level"] == expected
 
@@ -149,7 +151,7 @@ def test_hot_night_escalates_one_level_only_when_hot():
 
 
 def test_heatwave_escalates_from_third_consecutive_hot_day():
-    days = classify_daily_hazard(_days((35, 24), (36, 24), (35, 24), (34, 24), (35, 24)), hot_night_tmin_c=26.5)
+    days = classify_daily_hazard(_days((35, 24), (36, 24), (35, 24), (34, 24), (35, 24)), hot_night_tmin_c=26.5, prior_hot_days=0)
     assert [d["level"] for d in days] == [2, 2, 3, 1, 2]
     assert [d["hot_day_run"] for d in days] == [1, 2, 3, 0, 1]
 
@@ -193,10 +195,35 @@ def test_rank_villages_orders_by_daily_then_static():
         {"name": "乙", "static_level": 3, "static_score": 65, "population": 50, "elderly_ratio": 0.4},
         {"name": "丙", "static_level": 3, "static_score": 65, "population": 200, "elderly_ratio": 0.4},
     ]
+    for i, village in enumerate(villages):
+        village.update(verification_status="publicly_listed", cell_id=f"cell-{i}",
+                       risk_data_status="available", priority_eligible=True)
     ranked = rank_villages(villages, {"level": 2, "reasons": []}, limit=0)
     assert [v["name"] for v in ranked] == ["丙", "乙", "甲"]
     assert [v["daily_level"] for v in ranked] == [3, 3, 1]
-    assert ranked[0]["elderly_estimate"] == 80
+    assert all(v["elderly_estimate"] is None and v["population"] is None and v["elderly_ratio"] is None
+               for v in ranked)
+    villages[1]["population"], villages[2]["population"] = 900, 1
+    assert ranked == rank_villages(villages[::-1], {"level": 2}, limit=0)
+    villages[0]["static_score"] = 39.9
+    assert "静态风险分 39.9" in rank_villages(villages, {"level": 2}, limit=0)[-1]["reasons"]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("static_level", True), ("static_level", -1), ("static_level", 5),
+    ("static_score", True), ("static_score", None), ("static_score", float("nan")),
+    ("static_score", -1), ("static_score", 101), ("static_score", 70), ("static_level", 0),
+    ("risk_data_status", "no_grid_data"), ("risk_data_status", None), ("cell_id", None),
+    ("verification_status", "pending"), ("verification_status", "needs_review"),
+    ("verification_status", "unverified"), ("verification_status", None),
+    ("priority_eligible", None), ("priority_exclusion_reason", "等待复核"),
+])
+def test_unverified_scores_cannot_fill_a_priority_slot(field, value):
+    village = {"name": "甲", "static_level": 2, "static_score": 42, "cell_id": "grid",
+               "verification_status": "verified", "risk_data_status": "available", "priority_eligible": True}
+    assert len(rank_villages([village], {"level": 1})) == 1
+    assert rank_villages([{**village, field: value}], {"level": 1}) == []
+    assert rank_villages([village], {"level": True}) == []
 
 
 # ---------------------------------------------------------------------------
