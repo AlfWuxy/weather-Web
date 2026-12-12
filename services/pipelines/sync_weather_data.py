@@ -19,7 +19,7 @@ from core.constants import DEFAULT_CITY_LABEL  # noqa: E402
 from core.db_models import CommunityDaily, DailyStatus, Pair, WeatherData  # noqa: E402
 from core.extensions import db  # noqa: E402
 from core.heat_inputs import checked_weather  # noqa: E402
-from core.weather import verified_heat_window  # noqa: E402
+from core.weather import merge_weather_cache, set_weather_values, verified_heat_window  # noqa: E402
 from core.time_utils import today_local  # noqa: E402
 from services.heat_action_service import HeatActionService  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
@@ -211,10 +211,16 @@ def sync_daily_weather(target_date=None, location=None, overwrite=True):
                 'missing_fields': validation['missing_fields'],
             }
 
-        weather_data = validation['data']
-        extreme = weather_service.identify_extreme_weather(weather_data)
+        weather_data = merge_weather_cache(location, validation['data'])
+        if checked_weather(weather_data, target_date) is None:
+            db.session.commit()
+            return {
+                'location': location, 'date': target_date, 'updated': False, 'skipped': True,
+                'reason': 'forecast_conflict', 'weather_source': validation['weather_source'], 'missing_fields': [],
+            }
         record = WeatherData.query.filter_by(date=target_date, location=location).first()
         if record and not overwrite:
+            db.session.commit()
             return {
                 'location': location,
                 'date': target_date,
@@ -228,17 +234,7 @@ def sync_daily_weather(target_date=None, location=None, overwrite=True):
             record = WeatherData(date=target_date, location=location)
             db.session.add(record)
 
-        record.temperature = weather_data.get('temperature')
-        record.temperature_max = weather_data.get('temperature_max')
-        record.temperature_min = weather_data.get('temperature_min')
-        record.humidity = weather_data.get('humidity')
-        record.pressure = weather_data.get('pressure')
-        record.weather_condition = weather_data.get('weather_condition')
-        record.wind_speed = weather_data.get('wind_speed')
-        record.pm25 = weather_data.get('pm25')
-        record.aqi = weather_data.get('aqi')
-        record.is_extreme = bool(extreme.get('is_extreme'))
-        record.extreme_type = '、'.join([c['type'] for c in extreme.get('conditions', [])]) if extreme.get('is_extreme') else None
+        set_weather_values(record, weather_data, weather_service)
 
         db.session.commit()
         return {
@@ -314,7 +310,7 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False):
                 }
                 continue
 
-            weather_data = validation['data']
+            weather_data = merge_weather_cache(code, validation['data'])
             try:
                 heat_result = heat_service.calculate_heat_risk(
                     weather_data, consecutive_hot_days=verified_heat_window(code, weather_data, target_date)
@@ -333,17 +329,7 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False):
             if weather_record is None:
                 weather_record = WeatherData(date=target_date, location=code)
                 db.session.add(weather_record)
-            weather_record.temperature = weather_data.get('temperature')
-            weather_record.temperature_max = weather_data.get('temperature_max')
-            weather_record.temperature_min = weather_data.get('temperature_min')
-            weather_record.humidity = weather_data.get('humidity')
-            weather_record.pressure = weather_data.get('pressure')
-            weather_record.weather_condition = weather_data.get('weather_condition')
-            weather_record.wind_speed = weather_data.get('wind_speed')
-            weather_record.pm25 = weather_data.get('pm25')
-            weather_record.aqi = weather_data.get('aqi')
-            weather_record.is_extreme = bool(weather_data.get('is_extreme'))
-            weather_record.extreme_type = weather_data.get('extreme_type')
+            set_weather_values(weather_record, weather_data, weather_service)
 
             for pair in members:
                 status = DailyStatus.query.filter_by(

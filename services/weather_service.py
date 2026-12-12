@@ -22,8 +22,8 @@ from services.qweather_auth import (
     is_qweather_configured,
 )
 from services.qweather_budget import reserve_qweather_request
-from core.heat_inputs import measurement
-from core.time_utils import today_local
+from core.heat_inputs import DAILY_LIMIT, air_available, measurement, recent
+from core.time_utils import today_local, utcnow
 
 class WeatherService:
     """天气服务类"""
@@ -128,6 +128,10 @@ class WeatherService:
         # 返回默认位置
         return self.default_location
 
+    def weather_point_hash(self, city):
+        """用实际请求点隔离历史。相同地名的请求点可能变更。"""
+        return hashlib.sha256(str(self._get_location(city)).encode()).hexdigest()
+
     def _parse_lon_lat(self, location: str):
         """Parse 'lon,lat' string safely. Return (lon, lat) as floats or None."""
         if not location or ',' not in str(location):
@@ -146,7 +150,7 @@ class WeatherService:
         return lon, lat
 
     def _get_fallback_weather(self, city, logger=None):
-        """按 Open-Meteo、Mock 的顺序返回兜底天气。"""
+        """可尝试备用源。两者都失败时只返回缺失标志。"""
         logger = logger or logging.getLogger(__name__)
         if self.use_openmeteo_fallback:
             logger.info("尝试使用Open-Meteo备用API...")
@@ -154,12 +158,12 @@ class WeatherService:
             if openmeteo_result:
                 return openmeteo_result
 
-        logger.error("所有天气API均失败，使用模拟数据")
+        logger.error("实况来源暂不可用")
         return self._get_mock_weather()
     
     def get_current_weather(self, city="都昌"):
         """
-        获取当前天气数据，依次尝试和风天气、Open-Meteo 与模拟数据。
+        获取当前天气数据，依次尝试和风天气和 Open-Meteo。
         """
         logger = logging.getLogger(__name__)
         # 尝试调用和风天气API
@@ -662,7 +666,7 @@ class WeatherService:
                     invalidate_qweather_token()
                 return None, None
             daily = payload.get('daily')
-            if not isinstance(daily, list):
+            if not isinstance(daily, list) or not recent(payload.get('updateTime'), utcnow(), DAILY_LIMIT):
                 return None, None
             stamp = today_local().isoformat()
             matches = [row for row in daily if isinstance(row, dict) and row.get('fxDate') == stamp]
@@ -1081,23 +1085,9 @@ class WeatherService:
             }
     
     def _get_mock_weather(self):
-        """获取模拟天气数据（最后备用方案）"""
-        import random
-        temp = random.uniform(10, 25)
-        return {
-            'temperature': round(temp, 1),
-            'temperature_max': round(temp + random.uniform(2, 5), 1),
-            'temperature_min': round(temp - random.uniform(2, 5), 1),
-            'humidity': round(random.uniform(40, 80), 1),
-            'pressure': round(random.uniform(1000, 1020), 1),
-            'weather_condition': random.choice(['晴', '多云', '阴', '小雨']),
-            'wind_speed': round(random.uniform(1, 8), 1),
-            'pm25': random.randint(20, 100),
-            'aqi': random.randint(30, 150),
-            'is_mock': True,
-            'data_source': 'Mock'
-        }
-    
+        """兼容旧的缺失标记。禁止随机生成天气。"""
+        return {'is_mock': True, 'data_source': 'Unavailable', 'weather_condition': '暂无数据'}
+
     def get_weather_forecast(self, city="都昌", days=7):
         """
         获取未来天气预报 - 使用和风天气7天预报API
@@ -1219,7 +1209,7 @@ class WeatherService:
         """
         识别极端天气
         定义：
-        - 高温：温度>35°C
+        - 高温：实况气温达到 35°C
         - 低温：温度<-10°C
         - 温差大：日温差>15°C
         - 高湿度：湿度>85%
@@ -1232,7 +1222,7 @@ class WeatherService:
         wind_speed = self._safe_float(weather_data.get('wind_speed'), 0.0)
 
         # 高温
-        if temp_now > 35:
+        if temp_now >= 35:
             extreme_conditions.append({
                 'type': '高温',
                 'severity': '高',
@@ -1244,7 +1234,7 @@ class WeatherService:
             extreme_conditions.append({
                 'type': '低温',
                 'severity': '高',
-                'description': f"当前温度{temp_now}°C，需警惕呼吸道疾病、冻伤"
+                'description': f"实况气温 {temp_now:g}°C，注意防寒和核对道路状况"
             })
         
         # 温差大（处理 None 值，避免 TypeError）
@@ -1271,11 +1261,11 @@ class WeatherService:
             extreme_conditions.append({
                 'type': '高湿度',
                 'severity': '中',
-                'description': f"湿度{humidity}%，不利于呼吸道疾病患者"
+                'description': f"湿度 {humidity:g}%，请核对体感和通风条件"
             })
         
         # 强风
-        if wind_speed > 10:
+        if weather_data.get('wind_speed_unit') == 'm/s' and wind_speed > 10:
             extreme_conditions.append({
                 'type': '强风',
                 'severity': '中',
@@ -1283,12 +1273,12 @@ class WeatherService:
             })
         
         # 空气污染
-        aqi = self._safe_float(weather_data.get('aqi'), 0.0)
+        aqi = float(weather_data['aqi']) if air_available(weather_data) else 0
         if aqi > 200:
             extreme_conditions.append({
                 'type': '重度空气污染',
                 'severity': '高',
-                'description': f"AQI达{aqi}，严重影响呼吸系统，建议佩戴口罩"
+                'description': f"AQI 达到 {aqi:g}，请核对当地空气质量提示后再安排外出"
             })
         elif aqi > 150:
             extreme_conditions.append({

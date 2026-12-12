@@ -8,7 +8,7 @@
 import json
 import pytest
 
-from core.time_utils import today_local
+from core.time_utils import today_local, utcnow
 
 
 # ── helpers ──────────────────────────────────────────────────────────
@@ -392,6 +392,7 @@ class TestOpenMeteoAqiFlag:
             mock_daily.status_code = 200
             mock_daily.json.return_value = {
                 'code': '200',
+                'updateTime': utcnow().isoformat(),
                 'daily': [{'fxDate': today_local().isoformat(), 'tempMax': '37', 'tempMin': '19'}]
             }
 

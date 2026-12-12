@@ -154,59 +154,101 @@ def _day_of(stamp):
     return parse_stamp(stamp).astimezone(LOCAL).date()
 
 
+def _point(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
+
+
+def _temperature(value):
+    return type(value) in (float, int) and measurement(value) is not None
+
+
 def _checked_history(entries, site, now):
-    """同一上游地点每天留一份收据。旧表无来源、重复日期或范围错误均不给天数。"""
+    """历史只接受同点、带时刻的独立记录。不能从无来源的日表补齐。"""
     series = {}
-    if (not isinstance(entries, list) or len(entries) > 5 or
-            not isinstance(site, str) or not re.fullmatch(r'[a-f0-9]{64}', site)):
+    if not isinstance(entries, list) or len(entries) > 5 or not _point(site):
         return {}
     today = now.astimezone(LOCAL).date()
-    for record in entries:
-        if (not isinstance(record, dict) or record.get('site') != site
-                or record.get('source') != 'QWeather' or type(record.get('version')) is not int
-                or record['version'] != 1):
+    for row in entries:
+        if (not isinstance(row, dict) or row.get('site') != site or row.get('source') != 'QWeather'
+                or type(row.get('version')) is not int or row['version'] != 2):
             return {}
-        saved = parse_stamp(record.get('checked_at'))
-        forecast = measurement(record.get('forecast_high'))
-        observed = measurement(record.get('observed_temp'))
-        checked = parse_stamp(record.get('observed_checked_at'))
-        if (not saved or saved > now or observed is None or forecast is None
-                or type(record['observed_temp']) not in (int, float)
-                or type(record['forecast_high']) not in (int, float)
-                or not checked or checked > saved or not recent(record.get('observed_at'), checked)
-                or not recent(record.get('updated_at'), saved, DAILY_LIMIT)):
-            return {}
-        day = saved.astimezone(LOCAL).date()
-        if (day in series or record.get('date') != day.isoformat()
-                or _day_of(record['observed_at']) != day):
+        day = None
+        if 'observed_temp' in row:
+            checked = parse_stamp(row.get('observed_checked_at'))
+            if (not checked or checked > now or not _temperature(row.get('observed_temp'))
+                    or not recent(row.get('observed_at'), checked)):
+                return {}
+            day = checked.astimezone(LOCAL).date()
+            if _day_of(row['observed_at']) != day:
+                return {}
+        if 'forecast_high' in row:
+            checked = parse_stamp(row.get('forecast_checked_at'))
+            if (not checked or checked > now or not _temperature(row.get('forecast_high'))
+                    or not _temperature(row.get('forecast_low'))
+                    or row['forecast_high'] < row['forecast_low']
+                    or type(row.get('conflict', False)) is not bool
+                    or not recent(row.get('updated_at'), checked, DAILY_LIMIT)):
+                return {}
+            stamp = checked.astimezone(LOCAL).date()
+            if day and day != stamp:
+                return {}
+            day = stamp
+        if not day or day in series or row.get('date') != day.isoformat():
             return {}
         if 0 <= (today - day).days <= 4:
-            series[day] = record
+            series[day] = row
     return series
 
 
 def record_heat_day(current, previous, at=None):
-    """把核过的日快照保存到现有天气缓存。每天保留末次预报和已核实的最高一次实况。"""
+    """实况峰值和末次日预报各自验时。短暂转入备用源时保留历史，禁止跨点串用。"""
     now = at or utcnow()
-    site = current.get('weather_point_hash') if isinstance(current, dict) else None
-    if not isinstance(site, str) or not re.fullmatch(r'[a-f0-9]{64}', site):
-        return []
-    history = _checked_history(previous, site, now)
-    if heat_ready(current, at=now):
-        today = now.astimezone(LOCAL).date()
-        existing = history.get(today)
-        observed = measurement(current['temperature'])
-        retain = existing and existing['observed_temp'] > observed
-        history[today] = {
-            'version': 1, 'source': 'QWeather', 'site': site, 'date': today.isoformat(),
-            'checked_at': now.isoformat(),
-            'observed_at': existing['observed_at'] if retain else current['observed_at'],
-            'observed_checked_at': existing['observed_checked_at'] if retain else now.isoformat(),
-            'updated_at': current['temperature_range_updated_at'],
-            'forecast_high': measurement(current['temperature_max']),
-            'observed_temp': existing['observed_temp'] if retain else observed,
-        }
-    return [history[key] for key in sorted(history)]
+    site = current.get('weather_point_hash') if trusted(current) else None
+    if not _point(site):
+        old_site = (
+            previous[0].get('site') if isinstance(previous, list)
+            and previous and isinstance(previous[0], dict) else None
+        )
+        return list(_checked_history(previous, old_site, now).values())
+    series = _checked_history(previous, site, now)
+    today = now.astimezone(LOCAL).date()
+    row = dict(series.get(today, {
+        'version': 2, 'source': 'QWeather', 'site': site, 'date': today.isoformat(),
+    }))
+    temp = observed_temperature(current, now)
+    if (temp is not None and _day_of(current['observed_at']) == today
+            and ('observed_temp' not in row or temp > row['observed_temp'])):
+        row.update(observed_temp=temp, observed_at=current['observed_at'], observed_checked_at=now.isoformat())
+    daily = daily_range(current, now)
+    if daily:
+        raw = current['temperature_range_updated_at']
+        update = parse_stamp(raw)
+        old = parse_stamp(row.get('updated_at'))
+        if not old or update > old:
+            row.update(forecast_low=daily[0], forecast_high=daily[1], updated_at=raw,
+                       forecast_checked_at=now.isoformat(), conflict=False)
+        elif update == old and daily != (row['forecast_low'], row['forecast_high']):
+            row['conflict'] = True
+    if 'observed_temp' in row or 'forecast_high' in row:
+        series[today] = row
+    return [series[d] for d in sorted(series)]
+
+
+def align_daily(current, history, at=None):
+    """同一更新时刻数值不一时暂停。较旧响应到达时仍使用已核实且未过期的新版。"""
+    now = at or utcnow()
+    if not daily_range(current, now):
+        return current
+    series = _checked_history(history, current.get('weather_point_hash'), now)
+    row = series.get(now.astimezone(LOCAL).date())
+    if not row or not recent(row.get('updated_at'), now, DAILY_LIMIT):
+        return current
+    if row.get('conflict'):
+        return dict(current, temperature_range_source='conflict', temperature_min=None, temperature_max=None)
+    if parse_stamp(row['updated_at']) > parse_stamp(current['temperature_range_updated_at']):
+        return dict(current, temperature_range_updated_at=row['updated_at'],
+                    temperature_min=row['forecast_low'], temperature_max=row['forecast_high'])
+    return current
 
 
 def heat_window(today_max, history=(), site=None, at=None):
@@ -218,19 +260,20 @@ def heat_window(today_max, history=(), site=None, at=None):
         raise ValueError('今日高温依据不完整')
     series = _checked_history(history, site, now)
     today = now.astimezone(LOCAL).date()
-    if today in series:
-        high = max(high, series[today]['observed_temp'])
+    high = max(high, series.get(today, {}).get('observed_temp', high))
     if high < threshold:
         return HeatWindow(0, 0)
     lower = 1
     for offset in range(1, 5):
-        record = series.get(today - timedelta(days=offset))
-        if not record:
-            continue
-        if max(record['observed_temp'], record['forecast_high']) < threshold:
+        row = series.get(today - timedelta(days=offset), {})
+        values = [row[key] for key in ('observed_temp', 'forecast_high')
+                  if key in row and (key != 'forecast_high' or not row.get('conflict'))]
+        # 任一项达线即可确认。只有两项均在且都没达线时，才能截断上界。
+        if any(value >= threshold for value in values):
+            if lower == offset:
+                lower += 1
+        elif len(values) == 2:
             return HeatWindow(lower, offset)
-        if lower == offset:
-            lower += 1
     return HeatWindow(lower, 5)
 
 

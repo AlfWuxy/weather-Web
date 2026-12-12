@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
 """Sync minute-level weather cache for all locations."""
 import argparse
-import json
 import logging
 import os
-from datetime import datetime
 from pathlib import Path
 import sys
 
@@ -15,10 +13,11 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.app import create_app  # noqa: E402
 from core.constants import DEFAULT_CITY_LABEL  # noqa: E402
-from core.db_models import WeatherCache, WeatherData  # noqa: E402
+from core.db_models import WeatherData  # noqa: E402
 from core.extensions import db  # noqa: E402
-from core.weather import normalize_location_name  # noqa: E402
-from core.time_utils import today_local, utcnow  # noqa: E402
+from core.heat_inputs import checked_weather  # noqa: E402
+from core.weather import _weather_cache_location, merge_weather_cache, set_weather_values  # noqa: E402
+from core.time_utils import today_local  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -30,46 +29,20 @@ def _dedupe_locations(locations):
     for loc in locations:
         if not loc:
             continue
-        normalized = normalize_location_name(loc)
+        normalized = _weather_cache_location(loc)
         if normalized in seen:
             continue
         seen.add(normalized)
         yield normalized
 
 
-def _upsert_cache(location, weather_data, fetched_at):
-    payload = json.dumps(weather_data, ensure_ascii=False)
-    cache = WeatherCache.query.filter_by(location=location).first()
-    if cache:
-        cache.payload = payload
-        cache.fetched_at = fetched_at
-        cache.is_mock = bool(weather_data.get('is_mock'))
-        return cache
-    cache = WeatherCache(
-        location=location,
-        fetched_at=fetched_at,
-        payload=payload,
-        is_mock=bool(weather_data.get('is_mock'))
-    )
-    db.session.add(cache)
-    return cache
-
-
-def _upsert_daily(location, weather_data, target_date):
+def _upsert_daily(location, weather_data, target_date, service):
     record = WeatherData.query.filter_by(date=target_date, location=location).first()
     if record is None:
         record = WeatherData(date=target_date, location=location)
         db.session.add(record)
 
-    record.temperature = weather_data.get('temperature')
-    record.temperature_max = weather_data.get('temperature_max')
-    record.temperature_min = weather_data.get('temperature_min')
-    record.humidity = weather_data.get('humidity')
-    record.pressure = weather_data.get('pressure')
-    record.weather_condition = weather_data.get('weather_condition')
-    record.wind_speed = weather_data.get('wind_speed')
-    record.pm25 = weather_data.get('pm25')
-    record.aqi = weather_data.get('aqi')
+    set_weather_values(record, weather_data, service)
     return record
 
 
@@ -90,7 +63,6 @@ def sync_weather_cache(locations=None, update_daily=True):
             locations = list(_dedupe_locations([DEFAULT_CITY_LABEL]))
 
         weather_service = WeatherService()
-        fetched_at = utcnow()
         target_date = today_local()
         updated = 0
 
@@ -105,9 +77,10 @@ def sync_weather_cache(locations=None, update_daily=True):
                 logger.warning("No weather data returned for %s", location)
                 continue
             try:
-                _upsert_cache(location, weather_data, fetched_at)
-                if update_daily:
-                    _upsert_daily(location, weather_data, target_date)
+                weather_data = merge_weather_cache(location, weather_data, publish=True)
+                clean = checked_weather(weather_data, target_date)
+                if update_daily and clean is not None:
+                    _upsert_daily(location, clean, target_date, weather_service)
                 db.session.commit()
             except Exception as exc:
                 logger.exception("Weather cache upsert failed for %s: %s", location, exc)

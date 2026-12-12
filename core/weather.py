@@ -8,10 +8,12 @@ import time
 
 from flask import current_app, session, has_app_context, has_request_context, request
 from flask_login import current_user
+from sqlalchemy.exc import SQLAlchemyError
 
 from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
 from core.heat_inputs import (
-    daily_range, heat_ready, heat_window, measurement, observed_temperature, record_heat_day,
+    align_daily, daily_range, heat_ready, heat_window, measurement, observed_temperature,
+    parse_stamp, record_heat_day, trusted,
 )
 from core.guest import is_guest_user
 from core.extensions import db
@@ -346,20 +348,72 @@ def _weather_cache_location(location):
     return normalized
 
 
-_HEAT_RECEIPTS = '_heat_days_v1'
+_HEAT_RECEIPTS = '_heat_days_v2'
 
 
-def _current_cache(raw, at, location):
-    """回读旧缓存时重验时间和日界。收据只给内部计算使用。"""
-    if not isinstance(raw, dict) or not raw:
+def _strip_history(raw):
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if k not in {_HEAT_RECEIPTS, '_heat_days_v1'}}
+
+
+def _current_cache(raw, at, location, site=None):
+    """回读旧缓存时重验地点、时间和日界。收据只给内部计算使用。"""
+    data = _strip_history(raw)
+    if not data:
         return None
-    data = {k: v for k, v in raw.items() if k != _HEAT_RECEIPTS}
     if data.get('data_source') == 'QWeather' or data.get('source') == 'QWeather':
-        if data.get('location') != location or observed_temperature(data, at) is None:
+        if (not site or data.get('weather_point_hash') != site or data.get('location') != location
+                or observed_temperature(data, at) is None):
             return None
         if data.get('temperature_range_source') == 'daily' and daily_range(data, at) is None:
             return None
+        data = align_daily(data, raw.get(_HEAT_RECEIPTS), at)
     return data
+
+
+def _weather_site(service, location):
+    resolve = getattr(service, 'weather_point_hash', None)
+    return resolve(location) if callable(resolve) else None
+
+
+def _read_receipts(row):
+    raw = safe_json_loads(row.payload, {}) if row and row.payload else {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def merge_weather_cache(location, data, *, publish=False):
+    """页面与定时任务共享同一份天气历史。调用方负责提交，单独存历史不延长实况有效期。"""
+    if not isinstance(data, dict) or not data:
+        return data
+    location = _weather_cache_location(location)
+    row = WeatherCache.query.filter_by(location=location).populate_existing().with_for_update().first()
+    raw = _read_receipts(row)
+    fresh = _strip_history(data)
+    now = utcnow()
+    history = record_heat_day(fresh, raw.get(_HEAT_RECEIPTS), now)
+    if (trusted(fresh) and fresh.get('weather_point_hash')
+            and raw.get('weather_point_hash') == fresh['weather_point_hash']
+            and observed_temperature(raw, now) is not None
+            and (observed_temperature(fresh, now) is None
+                 or parse_stamp(raw['observed_at']) > parse_stamp(fresh['observed_at']))):
+        # 并发抓取可能后到旧实况。日预报和历史达线证据仍按自己的时间单独更新。
+        fresh = _strip_history(raw)
+        publish = False
+    fresh = align_daily(fresh, history, now)
+    if not publish and not history:
+        return fresh
+    if not row:
+        row = WeatherCache(location=location, fetched_at=now)
+        db.session.add(row)
+    if publish:
+        raw = dict(fresh)
+        row.fetched_at = now
+        row.is_mock = bool(fresh.get('is_mock'))
+    if history:
+        raw[_HEAT_RECEIPTS] = history
+    row.payload = json.dumps(raw, ensure_ascii=False)
+    return fresh
 
 
 def verified_heat_window(location, weather, day=None):
@@ -372,94 +426,72 @@ def verified_heat_window(location, weather, day=None):
     site = weather.get('weather_point_hash')
     previous = []
     if site:
-        row = WeatherCache.query.filter_by(location=location).first()
-        payload = safe_json_loads(row.payload, {}) if row and row.payload else {}
-        if isinstance(payload, dict):
-            previous = payload.get(_HEAT_RECEIPTS)
+        try:
+            with db.session.begin_nested():
+                row = WeatherCache.query.filter_by(location=location).first()
+                previous = _read_receipts(row).get(_HEAT_RECEIPTS)
+        except SQLAlchemyError:
+            logger.warning('天气历史暂不可用，保留连续天数的不确定范围')
     return heat_window(high, previous, site, at)
 
 
 def get_weather_with_cache(location, ttl_minutes=None):
-    """获取带缓存的天气数据"""
+    """只从与定时同步共用的数据库行回读实况，避免另一层旧缓存绕过新预报或冲突标记。"""
     if is_demo_mode():
         return get_demo_weather_data(), False
     location = _weather_cache_location(location)
     if ttl_minutes is None:
         ttl_minutes = current_app.config.get('WEATHER_CACHE_TTL_MINUTES', WEATHER_CACHE_TTL_MINUTES)
-    ttl_seconds = max(int(ttl_minutes * 60), 60)
-    redis_client = _get_redis_client()
-    redis_key = _redis_cache_key('weather:current', location)
+    weather_service = get_weather_fetcher()
+    site = _weather_site(weather_service, location)
     now = utcnow()
-    redis_payload = _current_cache(_redis_get_json(redis_client, redis_key, {}), now, location)
-    if redis_payload is not None:
-        return redis_payload, True
-    cache = None
     try:
-        cache = WeatherCache.query.filter_by(location=location).order_by(
-            WeatherCache.fetched_at.desc(),
-            WeatherCache.id.desc()
-        ).first()
+        cache = WeatherCache.query.filter_by(location=location).first()
         if cache and cache.fetched_at:
-            # 确保从数据库读取的 datetime 是 UTC aware 的
             if timedelta(0) <= now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
-                cached = _current_cache(safe_json_loads(cache.payload, {}), now, location)
+                cached = _current_cache(_read_receipts(cache), now, location, site)
                 if cached is not None:
                     return cached, True
-    except Exception as exc:
-        logger.warning("天气缓存不可用，已跳过缓存: %s", exc)
+    except SQLAlchemyError:
+        logger.warning("天气缓存不可用，已跳过缓存")
         db.session.rollback()
-    weather_service = get_weather_fetcher()
     try:
-        if weather_service is None:
-            raise RuntimeError("Weather fetcher not configured")
-        weather_data = weather_service.get_current_weather(location)
-    except Exception as exc:
-        logger.warning("获取天气失败，使用默认数据: %s", exc)
+        weather_data = weather_service.get_current_weather(location) if weather_service else None
+    except Exception:
+        logger.warning("获取天气失败，暂时停算")
         weather_data = None
-    if not weather_data:
-        weather_data = get_fallback_weather_data()
+    if not isinstance(weather_data, dict) or not weather_data:
+        return get_fallback_weather_data(), False
+    if trusted(weather_data) and (
+        not site or weather_data.get('location') != location or weather_data.get('weather_point_hash') != site
+    ):
+        return get_fallback_weather_data(), False
     try:
-        weather_data = {k: v for k, v in weather_data.items() if k != _HEAT_RECEIPTS}
-        old = safe_json_loads(cache.payload) if cache else {}
-        old_rows = old.get(_HEAT_RECEIPTS, []) if isinstance(old, dict) else []
-        recent_days = record_heat_day(weather_data, old_rows, utcnow())
-        stored = dict(weather_data)
-        if recent_days:
-            stored[_HEAT_RECEIPTS] = recent_days
-        _redis_set_json(redis_client, redis_key, ttl_seconds, weather_data)
-        if cache:
-            cache.payload = json.dumps(stored, ensure_ascii=False)
-            cache.fetched_at = now
-            cache.is_mock = bool(weather_data.get('is_mock'))
-        else:
-            cache = WeatherCache(
-                location=location,
-                fetched_at=now,
-                payload=json.dumps(stored, ensure_ascii=False),
-                is_mock=bool(weather_data.get('is_mock'))
-            )
-            db.session.add(cache)
+        weather_data = merge_weather_cache(location, weather_data, publish=True)
         db.session.commit()
-    except Exception as exc:
-        logger.warning("天气缓存写入失败，已忽略: %s", exc)
+    except (SQLAlchemyError, TypeError, ValueError):
+        logger.warning("天气缓存写入失败，已忽略")
         db.session.rollback()
-    return weather_data, False
+    return _strip_history(weather_data), False
 
 
 def get_fallback_weather_data():
-    """默认天气数据（用于异常兜底）"""
-    return {
-        'temperature': 20,
-        'temperature_max': 25,
-        'temperature_min': 15,
-        'humidity': 60,
-        'pressure': 1013,
-        'weather_condition': '未知',
-        'wind_speed': 2.0,
-        'pm25': 35,
-        'aqi': 50,
-        'is_mock': True
-    }
+    """暂时无数据时仅保留缺失标志，不向业务路径填入示例温度。"""
+    return {'is_mock': True, 'data_source': 'Unavailable', 'weather_condition': '暂无数据'}
+
+
+def set_weather_values(record, data, service):
+    """日表只接收清洗过的字段。不同写入路径统一识别站内天气提示。"""
+    for name in (
+        'temperature', 'temperature_max', 'temperature_min', 'humidity', 'pressure',
+        'weather_condition', 'wind_speed', 'pm25', 'aqi',
+    ):
+        setattr(record, name, data.get(name))
+    extreme = service.identify_extreme_weather(data)
+    record.is_extreme = bool(extreme.get('is_extreme'))
+    record.extreme_type = (
+        '、'.join(item['type'] for item in extreme.get('conditions', [])) if record.is_extreme else None
+    )
 
 
 def get_forecast_with_cache(location, days=7, ttl_minutes=None):

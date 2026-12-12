@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.heat_inputs import (
-    HeatWindow, LOCAL, air_available, heat_notice, heat_ready, heat_window, observed_temperature,
+    HeatWindow, LOCAL, air_available, align_daily, heat_notice, heat_ready, heat_window, observed_temperature,
     record_heat_day,
 )
 from core.time_utils import utcnow
@@ -116,10 +116,10 @@ def test_receipts_are_scoped_deduplicated_and_keep_the_highest_observation():
     assert len(rows) == 1
     assert rows[0]['observed_temp'] == 39 and rows[0]['forecast_high'] == 28
     assert heat_window(28, rows, SITE, NOW) == HeatWindow(1, 5)
-    assert not record_heat_day(current(temperature_min=None), [], NOW)
+    assert 'forecast_high' not in record_heat_day(current(temperature_min=None), [], NOW)[0]
 
 
-def _fake_weather(monkeypatch, rows, now=None, hours=None):
+def _fake_weather(monkeypatch, rows, now=None, hours=None, daily_age=0):
     from services import weather_service as mod
 
     service = mod.WeatherService()
@@ -127,7 +127,7 @@ def _fake_weather(monkeypatch, rows, now=None, hours=None):
     service.api_base_url = 'https://qweather.invalid/v7'
     payloads = {
         'now': {'code': '200', 'now': dict({'temp': 32, 'humidity': 66, 'obsTime': NOW.isoformat()}, **(now or {}))},
-        '7d': {'code': '200', 'daily': rows, 'updateTime': NOW.isoformat()},
+        '7d': {'code': '200', 'daily': rows, 'updateTime': (NOW - timedelta(hours=daily_age)).isoformat()},
         '24h': {'code': '200', 'hourly': hours, 'updateTime': NOW.isoformat()},
     }
 
@@ -136,6 +136,7 @@ def _fake_weather(monkeypatch, rows, now=None, hours=None):
         return SimpleNamespace(status_code=200, json=lambda: raw)
 
     monkeypatch.setattr(mod, 'today_local', lambda: NOW.date())
+    monkeypatch.setattr(mod, 'utcnow', lambda: NOW)
     monkeypatch.setattr(mod, 'reserve_qweather_request', lambda *_: True)
     monkeypatch.setattr(mod, '_record_external_api_timing', lambda *_: None)
     monkeypatch.setattr(service, '_get_qweather_air_quality', lambda *_: {})
@@ -187,7 +188,9 @@ def test_cache_across_midnight_keeps_evidence_private_and_rechecks_day(app, db_s
     app.config.update(DEMO_MODE=False)
     monkeypatch.setattr(weather, 'utcnow', lambda: clock[0])
     monkeypatch.setattr(weather, '_get_redis_client', lambda: None)
-    monkeypatch.setattr(weather, 'get_weather_fetcher', lambda: SimpleNamespace(get_current_weather=fetch))
+    monkeypatch.setattr(weather, 'get_weather_fetcher', lambda: SimpleNamespace(
+        get_current_weather=fetch, weather_point_hash=lambda _: SITE,
+    ))
     first, used = weather.get_weather_with_cache('都昌', ttl_minutes=20)
     assert not used and len(calls) == 1
     assert weather.get_weather_with_cache('都昌', ttl_minutes=20) == (first, True)
@@ -196,12 +199,14 @@ def test_cache_across_midnight_keeps_evidence_private_and_rechecks_day(app, db_s
     second, used = weather.get_weather_with_cache('都昌', ttl_minutes=20)
     assert not used and len(calls) == 2
     assert weather.verified_heat_window('都昌', second) == HeatWindow(2, 5)
-    assert '_heat_days_v1' not in first and '_heat_days_v1' not in second
-    history = json.loads(WeatherCache.query.filter_by(location=calls[0]).one().payload)['_heat_days_v1']
+    assert '_heat_days_v2' not in first and '_heat_days_v2' not in second
+    history = json.loads(WeatherCache.query.filter_by(location=calls[0]).one().payload)['_heat_days_v2']
     assert len(history) == 2
-    assert weather._current_cache(first, clock[0], calls[0]) is None
-    assert weather._current_cache(second, clock[0], '另一位置') is None
-    assert weather._current_cache(second, clock[0] + timedelta(hours=3), calls[0]) is None
+    assert weather._current_cache(second, clock[0], calls[0], 'e' * 64) is None
+    assert weather._current_cache(second, clock[0], calls[0], SITE) == second
+    assert weather._current_cache(first, clock[0], calls[0], SITE) is None
+    assert weather._current_cache(second, clock[0], '另一位置', SITE) is None
+    assert weather._current_cache(second, clock[0] + timedelta(hours=3), calls[0], SITE) is None
     assert weather.verified_heat_window('都昌', dict(second, weather_point_hash='b' * 64)) == HeatWindow(1, 5)
 
 
@@ -312,3 +317,117 @@ def test_future_alerts_never_suppress_current_entries(authenticated_client, db_s
     body = authenticated_client.get('/dashboard').get_data(as_text=True)
     assert '显示最近 5 条站内记录' in body and '共 5 条' not in body
     assert '程序检查项-1' not in body and '程序检查项4' in body and '程序检查项5' not in body
+
+
+def test_independent_receipts_reject_regression_and_same_issuer_conflicts():
+    earlier = NOW - timedelta(hours=1)
+    hot = current(earlier, temperature=39, humidity=None, temperature_range_source='hourly')
+    rows = record_heat_day(hot, [], earlier)
+    assert heat_window(27, rows, SITE, NOW) == HeatWindow(1, 5)
+    assert record_heat_day({'is_mock': True}, rows, NOW) == rows
+    assert record_heat_day(current(weather_point_hash='f' * 64), rows, NOW)[0]['observed_temp'] == 23
+    data = current(temperature=18, temperature_max=28)
+    rows = record_heat_day(data, rows, NOW)
+    assert rows[0]['observed_temp'] == 39
+    older = current(earlier, temperature_max=41)
+    assert align_daily(older, rows, NOW)['temperature_max'] == 28
+    assert record_heat_day(older, rows, NOW) == rows
+    other = dict(data, temperature_max=40)
+    rows = record_heat_day(other, rows, NOW)
+    assert rows[0]['conflict'] is True
+    for same_issue in (data, other):
+        aligned = align_daily(same_issue, rows, NOW)
+        assert not heat_ready(aligned, at=NOW)
+        assert aligned['temperature_range_source'] == 'conflict'
+    later = dict(data, temperature_range_updated_at=NOW.isoformat())
+    rows = record_heat_day(later, rows, NOW)
+    assert rows[0]['conflict'] is False
+    assert heat_ready(align_daily(later, rows, NOW), at=NOW)
+
+
+@pytest.mark.parametrize('changes,low,high', [
+    ({'temperature_min': None}, 1, 5),
+    ({'observed_at': None}, 1, 5),
+    ({'observed_at': None, 'temperature_max': 35}, 2, 5),
+    ({'temperature_min': None, 'temperature': 39}, 2, 5),
+    ({'humidity': None}, 1, 1),
+])
+def test_which_partial_days_can_break_a_streak(changes, low, high):
+    yesterday = NOW - timedelta(days=1)
+    rows = record_heat_day(current(yesterday, **dict({'temperature_max': 34}, **changes)), [], yesterday)
+    assert heat_window(36, rows, SITE, NOW) == HeatWindow(low, high)
+    for values in [
+        {'version': True}, {'observed_checked_at': 'not a clock', 'observed_temp': 99},
+        {'forecast_checked_at': (NOW + timedelta(hours=1)).isoformat(), 'forecast_high': 42},
+    ]:
+        assert heat_window(36, [dict(rows[0], **values)], SITE, NOW) == HeatWindow(1, 5)
+
+
+def test_old_daily_source_cannot_hide_fresh_hourly_peak(monkeypatch):
+    daily = {'fxDate': '2026-07-12', 'tempMin': '23', 'tempMax': '28'}
+    for age in [13, -1]:
+        _, value = _fake_weather(monkeypatch, [daily], daily_age=age, hours=[
+            {'fxTime': (NOW + timedelta(hours=i)).isoformat(), 'temp': t}
+            for i, t in enumerate([22, 25, 37, 25])
+        ])
+        assert '37°C' in heat_notice(value, NOW)
+        assert not heat_ready(value, at=NOW)
+
+
+def test_absent_cache_receipts_and_scheduled_refresh(app, db_session, monkeypatch):
+    import json
+    from core import weather
+    from core.constants import DEFAULT_CITY_LABEL
+    from core.db_models import WeatherCache, WeatherData
+    from services.pipelines import sync_weather_cache as scheduled
+    from services.weather_service import WeatherService
+
+    app.config.update(DEMO_MODE=False, QWEATHER_CANONICAL_LOCATION='116.20,29.27')
+    monkeypatch.setattr(scheduled, 'app', app)
+    day = utcnow()
+    key = DEFAULT_CITY_LABEL
+    yesterday = day - timedelta(days=1)
+    with app.app_context():
+        monkeypatch.setattr(weather, 'utcnow', lambda: yesterday)
+        weather.merge_weather_cache(key, current(yesterday, location=key))
+        db_session.commit()
+        row = WeatherCache.query.filter_by(location=key).one()
+        assert weather._current_cache(json.loads(row.payload), yesterday, key, SITE) is None
+
+    monkeypatch.setattr(weather, 'utcnow', lambda: day)
+    # 已有天气历史。包含重复地点也只能预热一次，日表不能吞入估计的空气值。
+    data = current(day, location=key, temperature=35, temperature_max=37, aqi=99)
+    monkeypatch.setattr(WeatherService, 'get_current_weather', lambda self, _: data)
+    result = scheduled.sync_weather_cache([key, key])
+    assert result['updated'] == 1 and result['locations'] == 1
+    db_session.expire_all()
+    assert weather.verified_heat_window(key, data) == HeatWindow(2, 5)
+    record = WeatherData.query.one()
+    assert record.aqi is None and record.is_extreme and '高温' in record.extreme_type
+    old_time = WeatherCache.query.one().fetched_at
+    monkeypatch.setattr(weather, 'utcnow', lambda: day + timedelta(minutes=5))
+    weather.merge_weather_cache(key, dict(data, temperature=38))
+    db_session.commit()
+    assert WeatherCache.query.one().fetched_at == old_time
+    delayed = dict(data, observed_at=(day - timedelta(minutes=1)).isoformat(), temperature=18,
+                   temperature_range_updated_at=(day + timedelta(minutes=2)).isoformat(), temperature_max=41)
+    kept = weather.merge_weather_cache(key, delayed, publish=True)
+    db_session.commit()
+    assert kept['temperature'] == 35 and kept['temperature_max'] == 41
+    assert WeatherCache.query.one().fetched_at == old_time
+    data.update(is_mock=True, temperature=3)
+    assert scheduled.sync_weather_cache([key])['updated'] == 1
+    db_session.expire_all()
+    assert WeatherData.query.one().temperature == 35
+    history = json.loads(WeatherCache.query.one().payload)['_heat_days_v2']
+    assert len(history) == 2 and history[-1]['observed_temp'] == 38
+
+
+def test_no_weather_does_not_create_random_weather():
+    from services.weather_service import WeatherService
+    from core.weather import get_fallback_weather_data
+
+    service = WeatherService()
+    service.use_openmeteo_fallback = False
+    for result in [service._get_fallback_weather('都昌'), get_fallback_weather_data()]:
+        assert result.get('is_mock') and result.get('temperature') is None
