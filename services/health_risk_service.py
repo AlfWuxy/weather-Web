@@ -10,10 +10,10 @@ import math
 from datetime import timedelta
 from fractions import Fraction
 
-from core.db_models import Community, MedicalRecord
+from core.db_models import Community
 from core.time_utils import utcnow
 from services.assessment_inputs import check_screening
-from core.heat_inputs import measurement
+from core.heat_inputs import LOCAL, measurement, parse_stamp
 from services.assessment_guidance import checked_profile, partial_guidance, personal_inputs
 
 
@@ -85,6 +85,7 @@ class HealthRiskService:
                 or community_context.get('vulnerability_source') != 'community_table'
                 or community_context.get('population_available') is not True
                 or community_context.get('burden_available') is not True
+                or community_context.get('burden_source') != 'verified_community_30d'
                 or measurement(community_context.get('vulnerability_index'), 0, 100) is None
                 or measurement(community_context.get('burden_score'), 0, 100) is None):
             return pause('community')
@@ -181,7 +182,6 @@ class HealthRiskService:
             '个体易感性': round(personal_susceptibility, 1),
             '即时健康筛查': round(screening_score, 1),
             '社区脆弱性': round(community_context['vulnerability_index'], 1),
-            '社区病例负担': round(community_context['burden_score'], 1),
         }
 
         # 不透传其他模块中的疾病断言与固定饮水建议。
@@ -211,7 +211,7 @@ class HealthRiskService:
                 'contribution_total': round(sum(path['contribution'] for path in model_paths), 2),
             },
             'component_scores': component_scores,
-            'community_context': community_context,
+            'community_context': {k: v for k, v in community_context.items() if k != 'burden_score'},
             'screening': screening_data,
             'weather': weather,
             'disease_risks': chronic_result.get('disease_risks', {}),
@@ -286,171 +286,74 @@ class HealthRiskService:
         )
 
     def _build_community_context(self, community_name):
-        default_vi = 45.0
-        default_burden_score = 30.0
-        if not community_name:
-            return {
-                'community': '未设置',
-                'population': None,
-                'elderly_ratio': None,
-                'chronic_disease_ratio': None,
-                'vulnerability_index': default_vi,
-                'vulnerability_level': '中',
-                'cases_30d': None,
-                'burden_per_1000': None,
-                'burden_score': default_burden_score,
-                'source': 'user_profile_missing',
-                'source_label': '个人资料未设置社区',
-                'vulnerability_source': 'default_proxy',
-                'vulnerability_source_label': '默认中性 VI 代理值',
-                'population_source': 'missing',
-                'burden_source': 'unavailable_no_community',
-                'population_available': False,
-                'burden_available': False,
-                'imputed': True,
-                'imputed_fields': ['vulnerability_index', 'burden_score'],
-                'warnings': [
-                    '个人资料未设置社区，社区 VI 使用 45 分中性代理值。',
-                    '社区名缺失，30 日门诊记录与每千人负担无法计算，模型使用 30 分中性负担代理值。'
-                ]
-            }
-
-        profile_data = None
-        try:
-            from services.community_risk_service import get_community_service
-            profile_data = get_community_service().get_community_profile(community_name)
-        except Exception:
-            profile_data = None
-
-        community_row = Community.query.filter_by(name=community_name).first()
-        population = None
-        elderly_ratio = None
-        chronic_ratio = None
-        vulnerability_index = default_vi
-        vulnerability_level = '中'
-        source = 'unmatched_community'
-        source_label = '未匹配社区表或内置档案'
-        population_source = 'missing'
-        vulnerability_source = 'default_proxy'
-        vulnerability_source_label = '默认中性 VI 代理值'
-        imputed_fields = []
-        warnings = []
-
-        if community_row:
-            source = 'community_table'
-            source_label = '社区表实时记录'
-            raw_population = community_row.population
-            if type(raw_population) is int and raw_population > 0:
-                population = raw_population
-                population_source = 'community_table'
-            else:
-                imputed_fields.append('population')
-                warnings.append('社区表缺少有效人口，每千人负担无法计算。')
-            if community_row.elderly_ratio is not None:
-                elderly_ratio = self._clamp(self._to_float(community_row.elderly_ratio), 0.0, 1.0)
-            if community_row.chronic_disease_ratio is not None:
-                chronic_ratio = self._clamp(self._to_float(community_row.chronic_disease_ratio), 0.0, 1.0)
-            if measurement(community_row.vulnerability_index, 0, 100) is not None:
-                vulnerability_index = float(community_row.vulnerability_index)
-                vulnerability_source = 'community_table'
-                vulnerability_source_label = '社区表 VI'
-                if community_row.risk_level:
-                    vulnerability_level = str(community_row.risk_level)
-            else:
-                imputed_fields.append('vulnerability_index')
-                warnings.append('社区表缺少 VI，当前使用 45 分中性代理值。')
-        elif profile_data:
-            source = 'bundled_profile'
-            source_label = '内置社区档案'
-            raw_population = int(self._to_float(profile_data.get('population'), 0.0))
-            if raw_population > 0:
-                population = raw_population
-                population_source = 'bundled_profile'
-            if profile_data.get('elderly_ratio') is not None:
-                elderly_ratio = self._clamp(self._to_float(profile_data.get('elderly_ratio')), 0.0, 1.0)
-            if profile_data.get('chronic_disease_ratio') is not None:
-                chronic_ratio = self._clamp(self._to_float(profile_data.get('chronic_disease_ratio')), 0.0, 1.0)
-            imputed_fields.append('vulnerability_index')
-            warnings.append('未匹配社区表 VI，当前使用 45 分中性代理值。')
-        else:
-            imputed_fields.extend(['population', 'vulnerability_index'])
-            warnings.extend([
-                '未匹配社区表或内置档案，社区 VI 使用 45 分中性代理值。',
-                '人口数缺失，每千人负担无法计算。'
-            ])
-
-        burden = self._community_recent_burden(community_name, population, window_days=30)
-        cases_30d = burden['cases']
-        burden_per_1000 = burden['per_1000']
-        burden_available = burden['available']
-        if burden_available:
-            burden_score = self._clamp(burden_per_1000 * 8.0, 0.0, 100.0)
-            burden_source = 'medical_records_30d_per_1000'
-        else:
-            burden_score = default_burden_score
-            burden_source = burden['reason']
-            imputed_fields.append('burden_score')
-            if burden['reason'] == 'unavailable_query_failed':
-                warnings.append('30 日门诊记录查询失败，模型使用 30 分中性负担代理值。')
-            else:
-                warnings.append('因人口数缺失，30 日每千人负担无法计算，模型使用 30 分中性负担代理值。')
-
-        # 保持字段顺序稳定，方便页面与导出结果审计。
-        imputed_fields = list(dict.fromkeys(imputed_fields))
-        warnings = list(dict.fromkeys(warnings))
-
+        """只接受同口径的社区表与已核实汇总。病例行数不能证明上报覆盖度。"""
+        row = Community.query.filter_by(name=community_name).one_or_none() if community_name else None
+        source = 'community_table' if row else ('unmatched_community' if community_name else 'user_profile_missing')
+        vi = measurement(row.vulnerability_index, 0, 100) if row else None
+        population = row.population if row and type(row.population) is int and row.population > 0 else None
+        burden = self._community_recent_burden(community_name, population)
+        missing, warnings = [], []
+        if not population:
+            missing.append('population')
+            warnings.append('社区表缺少有效人口，每千人负担无法计算。')
+        if vi is None:
+            missing.append('vulnerability_index')
+            warnings.append('社区脆弱性资料待核实。')
+        if not burden['available']:
+            missing.append('burden_score')
+            warnings.append('未核实完整的社区汇总，暂不计算含这项的分数。')
         return {
-            'community': community_name,
-            'population': population,
-            'elderly_ratio': round(elderly_ratio, 4) if elderly_ratio is not None else None,
-            'chronic_disease_ratio': round(chronic_ratio, 4) if chronic_ratio is not None else None,
-            'vulnerability_index': round(vulnerability_index, 1),
-            'vulnerability_level': vulnerability_level,
-            'cases_30d': int(cases_30d) if cases_30d is not None else None,
-            'burden_per_1000': round(burden_per_1000, 3) if burden_per_1000 is not None else None,
-            'burden_score': round(burden_score, 1),
+            'community': community_name or '未设置',
             'source': source,
-            'source_label': source_label,
-            'vulnerability_source': vulnerability_source,
-            'vulnerability_source_label': vulnerability_source_label,
-            'population_source': population_source,
-            'burden_source': burden_source,
-            'population_available': population is not None and population > 0,
-            'burden_available': burden_available,
-            'imputed': bool(imputed_fields),
-            'imputed_fields': imputed_fields,
-            'warnings': warnings
+            'vulnerability_index': vi,
+            'vulnerability_source': 'community_table' if vi is not None else 'missing',
+            'vulnerability_level': row.risk_level if vi is not None and row.risk_level in ('低', '中', '高') else None,
+            'population_available': population is not None,
+            'population_source': 'community_table' if population else 'missing',
+            'burden_source': burden['reason'],
+            'burden_available': burden['available'],
+            'burden_score': burden['score'],
+            'imputed': False, 'imputed_fields': [], 'missing_fields': missing, 'warnings': warnings,
         }
 
-    def _community_recent_burden(self, community_name, population, window_days=30):
+    @staticmethod
+    def _community_recent_burden(community_name, population):
+        """可选的服务端汇总读取器。未接入时保留未知，绝不从明细行数推断零就诊。"""
+        from flask import current_app, has_app_context
+
+        def hold(code):
+            return {'score': None, 'available': False, 'reason': code}
+
+        if not community_name or type(population) is not int or population <= 0:
+            return hold('unavailable_missing_population')
+        reader = current_app.extensions.get('community_visit_summary') if has_app_context() else None
+        if not callable(reader):
+            return hold('unavailable_no_coverage')
+        now = utcnow()
+        today = now.astimezone(LOCAL).date()
+        start, end = today - timedelta(days=30), today - timedelta(days=1)
         try:
-            end_time = utcnow()
-            start_time = end_time - timedelta(days=max(7, int(window_days or 30)))
-            query = MedicalRecord.query.filter(MedicalRecord.community == community_name)
-            query = query.filter(MedicalRecord.visit_time >= start_time, MedicalRecord.visit_time <= end_time)
-            cases = int(query.count())
+            packet = reader(community_name, start, end)
         except Exception:
-            return {
-                'cases': None,
-                'per_1000': None,
-                'available': False,
-                'reason': 'unavailable_query_failed'
-            }
-
-        pop = max(int(population or 0), 0)
-        if pop <= 0:
-            return {
-                'cases': cases,
-                'per_1000': None,
-                'available': False,
-                'reason': 'unavailable_missing_population'
-            }
-        return {
-            'cases': cases,
-            'per_1000': cases * 1000.0 / pop,
-            'available': True,
-            'reason': 'medical_records_30d_per_1000'
-        }
+            return hold('unavailable_query_failed')
+        # 封闭的社区汇总接口，不接收个人资料、逐日明细、自由说明或客户端参数。
+        fields = {'community', 'population', 'first_date', 'last_date', 'available_at',
+                  'complete_days', 'deduplicated', 'verified', 'scope', 'visits'}
+        if type(packet) is not dict or set(packet) != fields:
+            return hold('unavailable_no_coverage')
+        available = parse_stamp(packet['available_at'])
+        total = packet['visits']
+        if (packet['community'] != community_name or packet['scope'] != 'community_visits'
+                or type(packet['population']) is not int or packet['population'] != population
+                or packet['first_date'] != start.isoformat() or packet['last_date'] != end.isoformat()
+                or not available or available > now or available.astimezone(LOCAL).date() != today
+                or type(packet['complete_days']) is not int or packet['complete_days'] != 30
+                or packet['deduplicated'] is not True or packet['verified'] is not True
+                or type(total) is not int or not 0 <= total < 2 ** 63):
+            return hold('unavailable_no_coverage')
+        # 维持原版每千人记录数的 8 倍上限规则，不能读作就诊率或就诊概率。
+        return {'score': min(100.0, total * 8000 / population),
+                'available': True, 'reason': 'verified_community_30d'}
 
     def _aqi_score(self, aqi):
         if aqi <= 50:

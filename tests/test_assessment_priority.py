@@ -349,4 +349,5 @@ def test_streak_has_local_cutoff_and_no_row_count_truncation(authenticated_clien
                                      visit_time=now - timedelta(minutes=minutes)))
     db_session.commit()
     assert analytics.get_high_risk_streak(uid) == 0
-    assert HealthRiskService()._community_recent_burden('测试甲', 250)['cases'] == 2
+    # 即使表内查得记录，也没有窗口完整、去重和覆盖范围的证据。
+    assert HealthRiskService()._community_recent_burden('测试甲', 250)['available'] is False

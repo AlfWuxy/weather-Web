@@ -167,7 +167,11 @@ def health_assessment():
                 assessment = HealthRiskAssessment(
                     user_id=current_user.id,
                     assessment_date=utcnow(),
-                    weather_condition=json.dumps(weather),
+                    # 旧列上限 100 字符。完整天气只保留在经校验的解释字段。
+                    weather_condition=json.dumps(
+                        {key: weather[key] for key in ('temperature', 'humidity')},
+                        separators=(',', ':'), allow_nan=False,
+                    ),
                     risk_score=risk_result['risk_score'],
                     risk_level=risk_result['risk_level'],
                     disease_risks=json.dumps(disease_risks, ensure_ascii=False),
@@ -204,6 +208,7 @@ def health_assessment():
         except GuestExperienceError as exc:
             return guest_experience_error_response(exc)
         except Exception:
+            db.session.rollback()
             logger.warning('健康评估暂不可用')
             return _assessment_pause('unavailable', screening)
 

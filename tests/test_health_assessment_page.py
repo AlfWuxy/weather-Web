@@ -34,6 +34,24 @@ def _qweather_payload():
     }
 
 
+def _verified_summary(community, start, end):
+    """只用于跑通四条路径的合成汇总，真实应用默认没有此来源。"""
+    from datetime import datetime, timedelta
+    from core.heat_inputs import LOCAL
+    recorded = datetime.combine(end + timedelta(days=1), datetime.min.time(), tzinfo=LOCAL)
+    return {
+        'community': community, 'population': 1200, 'scope': 'community_visits',
+        'first_date': start.isoformat(), 'last_date': end.isoformat(),
+        'complete_days': 30, 'deduplicated': True, 'verified': True,
+        'available_at': recorded.isoformat(), 'visits': 1,
+    }
+
+
+def _enable_summary(monkeypatch):
+    from flask import current_app
+    monkeypatch.setitem(current_app.extensions, 'community_visit_summary', _verified_summary)
+
+
 def _seed_health_assessment_user(db_session):
     db_session.add(Community(
         name='测试社区',
@@ -92,6 +110,7 @@ def test_health_assessment_post_persists_academic_payload(
     monkeypatch
 ):
     _seed_health_assessment_user(db_session)
+    _enable_summary(monkeypatch)
     monkeypatch.setattr(
         'services.user.profile_service.get_weather_with_cache',
         lambda _location: (_qweather_payload(), False)
@@ -164,6 +183,8 @@ def test_health_assessment_post_persists_academic_payload(
     assert '1 条' not in html and '0.833 条 / 千人' not in html
     assert '仅作社区背景参考' in html and 'QWeather' in html
     assert 'weather_point_hash' not in assessment.weather_condition
+    assert len(assessment.weather_condition) <= 100
+    assert json.loads(assessment.weather_condition) == {'temperature': 31, 'humidity': 68}
     assert 'weather_point_hash' not in assessment.explain
     assert '路径 C' not in html
     assert '代理值' not in html
@@ -251,7 +272,7 @@ def test_health_assessment_post_waits_for_real_weather_without_side_effects(
     assert HealthRiskAssessment.query.count() == 0
 
 
-def test_community_context_marks_default_vi_and_unavailable_burden(db_session):
+def test_community_context_never_fills_in_default_vi_or_burden(db_session):
     from services.health_risk_service import HealthRiskService
 
     db_session.add(Community(
@@ -267,23 +288,23 @@ def test_community_context_marks_default_vi_and_unavailable_burden(db_session):
     service = HealthRiskService()
     missing_community = service._build_community_context('')
     assert missing_community['source'] == 'user_profile_missing'
-    assert missing_community['vulnerability_source'] == 'default_proxy'
+    assert missing_community['vulnerability_source'] == 'missing'
     assert missing_community['burden_available'] is False
-    assert missing_community['cases_30d'] is None
-    assert missing_community['burden_per_1000'] is None
-    assert missing_community['imputed_fields'] == ['vulnerability_index', 'burden_score']
+    assert missing_community['vulnerability_index'] is None
+    assert missing_community['burden_score'] is None
+    assert missing_community['imputed_fields'] == []
 
     missing_population = service._build_community_context('人口缺失社区')
     assert missing_population['source'] == 'community_table'
-    assert missing_population['vulnerability_source'] == 'default_proxy'
-    assert missing_population['vulnerability_index'] == 45.0
+    assert missing_population['vulnerability_source'] == 'missing'
+    assert missing_population['vulnerability_index'] is None
     assert missing_population['population_available'] is False
     assert missing_population['population_source'] == 'missing'
-    assert missing_population['cases_30d'] == 0
+    assert 'cases_30d' not in missing_population
     assert missing_population['burden_available'] is False
-    assert missing_population['burden_per_1000'] is None
+    assert missing_population['burden_score'] is None
     assert missing_population['burden_source'] == 'unavailable_missing_population'
-    assert set(missing_population['imputed_fields']) == {
+    assert set(missing_population['missing_fields']) == {
         'population',
         'vulnerability_index',
         'burden_score'
@@ -395,6 +416,7 @@ def test_incomplete_paths_never_lower_the_result(
     from types import SimpleNamespace
 
     _seed_health_assessment_user(db_session)
+    _enable_summary(monkeypatch)
     app.config['FEATURE_NOTIFICATIONS'] = True
     weather = dict(_qweather_payload(), temperature_max=39, temperature_lags=[58, 59, 60])
     monkeypatch.setattr('services.user.profile_service.get_weather_with_cache', lambda _: (weather, False))
@@ -449,3 +471,46 @@ def test_local_form_labels_keep_the_same_gender_and_medical_history_meaning():
     for bad in [{'status': None}, {'risk_score': float('nan')}, {'risk_score': True},
                 {'risk_score': 39.9}, {'risk_level': '高风险'}]:
         assert not complete_assessment({**base, **bad})
+
+
+@pytest.mark.parametrize('patch', [
+    None, {'population': 1201}, {'community': '其他'}, {'scope': 'county_visits'}, {'complete_days': 29},
+    {'complete_days': 30.0}, {'deduplicated': False}, {'verified': 1}, {'visits': -1}, {'visits': True},
+    {'available_at': '2099-04-04T00:00:00+08:00'}, {'first_date': '2025-01-01'},
+    {'last_date': '2025-01-30'}, {'extra': '禁止透传'},
+])
+def test_visit_summary_rejects_incomplete_or_mismatched_coverage(
+    patch, authenticated_client, db_session, monkeypatch, app
+):
+    from services.health_risk_service import HealthRiskService
+
+    _seed_health_assessment_user(db_session)
+    if patch is not None:
+        def reader(name, start, end):
+            return dict(_verified_summary(name, start, end), **patch)
+        monkeypatch.setitem(app.extensions, 'community_visit_summary', reader)
+    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache',
+                        lambda _: (_qweather_payload(), False))
+    monkeypatch.setattr('services.dlnm_risk_service.get_dlnm_service',
+                        lambda: pytest.fail('社区资料未核实，不进入模型'))
+    assert HealthRiskService()._community_recent_burden('测试社区', 1200)['score'] is None
+    response = authenticated_client.post('/health-assessment', data=dict(_COMPLETE, csrf_token='test-csrf-token'))
+    assert '社区资料不足' in response.get_data(as_text=True)
+    assert HealthRiskAssessment.query.count() == 0
+
+
+def test_confirmed_zero_is_distinct_from_a_missing_month(app, monkeypatch):
+    from datetime import datetime, timezone
+    from services.health_risk_service import HealthRiskService
+
+    now = datetime(2026, 3, 1, 16, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr('services.health_risk_service.utcnow', lambda: now)
+
+    def reader(name, start, end):
+        assert (start.isoformat(), end.isoformat()) == ('2026-01-31', '2026-03-01')
+        return dict(_verified_summary(name, start, end), visits=0, available_at=now.isoformat())
+
+    with app.app_context():
+        assert HealthRiskService._community_recent_burden('测试社区', 1200)['score'] is None
+        monkeypatch.setitem(app.extensions, 'community_visit_summary', reader)
+        assert HealthRiskService._community_recent_burden('测试社区', 1200)['score'] == 0.0
