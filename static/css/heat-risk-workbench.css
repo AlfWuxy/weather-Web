@@ -522,6 +522,7 @@
 }
 
 .hrw-swipe-handle[hidden] { display: none; }
+.hrw-swiping .hrw-basemap-note { top: 52px; }
 
 .hrw-swipe-handle::before {
     content: "";

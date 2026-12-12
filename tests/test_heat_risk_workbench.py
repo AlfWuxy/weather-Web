@@ -197,6 +197,8 @@ def test_rank_villages_orders_by_daily_then_static():
     assert [v["name"] for v in ranked] == ["丙", "乙", "甲"]
     assert [v["daily_level"] for v in ranked] == [3, 3, 1]
     assert ranked[0]["elderly_estimate"] == 80
+    villages[0]["static_score"] = 39.9
+    assert "静态风险分 39.9" in rank_villages(villages, {"level": 2}, limit=0)[-1]["reasons"]
 
 
 # ---------------------------------------------------------------------------

@@ -64,7 +64,7 @@ class Element {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-async function page(search = '') {
+async function page(search = '', options = {}) {
     const elements = new Map();
     const getElement = (id) => {
         if (!elements.has(id)) elements.set(id, new Element());
@@ -100,21 +100,182 @@ async function page(search = '') {
         document, window, URL, URLSearchParams, Intl, Date: TestDate,
         console: {error: (...args) => errors.push(args)},
         fetch: (url) => {
-            if (url === 'geojson') return Promise.resolve({ok: true, json: async () => geojson});
-            if (url === 'workbench') return Promise.resolve({ok: true, json: async () => workbench});
+            if (url === 'geojson') return Promise.resolve({ok: true, json: async () => options.geodata || geojson});
+            if (url === 'workbench') return Promise.resolve({ok: true, json: async () => options.bench || workbench});
             return new Promise((resolve, reject) => requests.push({resolve, reject}));
         }
     });
     // 仅测试运行时暴露闭包；业务文件不添加测试开关，也不重写风险算法。
-    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, printSheet, renderVillages, fillFor, tooltipFor, refreshAfterMidnight, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    Promise.all([');
+    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, printSheet, renderVillages, fillFor, tooltipFor, refreshAfterMidnight, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell, cellLatLngs, locateCell, toMap, fromMap, selectAt, hotspotSegments};\n    Promise.all([');
     vm.runInContext(exposed, context, {filename: 'heat-risk-workbench.js'});
     await flush();
+    if (options.reject) {
+        assert.equal(errors.length, 1, '应拒绝不合法的网格数据');
+        return {...context.hrw, requests};
+    }
     assert.deepEqual(errors, [], '脚本初始化不应异常');
     assert.equal(requests.length, 1, '应完成静态数据初始化并请求逐日预报');
     const api = context.hrw;
     api.state.selected = api.state.cells.findIndex((cell) => cell.scored);
     return {...api, requests, window, advance: (value) => { now = Date.parse(value); }};
 }
+
+// 独立用两侧边的线性内插判断横截面，避免用被测函数给自己生成期望值。
+function pointInReleaseRings(lon, lat) {
+    for (const f of geojson.features) {
+        if (f.properties.feature_type !== 'modis_cell') continue;
+        const [nw, ne, se, sw] = f.geometry.coordinates[0];
+        if (lat < sw[1] || lat > nw[1]) continue;
+        const t = (lat - sw[1]) / (nw[1] - sw[1]);
+        if (lon >= sw[0] + t * (nw[0] - sw[0]) && lon <= se[0] + t * (ne[0] - se[0])) {
+            return f.properties.cell_id;
+        }
+    }
+    return null;
+}
+
+test('原生四角、格心、点位与两种底图使用同一边界', async () => {
+    const h = await page();
+    const features = new Map(geojson.features.map((e) => [e.properties.cell_id, e]));
+    const marks = ['settlements', 'resources'].flatMap((name) =>
+        JSON.parse(fs.readFileSync(path.join(root, 'data/gis/duchang_' + name + '.geojson'), 'utf8')).features);
+    assert.equal(h.state.cells.length, features.size - 1);
+    const expected = marks.map(({geometry}) => pointInReleaseRings(...geometry.coordinates));
+    for (const gcj of [false, true]) {
+        h.state.gcj = gcj;
+        for (const cell of h.state.cells) {
+            const coords = features.get(cell.id).geometry.coordinates[0].slice(0, 4);
+            assert.deepEqual(Array.from(h.cellLatLngs(cell), (p) => Array.from(p)),
+                coords.map(([x, y]) => Array.from(h.toMap(x, y))));
+            assert.equal(h.locateCell(cell.lon, cell.lat)?.id, cell.id);
+        }
+        marks.forEach((m, i) => {
+            const [lat, lng] = h.toMap(...m.geometry.coordinates);
+            const w = h.fromMap({lat, lng});
+            assert.equal(h.locateCell(w.lon, w.lat)?.id ?? null, expected[i]);
+        });
+    }
+    assert.equal(h.locateCell(null, 29), null);
+    assert.equal(h.locateCell(0, 0), null);
+});
+
+test('共边点按格号确定归属，点击不受绘制次序影响，点位事件不重复选格', async () => {
+    const h = await page();
+    const cell = h.state.cells.find((c) => h.state.cellByRowCol.has(`${c.row}:${c.col + 1}`));
+    const east = h.state.cells[h.state.cellByRowCol.get(`${cell.row}:${cell.col + 1}`)];
+    const [, ne, se] = cell.corners;
+    const mx = (ne[0]+se[0])/2;
+    const my = (ne[1]+se[1])/2;
+    assert.equal(h.locateCell(mx, my).id, [cell.id, east.id].sort()[0]);
+    for (const gcj of [false, true]) {
+        h.state.gcj = gcj;
+        for (const [dx, expected] of [[1e-6,east],[-1e-6,cell],[0,cell]]) {
+            const [lat,lng] = h.toMap(mx+dx,my);
+            h.selectAt({latlng:{lat,lng}});
+            assert.equal(h.state.selected, expected.i);
+        }
+        const [lat,lng] = h.toMap(east.lon,east.lat);
+        h.selectAt({latlng:{lat,lng}, propagatedFrom:{}});
+        assert.equal(h.state.selected, cell.i);
+        h.selectAt({latlng:{lat:0,lng:0}});
+        assert.equal(h.state.selected, cell.i);
+    }
+});
+
+test('统计热点的每条外缘都是同一批原生角的共边', async () => {
+    const h = await page();
+    h.state.gcj = false;
+    const segmentKey = (p, q) => [p.join(','), q.join(',')].sort().join('|');
+    const exterior = new Set();
+    for (const c of h.state.cells.filter((c) => c.gi_bin > 0)) {
+        const ring = h.cellLatLngs(c);
+        ring.forEach((p, j) => {
+            const k = segmentKey(p, ring[(j+1)%4]);
+            if (exterior.has(k)) exterior.delete(k);
+            else exterior.add(k);
+        });
+    }
+    const segments = Object.values(h.hotspotSegments()).flat();
+    assert.equal(segments.length, exterior.size);
+    assert.deepEqual(new Set(segments.map((pq) => segmentKey(...pq))), exterior);
+});
+
+test('缺角、倒置、重号、掩膜冲突或高分缺级都不能以矩形或低风险代替', async () => {
+    for (const change of [
+        (g) => { delete g.geometry; },
+        (g) => { g.geometry.coordinates[0].pop(); },
+        (g) => { g.geometry.coordinates[0].reverse(); },
+        (g) => { g.geometry.coordinates[0][2][0] = null; },
+        (g) => { g.properties.center_lat_wgs84 = 0; },
+        (g, b) => { b.cell_id[1] = b.cell_id[0]; },
+        (g, b) => { b.scored[0] = 1 - b.scored[0]; },
+        (g, b) => { b.level[b.scored.indexOf(1)] = null; }
+    ]) {
+        const geodata = structuredClone(geojson);
+        const bench = structuredClone(workbench);
+        change(geodata.features.find((f) => f.properties.feature_type === 'modis_cell'), bench.cells);
+        const h = await page('', {geodata, bench, reject: true});
+        assert.equal(h.ui.mapFallback.hidden, false);
+        assert.equal(h.requests.length, 0);
+        assert.match(h.ui.lede.textContent, /数据载入失败/);
+    }
+});
+
+test('温度缺测时拒绝旧分，已同步停评时仍能单独查看其他格', async () => {
+    const geodata = structuredClone(geojson);
+    const bench = structuredClone(workbench);
+    const i = bench.cells.scored.indexOf(1);
+    const feature = geodata.features.find((f) => f.properties.cell_id === bench.cells.cell_id[i]);
+    feature.properties.q3_lst_c_mean = null;
+    await page('', {geodata, bench, reject: true});
+    bench.cells.scored[i] = 0;
+    for (const k of ['score','level','bivariate','gi_z','gi_bin','hazard_pct','exposure_pct','vulnerability_pct',
+            'shade_deficit_pct','access_pct','built_pct','top_pct','top_pct_p05','top_pct_p95']) bench.cells[k][i] = null;
+    const h = await page('', {geodata, bench});
+    h.selectCell(i);
+    assert.equal(h.ui.score.textContent, '—');
+    assert.match(h.ui.levelChip.textContent, /温度缺测/);
+    assert.ok(h.state.cells[h.state.selected].land);
+    h.selectCell(bench.cells.scored.indexOf(1));
+    assert.notEqual(h.ui.score.textContent, '—');
+});
+
+test('水域边界两侧分别按原精度显示，点位匹配屏蔽格只展示位置与停评原因', async () => {
+    const h = await page();
+    for (const c of h.state.cells.filter((cell) => Math.abs(cell.p.permanent_water_pct - 50) < 0.05)) {
+        h.selectCell(c.i);
+        assert.ok(h.ui.facts.textContent.includes(c.p.permanent_water_pct.toFixed(4) + '%'));
+    }
+    const wet = h.state.cells.find((c) => !c.land && c.p.positive_population_support);
+    const data = poiPayload();
+    Object.assign(data.villages[1], {cell_id: wet.id, lon_wgs84: wet.lon, lat_wgs84: wet.lat,
+        risk_data_status: 'no_grid_data', static_level: null, static_score: null, priority_eligible: false});
+    h.applyDaily(data);
+    h.selectPoi('test:second', {pan: false});
+    assert.equal(h.state.selected, wet.i);
+    assert.match(h.ui.poiDetails.textContent, /水域占比/);
+    assert.equal(h.ui.score.textContent, '—');
+    assert.equal(h.ui.dailyChip.textContent, '—');
+    assert.equal(h.priorityForDay().some((entry) => entry.id === 'test:second'), false);
+});
+
+test('占水一半的正人口格保留核查提示，其他缺人口格也不推定无人居住，临界值保留一位小数', async () => {
+    const h = await page();
+    const wet = h.state.cells.find((c) => !c.land && c.p.positive_population_support);
+    const missing = h.state.cells.find((c) => c.land && !c.scored);
+    h.selectCell(wet.i);
+    assert.match(h.ui.scoreSub.textContent, /有人口模型值/);
+    h.selectCell(missing.i);
+    assert.match(h.ui.scoreSub.textContent, /无法确认/);
+    const border = h.state.cells.filter((c) => c.scored && Math.floor(Math.round(c.score)/20) > c.level);
+    assert.ok(border.length > 0);
+    for (const c of border) {
+        h.selectCell(c.i);
+        assert.equal(h.ui.score.textContent, c.score.toFixed(1));
+        assert.ok(Number(h.ui.score.textContent) < (c.level + 1)*20);
+        assert.ok(h.tooltipFor(c, 'score').textContent.includes(c.score.toFixed(1)));
+    }
+});
 
 function payload(options = {}) {
     const day = {

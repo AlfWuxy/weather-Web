@@ -812,7 +812,7 @@ def rank_villages(villages: list[dict[str, Any]], day: dict[str, Any] | None, li
             elderly = round(village["population"] * village["elderly_ratio"])
         reasons = []
         if village.get("static_score") is not None:
-            reasons.append(f"静态风险分 {village['static_score']:.0f}")
+            reasons.append(f"静态风险分 {village['static_score']:.1f}")
         if village.get("hotspot", 0) > 0:
             reasons.append("位于统计显著热点")
         if elderly:

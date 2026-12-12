@@ -103,6 +103,7 @@
         cells: [],
         cellById: new Map(),
         cellByRowCol: new Map(),
+        cellsByLatitude: new Map(),
         townships: [],
         facilities: [],
         boundary: null,
@@ -317,6 +318,50 @@
     // ------------------------------------------------------------------
     // 数据
     // ------------------------------------------------------------------
+    // 网格按西北、东北、东南、西南四个原生角绘制。缺几何或形状不合约时停止，避免点落错格。
+    function nativeCorners(feature) {
+        const geom = feature.geometry;
+        const ring = geom?.coordinates?.[0];
+        if (geom?.type !== 'Polygon' || geom.coordinates?.length !== 1 ||
+            !Array.isArray(ring) || ring.length !== 5 ||
+            !ring.every((p) => Array.isArray(p) && p.length === 2 && p.every(isNum) &&
+                p[0] >= -180 && p[0] <= 180 && p[1] >= -90 && p[1] <= 90)) {
+            throw new Error('原生网格几何不完整');
+        }
+        const [nw, ne, se, sw, end] = ring;
+        if (nw[0] !== end[0] || nw[1] !== end[1] || nw[1] !== ne[1] || sw[1] !== se[1] ||
+            nw[1] <= sw[1] || nw[0] >= ne[0] || sw[0] >= se[0]) {
+            throw new Error('原生网格四角顺序或闭合错误');
+        }
+        const {center_lon_wgs84: lon, center_lat_wgs84: lat} = feature.properties;
+        if (!isNum(lon) || !isNum(lat) || !coversPoint(ring, lon, lat)) throw new Error('网格中心与边界不符');
+        return ring.slice(0, 4);
+    }
+
+    // 与后端 _ring_relation 使用相同的边界容差，保留原始 WGS84 坐标做计算。
+    function coversPoint(corners, lon, lat) {
+        let inside = false;
+        for (let i = 0; i < 4; i += 1) {
+            const [ax, ay] = corners[i];
+            const [bx, by] = corners[(i + 1) % 4];
+            const cross = (lon - ax) * (by - ay) - (lat - ay) * (bx - ax);
+            if (Math.abs(cross) <= 1e-12 && lon >= Math.min(ax, bx) - 1e-10 && lon <= Math.max(ax, bx) + 1e-10 &&
+                lat >= Math.min(ay, by) - 1e-10 && lat <= Math.max(ay, by) + 1e-10) return true;
+            if ((ay > lat) !== (by > lat) && lon < (bx - ax) * (lat - ay) / (by - ay) + ax) inside = !inside;
+        }
+        return inside;
+    }
+
+    function locateCell(lon, lat) {
+        if (!isNum(lon) || !isNum(lat)) return null;
+        const row = state.cellsByLatitude.get(Math.floor(lat * 100)) || [];
+        let best = null;
+        for (const cell of row) {
+            if ((!best || cell.id < best.id) && coversPoint(cell.corners, lon, lat)) best = cell;
+        }
+        return best;
+    }
+
     function prepareData(geojson, workbench) {
         if (!geojson || geojson.type !== 'FeatureCollection' || !Array.isArray(geojson.features)) {
             throw new Error('网格 GeoJSON 无效');
@@ -330,16 +375,34 @@
         const features = geojson.features.filter((f) => f.properties.feature_type === 'modis_cell');
         const fields = workbench.cells;
         const byId = new Map(features.map((f) => [f.properties.cell_id, f]));
-        if (fields.cell_id.length !== features.length) throw new Error('风险分与网格数量不一致');
-
-        const spatial = geojson.metadata.spatial_definition;
-        const halfLat = spatial.native_nominal_resolution_m / (2 * spatial.native_sphere_radius_m) * 180 / Math.PI;
+        if (!features.length || byId.size !== features.length || fields.cell_id.length !== features.length ||
+            new Set(fields.cell_id).size !== features.length ||
+            Object.values(fields).some((c) => !Array.isArray(c) || c.length !== features.length)) {
+            throw new Error('风险分与网格编号或列长不一致');
+        }
 
         fields.cell_id.forEach((cellId, i) => {
             const feature = byId.get(cellId);
             if (!feature) throw new Error(`网格缺失：${cellId}`);
             const p = feature.properties;
-            const halfLon = halfLat / Math.cos(p.center_lat_wgs84 * Math.PI / 180);
+            const address = `${p.modis_row_0based}:${p.modis_col_0based}`;
+            if (!Number.isInteger(p.modis_row_0based) || !Number.isInteger(p.modis_col_0based) ||
+                state.cellByRowCol.has(address) || typeof cellId !== 'string' || !cellId) {
+                throw new Error('网格行列缺失或重复');
+            }
+            const land = fields.land[i];
+            const scored = fields.scored[i];
+            const score = fields.score[i];
+            const water = p.permanent_water_pct;
+            const ageKnown = isNum(p.age65_share_pct) && p.age65_share_pct >= 0 && p.age65_share_pct <= 100;
+            const complete = p.positive_population_support && ageKnown && isNum(p.q3_lst_c_mean);
+            const validScore = isNum(score) && score >= 0 && score <= 100 && isLevel(fields.level[i]);
+            if (!isNum(water) || water < 0 || water > 100 || typeof p.positive_population_support !== 'boolean' ||
+                land !== Number(water < 50) || scored !== Number(land && complete) ||
+                (scored ? !validScore || !isNum(p.tree_cover_pct) || !isNum(p.built_up_pct)
+                    : score !== null || fields.level[i] !== null)) {
+                throw new Error('网格评分范围或缺测状态不符');
+            }
             const cell = {
                 i,
                 id: cellId,
@@ -348,10 +411,7 @@
                 lat: p.center_lat_wgs84,
                 row: p.modis_row_0based,
                 col: p.modis_col_0based,
-                west: p.center_lon_wgs84 - halfLon,
-                east: p.center_lon_wgs84 + halfLon,
-                south: p.center_lat_wgs84 - halfLat,
-                north: p.center_lat_wgs84 + halfLat,
+                corners: nativeCorners(feature),
                 township: fields.township[i],
                 townshipMethod: fields.township_method[i],
                 land: fields.land[i] === 1,
@@ -375,7 +435,13 @@
             };
             state.cells.push(cell);
             state.cellById.set(cellId, i);
-            state.cellByRowCol.set(`${cell.row}:${cell.col}`, i);
+            state.cellByRowCol.set(address, i);
+            const south = Math.floor((cell.corners[2][1] - 1e-10) * 100);
+            const north = Math.floor((cell.corners[0][1] + 1e-10) * 100);
+            for (let band = south; band <= north; band += 1) {
+                if (!state.cellsByLatitude.has(band)) state.cellsByLatitude.set(band, []);
+                state.cellsByLatitude.get(band).push(cell);
+            }
         });
         state.townships = workbench.townships.features;
         state.facilities = workbench.facilities;
@@ -497,25 +563,62 @@
     }
 
     function cellLatLngs(cell) {
-        return [
-            toMap(cell.west, cell.north),
-            toMap(cell.east, cell.north),
-            toMap(cell.east, cell.south),
-            toMap(cell.west, cell.south)
-        ];
+        return cell.corners.map(([lon, lat]) => toMap(lon, lat));
+    }
+
+    // 低缩放时一格只有数像素。按鼠标坐标反投影，绕过画布描边与点击容差引起的邻格误选。
+    let hovered = null;
+    let hoveredMarker = null;
+    function updateReadout(w) {
+        ui.readout.textContent = `${w.lon.toFixed(5)}°E · ${w.lat.toFixed(5)}°N · WGS84${state.gcj ? ' · 高德底图已纠偏' : ''}`;
+    }
+    function hideGridTip() {
+        if (hovered) hovered.tip.remove();
+        hovered = null;
+    }
+
+    function showGridTip(event, position) {
+        if (state.measuring || hoveredMarker || event.propagatedFrom || event.layer) return hideGridTip();
+        const cell = locateCell(position.lon, position.lat);
+        if (!cell) return hideGridTip();
+        const layer = state.swipe && event.containerPoint.x >= state.swipeX ? 'age65_share_pct' : activeLeftLayer();
+        if (!hovered || hovered.cell !== cell || hovered.layer !== layer) {
+            hideGridTip();
+            const tip = window.L.tooltip({className: 'hrw-tooltip', direction: 'top', offset: [0, -6]})
+                .setLatLng(event.latlng).setContent(tooltipFor(cell, layer)).addTo(state.map);
+            hovered = {cell, layer, tip};
+        } else {
+            hovered.tip.setLatLng(event.latlng);
+        }
+    }
+
+    function selectAt(event) {
+        if (state.measuring) return onMeasureClick(event);
+        if (event.propagatedFrom || event.layer) return;
+        const position = fromMap(event.latlng);
+        updateReadout(position);
+        if (hovered) showGridTip(event, position);
+        const cell = locateCell(position.lon, position.lat);
+        if (cell) selectCell(cell.i, {pan: false});
     }
 
     function buildCellPolygons(renderer, pane, layerGetter, store) {
         const L = window.L;
         const group = L.layerGroup();
         state.cells.forEach((cell) => {
-            const polygon = L.polygon(cellLatLngs(cell), {...styleFor(cell, layerGetter()), renderer, pane});
-            polygon.on('click', () => selectCell(cell.i, {pan: false}));
-            polygon.bindTooltip(() => tooltipFor(cell, layerGetter()), {sticky: true, className: 'hrw-tooltip', direction: 'top'});
+            const polygon = L.polygon(cellLatLngs(cell), {
+                ...styleFor(cell, layerGetter()), renderer, pane, interactive: false
+            });
             store.push(polygon);
             group.addLayer(polygon);
         });
         return group;
+    }
+
+    function missingReason(cell) {
+        if (!cell.land) return '水域占比 ≥ 50%';
+        if (!cell.p.positive_population_support || !isNum(cell.p.age65_share_pct)) return '人口资料不足';
+        return '地表温度缺测';
     }
 
     function tooltipFor(cell, layer) {
@@ -523,10 +626,11 @@
         const town = state.townships[cell.township];
         wrapper.appendChild(el('strong', null, town ? town.properties.name_zh : '都昌县'));
         let text;
-        if (!cell.land) text = '湖面（不评分）';
-        else if (layer === 'daily') text = !isLevel(currentHazard()) ? UNKNOWN_RISK : cell.scored ? `${demoPrefix()}当日 ${combineDailyLevel(currentHazard(), cell.level)} 级 · 综合分 ${fmt(cell.score, 0)}` : '无常住人口';
-        else if (layer === 'score') text = cell.scored ? `综合分 ${fmt(cell.score, 0)} · ${levelInfo(cell.level).label}` : '无常住人口';
-        else if (layer === 'bivariate') text = cell.scored ? `${cell.bivariate.toUpperCase()} · 地表 ${fmt(cell.p.q3_lst_c_mean, 1)} °C · 65+ ${fmt(cell.p.age65_share_pct, 1)}%` : '无常住人口';
+        if (!cell.land || (!cell.scored && ['score', 'daily', 'bivariate'].includes(layer))) {
+            text = missingReason(cell) + '（不评分）';
+        } else if (layer === 'daily') text = !isLevel(currentHazard()) ? UNKNOWN_RISK : `${demoPrefix()}当日 ${combineDailyLevel(currentHazard(), cell.level)} 级 · 综合分 ${fmt(cell.score, 1)}`;
+        else if (layer === 'score') text = `综合分 ${fmt(cell.score, 1)} · ${levelInfo(cell.level).label}`;
+        else if (layer === 'bivariate') text = `${cell.bivariate.toUpperCase()} · 地表 ${fmt(cell.p.q3_lst_c_mean, 1)} °C · 65+ ${fmt(cell.p.age65_share_pct, 1)}%`;
         else if (layer === 'facility_km') text = `距可达性参考点 ${fmt(cell.facility_km, 1)} km（直线）`;
         else {
             const spec = RAW_LAYERS[layer];
@@ -541,6 +645,7 @@
     }
 
     function restyleCells() {
+        hideGridTip();
         const left = activeLeftLayer();
         state.polygonsLeft.forEach((polygon, i) => polygon.setStyle(styleFor(state.cells[i], left)));
         if (state.swipe) {
@@ -558,10 +663,11 @@
                 return index !== undefined && state.cells[index].gi_bin > 0;
             };
             const bucket = segments[cell.gi_bin >= 2 ? 2 : 1];
-            if (!neighbor(-1, 0)) bucket.push([toMap(cell.west, cell.north), toMap(cell.east, cell.north)]);
-            if (!neighbor(1, 0)) bucket.push([toMap(cell.west, cell.south), toMap(cell.east, cell.south)]);
-            if (!neighbor(0, -1)) bucket.push([toMap(cell.west, cell.north), toMap(cell.west, cell.south)]);
-            if (!neighbor(0, 1)) bucket.push([toMap(cell.east, cell.north), toMap(cell.east, cell.south)]);
+            const [nw, ne, se, sw] = cellLatLngs(cell);
+            if (!neighbor(-1, 0)) bucket.push([nw, ne]);
+            if (!neighbor(1, 0)) bucket.push([sw, se]);
+            if (!neighbor(0, -1)) bucket.push([nw, sw]);
+            if (!neighbor(0, 1)) bucket.push([ne, se]);
         });
         return segments;
     }
@@ -675,7 +781,7 @@
         } else if (entry.kind === 'candidates') color = '#258896';
         else if (entry.kind === 'cooling') color = '#2466b0';
         return {
-            pane: 'pointPane', renderer: state.poiRenderer,
+            pane: 'pointPane', renderer: state.poiRenderer, bubblingMouseEvents: false,
             radius: selected ? 8 : entry.kind === 'villages' ? 4.5 : 6,
             color: selected ? '#a74407' : entry.kind === 'candidates' ? color : '#fff',
             weight: selected ? 3 : 1.8, fillColor: color,
@@ -703,8 +809,18 @@
         state.poiById.forEach((entry) => {
             if (!matchesTown(entry.point)) return;
             const marker = window.L.circleMarker(toMap(entry.point.lon_wgs84, entry.point.lat_wgs84), poiStyle(entry));
+            marker.on('mouseover', () => {
+                hoveredMarker = marker;
+                hideGridTip();
+            });
+            marker.on('mouseout remove', () => {
+                if (hoveredMarker === marker) hoveredMarker = null;
+            });
             marker.bindTooltip(() => poiTooltip(entry), {direction: 'top', className: 'hrw-tooltip'});
-            marker.on('click', () => selectPoi(entry.id, {reveal: true}));
+            marker.on('click', () => {
+                if (state.measuring) onMeasureClick({latlng: marker.getLatLng()});
+                else selectPoi(entry.id, {reveal: true});
+            });
             state.layers[entry.kind].addLayer(marker);
             state.poiMarkers.set(entry.id, marker);
         });
@@ -778,25 +894,31 @@
         state.panes.labelPane.style.pointerEvents = 'none';
         state.panes.labelTextPane.style.pointerEvents = 'none';
 
-        state.rendererLeft = L.canvas({padding: 0.5, tolerance: 4, pane: 'cellPane'});
+        state.rendererLeft = L.canvas({padding: 0.5, pane: 'cellPane'});
         state.layers.cells = buildCellPolygons(state.rendererLeft, 'cellPane', activeLeftLayer, state.polygonsLeft).addTo(state.map);
         buildOverlays();
 
-        const bounds = L.latLngBounds(state.cells.map((cell) => toMap(cell.lon, cell.lat)));
+        const bounds = L.latLngBounds(state.cells.flatMap(cellLatLngs));
         state.countyBounds = bounds;
         state.map.fitBounds(bounds, {padding: [16, 16]});
         state.map.setMaxBounds(bounds.pad(0.6));
         L.control.scale({position: 'bottomleft', imperial: false, maxWidth: 120}).addTo(state.map);
         L.control.attribution({position: 'bottomright', prefix: false}).addTo(state.map).addAttribution(attributionText());
 
-        state.map.on('mousemove', (event) => {
-            const w = fromMap(event.latlng);
-            ui.readout.textContent = `${w.lon.toFixed(5)}°E · ${w.lat.toFixed(5)}°N · WGS84${state.gcj ? ' · 高德底图已纠偏' : ''}`;
+        // Leaflet 画布会合并连续移动事件。读数跟随原始指针，点击时再按事件本身核对。
+        ui.map.addEventListener('pointermove', (event) => {
+            updateReadout(fromMap(state.map.mouseEventToLatLng(event)));
+        }, {passive: true});
+        ui.map.addEventListener('pointerleave', () => {
+            hoveredMarker = null;
+            hideGridTip();
         });
+        state.map.on('mousemove', (event) => showGridTip(event, fromMap(event.latlng)));
         state.map.on('zoomend', updateZoomClasses);
         state.map.on('zoomend moveend', renderPoiLabels);
         state.map.on('move zoom resize', updateSwipeClip);
-        state.map.on('click', onMeasureClick);
+        state.map.on('mouseout movestart zoomstart', hideGridTip);
+        state.map.on('click', selectAt);
         state.map.on('dblclick', finishMeasure);
         updateZoomClasses();
         setBasemap(state.basemap);
@@ -820,7 +942,7 @@
         app.classList.toggle('hrw-swiping', enabled);
         if (enabled) {
             if (!state.layers.cellsRight) {
-                state.rendererRight = window.L.canvas({padding: 0.5, tolerance: 4, pane: 'cellPaneRight'});
+                state.rendererRight = window.L.canvas({padding: 0.5, pane: 'cellPaneRight'});
                 state.layers.cellsRight = buildCellPolygons(state.rendererRight, 'cellPaneRight', () => 'age65_share_pct', state.polygonsRight);
             }
             state.layers.cellsRight.addTo(state.map);
@@ -881,6 +1003,7 @@
     // ------------------------------------------------------------------
     function setMeasure(enabled) {
         state.measuring = enabled;
+        hideGridTip();
         ui.measure.setAttribute('aria-pressed', String(enabled));
         app.classList.toggle('hrw-measuring', enabled);
         if (enabled) state.map.doubleClickZoom.disable();
@@ -909,7 +1032,7 @@
         const dots = state.measurePoints.map((point) => L.circleMarker(point, {pane: 'selectionPane', radius: 4, color: '#A74407', fillColor: '#fff', fillOpacity: 1, weight: 2, interactive: false}));
         const label = L.tooltip({permanent: true, direction: 'right', className: 'hrw-measure-label', offset: [8, 0]})
             .setLatLng(event.latlng)
-            .setContent(state.measurePoints.length > 1 ? `${fmt(total, 2)} km（双击结束）` : '继续点击下一点');
+            .setContent(state.measurePoints.length > 1 ? `${fmt(total, 2)} km（分段直线，双击结束）` : '继续点击下一点');
         state.layers.measure = L.layerGroup([line, ...dots, label]).addTo(state.map);
     }
 
@@ -943,7 +1066,7 @@
             nodes.push(el('div', 'hrw-legend-title', state.layer === 'daily' ? `当日风险 · ${day ? dayLabel(day.date) : '预报不可用'}` : '综合热风险分'));
             state.meta.score_method.levels.slice().reverse().forEach((info) => {
                 const range = state.layer === 'score'
-                    ? ['< 20', '20–40', '40–60', '60–80', '≥ 80'][info.level]
+                    ? ['< 20', '20 至 < 40', '40 至 < 60', '60 至 < 80', '≥ 80'][info.level]
                     : ['无高温', '', '', '', ''][info.level];
                 nodes.push(legendRow(info.color, `${info.level} 级 ${info.label}${range ? ` · ${range}` : ''}`));
             });
@@ -975,8 +1098,8 @@
             });
             nodes.push(el('p', 'hrw-legend-note', '全县六分位，相对比较'));
         }
-        nodes.push(legendRow(NODATA_FILL, '无常住人口 / 无数据', 'is-muted'));
-        if (state.basemap === 'none') nodes.push(legendRow(WATER_FILL, '湖面（不评分）', 'is-muted'));
+        nodes.push(legendRow(NODATA_FILL, '人口资料不足或缺数据', 'is-muted'));
+        if (state.basemap === 'none') nodes.push(legendRow(WATER_FILL, '水域占比 ≥ 50%（不评分）', 'is-muted'));
         if (state.overlays.hotspot) {
             const row = el('div', 'hrw-legend-row hrw-legend-line');
             row.append(el('i', 'is-hotspot'), el('span', null, '统计热点（实线强显著）'));
@@ -1044,27 +1167,31 @@
         ui.coords.textContent = `${cell.lon.toFixed(5)}°E · ${cell.lat.toFixed(5)}°N（网格中心，WGS84）`;
 
         if (!cell.land) {
-            ui.score.textContent = '湖面';
+            ui.score.textContent = '—';
             ui.levelChip.textContent = '不评分';
             ui.levelChip.style.backgroundColor = WATER_FILL;
             ui.levelChip.style.color = '#10324a';
-            ui.scoreSub.textContent = '近似永久水域 ≥ 50%，不参与评分与排名。';
+            ui.scoreSub.textContent = cell.p.positive_population_support
+                ? '水域占比 ≥ 50%。该格有人口模型值，须核对陆地与聚落位置，暂不排名。'
+                : '水域占比 ≥ 50%，且人口资料不足，暂不排名。';
             ui.dailyChip.textContent = '—';
             ui.dailyChip.style.backgroundColor = '';
         } else if (!cell.scored) {
             ui.score.textContent = '—';
-            ui.levelChip.textContent = '无常住人口';
+            ui.levelChip.textContent = missingReason(cell);
             ui.levelChip.style.backgroundColor = NODATA_FILL;
             ui.levelChip.style.color = '#2A2620';
-            ui.scoreSub.textContent = 'ASPECT 模型显示该格无常住人口，不参与评分。';
+            ui.scoreSub.textContent = !cell.p.positive_population_support
+                ? '人口模型缺少正值支持，无法确认这里是否有人居住，暂不排名。'
+                : '缺少评分所需的观测或人口结构资料，暂不排名。';
             ui.dailyChip.textContent = '—';
             ui.dailyChip.style.backgroundColor = '';
         } else {
-            ui.score.textContent = fmt(cell.score, 0);
+            ui.score.textContent = fmt(cell.score, 1);
             levelChip(ui.levelChip, cell.level);
             const span = cell.top_pct_p95 - cell.top_pct_p05;
             const stable = span <= state.meta.stability.stable_span_pct;
-            ui.scoreSub.textContent = `全县前 ${fmt(cell.top_pct, 0)}%；权重扰动区间 前 ${fmt(cell.top_pct_p05, 0)}–${fmt(cell.top_pct_p95, 0)}%，${stable ? '排名稳定' : '排名对权重较敏感'}`;
+            ui.scoreSub.textContent = `可评分格中前 ${fmt(cell.top_pct, 1)}%。权重变化时为前 ${fmt(cell.top_pct_p05, 1)}–${fmt(cell.top_pct_p95, 1)}%，${stable ? '在此扰动范围内较稳定' : '排名对权重较敏感'}`;
             levelChip(ui.dailyChip, combineDailyLevel(currentHazard(), cell.level), demoPrefix());
         }
 
@@ -1085,7 +1212,9 @@
                 : cell.gi_bin <= -1 ? '显著冷点' : '不显著';
         fact(ui.facts, '统计热点', cell.scored ? `${hotspotText} · z = ${fmt(cell.gi_z, 2)}` : '—');
         fact(ui.facts, '模型可达性参考点', facility ? `${referenceName(facility)} · ${fmt(cell.facility_km, 1)} km（直线）` : '—');
-        fact(ui.facts, '近似永久水域', `${fmt(cell.p.permanent_water_pct, 1)}%`);
+        const water = cell.p.permanent_water_pct;
+        // 接近水域阈值时保留输入精度，避免两侧都显示为 50.0%。
+        fact(ui.facts, '近似永久水域', `${fmt(water, Math.abs(water - 50) < 0.05 ? 4 : 1)}%`);
         fact(ui.facts, '表面高程', `${fmt(cell.p.mean_elevation_m, 0)} m`);
         fact(ui.facts, 'Q3 合格观测', `${cell.p.q3_dates} / ${cell.p.local_available_dates} 天`);
 
@@ -1093,7 +1222,7 @@
         fact(ui.provenance, 'cell ID', cell.id);
         fact(ui.provenance, 'MODIS row / col', `${cell.row} / ${cell.col}`);
         fact(ui.provenance, '乡镇归属', cell.townshipMethod === 'polygon' ? 'OSM 多边形' : '最近乡镇驻地（多边形缝隙）');
-        fact(ui.provenance, '显示几何', '中心保持正交近似格');
+        fact(ui.provenance, '显示几何', 'MODIS 原生四角，与点落格一致');
     }
 
     function selectCell(index, options) {
@@ -1146,8 +1275,10 @@
             return;
         }
         const point = entry.point;
-        const index = point.risk_data_status !== 'no_grid_data' && point.cell_id ? state.cellById.get(point.cell_id) : undefined;
-        state.selected = index === undefined ? -1 : index;
+        // 有对应格但未评分时仍需显示水域或缺测理由。标为缺资料的点不可借用别格的有效分。
+        const index = state.cellById.get(point.cell_id);
+        const cell = state.cells[index];
+        state.selected = cell && (!cell.scored || point.risk_data_status !== 'no_grid_data') ? index : -1;
     }
 
     function safeSourceUrl(value) {
@@ -1221,7 +1352,12 @@
             fact(details, '人口', isNum(p.population) ? `${fmt(p.population, 0)} 人` : '待补充（未知）');
             fact(details, '老人比例', isNum(p.elderly_ratio) ? `${fmt(p.elderly_ratio * 100, 1)}%` : '待补充（未知）');
             fact(details, '距已收录医疗机构', isNum(p.nearest_medical_km) ? `${fmt(p.nearest_medical_km, 1)} km（直线）` : '暂无可用记录，不代表附近无机构');
-            if (!isLevel(p.static_level)) fact(details, '风险数据', '网格数据缺失，仅供县级天气参考');
+            if (!isLevel(p.static_level)) {
+                const cell = state.cells[state.cellById.get(p.cell_id)];
+                fact(details, '风险数据', cell && !cell.scored
+                    ? missingReason(cell) + '，暂不评分，仅供县级天气参考'
+                    : '网格数据缺失，仅供县级天气参考');
+            }
         } else {
             if (locationVerified) fact(details, '开放时间', p.open_hours || '未提供');
             fact(details, '开放情况', p.open_hours ? `来源记录时段：${p.open_hours}；当前开放情况待核实` : '开放情况待核实');
@@ -1446,7 +1582,7 @@
             const record = state.poiById.get(id);
             const point = record ? {...ranked.get(id), ...record.point} : ranked.get(id);
             if (!point || !matchesTown(point) || !isLevel(point.static_level) || point.potential_duplicate || point.priority_eligible === false) return null;
-            const reasons = [`静态风险分 ${fmt(point.static_score, 0)}`];
+            const reasons = [`静态风险分 ${fmt(point.static_score, 1)}`];
             if (isNum(point.nearest_medical_km)) reasons.push(`距已收录医疗机构 ${fmt(point.nearest_medical_km, 1)} km（直线）`);
             const displayReasons = Array.isArray(point.reasons) ? point.reasons.slice() : reasons;
             return {...point, daily_level: villageDailyLevel(point), reasons: displayReasons};
@@ -1511,7 +1647,7 @@
         ui.title.textContent = `${demoPrefix()}${when}先去哪几个村`;
         const reasons = dayReasons(day).length ? `（${dayReasons(day).join('，')}）` : '';
         if (!day.level) {
-            ui.lede.textContent = `${demoPrefix()}${when}都昌无高温（最高 ${fmt(day.temperature_max, 0)} °C），按常规随访。${top ? `静态风险最高的已收录聚落点：${top.name}（综合分 ${fmt(top.static_score, 0)}）。` : ''}`;
+            ui.lede.textContent = `${demoPrefix()}${when}都昌无高温（最高 ${fmt(day.temperature_max, 0)} °C），按常规随访。${top ? `静态风险最高的已收录聚落点：${top.name}（综合分 ${fmt(top.static_score, 1)}）。` : ''}`;
             return;
         }
         ui.lede.textContent = `${demoPrefix()}${when}都昌热危险 ${day.level} 级 · ${day.label}${reasons}。${top ? `优先：${top.name}（当日 ${top.daily_level} 级）。` : ''}`;
@@ -1533,8 +1669,8 @@
             nameCell.appendChild(button);
             tr.append(
                 nameCell,
-                el('td', null, fmt(p.p90_score, 0)),
-                el('td', null, fmt(p.mean_score, 0)),
+                el('td', null, fmt(p.p90_score, 1)),
+                el('td', null, fmt(p.mean_score, 1)),
                 el('td', null, String(p.high_cells)),
                 el('td', null, String(p.hotspot_cells)),
                 el('td', null, `${p.scored_cells} / ${p.cells}`)
@@ -1574,7 +1710,7 @@
             li.append(el('span', null, `${source.topic}：`), link);
             ui.sources.appendChild(li);
         });
-        ui.build.textContent = `风险分数据构建：${state.meta.generated_at_utc} · schema ${state.meta.schema_version} · 评分网格 ${state.meta.counts.scored_cells} · 湖面屏蔽 ${state.meta.counts.water_masked_cells}`;
+        ui.build.textContent = `风险分数据构建：${state.meta.generated_at_utc} · schema ${state.meta.schema_version} · 评分网格 ${state.meta.counts.scored_cells} · 水域占比达到一半 ${state.meta.counts.water_masked_cells}`;
     }
 
     function buildSearchOptions() {
