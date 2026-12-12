@@ -57,6 +57,17 @@ def test_bad_duration_and_demo_never_request(client, monkeypatch):
     assert not client.get('/api/weather/nowcast').get_json()['data']['timeline']
 
 
+@pytest.mark.parametrize('url', ['/api/weather/nowcast', '/api/v1/weather/nowcast?hours=24'])
+def test_demo_session_never_touches_provider(client, monkeypatch, url):
+    enable(monkeypatch, client, lambda *a, **kw: pytest.fail('演示会话不调用真实服务'))
+    monkeypatch.setattr(api, 'get_weather_fetcher', lambda: pytest.fail('演示会话不初始化服务'))
+    with client.session_transaction() as saved:
+        saved['demo_mode'] = True
+    response = client.get(url)
+    assert response.status_code == 200 and response.cache_control.no_store
+    assert response.get_json()['data']['available'] is False
+
+
 def test_invalid_or_unavailable_service(client, monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError('供应商原文不外发')

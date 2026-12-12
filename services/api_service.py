@@ -19,6 +19,7 @@ from core.weather import (
     get_qweather_forecast_with_cache,
     get_weather_fetcher,
     get_weather_with_cache,
+    is_demo_mode,
     is_qweather_online_weather,
     normalize_location_name,
     weather_source_label
@@ -189,7 +190,7 @@ def _api_weather_nowcast():
     if args and (len(args) != 1 or args[0] not in {str(i) for i in range(1, 25)}):
         return response(empty, success=False, code=400)
     hours = int(args[0]) if args else 6
-    if current_app.config.get('DEMO_MODE'):
+    if is_demo_mode():
         return response(empty)
     service = get_weather_fetcher()
     if service is None or not callable(getattr(service, 'get_short_term_nowcast', None)):
