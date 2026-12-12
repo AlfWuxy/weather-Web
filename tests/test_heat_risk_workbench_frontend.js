@@ -116,7 +116,7 @@ async function page(search = '', options = {}) {
     const errors = [];
     const window = {
         location: {search, href: `https://weather.example/heat-exposure-gis${search}`},
-        history: {replaceState() {}},
+        history: {replaceState(_, __, url) { window.location.href = String(url); }},
         matchMedia: () => ({matches: false}),
         addEventListener() {}, setInterval() {}, setTimeout() {}, clearTimeout() {}, print() {},
         crypto: options.altered === 'noCrypto' ? undefined : {
@@ -130,7 +130,8 @@ async function page(search = '', options = {}) {
             if (options.comparison && url !== 'daily') {
                 const key = url === 'geojson' ? 'grid' : url;
                 const data = sourceBytes[key];
-                const raw = options.altered === key ? Buffer.concat([data, Buffer.from(' ')]) : data;
+                const raw = options.altered === key ? Buffer.concat([data, Buffer.from(' ')])
+                    : options.changed === key ? Buffer.from(JSON.stringify({...JSON.parse(data), extra: true})) : data;
                 const response = {ok: true, json: async () => JSON.parse(raw), arrayBuffer: async () => raw};
                 if (key === 'comparison' && options.pending) {
                     return new Promise((resolve) => { options.pending.resolve = () => resolve(response); });
@@ -1301,4 +1302,49 @@ test('未来日的行动标题、预报与纸面核查单保持一致', async ()
     assert.match(h.ui.printSheet.textContent, /9\/30/);
     assert.match(h.ui.printSheet.textContent, /□ 待核实/);
     assert.doesNotMatch(h.ui.printSheet.textContent, /备注/);
+});
+
+
+test('明确的旧链接不跳至第一个网格或榜首，资料恢复后可重新匹配', async () => {
+    for (const query of ['?layer=score&cell=missing', '?layer=compare&cell=missing&poi=old', '?poi=old']) {
+        const h = await page(query, {comparison: true, keepSelection: true});
+        h.applyDaily(poiPayload());
+        assert.equal(h.state.selected, -1);
+        assert.equal(h.state.selectedPoiId, null);
+        assert.match(h.ui.searchNote.textContent, /未找到链接/);
+        const url = new URL(h.window.location.href).searchParams;
+        if (query.includes('cell')) assert.equal(url.get('cell'), 'missing');
+        if (query.includes('poi')) assert.equal(url.get('poi'), 'old');
+        h.selectCell(6);
+        assert.equal(h.state.selected, 6);
+        assert.doesNotMatch(h.ui.searchNote.textContent, /未找到链接/);
+        const correct = new URL(h.window.location.href).searchParams;
+        assert.equal(correct.get('cell'), h.state.cells[6].id);
+        assert.equal(correct.has('poi'), false);
+    }
+    const h = await page('?poi=test%3Avillage', {keepSelection: true});
+    h.applyDaily(null);
+    assert.equal(h.state.selected, -1);
+    h.applyDaily(poiPayload());
+    assert.equal(h.state.selectedPoiId, 'test:village');
+    const option = h.ui.searchOptions.children.find((x) => x.dataset.poiId === h.state.selectedPoiId);
+    h.ui.search.value = option.value;
+    h.selectCell(3);
+    assert.equal(h.ui.search.value, '');
+});
+
+test('可核对但内容发生变化的底图和分值暂停加载', async () => {
+    for (const changed of ['grid', 'workbench']) {
+        const h = await page('', {comparison: true, changed, reject: true});
+        assert.equal(h.requests.length, 0);
+    }
+    const i = workbench.cells.scored.indexOf(1);
+    const bench = structuredClone(workbench);
+    bench.cells.level[i] = (bench.cells.level[i] + 1) % 5;
+    await page('', {bench, reject: true});
+    for (const key of ['built_up_pct', 'tree_cover_pct']) {
+        const geodata = structuredClone(geojson);
+        geodata.features.find((f) => f.properties.cell_id === workbench.cells.cell_id[i]).properties[key] = 101;
+        await page('', {geodata, reject: true});
+    }
 });

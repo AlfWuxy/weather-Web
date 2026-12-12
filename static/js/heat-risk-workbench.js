@@ -116,6 +116,7 @@
         layer: 'score',
         overlays: {hotspot: true, townships: true, villages: true, references: false, medical: true, candidates: true, cooling: true},
         townFilter: '',
+        unresolvedLink: '',
         selectedPoiId: null,
         poiById: new Map(),
         poiMarkers: new Map(),
@@ -1364,6 +1365,8 @@
     function selectCell(index, options) {
         if (index < 0 || index >= state.cells.length) return;
         state.selected = index;
+        ui.search.value = '';
+        clearLinkWarning();
         if (!state.dailyLoaded) state.earlyChoice.cell = true;
         if (!options || !options.keepPoi) {
             const previous = state.selectedPoiId;
@@ -1388,6 +1391,9 @@
         if (!entry) return;
         const previous = state.selectedPoiId;
         state.selectedPoiId = id;
+        clearLinkWarning();
+        // 手动改选时也别把上一处的地名留在搜索框内。
+        if (state.searchByLabel.get(ui.search.value) !== id) ui.search.value = '';
         syncSelectedPoi();
         [previous, id].forEach((key) => {
             if (state.poiMarkers.has(key)) state.poiMarkers.get(key).setStyle(poiStyle(state.poiById.get(key)));
@@ -1645,6 +1651,7 @@
 
     function setTownFilter(name, zoom) {
         if (!state.dailyLoaded) state.earlyChoice.town = true;
+        clearLinkWarning();
         state.townFilter = name;
         state.poiListLimit = 20;
         state.unmappedListLimit = 20;
@@ -1917,6 +1924,21 @@
             option.value = town.properties.name_zh;
             ui.searchOptions.appendChild(option);
         });
+        describeSearch();
+    }
+
+    function clearLinkWarning() {
+        if (!state.unresolvedLink) return;
+        state.unresolvedLink = '';
+        describeSearch();
+    }
+
+    function describeSearch() {
+        if (state.unresolvedLink) {
+            ui.searchNote.textContent = state.unresolvedLink === 'poi' && !state.dailyLoaded ?
+                '正在核对链接中的点位…' : '未找到链接指定的位置。请重新搜索或直接选择网格。';
+            return;
+        }
         ui.searchNote.textContent = state.layer === 'compare'
             ? '搜索全县点位定位网格。对照时暂隐藏点位和原版统计热点。'
             : '同名点按乡镇区分。放大地图后显示局部名称，也可从点位列表选择。';
@@ -1982,10 +2004,13 @@
         comparison?.setParams(url.searchParams, state.layer === 'compare');
         if (state.layer !== 'compare' && url.hash === '#hrwCmpDetail') url.hash = '';
         url.searchParams.set('day', String(state.dayIndex));
-        if (state.selected >= 0) url.searchParams.set('cell', state.cells[state.selected].id);
-        else url.searchParams.delete('cell');
-        if (state.selectedPoiId) url.searchParams.set('poi', state.selectedPoiId);
-        else url.searchParams.delete('poi');
+        // 旧链接指向已变动的目录时保留原标识，禁止无提示改成第一格或榜首。
+        if (!state.unresolvedLink) {
+            if (state.selected >= 0) url.searchParams.set('cell', state.cells[state.selected].id);
+            else url.searchParams.delete('cell');
+            if (state.selectedPoiId) url.searchParams.set('poi', state.selectedPoiId);
+            else url.searchParams.delete('poi');
+        }
         if (state.townFilter) url.searchParams.set('town', state.townFilter);
         else url.searchParams.delete('town');
         window.history.replaceState({}, '', url);
@@ -2220,12 +2245,20 @@
         buildSearchOptions();
         restyleCells();
         renderLegend();
-        if (firstLoad && !state.earlyChoice.cell && state.layer !== 'compare' && !initialParams.get('cell')) {
+        if (firstLoad && !state.earlyChoice.cell && state.layer !== 'compare' &&
+            !initialParams.has('cell') && !initialParams.has('poi')) {
             const top = priorityForDay()[0];
             if (top && top.cell_id && state.cellById.has(top.cell_id)) selectCell(state.cellById.get(top.cell_id));
         }
-        if (firstLoad && !state.earlyChoice.cell && !state.earlyChoice.town && initialParams.get('poi')) {
-            selectPoi(initialParams.get('poi'), {pan: false});
+        if (state.unresolvedLink === 'poi') {
+            const id = initialParams.get('poi');
+            const entry = state.poiById.get(id);
+            if (entry && (state.layer === 'compare' || matchesTown(entry.point))) {
+                selectPoi(id, {pan: false});
+            } else {
+                state.selected = -1;
+                describeSearch();
+            }
         }
         updateInspector();
         drawSelection();
@@ -2333,8 +2366,11 @@
         })
     ]).then(([geojson, workbench]) => {
         prepareData(geojson, workbench);
-        const requestedCell = params.get('cell') || app.dataset.defaultCell;
-        state.selected = state.cellById.has(requestedCell) ? state.cellById.get(requestedCell) : 0;
+        const requestedCell = params.has('cell') ? params.get('cell') : app.dataset.defaultCell;
+        if (params.has('poi')) state.unresolvedLink = 'poi';
+        else if (params.has('cell') && !state.cellById.has(requestedCell)) state.unresolvedLink = 'cell';
+        state.selected = state.unresolvedLink ? -1 : state.cellById.get(requestedCell) ?? 0;
+        describeSearch();
         bindEvents();
         renderTownTable();
         renderMethod();

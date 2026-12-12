@@ -79,7 +79,19 @@
             if (!window.crypto?.subtle || typeof response.arrayBuffer !== 'function' ||
                 typeof TextDecoder === 'undefined' || typeof AbortController === 'undefined') return response.json();
             const bytes = await response.arrayBuffer();
-            if (await verified(bytes, key)) ok.add(key);
+            if (await verified(bytes, key)) {
+            ok.add(key);
+        } else {
+            // 传输过程中只增减 JSON 外部空白时，可保留原图。对照层仍要求原始字节全部一致。
+            const view = new Uint8Array(bytes);
+            const space = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+            let start = 0, end = view.length;
+            while (start < end && space(view[start])) start += 1;
+            while (start < end && space(view[end - 1])) end -= 1;
+            if ((start === 0 && end === view.length) || !await verified(view.subarray(start, end), key)) {
+                throw new Error('网格或分值版本不同，暂停使用该批资料');
+            }
+        }
             return JSON.parse(new TextDecoder().decode(bytes));
         }
 
