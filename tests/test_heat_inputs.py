@@ -136,7 +136,7 @@ def _fake_weather(monkeypatch, rows, now=None, hours=None, daily_age=0):
         return SimpleNamespace(status_code=200, json=lambda: raw)
 
     monkeypatch.setattr(mod, 'today_local', lambda: NOW.date())
-    monkeypatch.setattr(mod, 'utcnow', lambda: NOW)
+    monkeypatch.setattr('core.heat_inputs.utcnow', lambda: NOW)
     monkeypatch.setattr(mod, 'reserve_qweather_request', lambda *_: True)
     monkeypatch.setattr(mod, '_record_external_api_timing', lambda *_: None)
     monkeypatch.setattr(service, '_get_qweather_air_quality', lambda *_: {})
@@ -431,3 +431,29 @@ def test_no_weather_does_not_create_random_weather():
     service.use_openmeteo_fallback = False
     for result in [service._get_fallback_weather('都昌'), get_fallback_weather_data()]:
         assert result.get('is_mock') and result.get('temperature') is None
+
+
+def test_missing_providers_and_unverified_members_never_create_future_weather(monkeypatch):
+    from services.weather_service import WeatherService
+
+    service = WeatherService()
+    monkeypatch.setattr(service, '_qweather_is_configured', lambda: False)
+    service.use_openmeteo_fallback = False
+    assert service.get_weather_forecast('都昌') == []
+    item = service._normalize_qweather_daily_entry({
+        'tempMin': '31', 'tempMax': '31', 'fxDate': '2026-07-12', 'windSpeedDay': '18',
+    })
+    assert item['wind_speed'] == 5 and item['wind_speed_unit'] == 'm/s'
+    only = service._merge_multimodel_forecast([item], [], 1)[0]
+    assert only['comparison_only'] is True
+    assert only['temperature_max'] == only['temperature_min'] == 31
+    assert only['predictability_score'] is None and only['temperature_ensemble_std'] is None
+    assert only['condition'] == '' and only['temperature_ensemble_p10'] is None
+    for broken in [dict(is_mock=True), dict(temperature_max=None), dict(temperature_min=True),
+                   dict(temperature_min=32), dict(date='2026-02-31'), dict(data_source='other')]:
+        assert not service._merge_multimodel_forecast([dict(item, **broken)], [], 1)
+    assert not service._merge_multimodel_forecast([item, item], [], 1)
+    alternate = dict(item, temperature_max=39, temperature_min=31, data_source='Open-Meteo')
+    both = service._merge_multimodel_forecast([item], [alternate], 1)[0]
+    assert both['temperature_max'] == 35 and both['temperature_min'] == 31
+    assert both['temperature_ensemble_p10'] == 31.4 and both['temperature_ensemble_p90'] == 34.6

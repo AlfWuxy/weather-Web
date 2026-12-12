@@ -23,7 +23,7 @@ from services.qweather_auth import (
 )
 from services.qweather_budget import reserve_qweather_request
 from core.heat_inputs import DAILY_LIMIT, air_available, measurement, recent
-from core.time_utils import today_local, utcnow
+from core.time_utils import today_local
 
 class WeatherService:
     """天气服务类"""
@@ -419,6 +419,7 @@ class WeatherService:
                 'current': 'temperature_2m,relative_humidity_2m,surface_pressure,weather_code,wind_speed_10m',
                 'daily': 'temperature_2m_max,temperature_2m_min',
                 'forecast_days': 1,
+                'wind_speed_unit': 'ms',
                 'timezone': 'Asia/Shanghai'
             }
             
@@ -434,16 +435,18 @@ class WeatherService:
                 current = data.get('current', {})
                 
                 # 天气代码转中文
-                weather_code = current.get('weather_code', 0)
+                weather_code = current.get('weather_code')
                 weather_condition = self._weather_code_to_text(weather_code)
 
-                temp = current.get('temperature_2m', 20)
+                temp = measurement(current.get('temperature_2m'))
+                if temp is None:
+                    return None
                 daily = data.get('daily', {})
                 tmax_list = daily.get('temperature_2m_max') or []
                 tmin_list = daily.get('temperature_2m_min') or []
-                tmax_daily = self._safe_float(tmax_list[0]) if tmax_list else None
-                tmin_daily = self._safe_float(tmin_list[0]) if tmin_list else None
-                if tmax_daily is not None and tmin_daily is not None:
+                tmax_daily = measurement(tmax_list[0]) if tmax_list else None
+                tmin_daily = measurement(tmin_list[0]) if tmin_list else None
+                if tmax_daily is not None and tmin_daily is not None and tmax_daily >= tmin_daily:
                     tmax = round(tmax_daily, 1)
                     tmin = round(tmin_daily, 1)
                     temp_estimated = False
@@ -470,13 +473,15 @@ class WeatherService:
                     'temperature_estimated': temp_estimated,
                     'temperature_range_source': temp_range_source,
                     'temperature_range_confidence': temp_range_confidence,
-                    'humidity': round(current.get('relative_humidity_2m', 60), 1),
-                    'pressure': round(current.get('surface_pressure', 1013), 1),
+                    'humidity': measurement(current.get('relative_humidity_2m'), 0, 100),
+                    'pressure': measurement(current.get('surface_pressure'), 100, 1200),
                     'weather_condition': weather_condition,
-                    'wind_speed': round(current.get('wind_speed_10m', 3), 1),
-                    'pm25': 0,  # Open-Meteo不提供空气质量数据，0表示未知
-                    'aqi': 0,  # 同上，0 而非真实值
-                    'aqi_estimated': True,  # 标记为非真实 AQI，下游可据此降权或隐藏
+                    'wind_speed': measurement(current.get('wind_speed_10m'), 0, 150),
+                    'wind_speed_unit': 'm/s',
+                    'pm25': None,
+                    'aqi': None,
+                    'air_quality_available': False,
+                    'aqi_estimated': True,
                     'is_mock': False,
                     'data_source': 'Open-Meteo'
                 }
@@ -497,8 +502,8 @@ class WeatherService:
         try:
             code = int(weather_code)
         except Exception:
-            return '多云'
-        return weather_map.get(code, '多云')
+            return ''
+        return weather_map.get(code, '')
 
     def _safe_float(self, value, default=None):
         try:
@@ -521,7 +526,7 @@ class WeatherService:
         """从温度样本推导 tmax/tmin（样本过少时返回 unavailable）。"""
         temps = []
         for value in samples or []:
-            parsed = self._safe_float(value)
+            parsed = measurement(value)
             if parsed is not None:
                 temps.append(parsed)
         if len(temps) < 4:
@@ -666,7 +671,7 @@ class WeatherService:
                     invalidate_qweather_token()
                 return None, None
             daily = payload.get('daily')
-            if not isinstance(daily, list) or not recent(payload.get('updateTime'), utcnow(), DAILY_LIMIT):
+            if not isinstance(daily, list) or not recent(payload.get('updateTime'), limit=DAILY_LIMIT):
                 return None, None
             stamp = today_local().isoformat()
             matches = [row for row in daily if isinstance(row, dict) and row.get('fxDate') == stamp]
@@ -684,25 +689,6 @@ class WeatherService:
             logger.debug("获取当日高低温失败（将回退估算）: %s", exc)
             return None, None
 
-    def _predictability_from_spread(self, spread, lead_day=1):
-        """
-        基于多模型离散度 + 提前期估计可预报性（0-100）。
-        spread 越大，lead_day 越远，可预报性越低。
-        """
-        try:
-            spread_v = max(0.0, float(spread))
-        except Exception:
-            spread_v = 0.0
-        day_penalty = max(0, int(lead_day) - 1) * 3.0
-        score = max(5.0, min(99.0, 100.0 - spread_v * 16.0 - day_penalty))
-        if score >= 75:
-            label = '高'
-        elif score >= 50:
-            label = '中'
-        else:
-            label = '低'
-        return round(score, 1), label
-
     def _normalize_qweather_daily_entry(self, day):
         """将和风天气 daily 条目标准化为统一结构"""
         tmax = self._safe_float(day.get('tempMax'))
@@ -712,16 +698,18 @@ class WeatherService:
         tmin = tmin if tmin is not None and math.isfinite(tmin) else None
         humidity = humidity if humidity is not None and math.isfinite(humidity) else None
         temperature_mean = round((tmax + tmin) / 2, 2) if tmax is not None and tmin is not None else None
+        speed = measurement(day.get('windSpeedDay'), 0, 500)
         return {
             'date': day.get('fxDate', ''),
             'temperature_max': tmax,
             'temperature_min': tmin,
             'temperature_mean': temperature_mean,
-            'condition': day.get('textDay', '晴'),
-            'condition_night': day.get('textNight', '晴'),
+            'condition': day.get('textDay', ''),
+            'condition_night': day.get('textNight', ''),
             'humidity': humidity,
             'wind_dir': day.get('windDirDay', ''),
-            'wind_speed': self._safe_float(day.get('windSpeedDay'), 3.0),
+            'wind_speed': speed / 3.6 if speed is not None else None,
+            'wind_speed_unit': 'm/s',
             'uv_index': day.get('uvIndex', ''),
             'sunrise': day.get('sunrise', ''),
             'sunset': day.get('sunset', ''),
@@ -871,8 +859,10 @@ class WeatherService:
             entries = []
             max_len = min(days, len(dates), len(tmax_list), len(tmin_list))
             for idx in range(max_len):
-                tmax = self._safe_float(tmax_list[idx], 25.0)
-                tmin = self._safe_float(tmin_list[idx], 15.0)
+                tmax = measurement(tmax_list[idx])
+                tmin = measurement(tmin_list[idx])
+                if tmax is None or tmin is None or tmax < tmin:
+                    return []
                 entries.append({
                     'date': dates[idx],
                     'temperature_max': tmax,
@@ -896,58 +886,45 @@ class WeatherService:
             return []
 
     def _merge_multimodel_forecast(self, qweather_forecast, openmeteo_forecast, days=7):
-        """融合多模型日预报，并给出概率化统计指标。"""
+        """并列核对两个来源的日极值。仅用于比较。"""
         if not qweather_forecast and not openmeteo_forecast:
             return []
 
         by_date = {}
-        for item in qweather_forecast or []:
-            date = item.get('date') or item.get('forecast_date')
-            if date:
-                by_date.setdefault(date, {})['qweather'] = item
-        for item in openmeteo_forecast or []:
-            date = item.get('date') or item.get('forecast_date')
-            if date:
-                by_date.setdefault(date, {})['openmeteo'] = item
+        for label, rows in [('QWeather', qweather_forecast), ('Open-Meteo', openmeteo_forecast)]:
+            for item in rows or []:
+                if (not isinstance(item, dict) or item.get('data_source') != label
+                        or item.get('is_mock', False) is not False or item.get('is_demo', False) is not False):
+                    return []
+                day = item.get('date') or item.get('forecast_date')
+                try:
+                    if (day != datetime.strptime(day, '%Y-%m-%d').date().isoformat()
+                            or item.get('forecast_date', day) != day):
+                        return []
+                except (TypeError, ValueError):
+                    return []
+                bucket = by_date.setdefault(day, {})
+                if label in bucket:
+                    return []
+                high, low = measurement(item.get('temperature_max')), measurement(item.get('temperature_min'))
+                if low is None or high is None or low > high:
+                    return []
+                bucket[label] = dict(item, temperature_max=high, temperature_min=low)
 
-        ordered_dates = sorted(by_date.keys())[:days]
         merged = []
-        for idx, date in enumerate(ordered_dates, start=1):
+        for date in sorted(by_date)[:days]:
             row = by_date[date]
-            qw = row.get('qweather')
-            om = row.get('openmeteo')
-
-            model_entries = []
-            model_names = []
-            if qw:
-                model_entries.append(qw.get('temperature_mean'))
-                model_names.append('QWeather')
-            if om:
-                model_entries.append(om.get('temperature_mean'))
-                model_names.append('Open-Meteo')
-            model_means = [self._safe_float(v) for v in model_entries if self._safe_float(v) is not None]
-            if not model_means:
-                continue
-
+            qw, om = row.get('QWeather'), row.get('Open-Meteo')
+            model_names = list(row)
+            highs = [entry['temperature_max'] for entry in row.values()]
+            lows = [entry['temperature_min'] for entry in row.values()]
+            model_means = [(high + low) / 2 for high, low in zip(highs, lows)]
+            # 只描述提供者的日高低温中点，不把两家分歧解释成预报置信度。
+            tmax_ens, tmin_ens = mean(highs), mean(lows)
             ensemble_mean = mean(model_means)
-            ensemble_std = pstdev(model_means) if len(model_means) > 1 else 0.0
-            p10 = ensemble_mean - 1.2816 * ensemble_std
-            p90 = ensemble_mean + 1.2816 * ensemble_std
-
-            # 对昼夜温差做平均，以便保留 max/min 兼容字段
-            ranges = []
-            for src in (qw, om):
-                if not src:
-                    continue
-                tmax = self._safe_float(src.get('temperature_max'))
-                tmin = self._safe_float(src.get('temperature_min'))
-                if tmax is not None and tmin is not None:
-                    ranges.append(max(2.0, tmax - tmin))
-            diurnal_range = mean(ranges) if ranges else 8.0
-            tmax_ens = ensemble_mean + diurnal_range / 2
-            tmin_ens = ensemble_mean - diurnal_range / 2
-
-            predictability_score, predictability_label = self._predictability_from_spread(ensemble_std, lead_day=idx)
+            ensemble_std = pstdev(model_means) if len(model_means) == 2 else None
+            p10 = min(model_means) * .9 + max(model_means) * .1
+            p90 = min(model_means) * .1 + max(model_means) * .9
 
             merged.append({
                 'date': date,
@@ -955,19 +932,22 @@ class WeatherService:
                 'temperature_max': round(tmax_ens, 1),
                 'temperature_min': round(tmin_ens, 1),
                 'temperature_ensemble_mean': round(ensemble_mean, 2),
-                'temperature_ensemble_p10': round(p10, 2),
+                'temperature_ensemble_p10': round(p10, 2) if ensemble_std is not None else None,
                 'temperature_ensemble_p50': round(ensemble_mean, 2),
-                'temperature_ensemble_p90': round(p90, 2),
-                'temperature_ensemble_std': round(ensemble_std, 3),
+                'temperature_ensemble_p90': round(p90, 2) if ensemble_std is not None else None,
+                'temperature_ensemble_std': round(ensemble_std, 3) if ensemble_std is not None else None,
+                'comparison_only': True,
+                'quantile_basis': 'provider_midpoints',
                 'model_count': len(model_means),
                 'model_names': model_names,
-                'predictability_score': predictability_score,
-                'predictability_label': predictability_label,
-                'condition': (qw or om or {}).get('condition', '多云'),
-                'condition_night': (qw or om or {}).get('condition_night', '多云'),
+                'predictability_score': None,
+                'predictability_label': None,
+                'condition': (qw or om or {}).get('condition', ''),
+                'condition_night': (qw or om or {}).get('condition_night', ''),
                 'humidity': (qw or om or {}).get('humidity'),
                 'wind_dir': (qw or om or {}).get('wind_dir', ''),
                 'wind_speed': (qw or om or {}).get('wind_speed'),
+                'wind_speed_unit': (qw or om or {}).get('wind_speed_unit'),
                 'uv_index': (qw or om or {}).get('uv_index', ''),
                 'sunrise': (qw or om or {}).get('sunrise', ''),
                 'sunset': (qw or om or {}).get('sunset', ''),
@@ -1091,7 +1071,7 @@ class WeatherService:
     def get_weather_forecast(self, city="都昌", days=7):
         """
         获取未来天气预报 - 使用和风天气7天预报API
-        如果API调用失败，返回模拟数据
+        来源均不可用时返回空列表，不据此发出提醒
         """
         logger = logging.getLogger(__name__)
         # 限制最多7天
@@ -1124,7 +1104,8 @@ class WeatherService:
                 )
                 if response.status_code == 200:
                     data = response.json()
-                    if data.get('code') == '200' and 'daily' in data:
+                    if (data.get('code') == '200' and 'daily' in data
+                            and recent(data.get('updateTime'), limit=DAILY_LIMIT)):
                         qweather_forecast = [
                             self._normalize_qweather_daily_entry(day)
                             for day in data['daily'][:days]
@@ -1165,46 +1146,9 @@ class WeatherService:
             )
             return merged
 
-        if qweather_forecast:
-            return qweather_forecast
-        if openmeteo_forecast:
-            return openmeteo_forecast
+        logger.warning('对照预报来源不足或无法核实，暂停提供')
+        return []
 
-        # 返回模拟预报数据
-        logger.warning("所有预报源均不可用，使用模拟预报")
-        return self._get_mock_forecast(days)
-    
-    def _get_mock_forecast(self, days=7):
-        """生成模拟的天气预报数据"""
-        import random
-        
-        forecast = []
-        base_temp = random.uniform(10, 25)
-        
-        base_date = today_local()
-        for i in range(days):
-            date = base_date + timedelta(days=i)
-            temp_variation = random.uniform(-3, 3)
-            
-            forecast.append({
-                'date': date.strftime('%Y-%m-%d'),
-                'temperature_max': round(base_temp + temp_variation + random.uniform(3, 8), 1),
-                'temperature_min': round(base_temp + temp_variation - random.uniform(2, 5), 1),
-                'condition': random.choice(['晴', '多云', '阴', '小雨', '晴转多云']),
-                'condition_night': random.choice(['晴', '多云', '阴']),
-                'humidity': round(random.uniform(40, 80), 0),
-                'wind_dir': random.choice(['东风', '南风', '西风', '北风', '东南风']),
-                'wind_speed': round(random.uniform(1, 8), 1),
-                'uv_index': str(random.randint(1, 10)),
-                'sunrise': '06:30',
-                'sunset': '18:00'
-            })
-            
-            # 温度有一定连续性
-            base_temp += random.uniform(-2, 2)
-        
-        return forecast
-    
     def identify_extreme_weather(self, weather_data):
         """
         识别极端天气

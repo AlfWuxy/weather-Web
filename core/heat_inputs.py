@@ -42,7 +42,8 @@ def parse_stamp(raw):
         return None
 
 
-def recent(raw, at, limit=CURRENT_LIMIT):
+def recent(raw, at=None, limit=CURRENT_LIMIT):
+    at = at or utcnow()
     stamp = parse_stamp(raw)
     return stamp is not None and timedelta(0) <= at - stamp <= limit
 

@@ -494,6 +494,23 @@ def set_weather_values(record, data, service):
     )
 
 
+def _usable_comparison(rows, days):
+    """兼容接口只返回本版带出处、日期连续的对照结果，不能混用旧的模拟缓存。"""
+    if not isinstance(rows, list) or not rows or len(rows) > days:
+        return False
+    first = today_local()
+    for index, row in enumerate(rows):
+        if (not isinstance(row, dict) or row.get('comparison_only') is not True
+                or row.get('is_mock') is not False or row.get('is_demo', False) is not False
+                or row.get('data_source') not in ('QWeather', 'Open-Meteo', 'QWeather+Open-Meteo')):
+            return False
+        d = (first + timedelta(days=index)).isoformat()
+        hi, lo = measurement(row.get('temperature_max')), measurement(row.get('temperature_min'))
+        if hi is None or lo is None or hi < lo or row.get('date') != d or row.get('forecast_date') != d:
+            return False
+    return True
+
+
 def get_forecast_with_cache(location, days=7, ttl_minutes=None):
     """获取带缓存的天气预报"""
     if is_demo_mode():
@@ -505,7 +522,7 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
     redis_client = _get_redis_client()
     redis_key = _redis_cache_key('weather:forecast', location, days)
     redis_payload = _redis_get_json(redis_client, redis_key, [])
-    if redis_payload is not None:
+    if _usable_comparison(redis_payload, days):
         return redis_payload, True
     now = utcnow()
     cache = None
@@ -516,8 +533,10 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
         ).first()
         if cache and cache.fetched_at:
             # 确保从数据库读取的 datetime 是 UTC aware 的
-            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
-                return safe_json_loads(cache.payload, []), True
+            candidate = safe_json_loads(cache.payload, [])
+            if (timedelta(0) <= now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes)
+                    and not cache.is_mock and _usable_comparison(candidate, days)):
+                return candidate, True
     except Exception as exc:
         logger.warning("预报缓存不可用，已跳过缓存: %s", exc)
         db.session.rollback()
@@ -529,8 +548,8 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
     except Exception as exc:
         logger.warning("获取天气预报失败，使用兜底数据: %s", exc)
         forecast_data = []
-    if not forecast_data:
-        forecast_data = []
+    if not _usable_comparison(forecast_data, days):
+        return [], False
     try:
         _redis_set_json(redis_client, redis_key, ttl_seconds, forecast_data)
         if cache:
