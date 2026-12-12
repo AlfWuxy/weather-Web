@@ -22,7 +22,7 @@ from services.qweather_auth import (
 )
 from services.qweather_budget import reserve_qweather_request
 from core.time_utils import today_local
-from utils.daily_weather_fields import consistent_source, decimal_number, valid_qweather_numbers
+from utils.daily_weather_fields import consistent_qweather_entry, decimal_number, valid_qweather_numbers
 
 class WeatherService:
     """天气服务类"""
@@ -772,7 +772,7 @@ class WeatherService:
 
             raw = payload.get('daily')
             if (not isinstance(raw, list) or len(raw) < days or
-                    any(not consistent_source(item, 'QWeather') or 'receipt' in item or 'expires_at' in item
+                    any(not consistent_qweather_entry(item, location, payload.get('updateTime'))
                         for item in [payload, *raw[:days]])):
                 meta['error'] = 'qweather_source_conflict'
                 return {'success': False, 'daily': [], 'meta': meta}

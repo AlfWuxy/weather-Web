@@ -480,6 +480,10 @@ def test_openmeteo_validates_coordinates_units_and_time(app, monkeypatch):
             {"daily_units": {**_om(daily)["daily_units"], "temperature_2m_min": "°F"}},
             {"daily": {**daily, "temperature_2m_max": "1234567"}},
             {"daily": {**daily, "temperature_2m_min": [24] * 8}},
+            {"daily": {**daily, "source": "Demo"}}, {"daily": {**daily, "is_mock": True}},
+            {"daily": {**daily, "expires_at": "2020-01-01T00:00:00Z"}},
+            {"daily_units": {**_om(daily)["daily_units"], "stale": True}},
+            {"cache_valid_until_utc": "2020-01-01T00:00:00Z"},
         ]:
             payload = {**_om(daily), **bad}
             assert forecast_service._fetch_openmeteo("都昌县") == []
@@ -513,6 +517,8 @@ def test_boolean_is_not_temperature():
 @pytest.mark.parametrize("field,value", [
     ("tempMax", "4_0"), ("tempMax", "4e1"), ("tempMin", False), ("humidity", -2), ("humidity", 101),
     ("is_mock", True), ("is_demo", True), ("stale", True), ("data_source", "Demo"), ("source", "Other"),
+    ("cache_fetched_at_utc", "2026-06-01T00:00:00Z"), ("stale", None),
+    ("location_code", "0,0"), ("update_time", "2026-06-01T12:00Z"), ("date", "2026-07-01"),
 ])
 def test_raw_provider_cannot_sanitize_invalid_fields(app, monkeypatch, field, value):
     from services import weather_service as provider
@@ -572,7 +578,8 @@ def test_missing_or_conflicting_cache_cannot_block_primary_refresh(app, db_sessi
     class Fetcher:
         def get_qweather_daily_forecast(self, loc, days):
             refresh.append((loc, days))
-            return {"success": True, "daily": rows, "meta": meta}
+            info = {k: v for k, v in meta.items() if not k.startswith("cache_")}
+            return {"success": True, "daily": rows, "meta": info}
 
     monkeypatch.setattr(weather, "_get_redis_client", lambda: Redis())
     monkeypatch.setattr(weather, "get_weather_fetcher", lambda: Fetcher())
@@ -597,4 +604,66 @@ def test_explicit_failure_not_written_to_cache(app, db_session, monkeypatch):
     monkeypatch.setattr(weather, "get_weather_fetcher", lambda: Failed())
     data, cached, info = weather.get_qweather_forecast_with_cache("都昌县")
     assert not data and not cached and info["error"]
+    assert not db_session.query(ForecastCache).filter_by(location="qweather-only:都昌县").first()
+
+
+def test_timestamp_requires_an_unambiguous_offset_and_a_valid_clock():
+    parse = forecast_service._stamp
+    assert parse("2026-07-12T12:00+08:00") == parse("2026-07-12T04:00:00Z")
+    assert parse("2026-07-12T12:00:00.003+08:00").microsecond == 3000
+    for value in ("2026-07-12T04:00", "2026-07-12T04:00-00:00", "2026-07-12T04:00+00:99",
+                  "2026-07-12T04:00+15:00", "2026-07-12X04:00Z", "2026-07-12T25:30Z"):
+        with pytest.raises(ValueError):
+            parse(value)
+
+
+def test_primary_cache_rejects_conflicting_outer_and_inner_receipts(app):
+    from core.weather import _parse_qweather_only_cache_payload
+
+    now = datetime(2026, 7, 12, 4, tzinfo=timezone.utc)
+    rows, _, meta = _primary_good(start=now.date(), now=now)
+    saved = {"daily": rows, "meta": meta}
+    with app.app_context():
+        def check(payload):
+            return _parse_qweather_only_cache_payload(payload, 7, expected_start_date=now.date(), strict=True)
+
+        assert check(saved) == (rows, meta)
+        for conflict in ({"is_mock": True}, {"success": False}, {"stale": True}, {"source": "Demo"},
+                         {"expires_at": "2020-01-01T00:00Z"}, {"forecast": rows}, {"meta": "odd"},
+                         {"meta": {**meta, "stale": True}}, {"daily": rows + rows[:1]}):
+            assert check({**saved, **conflict}) == (None, None)
+        assert not forecast_service._primary(rows, {**meta, "valid_until_utc": "2020-01-01T00:00Z"},
+                                             "都昌县", (116.2, 29.27), now)
+        rows[1]["cache_valid_until_utc"] = "2020-01-01T00:00Z"
+        assert not forecast_service._primary(rows, meta, "都昌县", (116.2, 29.27), now)
+
+
+@pytest.mark.parametrize("offset", [None, -13, 1])
+def test_unverified_primary_never_writes_shared_cache(app, db_session, monkeypatch, offset):
+    from core import weather
+    from core.db_models import ForecastCache
+
+    now = datetime(2026, 7, 12, 4, tzinfo=timezone.utc)
+    app.config.update(DEMO_MODE=False, QWEATHER_CANONICAL_LOCATION="116.20,29.27")
+    monkeypatch.setattr(weather, "today_local", lambda: now.date())
+    monkeypatch.setattr(weather, "utcnow", lambda: now)
+    monkeypatch.setattr(forecast_service, "utcnow", lambda: now)
+    monkeypatch.setattr(forecast_service, "get_openmeteo_forecast_with_cache", lambda loc: [])
+    writes = []
+
+    class Fetcher:
+        def get_qweather_daily_forecast(self, loc, days):
+            rows, _, meta = _primary_good(start=now.date(), now=now, location=loc)
+            del meta["cache_fetched_at_utc"], meta["cache_valid_until_utc"]
+            issued = (now + timedelta(hours=offset)).isoformat() if offset is not None else None
+            for item in [*rows, meta]:
+                item["update_time"] = issued
+            return {"daily": rows, "meta": meta, "success": True}
+
+    monkeypatch.setattr(weather, "_get_redis_client", lambda: None)
+    monkeypatch.setattr(weather, "_redis_set_json", lambda *args: writes.append(True))
+    monkeypatch.setattr(weather, "get_weather_fetcher", lambda: Fetcher())
+    rows, status, _, _ = forecast_service.get_workbench_forecast("都昌县")
+    assert not rows and status == "unavailable"
+    assert not writes
     assert not db_session.query(ForecastCache).filter_by(location="qweather-only:都昌县").first()

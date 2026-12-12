@@ -3,6 +3,7 @@
 
 import json
 import logging
+import re
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -10,7 +11,7 @@ import requests
 from flask import current_app
 
 from core.time_utils import ensure_utc_aware, today_local, utcnow
-from utils.daily_weather_fields import consistent_source, decimal_number, valid_qweather_numbers
+from utils.daily_weather_fields import consistent_source, decimal_number, has_cache_receipt, valid_qweather_numbers
 
 logger = logging.getLogger(__name__)
 FAILURE_COOLDOWN_SECONDS = 60
@@ -22,12 +23,17 @@ MAX_CACHE_LIFETIME = timedelta(hours=2)
 UNAVAILABLE = ("unavailable", "预报暂不可用", "风险暂不可判定；地图仅供静态参考")
 
 
+_STAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?"
+    r"(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))"
+)
+
+
 def _stamp(value):
-    if not isinstance(value, str):
-        raise ValueError("缺少时间")
+    # fromisoformat 会把 +00:99 静默进位。先限定时区偏移和精度，再检查日历与时刻。
+    if not isinstance(value, str) or not _STAMP.fullmatch(value) or value.endswith("-00:00"):
+        raise ValueError("需要明确有效的带时区时间")
     t = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if t.tzinfo is None:
-        raise ValueError("时间未标时区")
     return t.astimezone(timezone.utc)
 
 
@@ -112,10 +118,10 @@ def _stamp_group(entries, source, fetched, deadline, now, issued=None):
 def _primary(data, meta, location, target, now):
     if (not consistent_source(meta, "QWeather") or meta.get("source") != "QWeather"
             or meta.get("location") != location or _location_code(meta.get("location_code")) != target
-            or "receipt" in meta):
+            or has_cache_receipt(meta, allow_batch=True)):
         return []
     rows = validated_forecast(data, "QWeather", now.astimezone(LOCAL).date())
-    if not rows:
+    if not rows or any(has_cache_receipt(item) for item in rows):
         return []
     issued = _stamp(meta.get("update_time"))
     fetched = _stamp(meta.get("cache_fetched_at_utc"))
@@ -153,7 +159,7 @@ def _fetch_openmeteo(location):
     response.raise_for_status()
     payload = response.json()
     if (not consistent_source(payload, "Open-Meteo") or payload.get("timezone") != "Asia/Shanghai"
-            or payload.get("utc_offset_seconds") != 28800 or "receipt" in payload or "expires_at" in payload):
+            or payload.get("utc_offset_seconds") != 28800 or has_cache_receipt(payload) or "expires_at" in payload):
         return []
     coords = tuple(decimal_number(payload.get(k)) for k in ("longitude", "latitude"))
     if (None in coords or abs(coords[0]) > 180 or abs(coords[1]) > 90
@@ -161,9 +167,10 @@ def _fetch_openmeteo(location):
         return []
     daily, units = payload.get("daily"), payload.get("daily_units")
     keys = ("time", "temperature_2m_max", "temperature_2m_min")
-    if not isinstance(units, dict) or [units.get(k) for k in keys] != ["iso8601", "°C", "°C"]:
+    if units != {"time": "iso8601", "temperature_2m_max": "°C", "temperature_2m_min": "°C"}:
         return []
-    if not isinstance(daily, dict) or any(not isinstance(daily.get(k), list) or len(daily[k]) != 7 for k in keys):
+    if (not isinstance(daily, dict) or set(daily) != set(keys)
+            or any(not isinstance(daily[k], list) or len(daily[k]) != 7 for k in keys)):
         return []
     return [
         {"forecast_date": d, "temperature_max": high, "temperature_min": low,
