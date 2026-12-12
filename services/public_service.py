@@ -9,8 +9,9 @@ from urllib.parse import urlparse
 from flask import current_app, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user, login_user, logout_user
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 
-from core.constants import GUEST_ID_PREFIX
+from core.constants import DEFAULT_CITY_LABEL, GUEST_ID_PREFIX
 from core.heat_inputs import checked_weather, heat_notice, outdoor_notices
 from core.extensions import db
 from core.security import hash_identifier, hash_pair_token, hash_short_code, rate_limit_key, verify_pair_token
@@ -322,7 +323,7 @@ def _risk_level_value(label):
         '中风险': 2,
         '高风险': 3,
         '极高': 4
-    }.get(label, 0)
+    }.get(label)
 
 
 def _resolve_pair(short_code, token):
@@ -519,8 +520,13 @@ def _refresh_community_daily(community_code, status_date):
 
 
 def _build_action_context(pair, status_date):
-    location = normalize_location_name(pair.location_query or pair.community_code)
-    weather_data, _ = get_weather_with_cache(location)
+    # 公共行动页只读取县级参考点。天气暂不可用时仍能求助或确认。
+    location = DEFAULT_CITY_LABEL
+    try:
+        weather_data, _ = get_weather_with_cache(location)
+    except Exception as exc:
+        logger.warning('行动页天气暂不可用，异常类型=%s', type(exc).__name__)
+        weather_data = None
     resources = CoolingResource.query.filter_by(
         community_code=pair.community_code,
         is_active=True
@@ -633,6 +639,10 @@ def _handle_action_lookup(token=None, entry_action=None, confirm_action=None, he
         pair.last_active_at = utcnow()
         _clear_short_code_failures()
         _clear_pair_token()
+
+        # 与进入行动页相同的限流、短码及首次绑定检查通过后，求助可跳过天气查询。
+        if request.form.getlist('intent') == ['help']:
+            return _handle_action_help(token=token)
 
         status_date = today_local()
         status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
@@ -765,49 +775,94 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
     )
 
 
-def _handle_action_help(token=None, confirm_action=None, debrief_action=None):
-    short_code = sanitize_input(request.form.get('short_code'), max_length=12) or ''
-    short_code = short_code.replace(' ', '').strip()
-    token = sanitize_input(request.form.get('token') or token, max_length=200)
-    pair = _resolve_pair_from_session_or_code(short_code, token=token)
-    if not pair:
-        flash('短码无效或已失效', 'error')
-        return redirect(url_for('public.action_check'))
-
-    if (token or request.path.startswith('/e/')) and not _validate_pair_token_binding(pair, short_code, token):
-        flash('短码或令牌无效，请联系照护人确认。', 'error')
-        return redirect(url_for('public.action_check'))
-    status_date = today_local()
-    status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
-        pair, status_date
+def _help_receipt(result, code):
+    """即使数据库暂时不可用，回执也不再加载账户、天气、图表或行动链接。"""
+    page = current_app.jinja_env.get_template('action_help_receipt.html')
+    response = current_app.response_class(
+        page.render(result=result, return_url=url_for('public.action_check')),
+        status=code, mimetype='text/html',
     )
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+def _mark_help(pair, status_date):
+    """同日抢先写入的确认或升级记录必须保留。"""
+    # 先更新仍受权的配对，串行化该家庭的求助提交。SQLite 也由这一步开启写事务。
+    updated = Pair.query.filter_by(
+        id=pair.id, status='active', caregiver_id=pair.caregiver_id,
+        member_id=pair.member_id, short_code_hash=pair.short_code_hash,
+    ).update({'last_active_at': utcnow()}, synchronize_session=False)
+    if updated != 1:
+        raise ValueError('配对状态已变化')
+    rows = DailyStatus.query.filter_by(
+        pair_id=pair.id, status_date=status_date,
+    ).populate_existing().with_for_update()
+    status = rows.one_or_none()
+    if status is None:
+        try:
+            with db.session.begin_nested():
+                status = DailyStatus(
+                    pair_id=pair.id, status_date=status_date, community_code=pair.community_code,
+                    help_flag=True, relay_stage='caregiver',
+                )
+                db.session.add(status)
+        except IntegrityError:
+            # 只允许同一配对、同一天已存在的记录解决唯一键冲突。
+            status = rows.one_or_none()
+            if status is None:
+                raise
     status.help_flag = True
     if not status.relay_stage or status.relay_stage == 'none':
         status.relay_stage = 'caregiver'
-    pair.last_active_at = utcnow()
-    db.session.commit()
-    log_usage_event(
-        'help_flagged',
-        user_id=pair.caregiver_id,
-        pair_id=pair.id,
-        member_id=getattr(pair, 'member_id', None),
-        source='web',
-        meta={'relay_stage': status.relay_stage},
-    )
-    _refresh_community_daily(pair.community_code, status_date)
-    flash('已记录求助，照护人将收到提醒。', 'success')
-    action_routes = _resolve_action_routes(token=token, confirm_action=confirm_action, debrief_action=debrief_action)
-    return _render_action_page(
-        pair,
-        status,
-        actions,
-        resources,
-        weather_data,
-        heat_result,
-        risk_label,
-        risk_reasons=risk_reasons,
-        **action_routes
-    )
+    return status
+
+
+def _handle_action_help(token=None, confirm_action=None, debrief_action=None):
+    """先保存求助，天气、确认清单和复盘均不参与这次操作。"""
+    codes = request.form.getlist('short_code')
+    tokens = request.form.getlist('token')
+    if (len(codes) != 1 or len(tokens) > 1
+            or (token and tokens and tokens[0] != token)):
+        return _help_receipt('invalid', 403)
+    short_code = codes[0].replace(' ', '').strip()
+    token = token or (tokens[0] if tokens else None)
+    if not short_code or len(short_code) > 12 or (token and len(token) > 200):
+        return _help_receipt('invalid', 403)
+
+    try:
+        pair = _resolve_pair_from_session_or_code(short_code, token=token)
+        if (not pair or pair.short_code_hash != hash_short_code(short_code)
+                or ((token or request.path.startswith('/e/'))
+                    and not _validate_pair_token_binding(pair, short_code, token))):
+            return _help_receipt('invalid', 403)
+        status_date = today_local()
+        status = _mark_help(pair, status_date)
+        # 提交后不再回读个人资料。既有确认时间、升级进度和天气记录均保留。
+        user_id, pair_id, member_id = pair.caregiver_id, pair.id, pair.member_id
+        community, stage = pair.community_code, status.relay_stage
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning('求助保存未确认，异常类型=%s', type(exc).__name__)
+        return _help_receipt('unknown', 503)
+
+    # 任一辅助记录失败都不应改变已经提交的求助结果。
+    try:
+        log_usage_event(
+            'help_flagged', user_id=user_id, pair_id=pair_id, member_id=member_id,
+            source='web', meta={'relay_stage': stage},
+        )
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning('求助事件暂未记录，异常类型=%s', type(exc).__name__)
+    try:
+        _refresh_community_daily(community, status_date)
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning('求助汇总暂未刷新，异常类型=%s', type(exc).__name__)
+    return _help_receipt('saved', 200)
 
 
 def _handle_action_debrief(token=None, confirm_action=None, debrief_action=None, focus_debrief=False):

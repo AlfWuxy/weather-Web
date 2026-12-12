@@ -9,7 +9,7 @@
     <div class="row mb-3">
         <div class="col-12">
             <h2><i class="bi bi-clipboard-check"></i> 行动型热健康预警</h2>
-            <p class="text-muted mb-0">输入短码即可完成今日确认或求助（不含医疗诊断/治疗建议）。</p>
+            <p class="mb-0">需要帮助时请直接联系家人或身边的人。需要紧急医疗帮助时，请拨打 <a href="tel:120">120</a>。</p>
         </div>
     </div>
 
@@ -27,10 +27,14 @@
                                 <label class="form-label">短码</label>
                                 <input class="form-control" name="short_code" value="{{ short_code or '' }}" placeholder="例如 123456" maxlength="12" required>
                             </div>
-                            <div class="text-muted small mb-3">短码仅用于行动确认，不包含个人身份信息。</div>
+                            <div class="text-muted small mb-3">请妥善保管短码和私人行动链接。</div>
                             <button class="btn btn-primary w-100" type="submit">
                                 <i class="bi bi-arrow-right-circle"></i> 进入行动页面
                             </button>
+                            <button class="btn btn-danger btn-lg w-100 mt-3" type="submit" name="intent" value="help">
+                                我需要帮助
+                            </button>
+                            <p class="mt-2 mb-0">可以直接登记求助，不用等天气。网页不能确认家人已看到，也不会代你拨打电话。</p>
                         </form>
                     </div>
                 </div>
@@ -49,6 +53,14 @@
     {% else %}
         <div class="row g-4">
             <div class="col-lg-8">
+                <form class="card card-body shadow-sm mb-4" method="POST" action="{{ help_action or url_for('public.action_help') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="short_code" value="{{ pair.short_code }}">
+                    <button class="btn btn-danger btn-lg" type="submit">
+                        <i class="bi bi-life-preserver"></i> 我需要帮助
+                    </button>
+                    <p class="mt-2 mb-0">{% if status.help_flag %}今天已登记过求助。{% endif %}网页不能确认家人已看到，也不会代你拨打电话。</p>
+                </form>
                 {% set heat_color = 'dark' if risk_label == '极高' else 'danger' if risk_label == '高风险' else 'warning' if risk_label == '中风险' else 'success' if risk_label == '低风险' else 'secondary' %}
                 <div class="card shadow-sm mb-4">
                     <div class="card-header bg-{{ heat_color }} text-white">
@@ -81,7 +93,10 @@
                         </div>
                     </div>
                     <div class="card-body">
-                        <div class="mb-3" role="note">{% include 'partials/heat_evidence.html' %}</div>
+                        <div class="mb-3" role="note">
+                            {% if weather %}都昌县参考点 · QWeather。请另行核对出行地点的天气和当地预警。{% endif %}
+                            {% include 'partials/heat_evidence.html' %}
+                        </div>
                         {% if heat_result and risk_label %}
                         <div class="row g-3 align-items-center">
                             <div class="col-md-7">
@@ -185,17 +200,6 @@
                                 <span class="text-muted small">确认后记录今日完成情况。</span>
                             </div>
                         </form>
-                        <hr>
-                        <form method="POST" action="{{ help_action or url_for('public.action_help') }}">
-                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <input type="hidden" name="short_code" value="{{ pair.short_code }}">
-                            <div class="d-flex flex-wrap gap-2 align-items-center">
-                                <button class="btn btn-danger btn-lg" type="submit">
-                                    <i class="bi bi-life-preserver"></i> 我需要帮助
-                                </button>
-                                <span class="text-muted small">仅用于触发协助流程，不包含医疗处置。</span>
-                            </div>
-                        </form>
                     </div>
                 </div>
 
@@ -208,7 +212,7 @@
                             暂无近7天数据，完成今日确认后将显示趋势。
                         </div>
                         <canvas id="recentRiskChart" height="170"></canvas>
-                        <div class="text-muted small mt-2">数据来源：行动确认记录；空数据仅显示提示。</div>
+                        <div class="text-muted small mt-2">根据行动记录整理。热风险线有空缺表示当天没有可用档位。登记求助不会自动算作安全确认。</div>
                     </div>
                 </div>
 
@@ -401,7 +405,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const emptyState = document.getElementById('recentRiskEmpty');
     if (chartCanvas && Array.isArray(recentSeries)) {
         const labels = recentSeries.map(item => item.date);
-        const riskValues = recentSeries.map(item => item.risk_value || 0);
+        const riskValues = recentSeries.map(item => item.risk_value ?? null);
         const confirmedValues = recentSeries.map(item => item.confirmed || 0);
         const hasData = riskValues.some(v => v > 0) || confirmedValues.some(v => v > 0);
         if (!hasData) {

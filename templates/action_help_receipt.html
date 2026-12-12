@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>求助登记 · 宜老天气通</title>
+    <style>
+        body { margin:0; background:#f5f8f7; color:#15302e; font:1.25rem/1.6 system-ui,sans-serif }
+        main { max-width:29em; margin:0 auto; padding:clamp(1rem,5vw,2rem) }
+        h1 { font-size:1.6em; line-height:1.35; margin:.6em 0 }
+        p { margin:.8em 0 }
+        a { color:#04595d; padding:.5em 0; display:inline-block }
+        .call { display:block; text-align:center; background:#a41e31; color:#fff;
+                font-size:1.2em; font-weight:700; border-radius:.55em; text-decoration:none }
+        strong { color:#922032 }
+    </style>
+</head>
+<body>
+<main>
+    宜老天气通
+    {% if result == 'saved' %}
+    <h1>已记录求助</h1>
+    <p>还不能确认家人已经看到。</p>
+    {% elif result == 'invalid' %}
+    <h1>未能登记求助</h1>
+    <p>短码或行动链接未通过核对。</p>
+    {% else %}
+    <h1>暂时无法确认求助是否已保存</h1>
+    {% endif %}
+    <p><strong>请立即联系家人或身边的人。<br>不要等网页回复。</strong></p>
+    <p>需要急救时，请拨打 120。</p>
+    <a class="call" href="tel:120">拨打 120</a>
+    <p>网页没有代你打电话。如未出现拨号界面，请用电话拨打。</p>
+    <a href="{{ return_url }}">返回短码入口</a>
+</main>
+</body>
+</html>
