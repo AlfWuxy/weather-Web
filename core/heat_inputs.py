@@ -255,3 +255,20 @@ def checked_weather(data, day=None, at=None):
         clean['aqi'] = clean['pm25'] = None
         clean.pop('air_quality', None)
     return clean
+
+
+def outdoor_notices(data, at=None):
+    """低温和风与热分并列呈现。日最低温不能单独定义寒潮或道路结冰。"""
+    now = at or utcnow()
+    t = observed_temperature(data, now)
+    bounds = daily_range(data, now)
+    result = {}
+    if t is not None and t <= 5:
+        result['cold'] = f'实况气温 {t:g}°C。注意保暖，出门前核对路面和接送安排。'
+    elif bounds and bounds[0] <= 5:
+        result['cold'] = f'今日预报最低 {bounds[0]:g}°C。备好衣物，先核对来回时段的气温。'
+    if t is not None and data.get('wind_speed_unit') == 'm/s':
+        speed = measurement(data.get('wind_speed'), 0, 150)
+        if speed is not None and speed > 10:
+            result['wind'] = f'实况风速 {speed:.1f} m/s。请核对当地大风预警和沿途情况。'
+    return result

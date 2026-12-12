@@ -10,6 +10,7 @@ from core.extensions import db
 from core.security import hash_short_code
 from core.time_utils import now_local, today_local, utcnow, ensure_utc_aware
 from core.weather import is_demo_mode
+from core.heat_inputs import heat_notice, outdoor_notices
 from core.db_models import CommunityDaily, DailyStatus, Pair
 from utils.parsers import safe_json_loads
 
@@ -160,13 +161,13 @@ def _build_caregiver_message(pair, alert_kind=None, weather_data=None, member=No
 
     lines = []
     if alert_kind == 'cold':
-        lines.append('【寒潮行动提醒】')
+        lines.append('【低温行动提醒】')
         summary = f'{address}，我看到你那边今天可能比较冷'
         if tmin_s is not None:
             summary += f'（最低约 {tmin_s}°C）'
         summary += '。'
         lines.append(summary)
-        lines.append('建议：尽量少出门，外出注意保暖防滑；室内注意保暖，别受凉。')
+        lines.append('出门前先确认路面是否好走，注意保暖防滑。')
     elif alert_kind == 'heat':
         lines.append('【高温行动提醒】')
         summary = f'{address}，我看到你那边今天可能会很热'
@@ -174,31 +175,35 @@ def _build_caregiver_message(pair, alert_kind=None, weather_data=None, member=No
             summary += f'（最高约 {tmax_s}°C）'
         summary += '。'
         lines.append(summary)
-        lines.append('建议：避开中午外出，多喝水；室内开风扇/空调或找阴凉处休息。')
+        lines.append('先看回程会不会太热，找好凉快的休息处。饮水如有限制请按医嘱。')
     else:
         lines.append('【日常提醒】')
         lines.append(f'{address}，我这边看看你那边天气有变化，注意劳逸结合，出门记得带水/外套。')
 
     if location:
         lines.append(f'地点：{location}')
+    if signal := heat_notice(weather_data):
+        lines.append(signal + '。')
+    lines.extend(outdoor_notices(weather_data).values())
 
     chronic_diseases = safe_json_loads(getattr(member, 'chronic_diseases', None), []) if member else []
     lines.extend(_personalized_care_notes(chronic_diseases))
 
-    lines.append('说明：这是行动提醒，不提供医疗诊断/治疗建议；如明显不适请及时就医。')
+    lines.append('说明：如有明显不适，请及时就医。')
     lines.append(f'（可选）行动页：{action_link}  短码：{pair.short_code}')
     return '\n'.join([line for line in lines if line])
 
 
-def _build_community_message(community_code, risk_label, resources):
+def _build_community_message(community_code, risk_label, resources, weather=None):
     action_link = url_for('public.action_check', _external=True)
     lines = [
-        '【社区高温行动提醒】',
+        '【社区天气行动提醒】',
         f'社区：{community_code}',
         f'今日热风险：{risk_label}',
         '行动建议（非医疗诊断/治疗）：'
     ]
-    for item in _action_plan(risk_label):
+    lines.extend(outdoor_notices(weather).values())
+    for item in _action_plan(risk_label, weather):
         lines.append(f'- {item["title"]}：{item["detail"]}')
     if resources:
         lines.append('附近避暑点可参考：')

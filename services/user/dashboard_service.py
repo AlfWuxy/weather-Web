@@ -10,7 +10,7 @@ from flask import current_app, render_template, request
 from flask_login import current_user
 
 from core.extensions import db
-from core.heat_inputs import air_available, checked_weather, heat_notice, heat_ready, parse_stamp, LOCAL
+from core.heat_inputs import air_available, checked_weather, heat_notice, heat_ready, parse_stamp, LOCAL, outdoor_notices
 from core.guest import is_guest_user
 from core.time_utils import ensure_utc_aware, today_local, utcnow
 from core.weather import (
@@ -254,6 +254,7 @@ def user_dashboard(force_elder=False):
     weather_data, used_cache = get_weather_with_cache(user_location)
     weather_is_mock = bool(weather_data.get('is_mock')) if isinstance(weather_data, dict) else False
     heat_signal = heat_notice(weather_data)
+    notices = outdoor_notices(weather_data)
     weather_data = checked_weather(weather_data, today)
     weather_available = weather_data is not None
 
@@ -317,7 +318,7 @@ def user_dashboard(force_elder=False):
             if candidate.get('window') or (label and type(score) in (float, int) and 0 <= score <= 100):
                 heat_result = candidate
                 heat_risk_label = label or '档位待核实'
-                heat_actions = _action_plan(label) if label else []
+                heat_actions = _action_plan(label, weather_data) if label else []
     dashboard_hero_theme = _dashboard_hero_theme(
         getattr(weather, 'temperature', None) if weather_available else None
     )
@@ -378,6 +379,7 @@ def user_dashboard(force_elder=False):
             demo_mode=demo_mode,
             hot_peak=hot_peak,
             heat_signal=heat_signal,
+            notices=notices,
             emergency_contact=emergency_contact,
             heat_result=heat_result,
             heat_risk_label=heat_risk_label,
@@ -395,6 +397,7 @@ def user_dashboard(force_elder=False):
                          demo_mode=demo_mode,
                          hot_peak=hot_peak,
                          heat_signal=heat_signal,
+                         notices=notices,
                          heat_result=heat_result,
                          heat_risk_label=heat_risk_label,
                          heat_actions=heat_actions,

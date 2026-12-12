@@ -149,7 +149,7 @@
                                                     <div class="text-muted small">短码 {{ item.pair.short_code }}</div>
                                                     <div class="fs-5 fw-bold">{{ item.elder_name or '老人' }}</div>
                                                     <div class="text-muted small">地点 {{ item.location_display or item.pair.community_code }}</div>
-                                                    {% with heat_signal=item.heat_signal, heat_result=item.heat_result %}
+                                                    {% with heat_signal=item.heat_signal, heat_result=item.heat_result, notices=item.notices %}
                                                         {% include 'partials/heat_evidence.html' %}
                                                     {% endwith %}
                                                     {% if item.weather_available %}

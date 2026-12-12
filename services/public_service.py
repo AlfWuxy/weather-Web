@@ -11,7 +11,7 @@ from flask_login import current_user, login_user, logout_user
 from sqlalchemy import or_
 
 from core.constants import GUEST_ID_PREFIX
-from core.heat_inputs import checked_weather, heat_notice
+from core.heat_inputs import checked_weather, heat_notice, outdoor_notices
 from core.extensions import db
 from core.security import hash_identifier, hash_pair_token, hash_short_code, rate_limit_key, verify_pair_token
 from core.time_utils import today_local, utcnow, ensure_utc_aware
@@ -35,6 +35,7 @@ from core.db_models import (
     User
 )
 from services.heat_action_service import HeatActionService
+from services.heat_guidance import action_plan as _action_plan
 from utils.parsers import parse_bool
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
@@ -77,11 +78,13 @@ IDENTITY_SCOPED_SESSION_KEYS = frozenset({
 def _public_heat(location, raw, day=None):
     """没有完整分数也保留独立高温信号，不输出虚构的低档。"""
     signal = heat_notice(raw)
-    limited = {'heat_signal': signal} if signal else None
+    notices = outdoor_notices(raw)
+    limited = {'heat_signal': signal, 'notices': notices} if signal or notices else None
     data = checked_weather(raw, day)
     if not data:
         return limited, None, None, []
     data['heat_signal'] = signal
+    data['notices'] = notices
     service = HeatActionService()
     try:
         result = service.calculate_heat_risk(
@@ -322,32 +325,6 @@ def _risk_level_value(label):
     }.get(label, 0)
 
 
-def _action_plan(risk_label):
-    if risk_label == '极高':
-        return [
-            {'id': 'stay_cool', 'title': '留在有降温条件的室内', 'detail': '尽量避免外出，保持室内通风降温。'},
-            {'id': 'contact_now', 'title': '立即联系照护人/邻里', 'detail': '提前告知今日风险与行动安排。'},
-            {'id': 'cooling_center', 'title': '条件不足时优先去避暑点', 'detail': '优先选择就近、开放的避暑场所。'}
-        ]
-    if risk_label == '高风险':
-        return [
-            {'id': 'stay_indoor', 'title': '尽量待在阴凉通风处', 'detail': '避开正午高温时段外出。'},
-            {'id': 'hydrate', 'title': '少量多次补水', 'detail': '身边备好水或淡盐饮品。'},
-            {'id': 'check_in', 'title': '安排每日确认', 'detail': '与家人/邻里保持联系。'}
-        ]
-    if risk_label == '中风险':
-        return [
-            {'id': 'avoid_sun', 'title': '减少连续暴晒', 'detail': '户外活动分段进行。'},
-            {'id': 'cooling', 'title': '准备降温物品', 'detail': '风扇、湿毛巾或遮阳物品。'},
-            {'id': 'watch_signs', 'title': '关注体感变化', 'detail': '感到不适及时休息。'}
-        ]
-    return [
-        {'id': 'water', 'title': '规律补水', 'detail': '保持日常饮水习惯。'},
-        {'id': 'ventilate', 'title': '室内通风', 'detail': '早晚开窗换气。'},
-        {'id': 'shade', 'title': '适度遮阳', 'detail': '外出注意遮阳防晒。'}
-    ]
-
-
 def _resolve_pair(short_code, token):
     short_code_hash = hash_short_code(short_code)
     pair = Pair.query.filter_by(short_code_hash=short_code_hash, status='active').first()
@@ -550,7 +527,7 @@ def _build_action_context(pair, status_date):
     ).all()
     weather_data, heat_result, risk_label, risk_reasons = _public_heat(location, weather_data, status_date)
     status = _get_or_create_daily_status(pair, status_date, risk_label)
-    actions = _action_plan(risk_label) if risk_label else []
+    actions = _action_plan(risk_label, weather_data) if risk_label else []
     return status, actions, resources, weather_data, heat_result, risk_label, risk_reasons
 
 
@@ -758,7 +735,8 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
     status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
         pair, status_date
     )
-    actions_done = request.form.getlist('actions_done')
+    choices = {item['id'] for item in actions}
+    actions_done = choices.intersection(request.form.getlist('actions_done'))
     status.actions_done_count = len(actions_done)
     status.confirmed_at = utcnow()
     pair.last_active_at = utcnow()
@@ -1229,7 +1207,7 @@ def render_public_risk_page(location):
     location = normalize_location_name(location) if location else normalize_location_name(None)
     weather_data, _ = get_weather_with_cache(location)
     weather_data, heat_result, risk_label, risk_reasons = _public_heat(location, weather_data)
-    actions = _action_plan(risk_label) if risk_label else []
+    actions = _action_plan(risk_label, weather_data) if risk_label else []
     return render_template(
         'risk.html',
         location=location,

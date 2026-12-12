@@ -183,7 +183,7 @@ def test_current_checklist_never_recycles_a_dated_assessment(
     if status == 'high':
         assert '尽量待在阴凉通风处' in body and '安排每日确认' in body
     if status == 'low':
-        assert '回程' in body and '规律补水' in body
+        assert '回程' in body and '先看返程时段' in body and '规律补水' not in body
     db_session.refresh(reminder)
     db_session.refresh(saved)
     assert reminder.last_notified_at is None

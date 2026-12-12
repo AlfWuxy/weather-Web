@@ -1,5 +1,9 @@
 {# 无论是否能确定综合档，都先给出能单独核实的气温信号。 #}
 {% set signal = heat_signal if heat_signal is defined else (weather.get('heat_signal') if weather is mapping else none) %}
+{% set extra = notices if notices is defined else (weather.get('notices', {}) if weather is mapping else {}) %}
+{% if extra is mapping %}
+    {% for note in extra.values() %}<strong class="d-block mt-2">{{ note }}</strong>{% endfor %}
+{% endif %}
 {% if signal %}
     <strong class="d-block mt-2">{{ signal }}，请核对去程、返程和接送安排。</strong>
 {% endif %}

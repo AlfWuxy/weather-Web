@@ -23,6 +23,8 @@
             <h1>
                 {% if risk_level in ['high', 'extreme'] %}
                     先别急着出门
+                {% elif notices and not hot_peak %}
+                    先看气温和路况
                 {% elif hot_peak %}
                     有高温提示，先看回程
                 {% elif risk_level == 'medium' %}
@@ -73,7 +75,7 @@
                     <i class="bi bi-cloud-slash"></i>
                     <div>
                         <strong>先做好日常防护</strong>
-                        <p>补水、通风并避免暴晒，不舒服时及时联系家人。</p>
+                        <p>先和家人核对来回的天气，不舒服时及时求助。</p>
                     </div>
                 </div>
             {% elif action_items %}

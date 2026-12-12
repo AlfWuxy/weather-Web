@@ -156,7 +156,7 @@ def community_dashboard():
             'weather_available': weather_available,
             'outreach_suggestions': outreach_suggestions,
             'group_message': (
-                _build_community_message(comm.name, risk_label, resources)
+                _build_community_message(comm.name, risk_label, resources, _weather_data)
                 if weather_available else None
             )
         })
@@ -252,7 +252,7 @@ def community_detail(community_code):
         weather_available=weather_available,
         outreach_suggestions=outreach_suggestions,
         group_message=(
-            _build_community_message(community_code, risk_label, resources)
+            _build_community_message(community_code, risk_label, resources, _weather_data)
             if weather_available else None
         ),
         status_date=status_date
@@ -272,7 +272,7 @@ def community_wechat(community_code):
     location = normalize_location_name(community_code)
     _weather_data, _heat_result, risk_label = _load_heat_risk(location)
     weather_available = risk_label is not None
-    actions = _action_plan(risk_label) if weather_available else []
+    actions = _action_plan(risk_label, _weather_data) if weather_available else []
     resources = CoolingResource.query.filter_by(
         community_code=community_code,
         is_active=True
@@ -281,7 +281,7 @@ def community_wechat(community_code):
     message_lines = []
     if weather_available:
         message_lines = [
-            '【社区高温行动提醒】',
+            '【社区天气行动提醒】',
             f'社区：{community_code}',
             f'今日热风险：{risk_label}',
             '行动建议（非医疗诊断/治疗）：'
@@ -326,14 +326,14 @@ def community_announce():
     display_location = community_code or location
     _weather_data, _heat_result, risk_label = _load_heat_risk(location)
     weather_available = risk_label is not None
-    actions = _action_plan(risk_label) if weather_available else []
+    actions = _action_plan(risk_label, _weather_data) if weather_available else []
     updated_at = now_local()
 
     messages = {}
     if weather_available:
         messages = {
             'elder': _build_announce_message(
-                '高温提醒｜老人版',
+                '天气提醒｜老人版',
                 display_location,
                 risk_label,
                 actions,
@@ -341,15 +341,15 @@ def community_announce():
                 updated_at=updated_at
             ),
             'caregiver': _build_announce_message(
-                '高温提醒｜家属照护版',
+                '天气提醒｜家属照护版',
                 display_location,
                 risk_label,
                 actions,
-                extra_lines=['请联系老人确认状态，提醒补水与避暑。'],
+                extra_lines=['请联系老人确认状态，一起核对来回的天气和接送安排。'],
                 updated_at=updated_at
             ),
             'community': _build_announce_message(
-                '社区高温行动提醒｜社区版',
+                '社区天气行动提醒｜社区版',
                 display_location,
                 risk_label,
                 actions,

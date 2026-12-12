@@ -259,6 +259,7 @@ def test_boundaries_and_independent_heat_notice(
         assert '规律补水' not in body
     if case == 'cold':
         assert '高温参考线' not in body and '热环境参考在' not in body
+        assert '实况气温 0°C' in body and '先备好保暖衣物' in body and '早晚开窗换气' not in body
 
 
 def test_interval_scores_cover_all_admissible_assignments():
@@ -277,6 +278,21 @@ def test_interval_scores_cover_all_admissible_assignments():
                 assert value['window']['min_score'] == min(row['risk_score'] for row in possible)
                 assert value['window']['max_score'] == max(row['risk_score'] for row in possible)
                 assert value['risk_level'] == (next(iter(levels)) if len(levels) == 1 else None)
+
+
+def test_other_weather_does_not_disappear_when_heat_is_low():
+    from core.heat_inputs import outdoor_notices
+    from services.heat_guidance import action_plan
+
+    raw = current(utcnow(), temperature_max=29, wind_speed=11)
+    assert 'wind' in outdoor_notices(raw)
+    assert [a['id'] for a in action_plan('低风险', raw)] == ['wind', 'check_in']
+    assert 'wind' not in outdoor_notices(dict(raw, wind_speed_unit=None))
+    cold = dict(raw, temperature=1, humidity=None)
+    assert set(outdoor_notices(cold)) == {'cold', 'wind'}
+    assert '寒潮' not in str(outdoor_notices(cold))
+    assert not action_plan(None, raw)
+    assert not action_plan('?', raw)
 
 
 def test_future_alerts_never_suppress_current_entries(authenticated_client, db_session, monkeypatch):
