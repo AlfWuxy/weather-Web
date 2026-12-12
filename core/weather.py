@@ -411,6 +411,8 @@ def merge_weather_cache(location, data, *, publish=False):
         row.fetched_at = now
         row.is_mock = bool(fresh.get('is_mock'))
     if history:
+        # 只读外层的消费者也要同步撤下冲突预报，不延长实况的取回时刻。
+        raw = align_daily(raw, history, now)
         raw[_HEAT_RECEIPTS] = history
     row.payload = json.dumps(raw, ensure_ascii=False)
     return fresh

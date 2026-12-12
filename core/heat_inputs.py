@@ -238,16 +238,21 @@ def record_heat_day(current, previous, at=None):
 def align_daily(current, history, at=None):
     """同一更新时刻数值不一时暂停。较旧响应到达时仍使用已核实且未过期的新版。"""
     now = at or utcnow()
-    if not daily_range(current, now):
+    recovering = (trusted(current) and current.get('temperature_range_source') == 'conflict'
+                  and current.get('temperature_estimated', False) is False
+                  and current.get('temperature_range_date') == now.astimezone(LOCAL).date().isoformat()
+                  and recent(current.get('temperature_range_updated_at'), now, DAILY_LIMIT))
+    if not recovering and not daily_range(current, now):
         return current
     series = _checked_history(history, current.get('weather_point_hash'), now)
     row = series.get(now.astimezone(LOCAL).date())
     if not row or not recent(row.get('updated_at'), now, DAILY_LIMIT):
         return current
     if row.get('conflict'):
-        return dict(current, temperature_range_source='conflict', temperature_min=None, temperature_max=None)
+        return dict(current, temperature_range_source='conflict', temperature_min=None, temperature_max=None,
+                    temperature_range_updated_at=row['updated_at'])
     if parse_stamp(row['updated_at']) > parse_stamp(current['temperature_range_updated_at']):
-        return dict(current, temperature_range_updated_at=row['updated_at'],
+        return dict(current, temperature_range_source='daily', temperature_range_updated_at=row['updated_at'],
                     temperature_min=row['forecast_low'], temperature_max=row['forecast_high'])
     return current
 

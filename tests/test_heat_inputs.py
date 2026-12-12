@@ -414,6 +414,24 @@ def test_absent_cache_receipts_and_scheduled_refresh(app, db_session, monkeypatc
     kept = weather.merge_weather_cache(key, delayed, publish=True)
     db_session.commit()
     assert kept['temperature'] == 35 and kept['temperature_max'] == 41
+
+    def outer():
+        db_session.expire_all()
+        row = WeatherCache.query.one()
+        assert row.fetched_at == old_time
+        return json.loads(row.payload)
+
+    assert outer()['temperature_max'] == 41
+    weather.merge_weather_cache(key, dict(delayed, temperature_max=29))
+    db_session.commit()
+    for packet in (outer(), weather.merge_weather_cache(key, data)):
+        assert packet['temperature_range_source'] == 'conflict'
+        assert packet['temperature_max'] is None and packet['temperature_min'] is None
+    revised = dict(delayed, temperature_max=36, temperature_range_updated_at=(day + timedelta(minutes=3)).isoformat())
+    weather.merge_weather_cache(key, revised)
+    db_session.commit()
+    assert outer()['temperature_range_source'] == 'daily'
+    assert outer()['temperature'] == 35 and outer()['temperature_max'] == 36
     assert WeatherCache.query.one().fetched_at == old_time
     data.update(is_mock=True, temperature=3)
     assert scheduled.sync_weather_cache([key])['updated'] == 1
