@@ -306,132 +306,158 @@ def test_forecast_cards_pass_transparency_inputs():
     assert card['predictability_model_bonus'] == 2.0
 
 
-def test_forecast_page_embeds_recalculation_context(authenticated_client, monkeypatch):
-    import json
-    from datetime import timedelta
-    from html.parser import HTMLParser
+def test_forecast_page_excludes_imputed_scores_and_visit_probabilities(authenticated_client, monkeypatch):
+    from forecast_week_cases import no_clinical_model, weather_week
 
-    from core.time_utils import today_local
-
-    start = today_local()
-    qweather_days = [
-        {
-            'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
-            'temperature_max': 32 + idx,
-            'temperature_min': 24 + idx,
-            'temperature_mean': 28 + idx,
-            'condition': '晴',
-            'humidity': 75,
-        }
-        for idx in range(7)
-    ]
-
-    class FakeForecastService:
-        def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
-            forecasts = []
-            for idx in range(7):
-                pm25_source = 'current_observation_reuse' if idx == 0 else 'aqi_proxy'
-                pm25_input = (
-                    {
-                        'used_value': 42.0,
-                        'imputed': True,
-                        'source': 'current_observation_reuse',
-                        'detail_source': 'current_weather_context',
-                        'aqi_used': None,
-                    }
-                    if idx == 0
-                    else {
-                        'used_value': 52.0,
-                        'imputed': True,
-                        'source': 'aqi_proxy',
-                        'aqi_used': 80.0,
-                    }
-                )
-                forecasts.append({
-                    'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
-                    'probability_high_visits': 61.5,
-                    'composite_exposure': {
-                        'score': 72.0,
-                        'pre_clip_score': 72.0,
-                        'final_score': 72.0,
-                        'synergy_bonus': 12.0,
-                        'pm25_source': pm25_source,
-                        'components': {'heat': 60, 'pm25': 50, 'humidity': 20, 'hot_night': 72},
-                        'inputs': {
-                            'temp_min': {'used_value': 24.0, 'imputed': True, 'source': 'temperature_uncertainty_lower'},
-                            'humidity': {'used_value': 60.0, 'imputed': True, 'source': 'default_60'},
-                            'pm25': pm25_input,
-                        },
-                    },
-                    'visits': {
-                        'point_estimate': 35.0,
-                        'raw_point_estimate': 39.5,
-                        'rr': 1.25,
-                        'baseline': 31.6,
-                        'dow_factor': 1.0,
-                        'visit_threshold_p90': 38.0,
-                        'std_estimate': 16.2,
-                        'probability_method': 'normal_approximation',
-                        'guardrail_applied': False,
-                    },
-                    'predictability': {
-                        'score': 88.0,
-                        'label': '高',
-                        'branch': 'external',
-                        'raw_score': 88.0,
-                        'inputs': {
-                            'external_score': 88.0,
-                            'lead_day': idx + 1,
-                            'model_spread': 0.8,
-                            'model_count': 3,
-                            'lead_penalty': None,
-                            'model_bonus': None,
-                        },
-                    },
-                })
-            return forecasts, {'recommendations': []}
-
-    monkeypatch.setattr(
-        'blueprints.tools.get_qweather_forecast_with_cache',
-        lambda location, days=7: (qweather_days, False, {'source': 'QWeather'}),
-    )
-    monkeypatch.setattr(
-        'blueprints.tools.get_forecast_service',
-        lambda: FakeForecastService(),
-    )
-
+    rows, cached, meta = weather_week()
+    # 旧缓存或其他调用方夹带了概率、空气代理和负荷统计，不能借气温核实一并展示。
+    for idx, row in enumerate(rows):
+        row.update(
+            probability_high_visits=61.5,
+            composite_exposure={
+                'score': 72.0,
+                'pm25_source': 'current_observation_reuse' if idx == 0 else 'aqi_proxy',
+                'inputs': {'pm25': {'used_value': 52.0, 'imputed': True}},
+            },
+            visits={'raw_point_estimate': 39.5, 'visit_threshold_p90': 38.0},
+            predictability={'score': 88.0, 'branch': 'external'},
+        )
+    monkeypatch.setattr('blueprints.tools.get_qweather_forecast_with_cache',
+                        lambda location, days=7: (rows, cached, meta))
+    monkeypatch.setattr('services.forecast_service.get_forecast_service', no_clinical_model)
     response = authenticated_client.get('/forecast-7day')
-    body = response.get_data(as_text=True)
-
-    class MetricContextParser(HTMLParser):
-        def __init__(self):
-            super().__init__()
-            self.contexts = []
-
-        def handle_starttag(self, tag, attrs):
-            if tag != 'button':
-                return
-            values = dict(attrs)
-            metric_key = values.get('data-metric-info')
-            raw_context = values.get('data-metric-context')
-            if metric_key and raw_context:
-                self.contexts.append((metric_key, json.loads(raw_context)))
-
-    parser = MetricContextParser()
-    parser.feed(body)
-    contexts_by_metric = {}
-    for metric_key, context_values in parser.contexts:
-        contexts_by_metric.setdefault(metric_key, []).append(context_values)
-
     assert response.status_code == 200
-    exposure_context = contexts_by_metric['forecast_exposure_score'][0]
-    visit_context = contexts_by_metric['forecast_visit_probability'][0]
-    predictability_context = contexts_by_metric['forecast_predictability'][0]
-    assert exposure_context['限幅前评分'] == 72.0
-    assert exposure_context['协同加分'] == 12.0
-    assert exposure_context['PM2.5来源'] == '当前实况复用（非未来预报）'
-    assert contexts_by_metric['forecast_exposure_score'][1]['PM2.5来源'] == '未来日AQI×0.65代理'
-    assert visit_context['概率所用原始门诊量'] == 39.5
-    assert visit_context['历史P90阈值'] == 38.0
-    assert predictability_context['计算分支'] == '上游外部分数'
-    assert predictability_context['外部分数输入'] == 88.0
+    body = response.get_data(as_text=True)
+    assert '26° / 18°' in body and '暂不显示健康评分' in body
+    assert '最高气温' in body and '最低气温' in body
+    assert all(item not in body for item in (
+        'data-metric-info="forecast_exposure_score"', 'data-metric-info="forecast_visit_probability"',
+        'data-metric-info="forecast_predictability"',
+        '61.5%', '风险 72', '补水 1.5L', '当前实况复用', '默认AQI', '本周暂无高风险日',
+    ))
+
+
+@pytest.mark.parametrize('change', [
+    {'is_mock': True}, {'is_demo': True}, {'is_stale': True}, {'data_source': 'Other'},
+    {'source': 'Other'}, {'location': '异地'}, {'location_code': '120,30'},
+    {'date': '2026-02-30'}, {'forecast_date': '2026-02-30'}, {'update_time': '2026-06-01 00:00'},
+    {'temperature_max': True}, {'temperature_min': 'NaN'}, {'temperature_mean': float('inf')},
+    {'temperature_min': 25}, {'temperature_mean': 20}, {'humidity': -1}, {'humidity': '1e2'}, {'temperature_estimated': True},
+    {'stale': True}, {'fxDate': '2026-02-30'}, {'temperature_unit': 'F'}, {'unit': 'i'},
+    {'tempMax': 32}, {'tempMin': '1'}, {'fetched_at_utc': None}, {'updateTime': 'bad'},
+    {'expires_at': '2021-01-01T00:00Z'}, {'receipt': None}, {'cache_valid_until_utc': '2030-12-31T12:00Z'},
+])
+def test_verified_week_rejects_conflicting_daily_entry(app, change):
+    from core.time_utils import today_local
+    from forecast_week_cases import weather_week
+    from services.forecast_cards import verified_weather_week
+
+    with app.app_context():
+        days, _, meta = weather_week()
+        days[0].update(change)
+        assert verified_weather_week(days, meta, today_local()) == []
+
+
+@pytest.mark.parametrize('change', [
+    {'location_code': '120,30'}, {'location': '外地'}, {'is_mock': True}, {'error': 'invalid'},
+    {'data_source': 'Other'}, {'cache_fetched_at_utc': '2026-05-01T01:01:01Z'},
+    {'cache_valid_until_utc': '2030-01-01T01:01:01Z'}, {'success': False},
+])
+def test_verified_week_rejects_wrong_site_or_incomplete_batch(app, change):
+    from core.time_utils import today_local
+    from forecast_week_cases import weather_week
+    from services.forecast_cards import verified_weather_week
+
+    with app.app_context():
+        days, _, meta = weather_week()
+        meta.update(change)
+        assert verified_weather_week(days, meta, today_local()) == []
+
+
+def test_verified_week_checks_clocks_and_keeps_independent_signals(app, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from forecast_week_cases import weather_week
+    from services import forecast_cards
+
+    with app.app_context():
+        days, _, meta = weather_week()
+        now = datetime(2026, 8, 13, 6, tzinfo=timezone.utc)
+        monkeypatch.setattr(forecast_cards, 'utcnow', lambda: now)
+        start = now.date()
+        for offset, row in enumerate(days):
+            row['date'] = row['forecast_date'] = (start + timedelta(days=offset)).isoformat()
+
+        def checked(delta, cache=None):
+            meta['update_time'] = (now - delta).isoformat()
+            for item in days:
+                item['update_time'] = meta['update_time']
+            return forecast_cards.verified_weather_week(days, dict(meta, **(cache or {})), start)
+
+        assert not checked(timedelta(minutes=-1))
+        assert not checked(timedelta(hours=12))
+        assert not checked(timedelta(hours=15))
+        fresh = timedelta(hours=2)
+        receipts = {'cache_fetched_at_utc': (now - timedelta(minutes=5)).isoformat(),
+                    'cache_valid_until_utc': (now + timedelta(minutes=15)).isoformat()}
+        cards = checked(fresh, receipts)
+        assert len(cards) == 7
+        assert cards[2]['cold'] and cards[2]['heat']
+        assert cards[5]['heat'] is False and cards[5]['temp_high'] == 34.99
+        assert cards[3]['temp_low'] == 0
+        assert not checked(fresh, dict(receipts, cache_valid_until_utc=now.isoformat()))
+        assert not checked(timedelta(minutes=1), receipts)
+        assert not checked(fresh, dict(receipts, cache_fetched_at_utc=(now + timedelta(seconds=1)).isoformat()))
+        assert not checked(fresh, dict(receipts, cache_fetched_at_utc=(now - timedelta(minutes=50)).isoformat()))
+        days[0]['condition'] = '旁路自由文本'
+        assert checked(fresh)[0]['condition'] == '天气现象待核实'
+        days[0], days[1] = days[1], days[0]
+        assert not checked(fresh)
+
+
+def test_week_adapter_cache_and_api_have_identical_reference_point(
+    authenticated_client, db_session, monkeypatch,
+):
+    """从合成上游协议经缓存到两版 API，核对原始极值和参考点均未变更。"""
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from core import weather
+    from core.time_utils import today_local, utcnow
+    from services import weather_service
+    from forecast_week_cases import no_clinical_model
+
+    source = weather_service.WeatherService()
+    fills = []
+    start = today_local()
+    body = {
+        'code': '200', 'updateTime': utcnow().isoformat(),
+        'daily': [
+            {'fxDate': (start + timedelta(days=i)).isoformat(), 'tempMax': str(33 + i),
+             'tempMin': str(3 + i), 'humidity': '71', 'textDay': '晴'}
+            for i in range(7)
+        ]
+    }
+
+    def response(url, **kwargs):
+        fills.append(kwargs['params']['location'])
+        return SimpleNamespace(status_code=200, json=lambda: body)
+
+    monkeypatch.setattr(weather, '_get_redis_client', lambda: None)
+    monkeypatch.setattr(weather, 'get_weather_fetcher', lambda: source)
+    monkeypatch.setattr(weather, 'is_demo_mode', lambda: False)
+    monkeypatch.setattr(source, '_qweather_is_configured', lambda: True)
+    monkeypatch.setattr(source, '_qweather_headers', lambda: {})
+    monkeypatch.setattr(weather_service, 'reserve_qweather_request', lambda _: True)
+    monkeypatch.setattr(weather_service.requests, 'get', response)
+    monkeypatch.setattr('services.forecast_service.get_forecast_service', no_clinical_model)
+    for path in ('/api/v1/forecast/7day', '/api/forecast/7day'):
+        r = authenticated_client.post(path, json={}, headers={'X-CSRF-Token': 'test-csrf-token'})
+        assert r.status_code == 200
+        payload = r.get_json()
+        assert payload['status'] == 'weather_only'
+        assert payload['forecasts'][0]['temperature']['min'] == 3
+        assert payload['forecasts'][-1]['temperature']['max'] == 39
+        assert payload['forecasts'][2]['weather_signals'] == {
+            'cold': True, 'cold_threshold': 5, 'heat': True, 'heat_threshold': 35,
+        }
+        assert payload['location'] == '都昌县参考点'
+    assert fills == [source.canonical_location]

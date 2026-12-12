@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from flask import Blueprint, flash, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
-from core.constants import CHRONIC_OPTIONS, RISK_TAG_OPTIONS
+from core.constants import CHRONIC_OPTIONS, DEFAULT_CITY_LABEL, RISK_TAG_OPTIONS
 from core.extensions import db
 from core.guest import is_guest_user
 from core.health_profiles import (
@@ -15,19 +15,32 @@ from core.health_profiles import (
     _parse_chronic_diseases_from_form,
     compute_member_risk,
     compute_profile_completion,
-    member_weather_triggered,
+    check_member_weather,
+    member_weather_readings,
     profile_to_context
 )
 from core.time_utils import today_local
 from core.usage import log_usage_event
-from core.weather import ensure_user_location_valid, get_weather_with_cache, is_qweather_online_weather
+from core.weather import get_weather_with_cache
 from core.db_models import FamilyMember, FamilyMemberProfile, HealthDiary, MedicationReminder, WeatherData
+from services.assessment_guidance import reference_weather
 from utils.parsers import parse_int, parse_date, parse_float, safe_json_loads
 from utils.validators import sanitize_input, validate_gender
 
 logger = logging.getLogger(__name__)
 
 bp = Blueprint('health', __name__)
+
+
+def _family_weather():
+    """家人共用一个县级参考点，查看档案无需读取或改写家庭住址。"""
+    try:
+        raw, _ = get_weather_with_cache(DEFAULT_CITY_LABEL)
+        readings = member_weather_readings(reference_weather(raw))
+    except (OSError, RuntimeError, TypeError, ValueError, OverflowError):
+        logger.warning('无法核对县级天气，保留家人档案')
+        readings = member_weather_readings(None)
+    return readings, any(readings[field] is not None for field in ('temperature', 'humidity', 'aqi'))
 
 
 def _empty_family_member():
@@ -138,16 +151,15 @@ def family_members():
         if reminder.member_id and reminder.member_id not in last_reminder_map:
             last_reminder_map[reminder.member_id] = reminder
 
-    user_location = ensure_user_location_valid()
-    weather_data, _ = get_weather_with_cache(user_location)
-    weather_available = is_qweather_online_weather(weather_data)
-    weather = SimpleNamespace(**weather_data) if weather_available else None
+    weather, weather_available = _family_weather()
 
     member_cards = []
-    risk_counts = {'low': 0, 'medium': 0, 'high': 0}
+    risk_counts = {'low': 0, 'medium': 0, 'high': 0, 'unknown': 0}
     completion_values = []
     chronic_count = 0
     alert_trigger_count = 0
+    alert_pending_count = 0
+    alert_checked_count = 0
 
     for member in members:
         profile = profile_map.get(member.id)
@@ -161,11 +173,14 @@ def family_members():
         completion = compute_profile_completion(member, profile)
         completion_values.append(completion['percent'])
 
-        alerts = []
-        if profile_ctx['alert_enabled'] and weather_available:
-            alerts = member_weather_triggered(profile, weather)
+        check = check_member_weather(profile, weather)
+        alerts = check['alerts']
         if alerts:
             alert_trigger_count += 1
+        if check['state'] == 'pending':
+            alert_pending_count += 1
+        elif check['state'] in ('triggered', 'clear'):
+            alert_checked_count += 1
 
         member_cards.append({
             'id': member.id,
@@ -175,7 +190,7 @@ def family_members():
             'gender': member.gender,
             'chronic_diseases': diseases,
             'chronic': diseases,
-            'location': user_location,
+            'location': '都昌县参考点',
             'risk': risk,
             'risk_level': risk['level'],
             'risk_label': risk['label'],
@@ -183,6 +198,7 @@ def family_members():
             'completion_percent': completion['percent'],
             'profile': profile_ctx,
             'alerts': alerts,
+            'weather_check': check,
             'today_tip': alerts[0] if alerts else None,
             'last_diary': last_diary_map.get(member.id),
             'last_reminder': last_reminder_map.get(member.id)
@@ -195,7 +211,7 @@ def family_members():
         if search_query:
             if search_query not in (card['name'] or '') and search_query not in (card['relation'] or ''):
                 continue
-        if risk_filter in ('low', 'medium', 'high'):
+        if risk_filter in risk_counts:
             if card['risk']['level'] != risk_filter:
                 continue
         filtered_cards.append(card)
@@ -206,8 +222,8 @@ def family_members():
         relation_counts[relation] = relation_counts.get(relation, 0) + 1
 
     avg_completion = int(round(sum(completion_values) / len(completion_values))) if completion_values else 0
-    risk_chart_labels = ['低风险', '中风险', '高风险']
-    risk_chart_values = [risk_counts['low'], risk_counts['medium'], risk_counts['high']]
+    risk_chart_labels = ['档案关注较少', '档案关注中等', '档案关注较多', '档案待核实']
+    risk_chart_values = list(risk_counts.values())
 
     return render_template(
         'family_members.html',
@@ -221,6 +237,8 @@ def family_members():
         feedback_rate=avg_completion,
         relation_counts=relation_counts,
         alert_trigger_count=alert_trigger_count,
+        alert_pending_count=alert_pending_count,
+        alert_checked_count=alert_checked_count,
         notified_count=alert_trigger_count,
         today_weather=weather,
         weather_available=weather_available,
@@ -378,13 +396,8 @@ def family_member_detail(member_id):
     reminders = MedicationReminder.query.filter_by(user_id=current_user.id, member_id=member.id).order_by(
         MedicationReminder.created_at.desc()
     ).all()
-    user_location = ensure_user_location_valid()
-    weather_data, _ = get_weather_with_cache(user_location)
-    weather_available = is_qweather_online_weather(weather_data)
-    weather = SimpleNamespace(**weather_data) if weather_available else None
-    alerts = []
-    if profile_ctx['alert_enabled'] and weather_available:
-        alerts = member_weather_triggered(profile, weather)
+    weather, weather_available = _family_weather()
+    check = check_member_weather(profile, weather)
 
     return render_template(
         'family_member_detail.html',
@@ -397,7 +410,8 @@ def family_member_detail(member_id):
         reminders=reminders,
         weather=weather,
         weather_available=weather_available,
-        alerts=alerts
+        alerts=check['alerts'],
+        weather_check=check
     )
 
 

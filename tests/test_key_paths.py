@@ -124,11 +124,13 @@ def test_forecast_cache_prefers_redis(app, db_session):
         fake_redis = FakeRedis()
         app.extensions['redis_client'] = fake_redis
 
+        from core.time_utils import today_local
+        today = today_local().isoformat()
         cached_forecast = [{
-            'forecast_date': 'cached',
+            'date': today, 'forecast_date': today, 'data_source': 'QWeather',
             'temperature_max': 28,
             'temperature_min': 18,
-            'is_mock': True
+            'is_mock': False, 'comparison_only': True
         }]
         # 产品只使用都昌县天气；旧城市参数也必须命中同一份县级缓存。
         redis_key = 'weather:forecast:都昌县:3'
@@ -142,6 +144,10 @@ def test_forecast_cache_prefers_redis(app, db_session):
         assert from_cache is True
         assert data == cached_forecast
         assert fetcher.forecast_calls == 0
+        cached_forecast[0]['is_mock'] = True
+        fake_redis.setex(redis_key, 600, json.dumps(cached_forecast, ensure_ascii=False))
+        assert get_forecast_with_cache('北京', days=3) == ([], False)
+        assert fetcher.forecast_calls == 1
 
 
 def test_qweather_only_forecast_ignores_legacy_mock_cache(app, db_session):

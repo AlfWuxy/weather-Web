@@ -2,7 +2,6 @@
 """游客身份与临时体验资料。"""
 from datetime import datetime
 import json
-import logging
 from types import SimpleNamespace
 import secrets
 
@@ -10,15 +9,11 @@ from flask import Response, session
 from flask_login import UserMixin, current_user
 
 from core.constants import DEFAULT_CITY_LABEL, GUEST_ID_PREFIX
-from core.time_utils import utcnow
 from services.guest_experience import (
     GuestExperienceError,
     get_experience,
     mutate_experience,
 )
-
-logger = logging.getLogger(__name__)
-
 
 class GuestUser(UserMixin):
     """游客用户（不入库）"""
@@ -113,12 +108,14 @@ def get_guest_assessment():
         return None
     raw_date = data.get('assessment_date')
     try:
-        assessment_date = datetime.fromisoformat(raw_date) if raw_date else None
-        if assessment_date is None:
-            raise ValueError("missing assessment_date")
-    except (TypeError, ValueError) as exc:
-        logger.warning("Guest assessment date parse failed: %s", exc)
-        assessment_date = utcnow()
+        if not isinstance(raw_date, str) or 'T' not in raw_date:
+            raise ValueError
+        assessment_date = datetime.fromisoformat(raw_date)
+        if assessment_date.tzinfo is None:
+            raise ValueError
+    except (TypeError, ValueError):
+        # 不用当前时间补写，也不在日志中回显原字段。
+        return None
     return SimpleNamespace(
         assessment_date=assessment_date,
         risk_level=data.get('risk_level'),

@@ -14,6 +14,7 @@
 
     <div class="row g-4">
         <div class="col-lg-7">
+            <div class="mb-3" role="note">{% include 'partials/heat_evidence.html' %}</div>
             {% if heat_result and risk_label %}
             {% set heat_color = 'dark' if risk_label == '极高' else 'danger' if risk_label == '高风险' else 'warning' if risk_label == '中风险' else 'success' %}
             <div class="card shadow-sm">
@@ -21,22 +22,23 @@
                     {% set heat_context = {
                         '综合分': heat_result.risk_score if heat_result and heat_result.risk_score is not none else '--',
                         '体感热': ((heat_result.heat_index|string) ~ '°C') if heat_result and heat_result.heat_index is not none else '--',
-                        '夜间最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
-                        '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '0天'
+                        '预报日最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
+                        '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '--'
                     } %}
-                    <h5 class="mb-0">当前风险：{{ risk_label }} {{ metric_info('heat_risk_score', heat_context, 'is-light') }}</h5>
+                    <h5 class="mb-0">热环境参考为{{ risk_label }} {{ metric_info('heat_risk_score', heat_context, 'is-light') }}</h5>
                 </div>
                 <div class="card-body">
                     <div class="mb-2 text-muted">地区：{{ location }}</div>
                     <div class="mb-3">
                         <span class="badge bg-light text-dark">综合评分 {{ heat_result.risk_score if heat_result and heat_result.risk_score is not none else '--' }} {{ metric_info('heat_risk_score', heat_context) }}</span>
                         <span class="badge bg-light text-dark">体感热 {{ heat_result.heat_index if heat_result and heat_result.heat_index is not none else '--' }} {{ metric_info('heat_index', {'当前气温': (weather.temperature|string ~ '°C') if weather and weather.temperature is not none else '--', '当前湿度': (weather.humidity|string ~ '%') if weather and weather.humidity is not none else '--', '计算体感热': (heat_result.heat_index|string ~ '°C') if heat_result and heat_result.heat_index is not none else '--'}) }}</span>
-                        <span class="badge bg-light text-dark">夜间最低 {{ heat_result.night_min if heat_result and heat_result.night_min is not none else '--' }}°C</span>
-                        <span class="badge bg-light text-dark">连续高温 {{ heat_result.consecutive_hot_days if heat_result and heat_result.consecutive_hot_days is not none else 0 }}天</span>
+                        <span class="badge bg-light text-dark">预报日最低 {{ heat_result.night_min if heat_result and heat_result.night_min is not none else '--' }}°C</span>
+                        <span class="badge bg-light text-dark">连续高温 {% if heat_result.consecutive_hot_days is not none %}{{ heat_result.consecutive_hot_days }}天{% if heat_result.consecutive_hot_days >= 5 %}及以上{% endif %}{% else %}待核实{% endif %}</span>
                     </div>
-                    <div class="mb-3" id="heatRiskAdjust" data-heat-risk-score="{{ heat_result.risk_score if heat_result and heat_result.risk_score is not none else 0 }}">
+                    {% if heat_result.risk_score is not none %}
+                    <div class="mb-3" id="heatRiskAdjust" data-heat-risk-score="{{ heat_result.risk_score }}">
                         <div class="d-flex flex-wrap align-items-center gap-2">
-                            <span class="text-muted small">个人阈值 {{ metric_info('personal_threshold') }}</span>
+                            <span class="text-muted small">自选提醒阈值 {{ metric_info('personal_threshold') }}</span>
                             <div class="btn-group btn-group-sm" role="group" aria-label="Heat threshold adjust">
                                 <input type="radio" class="btn-check" name="heatAdjustRisk" id="heatAdjustRiskLow" value="-0.1" data-heat-adjust>
                                 <label class="btn btn-outline-secondary" for="heatAdjustRiskLow">-0.1</label>
@@ -49,7 +51,8 @@
                             <span class="text-muted small">仅保存在本机</span>
                         </div>
                     </div>
-                    <h6 class="mb-2">为什么危险 {{ metric_info('heat_risk_score', heat_context) }}</h6>
+                    {% endif %}
+                    <h6 class="mb-2">各项贡献 {{ metric_info('heat_risk_score', heat_context) }}</h6>
                     {% if risk_reasons and risk_reasons|length > 0 %}
                         {% for reason in risk_reasons %}
                             <div class="mb-2">
@@ -63,7 +66,7 @@
                             </div>
                         {% endfor %}
                     {% else %}
-                        <div class="text-muted small mb-3">暂无足够数据解释风险来源。</div>
+                        <div class="text-muted small mb-3">{% if heat_result.risk_score == 0 %}三项均未加分。仍需查看气温和当地预警。{% else %}分数可能变化，暂不显示贡献比例。{% endif %}</div>
                     {% endif %}
                     <h6 class="mb-2">建议行动</h6>
                     <ul class="mb-0">
@@ -76,7 +79,7 @@
             {% else %}
             <div class="card shadow-sm border-warning">
                 <div class="card-header bg-warning-subtle text-warning-emphasis">
-                    <h5 class="mb-0"><i class="bi bi-cloud-slash"></i> 天气更新中</h5>
+                    <h5 class="mb-0"><i class="bi bi-cloud-slash"></i> {% if heat_result and heat_result.window %}热环境档位待核实{% else %}天气更新中{% endif %}</h5>
                 </div>
                 <div class="card-body">
                     <div class="mb-2 text-muted">地区：{{ location }}</div>

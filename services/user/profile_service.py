@@ -2,27 +2,31 @@
 """Profile and assessment routes."""
 import json
 import logging
-import math
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 from flask import current_app, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user
 
 from core.analytics import get_high_risk_streak
+from core.constants import DEFAULT_CITY_LABEL
 from core.db_models import ApiToken, Community, HealthRiskAssessment
 from core.extensions import db
 from core.guest import (
     get_guest_assessment, guest_experience_error_response, is_guest_user,
     update_guest_profile,
 )
+from services.assessment_history import assessment_community, history_context
+from services.assessment_guidance import (
+    checked_profile, complete_assessment, partial_guidance, personal_inputs,
+)
+from services.assessment_inputs import check_screening
 from services.guest_experience import GuestExperienceError, save_guest_assessment
 from core.notifications import create_notification
-from core.time_utils import utcnow
+from core.time_utils import ensure_utc_aware, utcnow
 from core.usage import api_token_ttl_days, create_api_token, revoke_api_tokens
 from core.weather import (
-    ensure_user_location_valid,
     get_weather_with_cache,
-    is_qweather_online_weather,
     normalize_location_name,
 )
 from utils.parsers import json_or_none, safe_json_loads
@@ -35,17 +39,6 @@ from utils.validators import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _personal_weather_available(weather_data):
-    """个人评估只接受来源明确且温度可计算的真实和风天气。"""
-    if not is_qweather_online_weather(weather_data):
-        return False
-    try:
-        temperature = float(weather_data.get('temperature'))
-    except (AttributeError, TypeError, ValueError):
-        return False
-    return math.isfinite(temperature)
 
 
 def _safe_referrer_or_dashboard():
@@ -66,56 +59,67 @@ def _safe_referrer_or_dashboard():
     return referrer
 
 
+def _assessment_pause(reason, answers=None, weather=None):
+    """中断时只返回此次状态和闭合选项，不读旧记录、不写会话。"""
+    return render_template(
+        'health_assessment.html', assessment=None, assessment_pause=reason,
+        selected_answers=answers or {},
+        assessment_plan=partial_guidance(answers, weather) if answers else None,
+    )
+
+
+def _assessment_stamp(record):
+    """账号数据库时间按 UTC 存储，页面显示都昌当地时间。"""
+    try:
+        stamp = ensure_utc_aware(record.assessment_date)
+        if stamp and stamp <= utcnow():
+            return stamp.astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M')
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
 def health_assessment():
     """健康风险评估"""
     if request.method == 'POST':
+        screening = None
         try:
-            # 执行风险评估（多路径融合版）
+            check = check_screening(request.form)
+            if check.status != 'complete':
+                return _assessment_pause(check.status, check.answers)
+            screening = check.answers
+
+            # 不适提示独立于地点、天气和模型的可用性。
             from services.health_risk_service import HealthRiskService
 
             # 计算期间资料改变时，不把旧资料评估写回新状态。
             guest_assessment_version = (
                 current_user.experience_version if is_guest_user(current_user) else None
             )
-            user_location = ensure_user_location_valid()
-            weather_data, _ = get_weather_with_cache(user_location)
-            if not _personal_weather_available(weather_data):
-                flash(
-                    '天气正在更新，本次评估暂未完成。请稍后再试；身体明显不适时请及时就医。',
-                    'warning'
-                )
-                return redirect(url_for('user.health_assessment'))
-            health_service = HealthRiskService()
-
-            # 构建用户健康档案
-            user_health_profile = {
-                'age': current_user.age or 30,
-                'gender': current_user.gender or '未知',
-                'community': current_user.community or '',
-                'has_chronic_disease': current_user.has_chronic_disease or False,
-                'chronic_diseases': safe_json_loads(current_user.chronic_diseases, [])
-            }
-
-            # 个人即时筛查（可选项）
-            def _select(name, allowed, default):
-                value = sanitize_input(request.form.get(name), max_length=20) or default
-                value = value.strip().lower()
-                return value if value in allowed else default
-
-            screening = {
-                'outdoor_exposure': _select('outdoor_exposure', {'low', 'medium', 'high'}, 'medium'),
-                'symptom_level': _select('symptom_level', {'none', 'mild', 'moderate', 'severe'}, 'none'),
-                'hydration': _select('hydration', {'good', 'normal', 'poor'}, 'normal'),
-                'medication_adherence': _select('medication_adherence', {'good', 'partial', 'poor'}, 'good'),
-                'sleep_quality': _select('sleep_quality', {'good', 'fair', 'poor'}, 'good')
-            }
-
-            risk_result = health_service.assess_personal_weather_health_risk(
-                user_health_profile,
-                weather_data,
-                screening=screening
+            # 本站只提供县级天气。评估不能覆盖账号位置，不能将缺失资料默认为健康。
+            weather_data, _ = get_weather_with_cache(DEFAULT_CITY_LABEL)
+            weather, reason = personal_inputs(weather_data)
+            if reason:
+                return _assessment_pause(reason, screening, weather_data)
+            profile = checked_profile({
+                'age': current_user.age, 'gender': current_user.gender, 'community': current_user.community,
+                'has_chronic_disease': current_user.has_chronic_disease,
+                'chronic_diseases': current_user.chronic_diseases,
+            })
+            if not profile:
+                return _assessment_pause('profile', screening, weather_data)
+            risk_result = HealthRiskService().assess_personal_weather_health_risk(
+                profile, weather, screening=screening
             )
-
+            if not complete_assessment(risk_result):
+                reason = risk_result.get('reason') if isinstance(risk_result, dict) else None
+                reason = reason if reason in ('profile', 'community', 'weather', 'air', 'wind') else 'model'
+                return _assessment_pause(reason, screening, weather_data)
+            # 计算可能跨过零点或有效期，写入前再核一次。只留实际使用的天气字段。
+            weather, reason = personal_inputs(weather)
+            if reason:
+                return _assessment_pause(reason, screening, weather_data)
+            weather.pop('weather_point_hash', None)
             recommendations = risk_result.get('recommendations', [])
             disease_risks = risk_result.get('disease_risks', {})
 
@@ -125,6 +129,8 @@ def health_assessment():
                 'triggered_rules': risk_result.get('triggered_rules', []),
                 'academic_profile': {
                     'model_version': risk_result.get('model_version'),
+                    'path_sensitivity': risk_result.get('path_sensitivity'),
+                    'probability_status': 'disabled_uncalibrated',
                     'risk_interval': risk_result.get('risk_interval', {}),
                     'risk_probabilities': risk_result.get('risk_probabilities', {}),
                     'high_risk_probability': risk_result.get('high_risk_probability'),
@@ -132,8 +138,9 @@ def health_assessment():
                     'impact_likelihood': risk_result.get('impact_likelihood', {}),
                     'model_paths': risk_result.get('model_paths', []),
                     'fusion_breakdown': risk_result.get('fusion_breakdown', {}),
-                    'component_scores': risk_result.get('component_scores', {}),
-                    'community_context': risk_result.get('community_context', {}),
+                    'component_scores': {key: value for key, value in risk_result.get('component_scores', {}).items()
+                                         if key != '社区病例负担'},
+                    'community_context': assessment_community(risk_result.get('community_context', {})),
                     'screening': risk_result.get('screening', {}),
                     'weather': risk_result.get('weather', {}),
                     'methodology': risk_result.get('methodology', []),
@@ -160,7 +167,11 @@ def health_assessment():
                 assessment = HealthRiskAssessment(
                     user_id=current_user.id,
                     assessment_date=utcnow(),
-                    weather_condition=json.dumps(weather_data),
+                    # 旧列上限 100 字符。完整天气只保留在经校验的解释字段。
+                    weather_condition=json.dumps(
+                        {key: weather[key] for key in ('temperature', 'humidity')},
+                        separators=(',', ':'), allow_nan=False,
+                    ),
                     risk_score=risk_result['risk_score'],
                     risk_level=risk_result['risk_level'],
                     disease_risks=json.dumps(disease_risks, ensure_ascii=False),
@@ -176,7 +187,7 @@ def health_assessment():
                         create_notification(
                             current_user.id,
                             title='健康风险偏高',
-                            message='今日天气对健康影响较大，建议减少外出并加强防护。',
+                            message='本次天气参考分较高，出发前请再核对天气和接送安排。',
                             level='warning',
                             category='risk',
                             action_url=url_for('user.health_assessment')
@@ -197,8 +208,9 @@ def health_assessment():
         except GuestExperienceError as exc:
             return guest_experience_error_response(exc)
         except Exception:
-            logger.exception("健康风险评估失败")
-            flash('评估过程出现异常，请稍后重试。', 'error')
+            db.session.rollback()
+            logger.warning('健康评估暂不可用')
+            return _assessment_pause('unavailable', screening)
 
         return redirect(url_for('user.health_assessment'))
 
@@ -209,27 +221,19 @@ def health_assessment():
         except GuestExperienceError as exc:
             return guest_experience_error_response(exc)
     else:
-        latest_assessment = HealthRiskAssessment.query.filter_by(
-            user_id=current_user.id
-        ).order_by(HealthRiskAssessment.assessment_date.desc()).first()
-    explain_data = {}
-    disease_risks_data = {}
-    academic_profile = {}
-    if latest_assessment and getattr(latest_assessment, 'explain', None):
-        explain_data = safe_json_loads(latest_assessment.explain, {})
-    if latest_assessment and getattr(latest_assessment, 'disease_risks', None):
-        disease_risks_data = safe_json_loads(latest_assessment.disease_risks, {})
-    if isinstance(explain_data, dict):
-        academic_profile = explain_data.get('academic_profile', {})
-    if not isinstance(disease_risks_data, dict):
-        disease_risks_data = {}
+        records = HealthRiskAssessment.query.filter_by(user_id=current_user.id)
+        latest_assessment = records.filter(HealthRiskAssessment.assessment_date <= utcnow()).order_by(
+            HealthRiskAssessment.assessment_date.desc(), HealthRiskAssessment.id.desc()
+        ).first()
+        if not latest_assessment and records.first():
+            return _assessment_pause('unknown_date')
 
+    stamp = _assessment_stamp(latest_assessment) if latest_assessment else None
+    if latest_assessment and not stamp:
+        return _assessment_pause('unknown_date')
     return render_template(
-        'health_assessment.html',
-        assessment=latest_assessment,
-        assessment_explain=explain_data,
-        assessment_disease_risks=disease_risks_data,
-        assessment_academic=academic_profile
+        'health_assessment.html', assessment=latest_assessment, assessment_stamp=stamp,
+        **history_context(latest_assessment)
     )
 
 

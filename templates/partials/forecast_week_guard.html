@@ -1,0 +1,26 @@
+{# 七日整批核实时效后再显示。小时预报和实况拥有各自的更新时间。 #}
+{% macro weather_batch(days) %}
+{% if days %}
+<div data-forecast-week data-checked-at="{{ days[0].checked_at }}" data-expires-at="{{ days[0].expires_at }}">
+    <p data-week-status role="status" class="mt-3">七日天气的有效时间待核实。请刷新页面，或查看当地气象部门的预报。</p>
+    <div data-week-body hidden>
+        <p class="mt-3 mb-0">请在北京时间 {{ days[0].expires_at[5:16]|replace('T', ' ') }} 重新查看七日天气。</p>
+        {{ caller() }}
+    </div>
+    <noscript>
+        <details>
+            <summary>仅查看 {{ days[0].issued_at[:16]|replace('T', ' ') }} 发布的七日气温记录</summary>
+            <p>此处无法自动核对时效。以下是当时的预报，请另查最新天气再安排行程。</p>
+            <ul>
+            {% for d in days %}
+                <li>{{ d.full_date }} · 最高 {{ d.temp_high }}°C，最低 {{ d.temp_low }}°C</li>
+            {% endfor %}
+            </ul>
+        </details>
+    </noscript>
+</div>
+<script src="{{ url_for('static', filename='js/forecast-week-expiry.js') }}" defer></script>
+{% else %}
+    {{ caller() }}
+{% endif %}
+{% endmacro %}

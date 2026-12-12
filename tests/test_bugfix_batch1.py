@@ -8,6 +8,8 @@
 import json
 import pytest
 
+from core.time_utils import today_local, utcnow
+
 
 # ── helpers ──────────────────────────────────────────────────────────
 
@@ -322,7 +324,7 @@ class TestOpenMeteoAqiFlag:
     """Bug #4: Open-Meteo 回退时 AQI/PM2.5 不应标记为真实数据。"""
 
     def test_openmeteo_returns_estimated_aqi(self, app):
-        """正向: Open-Meteo 回退返回 aqi=0, pm25=0, aqi_estimated=True（非伪造的高值）。"""
+        """正向: Open-Meteo 回退未提供空气数据，保留空值。"""
         from unittest.mock import patch, MagicMock
         with app.app_context():
             from services.weather_service import WeatherService
@@ -350,8 +352,8 @@ class TestOpenMeteoAqiFlag:
 
             assert result is not None
             # AQI/PM2.5 应为 0（安全占位），而非之前硬编码的 75/50
-            assert result['aqi'] == 0, "AQI 应为 0（未知），而非硬编码虚假值"
-            assert result['pm25'] == 0, "PM2.5 应为 0（未知），而非硬编码虚假值"
+            assert result['aqi'] is None
+            assert result['pm25'] is None
             assert result.get('aqi_estimated') is True, "应标记为估算数据"
             assert result['temperature_max'] == 36
             assert result['temperature_min'] == 18
@@ -390,7 +392,8 @@ class TestOpenMeteoAqiFlag:
             mock_daily.status_code = 200
             mock_daily.json.return_value = {
                 'code': '200',
-                'daily': [{'tempMax': '37', 'tempMin': '19'}]
+                'updateTime': utcnow().isoformat(),
+                'daily': [{'fxDate': today_local().isoformat(), 'tempMax': '37', 'tempMin': '19'}]
             }
 
             with patch('requests.get', side_effect=[mock_resp, mock_daily, mock_air]):

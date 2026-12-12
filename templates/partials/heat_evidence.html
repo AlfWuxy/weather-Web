@@ -1,0 +1,21 @@
+{# 无论是否能确定综合档，都先给出能单独核实的气温信号。 #}
+{% set signal = heat_signal if heat_signal is defined else (weather.get('heat_signal') if weather is mapping else none) %}
+{% set extra = notices if notices is defined else (weather.get('notices', {}) if weather is mapping else {}) %}
+{% if extra is mapping %}
+    {% for note in extra.values() %}<strong class="d-block mt-2">{{ note }}</strong>{% endfor %}
+{% endif %}
+{% if signal %}
+    <strong class="d-block mt-2">{{ signal }}，请核对去程、返程和接送安排。</strong>
+{% endif %}
+{% if heat_result and heat_result.window %}
+    {% set bounds = heat_result.window %}
+    {% set levels = {'low':'低', 'medium':'中', 'high':'高', 'extreme':'极高'} %}
+    <span class="d-block mt-2">
+        之前几天的高温记录不全。按已有资料，热环境参考在 {{ bounds.min_score }} 到 {{ bounds.max_score }} 分之间。
+        {% if bounds.min_level != bounds.max_level %}
+            可能从{{ levels[bounds.min_level] }}到{{ levels[bounds.max_level] }}档，暂不定档。
+        {% else %}
+            现有范围都在{{ levels[bounds.min_level] }}档。
+        {% endif %}
+    </span>
+{% endif %}

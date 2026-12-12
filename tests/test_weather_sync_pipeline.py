@@ -8,7 +8,7 @@ import pytest
 
 from core.db_models import CommunityDaily, DailyStatus, Pair, User, WeatherData
 from core.security import hash_short_code
-from core.time_utils import utcnow
+from core.time_utils import today_local, utcnow
 
 
 VALID_QWEATHER = {
@@ -379,8 +379,11 @@ def test_sync_daily_weather_writes_complete_qweather(
 ):
     """字段完整的真实和风天气仍能正常写入。"""
     pipeline = _load_pipeline(app, monkeypatch)
-    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
-    target_date = date(2026, 7, 11)
+    _install_pipeline_weather(monkeypatch, pipeline, {
+        **VALID_QWEATHER, 'observed_at': utcnow().isoformat(), 'temperature_range_source': 'daily',
+        'temperature_range_updated_at': utcnow().isoformat(), 'temperature_range_date': today_local().isoformat(),
+    })
+    target_date = today_local()
 
     result = pipeline.sync_daily_weather(
         target_date=target_date,
@@ -426,7 +429,7 @@ def test_sync_action_daily_skips_untrusted_weather_without_writes(
     _install_pipeline_weather(monkeypatch, pipeline, payload)
     monkeypatch.setattr(
         pipeline,
-        'get_consecutive_hot_days',
+        'verified_heat_window',
         lambda *_args, **_kwargs: pytest.fail('非可信天气不应进入连续高温计算'),
     )
     target_date = date(2026, 7, 12)
@@ -462,7 +465,7 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
         '92000003',
         status='inactive',
     )
-    target_date = date(2026, 7, 13)
+    target_date = today_local()
     db_session.add_all([
         DailyStatus(
             pair_id=active_backup.id,
@@ -493,8 +496,11 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     db_session.commit()
 
     pipeline = _load_pipeline(app, monkeypatch)
-    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
-    monkeypatch.setattr(pipeline, 'get_consecutive_hot_days', lambda *_args, **_kwargs: 3)
+    _install_pipeline_weather(monkeypatch, pipeline, {
+        **VALID_QWEATHER, 'observed_at': utcnow().isoformat(), 'temperature_range_source': 'daily',
+        'temperature_range_updated_at': utcnow().isoformat(), 'temperature_range_date': today_local().isoformat(),
+    })
+    monkeypatch.setattr(pipeline, 'verified_heat_window', lambda *_args, **_kwargs: 3)
 
     result = pipeline.sync_action_daily(target_date=target_date)
 
@@ -510,3 +516,38 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     assert record.escalation_rate == 0.5
     assert sum(json.loads(record.risk_distribution).values()) == 2
     assert record.outreach_summary == '已有1个家庭进入升级链，优先安排社区跟进。'
+
+
+@pytest.mark.parametrize('case', ['other_day', 'stale', 'unknown_history'])
+def test_inconsistent_dates_or_unresolved_history_do_not_assign_levels(
+    case, app, db_session, monkeypatch,
+):
+    from datetime import timedelta
+
+    owner = User(username='sync-heat', role='caregiver')
+    owner.set_password('synthetic-check-only')
+    db_session.add(owner)
+    db_session.flush()
+    _create_pair(db_session, owner, '91121131')
+    db_session.commit()
+    pipeline = _load_pipeline(app, monkeypatch)
+    target = today_local()
+    weather = {
+        **VALID_QWEATHER, 'observed_at': utcnow().isoformat(),
+        'temperature_range_source': 'daily', 'temperature_range_updated_at': utcnow().isoformat(),
+        'temperature_range_date': target.isoformat(), 'temperature_min': 28.0,
+    }
+    if case == 'other_day':
+        target -= timedelta(days=1)
+    if case == 'stale':
+        weather['observed_at'] = (utcnow() - timedelta(hours=3)).isoformat()
+    _install_pipeline_weather(monkeypatch, pipeline, weather)
+    if case != 'unknown_history':
+        assert pipeline.sync_daily_weather(target, '同步测试社区')['reason'] == 'unverified_heat_inputs'
+    result = pipeline.sync_action_daily(target)
+    assert result['skipped'] and result['updated'] == 0
+    assert result['skipped_communities']['同步测试社区']['reason'] == (
+        'unresolved_heat_level' if case == 'unknown_history' else 'unverified_heat_inputs'
+    )
+    for model in (WeatherData, DailyStatus, CommunityDaily):
+        assert not model.query.count()

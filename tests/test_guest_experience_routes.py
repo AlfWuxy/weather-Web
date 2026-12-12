@@ -457,6 +457,32 @@ def test_new_guest_identity_does_not_reset_ip_mutation_budget(experience_app):
                  gender='未知', community='示例社区'), '/experience/profile')
 
 
+def test_guest_screening_can_stop_without_using_up_or_changing_any_record(
+    experience_app, db_session, monkeypatch
+):
+    client = _guest(experience_app)
+    before = _state(experience_app, client)
+    business_before = _business_rows(db_session)
+    csrf = _tokens(client, '/experience/profile', 'profile')['csrf_token']
+
+    def stop(*_args, **_kwargs):
+        pytest.fail('游客回答明显不适时不读取天气或写入评估')
+
+    for key in ('get_weather_with_cache', 'create_notification', 'save_guest_assessment'):
+        monkeypatch.setattr('services.user.profile_service.' + key, stop)
+    response = client.post('/health-assessment', data={'csrf_token': csrf, 'symptom_level': 'severe'})
+    assert response.status_code == 200
+    assert response.cache_control.no_store and response.cache_control.private
+    text = response.get_data(as_text=True)
+    assert '先处理身体不适' in text and 'href="tel:120"' in text
+    assert '最新评估结果' not in text
+    assert _business_rows(db_session) == business_before
+    assert _state(experience_app, client) == before
+    with client.session_transaction() as session:
+        state = json.dumps(dict(session), ensure_ascii=False)
+        assert 'symptom_level' not in state and 'severe' not in state and 'care_first' not in state
+
+
 def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
     experience_app, db_session, monkeypatch
 ):
@@ -468,8 +494,16 @@ def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
                  chronic_diseases=['高血压']), '/experience/profile')
     before = _state(experience_app, client)
     business_before = _business_rows(db_session)
+    from core.constants import DEFAULT_CITY_LABEL
+    from core.time_utils import today_local
+    from services.weather_service import WeatherService
+
     observed_at = utcnow().isoformat()
     weather = {
+        'temperature_range_source': 'daily', 'temperature_range_date': today_local().isoformat(),
+        'temperature_range_updated_at': observed_at, 'wind_speed_unit': 'm/s', 'aqi_standard': 'cn-mee',
+        'weather_point_hash': WeatherService().weather_point_hash(DEFAULT_CITY_LABEL),
+        'location': DEFAULT_CITY_LABEL,
         'temperature': 31, 'temperature_max': 34, 'temperature_min': 26,
         'humidity': 68, 'pressure': 1006, 'weather_condition': '多云', 'wind_speed': 2.5,
         'pm25': 38, 'aqi': 62, 'observed_at': observed_at, 'air_observed_at': observed_at,
@@ -481,7 +515,7 @@ def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
     def assess(_self, profile, weather_input, screening=None):
         seen.append((dict(profile), dict(weather_input), dict(screening or {})))
         return {
-            'risk_score': 57, 'risk_level': '中风险',
+            'status': 'complete', 'risk_score': 57, 'risk_level': '中风险',
             'recommendations': ['合成评估建议仅用于测试'], 'disease_risks': {},
             'screening': screening, 'rule_version': 'guest-integration-only',
         }

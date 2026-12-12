@@ -1,203 +1,95 @@
 {% set needs_chartjs = true %}
 {% extends "base.html" %}
-{% from "partials/metric_info.html" import metric_info with context %}
-{% block title %}7 天健康预测 · 宜老天气通{% endblock %}
+{% block title %}7 天气温与出行准备 · 宜老天气通{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/hourly-reference.css') }}">
+{% endblock %}
 
 {% block content %}
+{% from 'partials/forecast_week_guard.html' import weather_batch with context %}
 <div class="container" style="max-width:1160px;">
     <section class="section-heading yl-fade-up">
-        <span class="section-kicker"><i class="bi bi-calendar-week"></i> 7 天健康预测</span>
-        <h2>接下来一周,哪几天要特别留心?</h2>
-        <p>风险评分综合温度、PM2.5、湿度与热夜。当前是地区级暴露评分，不使用个人慢病资料。</p>
+        <span class="section-kicker"><i class="bi bi-calendar-week"></i> 都昌县参考点 · 7 天预报</span>
+        <h2>这周哪几天要再核对行程？</h2>
+        <p>参考点的天气可能跟家门口不同。先看每天的最高、最低气温，出门前再查去程和回程的逐小时预报及当地官方预警。</p>
+        <a class="btn btn-sm btn-outline-primary" href="{{ url_for('tools.forecast_7day') }}">重新查看预报</a>
     </section>
+    {% with hours=48 %}{% include "partials/hourly_reference.html" %}{% endwith %}
 
-    <form method="GET" class="yl-section mb-4 yl-fade-up yl-fade-up-d1">
-        <div class="row g-3 align-items-end">
-            <div class="col-md-8">
-                <label class="form-label">所在地</label>
-                <input type="text" class="form-control" name="location" value="{{ request.args.get('location', current_location) }}" list="locOpts">
-                <datalist id="locOpts">{% for loc in (location_options or []) %}<option value="{{ loc }}"></option>{% endfor %}</datalist>
-            </div>
-            <div class="col-md-4 d-grid">
-                <button class="btn btn-primary" type="submit"><i class="bi bi-graph-up me-1"></i>生成预测</button>
-            </div>
-        </div>
-    </form>
-
-    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3 yl-fade-up yl-fade-up-d2">
-        <div class="text-muted" style="font-size:.9rem;">
-            来源：{{ forecast_meta.source_label or '和风天气' }}
-            {% if forecast_meta.update_time_label %} · 更新时间：{{ forecast_meta.update_time_label }}{% endif %}
-            {% if forecast_meta.from_cache %} · 最近一次有效数据{% endif %}
-        </div>
-    </div>
-
-    {% if forecast_error %}
-    <div class="alert alert-warning yl-fade-up yl-fade-up-d2" role="alert">
-        <i class="bi bi-exclamation-triangle me-1"></i>7 天天气正在更新，预报暂不显示。请稍后重试。
-    </div>
-    {% endif %}
-
-    {# 7 天横向卡 #}
+    {% call weather_batch(forecast_days) %}
     {% if forecast_days %}
-    <div class="row g-3 mb-4 yl-fade-up yl-fade-up-d2">
+    <p class="text-muted my-3">
+        来源：和风天气 QWeather · 北京时间 {{ forecast_days[0].issued_at[:16]|replace('T', ' ') }} 更新{% if from_cache %} · 读取自缓存{% endif %}
+    </p>
+    <div class="row g-2 mb-4 justify-content-center yl-fade-up yl-fade-up-d1">
         {% for d in forecast_days %}
-        <div class="col">
-            <div class="card h-100 text-center day"
-                 data-risk="{{ d.risk_level or 'unknown' }}"
-                 {% if d.risk_level == 'high' %}style="border:1px solid #F0C4B9; background:var(--yl-danger-50);"{% elif d.risk_level == 'mid' %}style="border:1px solid #F1DFB1; background:var(--yl-warn-50);"{% endif %}>
-                <div class="card-body p-3">
-                    <div class="text-muted" style="font-size:.82rem;">{{ d.date }}</div>
-                    <div class="fw-semibold mt-1">{{ d.dow }}</div>
-                    <div class="my-2" style="font-size:1.8rem; color:var(--yl-orange-500);"><i class="bi bi-cloud-sun"></i></div>
-                    <div style="font-size:1rem; font-weight:600;">{{ d.temp_high }}° / {{ d.temp_low }}°</div>
-                    <div class="text-muted" style="font-size:.78rem;">{{ d.condition }}</div>
-                    <div class="mt-2">
-                        {% set forecast_context = {
-                            '限幅前评分': d.composite_pre_clip_score if d.composite_pre_clip_score is not none else '--',
-                            '最终评分': d.composite_final_score if d.composite_final_score is not none else '--',
-                            '协同加分': d.composite_synergy_bonus if d.composite_synergy_bonus is not none else '--',
-                            '热分项': d.risk_components.heat if d.risk_components.heat is not none else '--',
-                            'PM2.5分项': d.risk_components.pm25 if d.risk_components.pm25 is not none else '--',
-                            '湿度分项': d.risk_components.humidity if d.risk_components.humidity is not none else '--',
-                            '热夜分项': d.risk_components.hot_night if d.risk_components.hot_night is not none else '--',
-                            'PM2.5实际使用': ((d.pm25_used|string) ~ ' μg/m³') if d.pm25_used is not none else '--',
-                            'PM2.5来源': ('未来日直接值' if d.pm25_source == 'direct' else '当前实况复用（非未来预报）' if d.pm25_source == 'current_observation_reuse' else '未来日AQI×0.65代理' if d.pm25_source == 'aqi_proxy' else '当前实况AQI×0.65代理' if d.pm25_source == 'current_observation_aqi_proxy' else '默认AQI 50代理' if d.pm25_source == 'default_aqi_50' else '--'),
-                            'AQI代理输入': d.pm25_aqi_used if d.pm25_source in ['aqi_proxy', 'current_observation_aqi_proxy', 'default_aqi_50'] and d.pm25_aqi_used is not none else '--',
-                            '湿度实际使用': ((d.humidity_used|string) ~ '%' ~ ('（插补）' if d.humidity_imputed else '（直接）')) if d.humidity_used is not none else '--',
-                            '夜间最低温实际使用': ((d.temp_min_used|string) ~ '°C' ~ ('（插补）' if d.temp_min_imputed else '（直接）')) if d.temp_min_used is not none else '--'
-                        } %}
-                        <span class="badge risk-badge {% if d.risk_level=='high' %}bg-danger-subtle{% elif d.risk_level=='mid' %}bg-warning-subtle{% elif d.risk_level=='low' %}bg-success-subtle{% else %}bg-secondary-subtle{% endif %}"
-                              data-detail="温度 {{ d.temp_high }}°/{{ d.temp_low }}° · {{ d.condition }}">
-                            {% if d.risk_available %}风险 {{ d.risk_score }}{% else %}风险待计算{% endif %}
-                        </span>
-                        {{ metric_info('forecast_exposure_score', forecast_context) }}
-                    </div>
-                    {% if d.probability_high_visits is not none or d.predictability_score is not none %}
-                    <div class="text-muted mt-2" style="font-size:.72rem; line-height:1.45;">
-                        {% if d.probability_high_visits is not none %}
-                            {% set visit_context = {
-                                '本日概率': (d.probability_high_visits|round(1)|string) ~ '%',
-                                '概率所用原始门诊量': d.visit_raw_point_estimate if d.visit_raw_point_estimate is not none else '--',
-                                '页面门诊量': d.visit_point_estimate if d.visit_point_estimate is not none else '--',
-                                '温度RR': d.visit_rr if d.visit_rr is not none else '--',
-                                '季节基线': d.visit_baseline if d.visit_baseline is not none else '--',
-                                '星期系数': d.visit_dow_factor if d.visit_dow_factor is not none else '--',
-                                '历史P90阈值': d.visit_threshold_p90 if d.visit_threshold_p90 is not none else '--',
-                                '概率标准差': d.visit_std_estimate if d.visit_std_estimate is not none else '--',
-                                '概率路径': ('正态近似' if d.visit_probability_method == 'normal_approximation' else '10%回退' if d.visit_probability_method == 'fallback_0.1' else '--'),
-                                '页面限幅': ('是，上限 ' ~ (d.visit_guardrail_cap|string) if d.visit_guardrail_applied else '否' if d.visit_guardrail_applied is not none else '--')
-                            } %}
-                            就诊负担升高 {{ d.probability_high_visits|round(1) }}% {{ metric_info('forecast_visit_probability', visit_context) }}
-                        {% endif %}
-                        {% if d.predictability_score is not none %}
-                            {% set predictability_context = {
-                                '本日评分': d.predictability_score|round(1),
-                                '等级': d.predictability_label or '--',
-                                '计算分支': ('上游外部分数' if d.predictability_branch == 'external' else '本地推导公式' if d.predictability_branch == 'derived' else '--'),
-                                '限幅前分数': d.predictability_raw_score if d.predictability_raw_score is not none else '--',
-                                '外部分数输入': d.predictability_external_score if d.predictability_external_score is not none else '--',
-                                '模型温差': d.predictability_model_spread if d.predictability_model_spread is not none else '--',
-                                '提前天数': d.predictability_lead_day if d.predictability_lead_day is not none else '--',
-                                '模型数量': d.predictability_model_count if d.predictability_model_count is not none else '--',
-                                '提前期惩罚': d.predictability_lead_penalty if d.predictability_lead_penalty is not none else '--',
-                                '多模型奖励': d.predictability_model_bonus if d.predictability_model_bonus is not none else '--'
-                            } %}
-                            <br>预报可信度 {{ d.predictability_score|round(0) }} {{ metric_info('forecast_predictability', predictability_context) }}
-                        {% endif %}
-                    </div>
-                    {% endif %}
-                    <div class="why-tip">风险 {{ d.risk_score if d.risk_available else '待计算' }} · {{ d.condition }} · {{ d.temp_high }}°/{{ d.temp_low }}°</div>
+        <div class="col-6 col-sm-4 col-md-3 col-xl">
+            <article class="card h-100 text-center day" aria-label="{{ d.full_date }} 天气">
+                <div class="card-body p-2 py-3">
+                    <h3 class="fs-6">{{ d.date }} · {{ d.full_date[5:]|replace('-', '/') }}</h3>
+                    <div class="fw-semibold fs-5">{{ d.temp_high }}° / {{ d.temp_low }}°</div>
+                    <div class="mt-1">{{ d.condition }}</div>
+                    {% if d.heat %}<div class="mt-2 text-danger fw-semibold">高温参考</div>{% endif %}
+                    {% if d.cold %}<div class="mt-2 text-primary fw-semibold">低温参考</div>{% endif %}
                 </div>
-            </div>
+            </article>
         </div>
         {% endfor %}
     </div>
     {% else %}
-    <section class="yl-section text-center yl-fade-up yl-fade-up-d2">
-        <div style="font-size:2rem; color:var(--yl-orange-500);"><i class="bi bi-cloud-slash"></i></div>
-        <h4 class="mt-2" style="font-size:1.05rem;">7 天预报正在更新</h4>
-        <p class="text-muted mb-0">7 天天气正在更新。稍后重试，也可先查看今日风险和通用防护。</p>
+    <section class="yl-section text-center" role="status">
+        <h3 class="fs-5">7 天天气正在更新</h3>
+        <p class="text-muted mb-0">这批预报尚未核实。请稍后重试，出门前另查当地官方预警。</p>
     </section>
     {% endif %}
 
-    <div class="row g-4 mb-4">
+    <div class="row g-4 mb-4" {% if not forecast_days %}hidden{% endif %}>
         <div class="col-lg-8">
-            <section class="yl-section yl-fade-up yl-fade-up-d3">
-                <h4 style="font-size:1.1rem;">风险走势 {{ metric_info('forecast_exposure_score') }}</h4>
-                <canvas id="forecastChart" height="260" class="mt-3"></canvas>
+            <section class="yl-section">
+                <h3 class="fs-5">每天最高和最低气温</h3>
+                <canvas id="forecastChart" height="260" class="mt-3" aria-label="气温变化，具体数值见上方每日卡片" role="img"></canvas>
             </section>
         </div>
+        {% if forecast_days %}
         <div class="col-lg-4">
-            <section class="yl-section h-100 yl-fade-up yl-fade-up-d3">
-                <h4 style="font-size:1.1rem;">本周高风险日</h4>
-                <p class="text-muted" style="font-size:.9rem;">以下日期风险评分 ≥ 70,建议重点准备。</p>
-                <ul class="list-unstyled mt-3 mb-0">
-                    {% set high_risk_count = namespace(value=0) %}
-                    {% set unknown_risk_count = namespace(value=0) %}
-                    {% for d in forecast_days %}
-                        {% if not d.risk_available %}
-                        {% set unknown_risk_count.value = unknown_risk_count.value + 1 %}
-                        {% elif (d.risk_score or 0) >= 70 %}
-                        {% set high_risk_count.value = high_risk_count.value + 1 %}
-                        <li class="d-flex justify-content-between py-2 border-bottom">
-                            <span><strong>{{ d.date }}</strong> · {{ d.condition }}</span>
-                            <span class="badge bg-danger-subtle">{{ d.risk_score }}</span>
-                        </li>
-                        {% endif %}
-                    {% endfor %}
-                    {% if unknown_risk_count.value == forecast_days|length %}
-                    <li class="text-muted py-2">风险趋势正在更新。</li>
-                    {% elif high_risk_count.value == 0 %}
-                    <li class="text-muted py-2">本周暂无高风险日。</li>
-                    {% endif %}
-                </ul>
+            <section class="yl-section h-100">
+                <h3 class="fs-5">家里可以先核对</h3>
+                {% if forecast_days[0].heat_threshold is not none %}
+                <p>最高气温达到 {{ '%g'|format(forecast_days[0].heat_threshold) }}°C 时标出高温参考。和家人确认是否可以改时间、缩短户外等候。</p>
+                {% else %}
+                <p>高温参考线待核实，请单独查看每天最高气温。</p>
+                {% endif %}
+                <p>最低气温降至 5°C 或以下时标出低温参考。出门前核对早晚气温、衣物和接送安排。</p>
+                <p class="mb-0">这些是站内温度参考线。没有标记也不能判断出行安全。</p>
             </section>
         </div>
+        {% endif %}
     </div>
 
-    {# 建议 #}
-    <section class="yl-section yl-fade-up">
-        <h4 style="font-size:1.1rem;"><i class="bi bi-lightbulb text-warning me-1"></i>本周建议</h4>
-        <div class="row g-3 mt-1">
-            {% for tip in (weekly_tips or [
-                {'icon':'sun','title':'避开午后外出','detail':'11:00–15:00 紫外线最强,尽量安排室内活动。'},
-                {'icon':'cup-hot','title':'补水 1.5L+','detail':'少量多次,别等口渴才喝。'},
-                {'icon':'heart-pulse','title':'早晚测血压','detail':'高温天血压波动大,发现异常及时就医。'},
-                {'icon':'capsule','title':'带好常用药','detail':'外出时别忘了慢病药和急救药。'}
-            ]) %}
-            <div class="col-md-6 col-lg-3">
-                <div class="yl-action h-100">
-                    <i class="bi bi-{{ tip.icon }}"></i>
-                    <div><strong>{{ tip.title }}</strong><div class="detail">{{ tip.detail }}</div></div>
-                </div>
-            </div>
-            {% endfor %}
-        </div>
-    </section>
+    {% endcall %}
+    <p class="text-muted">七日预报缺少逐日核实的空气资料和就诊基线，暂不显示健康评分、就诊量和概率。</p>
 </div>
 
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const ctx = document.getElementById('forecastChart');
-    if (!ctx || typeof Chart === 'undefined') return;
-    const labels = {{ ((forecast_days or []) | map(attribute='date') | list)|tojson }};
-    const scores = {{ ((forecast_days or []) | map(attribute='risk_score') | list)|tojson }};
-    const highs  = {{ ((forecast_days or []) | map(attribute='temp_high') | list)|tojson }};
+    if (!ctx || ctx.closest('[hidden]') || typeof Chart === 'undefined') return;
+    const labels = {{ forecast_days|map(attribute='full_date')|list|tojson }}.map(day => day.slice(5).replace('-', '/'));
     if (!labels.length) return;
+    const highs = {{ forecast_days|map(attribute='temp_high')|list|tojson }};
+    const lows = {{ forecast_days|map(attribute='temp_low')|list|tojson }};
     new Chart(ctx, {
         type: 'line',
-        data: { labels, datasets: [
-            { label: '风险评分', data: scores, borderColor:'#EE7E2D', backgroundColor:'rgba(238,126,45,0.12)', fill:true, tension:0.4, yAxisID:'y' },
-            { label: '最高气温', data: highs, borderColor:'#C7472E', borderDash:[4,4], tension:0.4, yAxisID:'y1' }
+        data: {labels, datasets: [
+            {label: '最高气温', data: highs, borderColor:'#AE472E', backgroundColor:'#AE472E', tension:0},
+            {label: '最低气温', data: lows, borderColor:'#226CA1', backgroundColor:'#226CA1', borderDash:[5,4], pointStyle:'rect', tension:0}
         ]},
         options: {
             responsive: true,
+            animation: false,
             interaction: { mode:'index', intersect:false },
-            scales: {
-                y: { beginAtZero:true, max:100, title:{display:true,text:'风险评分'}, grid:{color:'#F4EDDF'} },
-                y1:{ position:'right', grid:{display:false}, title:{display:true,text:'气温 °C'} }
-            }
+            scales: { y: { title:{display:true,text:'气温 °C'}, grid:{color:'#F4EDDF'} } }
         }
     });
 });

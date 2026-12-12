@@ -43,8 +43,8 @@ def test_openmeteo_current_weather_contract_marks_source_and_uncertainty(app, mo
 
     assert result['data_source'] == 'Open-Meteo'
     assert result['is_mock'] is False
-    assert result['aqi'] == 0
-    assert result['pm25'] == 0
+    assert result['aqi'] is None
+    assert result['pm25'] is None
     assert result['aqi_estimated'] is True
     assert result['temperature_range_source'] == 'daily'
     assert result['temperature_range_confidence'] == 'high'

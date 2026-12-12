@@ -2,6 +2,8 @@
 """指标解释目录、页面入口和交互资源的回归测试。"""
 from pathlib import Path
 
+from core.time_utils import today_local, utcnow
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -63,6 +65,8 @@ def test_transparency_page_renders_formula_index(client):
 
 def test_public_risk_exposes_current_inputs_in_info_button(client, monkeypatch):
     weather = {
+        'observed_at': utcnow().isoformat(), 'temperature_range_source': 'daily',
+        'temperature_range_updated_at': utcnow().isoformat(), 'temperature_range_date': today_local().isoformat(),
         'temperature': 36.0,
         'temperature_max': 38.0,
         'temperature_min': 28.0,
@@ -75,8 +79,8 @@ def test_public_risk_exposes_current_inputs_in_info_button(client, monkeypatch):
         lambda _location: (weather, False),
     )
     monkeypatch.setattr(
-        'services.public_service.get_consecutive_hot_days',
-        lambda _location, today_max=None: 3,
+        'services.public_service.verified_heat_window',
+        lambda _location, _weather, _day: 3,
     )
 
     response = client.get('/risk?location=都昌')
@@ -120,6 +124,8 @@ def test_public_risk_fails_closed_for_mock_weather(client, monkeypatch):
 
 def test_public_risk_fails_closed_when_required_weather_field_is_missing(client, monkeypatch):
     weather = {
+        'observed_at': utcnow().isoformat(), 'temperature_range_source': 'daily',
+        'temperature_range_updated_at': utcnow().isoformat(), 'temperature_range_date': today_local().isoformat(),
         'temperature': 36.0,
         'temperature_max': 38.0,
         'temperature_min': None,

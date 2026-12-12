@@ -11,7 +11,7 @@
         <div>
             <span class="section-kicker"><i class="bi bi-people"></i> 照护工作台</span>
             <h2>你正在关注的家人</h2>
-            <p>管理老人档案、慢病信息与天气阈值，风险变化时第一时间收到提醒。</p>
+            <p>这里按都昌县参考点的最新资料核对家人自选的天气阈值。出发前请再看当地预警。</p>
         </div>
         <a href="{{ url_for('health.family_member_new') }}" class="btn btn-primary">
             <i class="bi bi-plus-lg me-1"></i>添加家人
@@ -29,16 +29,16 @@
         </div>
         <div class="col-6 col-md-3">
             <div class="yl-stat-card accent">
-                <div class="k">高风险 {{ metric_info('member_risk_score') }}</div>
-                <div class="v" style="color:var(--yl-danger);">{{ high_risk_count or 0 }}</div>
-                <div class="sub">今日需重点关注</div>
+                <div class="k">档案关注较多 {{ metric_info('member_risk_score') }}</div>
+                <div class="v" style="color:var(--yl-danger);">{{ high_risk_count }}</div>
+                <div class="sub">另有 {{ risk_counts.unknown }} 份待核实</div>
             </div>
         </div>
         <div class="col-6 col-md-3">
             <div class="yl-stat-card">
-                <div class="k">今日触发</div>
-                <div class="v" style="color:var(--yl-success);">{{ notified_count or 0 }}</div>
-                <div class="sub">天气阈值提醒</div>
+                <div class="k">本次触发</div>
+                <div class="v">{{ alert_trigger_count if alert_checked_count else '—' }}</div>
+                <div class="sub">{% if alert_pending_count %}另有 {{ alert_pending_count }} 人待核实{% else %}按自选天气阈值核对{% endif %}</div>
             </div>
         </div>
         <div class="col-6 col-md-3">
@@ -58,12 +58,13 @@
                 <input type="text" class="form-control" name="q" value="{{ search_query or '' }}" placeholder="家人名字…">
             </div>
             <div class="col-md-3">
-                <label class="form-label">风险等级</label>
+                <label class="form-label">档案关注项</label>
                 <select name="risk_level" class="form-select">
                     <option value="">全部</option>
-                    <option value="high" {% if risk_filter == 'high' %}selected{% endif %}>高风险</option>
+                    <option value="high" {% if risk_filter == 'high' %}selected{% endif %}>较多</option>
                     <option value="medium" {% if risk_filter == 'medium' %}selected{% endif %}>中等</option>
-                    <option value="low" {% if risk_filter == 'low' %}selected{% endif %}>低风险</option>
+                    <option value="low" {% if risk_filter == 'low' %}selected{% endif %}>较少</option>
+                    <option value="unknown" {% if risk_filter == 'unknown' %}selected{% endif %}>待核实</option>
                 </select>
             </div>
             <div class="col-md-2 d-grid">
@@ -72,9 +73,14 @@
         </form>
     </div>
 
-    {% if not weather_available %}
+    {% if weather_available %}
+    <p class="small text-muted">QWeather · 北京时间
+        {% if today_weather.observed_label %} · 实况 {{ today_weather.observed_label }}{% endif %}
+        {% if today_weather.air_label %} · 空气 {{ today_weather.air_label }}{% endif %}
+    </p>
+    {% else %}
     <div class="alert alert-warning yl-fade-up yl-fade-up-d1" role="status">
-        <i class="bi bi-cloud-slash me-1"></i>天气正在更新，家庭成员的阈值提醒稍后恢复。你仍可查看档案并做好日常防护。
+        <i class="bi bi-cloud-slash me-1"></i>天气正在更新。出发前请核对当地预警和回程天气。
     </div>
     {% endif %}
 
@@ -83,18 +89,18 @@
         <div class="row g-3 yl-fade-up yl-fade-up-d2">
             {% for m in family_members %}
             <div class="col-md-6 col-xl-4">
-                <div class="card member-card risk-{{ m.risk_level or 'low' }} h-100">
+                <div class="card member-card risk-{{ m.risk_level or 'unknown' }} h-100">
                     <div class="card-body">
                         <div class="d-flex align-items-center gap-3 mb-3">
                             <div class="member-avatar">{{ m.name[:1] }}</div>
                             <div class="flex-grow-1 min-w-0">
                                 <h5 class="mb-0 text-truncate">{{ m.name }}</h5>
                                 <div class="text-muted" style="font-size:.85rem;">
-                                    {{ m.age }}岁 · {{ m.gender or '—' }} · 与我的关系:{{ m.relation or '—' }}
+                                    {{ (m.age|string ~ '岁') if m.age is not none else '年龄未填' }} · {{ m.gender or '—' }} · 与我的关系 {{ m.relation or '—' }}
                                 </div>
                             </div>
-                            <span class="risk-badge risk-{{ m.risk_level or 'low' }} badge">{{ m.risk_label or '低风险' }}</span>
-                            {{ metric_info('member_risk_score', {'成员': m.name, '本次得分': m.risk.score if m.risk else '--', '原因': m.risk.reasons|join('、') if m.risk and m.risk.reasons else '暂无加分原因'}) }}
+                            <span class="risk-badge risk-{{ m.risk_level or 'unknown' }} badge">{{ m.risk_label or '档案待核实' }}</span>
+                            {{ metric_info('member_risk_score', {'档案分范围': m.risk.minimum ~ '–' ~ m.risk.maximum, '待核实': m.risk.missing|join('、') or '无'}) }}
                         </div>
 
                         <div class="d-flex flex-wrap gap-2 mb-3" style="font-size:.85rem;">
@@ -108,15 +114,12 @@
                             {% endif %}
                         </div>
 
-                        {% if m.today_tip %}
-                        <div class="p-2 mb-3" style="background:var(--yl-orange-50); border-radius:10px; font-size:.85rem;">
-                            <i class="bi bi-lightbulb text-warning me-1"></i>{{ m.today_tip }}
-                        </div>
-                        {% else %}
                         <div class="p-2 mb-3" style="background:var(--yl-bg-soft); border-radius:10px; font-size:.85rem;">
-                            <i class="bi bi-clipboard-check text-success me-1"></i>档案完善度 {{ m.completion_percent or m.completion.percent or 0 }}%
+                            {% with weather_check=m.weather_check %}
+                                {% include 'family_member_weather.html' %}
+                            {% endwith %}
+                            <div class="text-muted mt-1">档案完善度 {{ m.completion_percent }}%</div>
                         </div>
-                        {% endif %}
 
                         <div class="d-flex gap-2">
                             <a href="{{ url_for('health.family_member_detail', member_id=m.id) }}" class="btn btn-sm btn-outline-primary flex-grow-1">
@@ -135,7 +138,7 @@
         <div class="yl-section text-center yl-fade-up yl-fade-up-d2" style="padding:60px 30px;">
             <div style="font-size:3rem; color:var(--yl-orange-400);"><i class="bi bi-people"></i></div>
             <h4 class="mt-3">还没有添加家人</h4>
-            <p class="text-muted">添加要关注的老人,我们会在风险变化时提醒你。</p>
+            <p class="text-muted">添加家人后，可以设置希望关注的气温、湿度和空气质量阈值。</p>
             <a href="{{ url_for('health.family_member_new') }}" class="btn btn-primary mt-2">
                 <i class="bi bi-plus-lg me-1"></i>添加第一位家人
             </a>

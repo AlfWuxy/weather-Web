@@ -117,25 +117,28 @@ def test_chronic_service():
         pytest.fail(f"慢病风险服务测试失败: {e}")
 
 def test_weather_service():
-    """测试天气服务"""
-    print('\n5. 测试天气服务...')
-    try:
-        from services.weather_service import WeatherService
-        ws = WeatherService()
-        
-        # 测试获取天气
-        weather = ws.get_current_weather('北京')
-        print(f'   ✅ 获取天气成功: 温度={weather["temperature"]}°C')
-        
-        # 测试极端天气识别
+    """固定上游响应，核实有温度和无实况时的行为。"""
+    from unittest.mock import patch
+    from services.weather_service import WeatherService
+
+    ws = WeatherService()
+    ws.use_openmeteo_fallback = True
+    # 本地契约不依赖密钥、网络或当日天气。真实接口由独立联调脚本检查。
+    sample = {'temperature': 35.0, 'data_source': 'Open-Meteo'}
+    with patch.object(ws, '_qweather_is_configured', return_value=False), patch.object(
+        ws, '_get_openmeteo_weather', side_effect=[sample, None]
+    ) as source:
+        weather = ws.get_current_weather('都昌')
+        assert weather == sample
         extreme = ws.identify_extreme_weather(weather)
-        print(f'   ✅ 极端天气识别: 是否极端={extreme["is_extreme"]}')
-        
-        return
-    except Exception as e:
-        print(f'   ❌ 错误: {e}')
-        traceback.print_exc()
-        pytest.fail(f"天气服务测试失败: {e}")
+        assert extreme['is_extreme'] is True
+        assert [row['type'] for row in extreme['conditions']] == ['高温']
+
+        missing = ws.get_current_weather('都昌')
+        assert source.call_count == 2
+        assert missing['is_mock'] is True
+        assert missing['data_source'] == 'Unavailable'
+        assert not {'temperature', 'temperature_min', 'temperature_max', 'aqi'} & missing.keys()
 
 
 def _run_manual_case(test_func):
