@@ -13,14 +13,15 @@ from fractions import Fraction
 from core.db_models import Community, MedicalRecord
 from core.time_utils import utcnow
 from services.assessment_inputs import check_screening
-from utils.parsers import safe_json_loads
+from core.heat_inputs import measurement
+from services.assessment_guidance import checked_profile, partial_guidance, personal_inputs
 
 
 class HealthRiskService:
     """健康风险评估服务类"""
 
     def __init__(self):
-        self.model_version = 'health-risk-fusion-2.1'
+        self.model_version = 'health-risk-fusion-2.2'
 
     # ---------------------------
     # 社区脆弱性（兼容旧接口）
@@ -69,19 +70,36 @@ class HealthRiskService:
         from services.dlnm_risk_service import get_dlnm_service
         from services.weather_service import WeatherService
 
-        profile = self._normalize_user_profile(user_profile)
-        weather = self._normalize_weather_data(weather_data)
-        screening_data = check.answers
+        def pause(reason):
+            return {'status': 'unavailable', 'reason': reason, 'risk_score': None, 'risk_level': None}
 
-        # 路径 A：DLNM 温度风险 + 个人易感性
+        profile = checked_profile(user_profile)
+        if not profile:
+            return pause('profile')
+        weather, reason = personal_inputs(weather_data)
+        if reason:
+            return pause(reason)
+        screening_data = check.answers
+        community_context = self._build_community_context(profile['community'])
+        if (not isinstance(community_context, dict) or community_context.get('imputed') is not False
+                or community_context.get('vulnerability_source') != 'community_table'
+                or community_context.get('population_available') is not True
+                or community_context.get('burden_available') is not True
+                or measurement(community_context.get('vulnerability_index'), 0, 100) is None
+                or measurement(community_context.get('burden_score'), 0, 100) is None):
+            return pause('community')
+
+        # 温度项只使用本次实况。不接受没有日期和来源的滞后列表。
         dlnm = get_dlnm_service()
-        lag_temps = self._extract_lag_temperatures(weather_data, weather['temperature'])
+        if getattr(dlnm, 'model_trained', False) is not True:
+            return pause('model')
         base_rr, rr_breakdown = dlnm.calculate_rr(
-            weather['temperature'],
-            lag_temperatures=lag_temps,
-            disease_type='general',
-            age=profile['age']
+            weather['temperature'], lag_temperatures=None, disease_type='general', age=profile['age']
         )
+        if (not isinstance(rr_breakdown, dict) or rr_breakdown.get('calculation_branch') != 'trained_model'
+                or rr_breakdown.get('error') or type(base_rr) not in (float, int)
+                or not 0 < base_rr < math.inf):
+            return pause('model')
         temp_score = self._clamp((float(base_rr) - 1.0) / 1.2 * 100.0, 0.0, 100.0)
         personal_susceptibility = self._calc_personal_susceptibility_score(profile)
         model_a_score = self._clamp(
@@ -92,7 +110,7 @@ class HealthRiskService:
 
         # 路径 B：规则暴露（空气/湿度/极端天气）+ 即时筛查
         weather_service = WeatherService()
-        extreme = weather_service.identify_extreme_weather(weather_data)
+        extreme = weather_service.identify_extreme_weather(weather)
         extreme_score = self._clamp(len(extreme.get('conditions', [])) * 25.0, 0.0, 100.0)
         humidity_score = self._humidity_score(weather['humidity'])
         aqi_score = self._aqi_score(weather['aqi'])
@@ -104,7 +122,6 @@ class HealthRiskService:
         )
 
         # 路径 C：社区脆弱性 + 社区近期负担 + 个体基础敏感性
-        community_context = self._build_community_context(profile.get('community'))
         community_score = self._clamp(
             0.65 * community_context['vulnerability_index'] + 0.35 * community_context['burden_score'],
             0.0,
@@ -124,12 +141,22 @@ class HealthRiskService:
                 'gender': profile['gender'],
                 'chronic_diseases': profile['chronic_diseases']
             },
-            weather_data
+            weather
         )
-        chronic_overall_score = self._to_float(
-            (chronic_result.get('overall_risk') or {}).get('score'),
-            30.0
-        )
+        if not isinstance(chronic_result, dict):
+            return pause('model')
+        overall = chronic_result.get('overall_risk')
+        diseases = chronic_result.get('disease_risks')
+        if (not isinstance(overall, dict) or type(overall.get('score')) not in (int, float)
+                or measurement(overall.get('score'), 0, 100) is None
+                or not isinstance(diseases, dict) or not diseases):
+            return pause('model')
+        for row in diseases.values():
+            if (not isinstance(row, dict) or row.get('dlnm_calculation_branch') != 'trained_model'
+                    or type(row.get('risk_score')) not in (int, float)
+                    or measurement(row.get('risk_score'), 0, 100) is None):
+                return pause('model')
+        chronic_overall_score = overall['score']
 
         raw_scores = (model_a_score, model_b_score, model_c_score, chronic_overall_score)
         model_paths = []
@@ -157,17 +184,12 @@ class HealthRiskService:
             '社区病例负担': round(community_context['burden_score'], 1),
         }
 
-        explain = chronic_result.get('explain') or {'reasons': [], 'actions': [], 'escalation': []}
-        explain['reasons'] = self._merge_unique(
-            explain.get('reasons', []),
-            self._top_component_reasons(component_scores)
-        )[:4]
-        recommendations = self._compose_recommendations(
-            chronic_result.get('recommendations', []),
-            weather,
-            profile,
-            screening_data
-        )
+        # 不透传其他模块中的疾病断言与固定饮水建议。
+        plan = partial_guidance(screening_data, weather)
+        advice = plan['advice'] + plan['signals']
+        explain = {'reasons': self._top_component_reasons(component_scores)[:4], 'actions': advice}
+        recommendations = [{'category': '当时的安排', 'advice': s} for s in advice]
+        weather.pop('weather_point_hash', None)
 
         # 停用未作个人结局校准的概率、区间和矩阵。保留字段以兼容旧读取端。
         return {
@@ -196,9 +218,9 @@ class HealthRiskService:
             'recommendations': recommendations,
             'explain': explain,
             'rule_version': chronic_result.get('rule_version'),
-            'triggered_rules': chronic_result.get('triggered_rules', []),
+            'triggered_rules': [],
             'methodology': [
-                '温度、易感性和空气质量作为第一项',
+                '只用本次实况温度、易感性和空气质量作为第一项',
                 '极端天气、空气质量、湿度和自评作为第二项',
                 '社区背景、易感性和温度作为第三项',
                 '前三项依次按 45%、30%、25% 加权，再取 85%，另外 15% 来自慢病参考',
@@ -223,42 +245,6 @@ class HealthRiskService:
     # ---------------------------
     # 内部工具函数
     # ---------------------------
-    def _normalize_user_profile(self, user_profile):
-        diseases = user_profile.get('chronic_diseases', [])
-        if isinstance(diseases, str):
-            parsed = safe_json_loads(diseases, [])
-            if isinstance(parsed, list):
-                diseases = parsed
-            elif diseases:
-                diseases = [diseases]
-            else:
-                diseases = []
-        if diseases is None:
-            diseases = []
-        if not isinstance(diseases, list):
-            diseases = [str(diseases)]
-
-        cleaned = [str(item).strip() for item in diseases if str(item).strip()]
-        has_chronic = bool(user_profile.get('has_chronic_disease')) or bool(cleaned)
-
-        return {
-            'age': self._to_int(user_profile.get('age'), 45, min_value=0, max_value=110),
-            'gender': str(user_profile.get('gender') or '未知'),
-            'community': str(user_profile.get('community') or '').strip(),
-            'has_chronic_disease': has_chronic,
-            'chronic_diseases': cleaned
-        }
-
-    def _normalize_weather_data(self, weather_data):
-        return {
-            'temperature': self._to_float(weather_data.get('temperature'), 20.0),
-            'humidity': self._clamp(self._to_float(weather_data.get('humidity'), 60.0), 0.0, 100.0),
-            'aqi': self._clamp(self._to_float(weather_data.get('aqi'), 50.0), 0.0, 500.0),
-            'pressure': self._to_float(weather_data.get('pressure'), 1013.0),
-            'wind_speed': self._to_float(weather_data.get('wind_speed'), 3.0),
-            'weather_condition': str(weather_data.get('weather_condition') or '')
-        }
-
     def _screening_score(self, screening):
         outdoor_map = {'low': 15.0, 'medium': 35.0, 'high': 60.0}
         symptom_map = {'none': 0.0, 'mild': 35.0}
@@ -298,25 +284,6 @@ class HealthRiskService:
             0.0,
             100.0
         )
-
-    def _extract_lag_temperatures(self, weather_data, current_temp):
-        keys = ('lag_temperatures', 'temperature_lags', 'temperature_history', 'historical_temperatures')
-        for key in keys:
-            values = weather_data.get(key)
-            if not isinstance(values, (list, tuple)) or not values:
-                continue
-            lag_temps = []
-            for value in values:
-                try:
-                    lag_temps.append(float(value))
-                except (TypeError, ValueError):
-                    continue
-            if not lag_temps:
-                continue
-            if abs(lag_temps[0] - float(current_temp)) > 0.01:
-                lag_temps.insert(0, float(current_temp))
-            return lag_temps
-        return None
 
     def _build_community_context(self, community_name):
         default_vi = 45.0
@@ -372,8 +339,8 @@ class HealthRiskService:
         if community_row:
             source = 'community_table'
             source_label = '社区表实时记录'
-            raw_population = int(self._to_float(community_row.population, 0.0))
-            if raw_population > 0:
+            raw_population = community_row.population
+            if type(raw_population) is int and raw_population > 0:
                 population = raw_population
                 population_source = 'community_table'
             else:
@@ -383,8 +350,8 @@ class HealthRiskService:
                 elderly_ratio = self._clamp(self._to_float(community_row.elderly_ratio), 0.0, 1.0)
             if community_row.chronic_disease_ratio is not None:
                 chronic_ratio = self._clamp(self._to_float(community_row.chronic_disease_ratio), 0.0, 1.0)
-            if community_row.vulnerability_index is not None:
-                vulnerability_index = self._clamp(self._to_float(community_row.vulnerability_index), 0.0, 100.0)
+            if measurement(community_row.vulnerability_index, 0, 100) is not None:
+                vulnerability_index = float(community_row.vulnerability_index)
                 vulnerability_source = 'community_table'
                 vulnerability_source_label = '社区表 VI'
                 if community_row.risk_level:
@@ -486,7 +453,6 @@ class HealthRiskService:
         }
 
     def _aqi_score(self, aqi):
-        aqi = self._clamp(self._to_float(aqi, 50.0), 0.0, 500.0)
         if aqi <= 50:
             return 8.0
         if aqi <= 100:
@@ -500,7 +466,6 @@ class HealthRiskService:
         return 96.0
 
     def _humidity_score(self, humidity):
-        humidity = self._clamp(self._to_float(humidity, 60.0), 0.0, 100.0)
         if humidity < 35:
             return self._clamp((35.0 - humidity) * 2.4, 0.0, 100.0)
         if humidity > 75:
@@ -546,63 +511,14 @@ class HealthRiskService:
             'changed_count': sum(item['changed'] for item in rows), 'scenarios': rows
         }
 
-    def _compose_recommendations(
-        self,
-        chronic_recommendations,
-        weather,
-        profile,
-        screening
-    ):
-        result = []
-        seen = set()
-
-        def add_item(category, advice, priority='medium'):
-            if not advice:
-                return
-            key = f'{category}:{advice}'
-            if key in seen:
-                return
-            seen.add(key)
-            result.append({
-                'category': category,
-                'priority': priority,
-                'advice': advice
-            })
-
-        for item in chronic_recommendations or []:
-            if isinstance(item, dict):
-                add_item(
-                    item.get('category', '慢病管理'),
-                    item.get('advice', ''),
-                    item.get('priority', 'medium')
-                )
-
-        if weather['temperature'] >= 32:
-            add_item('高温防护', '减少午后外出，优先在阴凉或空调环境活动，主动补水。', 'high')
-        elif weather['temperature'] <= 5:
-            add_item('低温防护', '外出注意分层保暖，尤其关注头颈和四肢。', 'high')
-
-        if weather['aqi'] >= 150:
-            add_item('空气质量', '空气质量偏差，尽量减少户外运动，必要时佩戴防护口罩。', 'high')
-
-        if screening.get('medication_adherence') in ('partial', 'poor') and profile.get('has_chronic_disease'):
-            add_item('用药依从', '请按医嘱规律服药，不要自行停药或减量。', 'high')
-
-        if not result:
-            add_item('日常管理', '保持规律作息、均衡饮食与适量活动，留意天气变化。', 'low')
-
-        priority_order = {'urgent': 0, 'high': 1, 'medium': 2, 'low': 3}
-        result.sort(key=lambda item: priority_order.get(item.get('priority', 'medium'), 9))
-        return result[:8]
-
     def _top_component_reasons(self, component_scores):
         labels = {
             '温度风险': '温度暴露已偏离舒适区',
             '空气质量风险': '空气质量因素导致风险上升',
             '湿度风险': '湿度处于不利区间',
             '极端天气暴露': '存在极端天气触发因素',
-            '个体易感性': '年龄/慢病使个体对天气更敏感',
-            '即时健康筛查': '即时状态筛查提示风险上升',
+            '个体易感性': '年龄与慢病这一项得分较高',
+            '即时健康筛查': '即时状态筛查这一项得分较高',
             '社区脆弱性': '所在社区脆弱性较高',
             '社区病例负担': '近期社区病例负担偏高'
         }
@@ -617,35 +533,11 @@ class HealthRiskService:
         return reasons
 
     @staticmethod
-    def _merge_unique(base_items, extra_items):
-        result = []
-        seen = set()
-        for item in (base_items or []) + (extra_items or []):
-            text = str(item).strip()
-            if not text or text in seen:
-                continue
-            seen.add(text)
-            result.append(text)
-        return result
-
-    @staticmethod
     def _to_float(value, default=0.0):
         try:
             return float(value)
         except (TypeError, ValueError):
             return float(default)
-
-    @staticmethod
-    def _to_int(value, default=0, min_value=None, max_value=None):
-        try:
-            result = int(value)
-        except (TypeError, ValueError):
-            result = int(default)
-        if min_value is not None:
-            result = max(int(min_value), result)
-        if max_value is not None:
-            result = min(int(max_value), result)
-        return result
 
     @staticmethod
     def _clamp(value, lower, upper):

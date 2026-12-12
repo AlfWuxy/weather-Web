@@ -494,8 +494,16 @@ def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
                  chronic_diseases=['高血压']), '/experience/profile')
     before = _state(experience_app, client)
     business_before = _business_rows(db_session)
+    from core.constants import DEFAULT_CITY_LABEL
+    from core.time_utils import today_local
+    from services.weather_service import WeatherService
+
     observed_at = utcnow().isoformat()
     weather = {
+        'temperature_range_source': 'daily', 'temperature_range_date': today_local().isoformat(),
+        'temperature_range_updated_at': observed_at, 'wind_speed_unit': 'm/s', 'aqi_standard': 'cn-mee',
+        'weather_point_hash': WeatherService().weather_point_hash(DEFAULT_CITY_LABEL),
+        'location': DEFAULT_CITY_LABEL,
         'temperature': 31, 'temperature_max': 34, 'temperature_min': 26,
         'humidity': 68, 'pressure': 1006, 'weather_condition': '多云', 'wind_speed': 2.5,
         'pm25': 38, 'aqi': 62, 'observed_at': observed_at, 'air_observed_at': observed_at,
@@ -507,7 +515,7 @@ def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
     def assess(_self, profile, weather_input, screening=None):
         seen.append((dict(profile), dict(weather_input), dict(screening or {})))
         return {
-            'risk_score': 57, 'risk_level': '中风险',
+            'status': 'complete', 'risk_score': 57, 'risk_level': '中风险',
             'recommendations': ['合成评估建议仅用于测试'], 'disease_risks': {},
             'screening': screening, 'rule_version': 'guest-integration-only',
         }

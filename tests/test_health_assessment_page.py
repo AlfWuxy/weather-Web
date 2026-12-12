@@ -9,7 +9,16 @@ from utils.parsers import safe_json_loads
 
 
 def _qweather_payload():
+    from core.constants import DEFAULT_CITY_LABEL
+    from core.time_utils import today_local
+    from services.weather_service import WeatherService
+
+    stamp = utcnow().isoformat()
     return {
+        'location': DEFAULT_CITY_LABEL, 'weather_point_hash': WeatherService().weather_point_hash(DEFAULT_CITY_LABEL),
+        'temperature_range_source': 'daily', 'temperature_range_date': today_local().isoformat(),
+        'observed_at': stamp, 'temperature_range_updated_at': stamp, 'wind_speed_unit': 'm/s',
+        'aqi_standard': 'cn-mee', 'air_observed_at': stamp, 'air_quality_available': True,
         'temperature': 31,
         'temperature_max': 34,
         'temperature_min': 26,
@@ -68,6 +77,15 @@ def test_health_assessment_page_has_screening_controls(authenticated_client, db_
     assert "style.background = 'var(--yl-orange-500)'" not in html
 
 
+class _TrainedFixture:
+    """只测路径组合，不从磁盘加载参数或病历。"""
+    model_trained = True
+
+    def calculate_rr(self, temperature, disease_type=None, age=None, lag_temperatures=None):
+        assert lag_temperatures is None and temperature == 31 and age == 72
+        return 1.08, {'calculation_branch': 'trained_model', 'raw_dlnm_rr': 1.08}
+
+
 def test_health_assessment_post_persists_academic_payload(
     authenticated_client,
     db_session,
@@ -78,6 +96,7 @@ def test_health_assessment_post_persists_academic_payload(
         'services.user.profile_service.get_weather_with_cache',
         lambda _location: (_qweather_payload(), False)
     )
+    monkeypatch.setattr('services.dlnm_risk_service.get_dlnm_service', _TrainedFixture)
 
     response = authenticated_client.post(
         '/health-assessment',
@@ -135,15 +154,17 @@ def test_health_assessment_post_persists_academic_payload(
     assert community_context['source'] == 'community_table'
     assert community_context['vulnerability_source'] == 'community_table'
     assert community_context['vulnerability_index'] == 58.0
-    assert community_context['cases_30d'] == 1
+    assert 'cases_30d' not in community_context and 'burden_score' not in community_context
     assert community_context['burden_available'] is True
-    assert community_context['burden_per_1000'] == pytest.approx(0.833, abs=0.001)
+    assert 'burden_per_1000' not in community_context
     assert community_context['imputed'] is False
     assert '所在社区的参考情况' in html
     assert '社区资料' in html
     assert '社区脆弱性' in html
-    assert '1 条' in html
-    assert '0.833 条 / 千人' in html
+    assert '1 条' not in html and '0.833 条 / 千人' not in html
+    assert '仅作社区背景参考' in html and 'QWeather' in html
+    assert 'weather_point_hash' not in assessment.weather_condition
+    assert 'weather_point_hash' not in assessment.explain
     assert '路径 C' not in html
     assert '代理值' not in html
     assert 'methodology' in academic
@@ -296,3 +317,135 @@ def test_legacy_assessment_without_matrix_does_not_render_false_low_bucket(
     assert '发生可能性' not in html
     assert '综合位置' not in html
     assert '影响程度：<strong>' not in html
+
+
+_COMPLETE = {
+    'symptom_level': 'mild', 'outdoor_exposure': 'high', 'hydration': 'poor',
+    'sleep_quality': 'poor', 'medication_adherence': 'partial',
+}
+
+
+@pytest.mark.parametrize('changes,reason,visible', [
+    ({'humidity': None}, '天气正在更新', '今日预报最高 39°C'),
+    ({'observed_at': '2026-02-30'}, '天气正在更新', '今日预报最高 39°C'),
+    ({'air_observed_at': None}, '空气质量', '今日预报最高 39°C'),
+    ({'aqi_standard': 'cn-mee-1h'}, '空气质量', '今日预报最高 39°C'),
+    ({'aqi_estimated': True}, '空气质量', '今日预报最高 39°C'),
+    ({'aqi': 501}, '空气质量', '今日预报最高 39°C'),
+    ({'air_quality_available': 1}, '空气质量', '今日预报最高 39°C'),
+    ({'wind_speed_unit': 'km/h'}, '风速或单位', '今日预报最高 39°C'),
+    ({'wind_speed': True}, '风速或单位', '今日预报最高 39°C'),
+    ({'weather_point_hash': 'f' * 64}, '天气正在更新', None),
+    ({'location': '外地'}, '天气正在更新', None),
+    ({'is_demo': True}, '天气正在更新', None),
+])
+def test_partial_assessment_keeps_only_verified_guidance(
+    changes, reason, visible, authenticated_client, db_session, app, monkeypatch,
+):
+    _seed_health_assessment_user(db_session)
+    app.config['FEATURE_NOTIFICATIONS'] = True
+    weather = dict(_qweather_payload(), temperature_max=39)
+    weather.update(changes)
+    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache', lambda _: (weather, False))
+
+    def deny(*_args, **_kwargs):
+        pytest.fail('资料不足时不能运行模型或创建通知')
+    monkeypatch.setattr('services.user.profile_service.create_notification', deny)
+    monkeypatch.setattr('services.health_risk_service.HealthRiskService.assess_personal_weather_health_risk', deny)
+    r = authenticated_client.post('/health-assessment', data=dict(
+        _COMPLETE, csrf_token='test-csrf-token', age='53', name='自由文本不回显',
+    ))
+    text = r.get_data(as_text=True)
+    assert r.status_code == 200 and r.cache_control.private and r.cache_control.no_store
+    assert reason in text and '今天可以先做什么' in text and '漏服后先问医生或药师' in text
+    assert '家人陪同' in text and '有饮水限制' in text and '不适' in text
+    assert '自由文本不回显' not in text and '最新评估结果' not in text
+    assert '低风险' not in text and '高风险' not in text and 'value="poor" class="assess-opt" checked' in text
+    if visible:
+        assert visible in text and '都昌县参考点' in text
+    else:
+        assert '39°C' not in text and '都昌县参考点' not in text
+    assert HealthRiskAssessment.query.count() == 0
+
+
+@pytest.mark.parametrize('updates', [
+    {'age': None}, {'age': True}, {'age': 151}, {'age': -1}, {'gender': '未知'}, {'community': ''},
+    {'has_chronic_disease': None}, {'chronic_diseases': None}, {'chronic_diseases': 'bad'},
+    {'has_chronic_disease': False}, {'chronic_diseases': ['自由文本']},
+    {'chronic_diseases': ['高血压', '高血压']}, {'chronic_diseases': [None]},
+])
+def test_no_proxy_profile_for_valid_screening(updates):
+    from services.health_risk_service import HealthRiskService
+    p = dict(age=72, gender='女', has_chronic_disease=True, chronic_diseases=['高血压'], community='测试社区')
+    p.update(updates)
+    result = HealthRiskService().assess_personal_weather_health_risk(p, {}, _COMPLETE)
+    assert result == {'status': 'unavailable', 'reason': 'profile', 'risk_score': None, 'risk_level': None}
+
+
+@pytest.mark.parametrize('kind,reason', [
+    ('no_age', '个人资料不全'), ('no_diseases', '个人资料不全'),
+    ('no_vi', '社区资料不足'), ('no_pop', '社区资料不足'), ('bad_vi', '社区资料不足'),
+    ('untrained', '可靠的模型结果'), ('fallback', '可靠的模型结果'),
+    ('bad_score', '可靠的模型结果'), ('missing_score', '可靠的模型结果'),
+    ('disease_fallback', '可靠的模型结果'),
+])
+def test_incomplete_paths_never_lower_the_result(
+    kind, reason, authenticated_client, db_session, app, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    _seed_health_assessment_user(db_session)
+    app.config['FEATURE_NOTIFICATIONS'] = True
+    weather = dict(_qweather_payload(), temperature_max=39, temperature_lags=[58, 59, 60])
+    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache', lambda _: (weather, False))
+    monkeypatch.setattr('services.user.profile_service.create_notification',
+                        lambda *_args, **_kw: pytest.fail('不完整路径不得创建通知'))
+    model = _TrainedFixture()
+    if kind == 'untrained':
+        model.model_trained = False
+    elif kind == 'fallback':
+        model.calculate_rr = lambda *_args, **_kw: (1.08, {'calculation_branch': 'untrained_fallback'})
+    monkeypatch.setattr('services.dlnm_risk_service.get_dlnm_service', lambda: model)
+    if kind in ('bad_score', 'missing_score', 'disease_fallback'):
+        disease = {'dlnm_calculation_branch': 'trained_model', 'risk_score': 15}
+        if kind == 'disease_fallback':
+            disease['dlnm_calculation_branch'] = 'untrained_fallback'
+        bad = {'overall_risk': {'score': 15}, 'disease_risks': {'general': disease}}
+        if kind == 'bad_score':
+            bad['overall_risk']['score'] = float('nan')
+        if kind == 'missing_score':
+            bad.pop('overall_risk')
+        monkeypatch.setattr('services.chronic_risk_service.get_chronic_service',
+                            lambda: SimpleNamespace(predict_individual_risk=lambda *_: bad))
+    community = Community.query.filter_by(name='测试社区').one()
+    who = User.query.filter_by(username='testuser').one()
+    if kind == 'no_age':
+        who.age = None
+    elif kind == 'no_diseases':
+        who.chronic_diseases = None
+    elif kind == 'no_vi':
+        community.vulnerability_index = None
+    elif kind == 'bad_vi':
+        community.vulnerability_index = 103
+    elif kind == 'no_pop':
+        community.population = None
+    db_session.commit()
+    r = authenticated_client.post('/health-assessment', data=dict(_COMPLETE, csrf_token='test-csrf-token'))
+    body = r.get_data(as_text=True)
+    assert r.status_code == 200 and reason in body and '今日预报最高 39°C' in body
+    assert '低风险' not in body and HealthRiskAssessment.query.count() == 0
+    assert who.age == (None if kind == 'no_age' else 72)
+
+
+def test_local_form_labels_keep_the_same_gender_and_medical_history_meaning():
+    from services.assessment_guidance import checked_profile, complete_assessment
+
+    profile = dict(age=72, gender='男', community='测试社区', has_chronic_disease=False, chronic_diseases=None)
+    assert checked_profile(profile) == checked_profile(dict(profile, gender='男性', chronic_diseases='[]'))
+    assert checked_profile(dict(profile, gender='女性'))['gender'] == '女'
+    assert checked_profile(dict(profile, chronic_diseases='malformed')) is None
+    base = dict(status='complete', risk_score=40, risk_level='中风险')
+    assert complete_assessment(base)
+    for bad in [{'status': None}, {'risk_score': float('nan')}, {'risk_score': True},
+                {'risk_score': 39.9}, {'risk_level': '高风险'}]:
+        assert not complete_assessment({**base, **bad})

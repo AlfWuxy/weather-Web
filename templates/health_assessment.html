@@ -29,12 +29,41 @@
             五项都需要各选一个有效答案。这次没有评分，请核对选项。
         {% elif assessment_pause == 'unknown_date' %}
             上次评估的时间无法核实，暂不显示旧记录。
+        {% elif assessment_pause == 'air' %}
+            空气质量的标准或观测时间还不能确认。今天先看能核实的天气，这次不打分。
+        {% elif assessment_pause == 'wind' %}
+            风速或单位还不能确认，这次不打分。
+        {% elif assessment_pause == 'profile' %}
+            个人资料不全或选项不一致，这次不打分。可以在个人资料里核对。
+        {% elif assessment_pause == 'community' %}
+            社区资料不足，这次不打分。
+        {% elif assessment_pause == 'model' %}
+            这次没有可靠的模型结果，暂不打分。
         {% elif assessment_pause == 'weather' %}
             天气正在更新，本次评估暂未完成。身体不适请及时就医。
         {% else %}
             暂时无法确认这次评估结果。请稍后查看记录，身体不适请及时就医。
         {% endif %}
         </p>
+    {% endif %}
+
+    {% if assessment_plan %}
+    <section id="thisPlan" class="card p-3 p-sm-4 mb-4" aria-labelledby="thisPlanTitle" data-score-only>
+        <h2 class="fs-4" id="thisPlanTitle">今天可以先做什么</h2>
+        <ul class="ps-4 mb-2">
+        {% for action in assessment_plan.advice %}
+            <li class="mb-2">{{ action }}</li>
+        {% endfor %}
+        </ul>
+        {% if assessment_plan.signals %}
+        <div class="border-top pt-3">
+            <h3 class="fs-5">都昌县参考点</h3>
+            {% for line in assessment_plan.signals %}<p class="mb-2">{{ line }}</p>{% endfor %}
+            <p class="mb-2">来源为 QWeather，按北京时间显示。出发前请再看当地官方预警。</p>
+        </div>
+        {% endif %}
+        <p class="text-muted mb-0">根据刚才提交的选项整理。没有生成新评分或自动通知家人。</p>
+    </section>
     {% endif %}
 
     {# 进度条 #}
@@ -151,7 +180,7 @@
             <div class="col-md-4">
                 <div class="card h-100 border-0 shadow-sm">
                     <div class="card-body">
-                        <div class="text-muted small mb-2">天气参考</div>
+                        <div class="text-muted small mb-2">天气参考{% if weather_ref.get('source') == 'QWeather' %} · QWeather{% endif %}</div>
                         <div class="fw-semibold mb-2">{{ weather_ref.get('condition', '当时天气未记录') }}</div>
                         <div class="text-muted small">
                             温度 {{ weather_ref.get('temperature', '--') }}°C / 湿度 {{ weather_ref.get('humidity', '--') }}%
@@ -166,7 +195,7 @@
                         <div class="fw-semibold mb-2">
                             {{ assessment_stamp }}
                         </div>
-                        <div class="text-muted small">如需更新,可重新提交评估。</div>
+                        <div class="text-muted small">如需更新，可重新提交评估。</div>
                     </div>
                 </div>
             </div>
@@ -194,28 +223,18 @@
                         </div>
                         <div class="text-muted">{% if community_context.get('vulnerability_source') == 'community_table' %}社区资料{% else %}估算参考{% endif %}</div>
                     </div>
-                    <div class="col-6 col-lg-3">
-                        <div class="text-muted">近 30 日就诊记录</div>
+                    <div class="col-12 col-lg-6">
+                        <div class="text-muted">社区近期情况</div>
                         <div class="fw-semibold">
-                            {% if community_context.get('cases_30d') is not none %}
-                                {{ community_context.get('cases_30d') }} 条
-                            {% else %}
-                                --
-                            {% endif %}
-                        </div>
-                    </div>
-                    <div class="col-6 col-lg-3">
-                        <div class="text-muted">近 30 日就诊情况</div>
-                        <div class="fw-semibold">
-                            {% if community_context.get('burden_available') or (community_context.get('burden_available') is none and community_context.get('burden_per_1000') is not none) %}
-                                {{ community_context.get('burden_per_1000') }} 条 / 千人
+                            {% if community_context.get('burden_available') is sameas true %}
+                                仅作社区背景参考，不能说明个人是否会生病。
                             {% else %}
                                 资料不足
                             {% endif %}
                         </div>
                     </div>
                 </div>
-                {% if community_context.get('warnings') %}
+                {% if community_context.get('imputed') %}
                 <div class="alert alert-warning small mt-3 mb-0" role="note">
                     <div class="fw-semibold mb-1"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>数据说明</div>
                     <p class="mb-0">部分社区资料尚未完善，相关结果采用一般参考，请结合实际情况使用。</p>
@@ -329,7 +348,11 @@
         document.querySelectorAll('.assess-opt').forEach(input => syncGroup(input.name));
         update();
     }
-    document.getElementById('assessForm').addEventListener('change', refresh);
+    document.getElementById('assessForm').addEventListener('change', () => {
+        // 刚更改的选项和上次提交不同，不能继续显示之前的安排。
+        document.getElementById('thisPlan')?.remove();
+        refresh();
+    });
     window.addEventListener('pageshow', refresh);
     refresh();
 })();

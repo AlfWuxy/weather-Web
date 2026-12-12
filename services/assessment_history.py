@@ -65,12 +65,22 @@ def _valid_changes(data, paths, original):
     return data['changed_count'] == sum(row['changed'] for row in rows)
 
 
+def assessment_community(data):
+    """个人页只保留背景资料的类型，不向个人端传递社区就诊人数和比率。"""
+    return {key: data[key] for key in (
+        'community', 'source', 'vulnerability_source', 'vulnerability_index',
+        'vulnerability_level', 'burden_available', 'imputed',
+    ) if key in data}
+
+
 def history_context(record):
     """模板只接收筛过的字段。旧矩阵、旧概率及无法复核的分项均不透传。"""
     payload = _object(safe_json_loads(getattr(record, 'explain', None)))
     raw = _object(payload.get('academic_profile'))
     weather = _object(raw.get('weather'))
     reference = {}
+    if weather.get('data_source') == 'QWeather':
+        reference['source'] = 'QWeather'
     for key, low, high in [('temperature', -90, 65), ('humidity', 0, 100)]:
         if _number(weather.get(key), low, high):
             reference[key] = weather[key]
@@ -96,7 +106,7 @@ def history_context(record):
     return {
         'assessment_academic': {
             'weather': reference, 'model_paths': paths, 'path_sensitivity': changes,
-            'community_context': _object(raw.get('community_context')),
+            'community_context': assessment_community(_object(raw.get('community_context'))),
             'fusion_breakdown': {
                 key: details[key] for key in (
                     'path_fused_score', 'chronic_overall_score', 'contribution_total', 'final_score'

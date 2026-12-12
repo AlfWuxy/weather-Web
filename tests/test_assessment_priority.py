@@ -72,7 +72,7 @@ def test_priority_even_with_missing_answers_and_recent_low(
         'status': 'care_first', 'risk_score': None, 'risk_level': None,
     }
     raw.add('csrf_token', 'test-csrf-token')
-    for key in ('ensure_user_location_valid', 'get_weather_with_cache', 'create_notification',
+    for key in ('get_weather_with_cache', 'create_notification',
                 'get_guest_assessment', 'save_guest_assessment', '_assessment_stamp'):
         monkeypatch.setattr('services.user.profile_service.' + key, block)
     response = authenticated_client.post(ENDPOINT, data=raw)
