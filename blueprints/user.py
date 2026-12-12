@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """User-facing routes."""
-from flask import Blueprint, abort, current_app
+from flask import Blueprint, abort, current_app, make_response
 from flask_login import current_user, login_required
 
 from core.guest import is_guest_user
@@ -134,7 +134,10 @@ def community_announce():
                exempt_when=lambda: not is_guest_user(current_user))
 def health_assessment():
     """健康风险评估"""
-    return user_service.health_assessment()
+    response = make_response(user_service.health_assessment())
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.vary.add('Cookie')
+    return response
 
 
 @bp.route('/community-risk', endpoint='community_risk')

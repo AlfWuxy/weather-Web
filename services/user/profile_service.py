@@ -4,6 +4,7 @@ import json
 import logging
 import math
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 from flask import current_app, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user
@@ -15,9 +16,10 @@ from core.guest import (
     get_guest_assessment, guest_experience_error_response, is_guest_user,
     update_guest_profile,
 )
+from services.assessment_inputs import check_screening
 from services.guest_experience import GuestExperienceError, save_guest_assessment
 from core.notifications import create_notification
-from core.time_utils import utcnow
+from core.time_utils import ensure_utc_aware, utcnow
 from core.usage import api_token_ttl_days, create_api_token, revoke_api_tokens
 from core.weather import (
     ensure_user_location_valid,
@@ -66,11 +68,35 @@ def _safe_referrer_or_dashboard():
     return referrer
 
 
+def _assessment_pause(reason, answers=None):
+    """中断时只返回此次状态和闭合选项，不读旧记录、不写会话。"""
+    return render_template(
+        'health_assessment.html', assessment=None, assessment_pause=reason,
+        selected_answers=answers or {},
+    )
+
+
+def _assessment_stamp(record):
+    """账号数据库时间按 UTC 存储，页面显示都昌当地时间。"""
+    try:
+        stamp = ensure_utc_aware(record.assessment_date)
+        if stamp and stamp <= utcnow():
+            return stamp.astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M')
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
 def health_assessment():
     """健康风险评估"""
     if request.method == 'POST':
         try:
-            # 执行风险评估（多路径融合版）
+            check = check_screening(request.form)
+            if check.status != 'complete':
+                return _assessment_pause(check.status, check.answers)
+            screening = check.answers
+
+            # 不适提示独立于地点、天气和模型的可用性。
             from services.health_risk_service import HealthRiskService
 
             # 计算期间资料改变时，不把旧资料评估写回新状态。
@@ -80,11 +106,7 @@ def health_assessment():
             user_location = ensure_user_location_valid()
             weather_data, _ = get_weather_with_cache(user_location)
             if not _personal_weather_available(weather_data):
-                flash(
-                    '天气正在更新，本次评估暂未完成。请稍后再试；身体明显不适时请及时就医。',
-                    'warning'
-                )
-                return redirect(url_for('user.health_assessment'))
+                return _assessment_pause('weather', screening)
             health_service = HealthRiskService()
 
             # 构建用户健康档案
@@ -96,26 +118,14 @@ def health_assessment():
                 'chronic_diseases': safe_json_loads(current_user.chronic_diseases, [])
             }
 
-            # 个人即时筛查（可选项）
-            def _select(name, allowed, default):
-                value = sanitize_input(request.form.get(name), max_length=20) or default
-                value = value.strip().lower()
-                return value if value in allowed else default
-
-            screening = {
-                'outdoor_exposure': _select('outdoor_exposure', {'low', 'medium', 'high'}, 'medium'),
-                'symptom_level': _select('symptom_level', {'none', 'mild', 'moderate', 'severe'}, 'none'),
-                'hydration': _select('hydration', {'good', 'normal', 'poor'}, 'normal'),
-                'medication_adherence': _select('medication_adherence', {'good', 'partial', 'poor'}, 'good'),
-                'sleep_quality': _select('sleep_quality', {'good', 'fair', 'poor'}, 'good')
-            }
-
             risk_result = health_service.assess_personal_weather_health_risk(
                 user_health_profile,
                 weather_data,
                 screening=screening
             )
 
+            if risk_result.get('status') in ('care_first', 'incomplete', 'unavailable'):
+                return _assessment_pause(risk_result['status'])
             recommendations = risk_result.get('recommendations', [])
             disease_risks = risk_result.get('disease_risks', {})
 
@@ -198,7 +208,7 @@ def health_assessment():
             return guest_experience_error_response(exc)
         except Exception:
             logger.exception("健康风险评估失败")
-            flash('评估过程出现异常，请稍后重试。', 'error')
+            return _assessment_pause('unavailable')
 
         return redirect(url_for('user.health_assessment'))
 
@@ -211,7 +221,13 @@ def health_assessment():
     else:
         latest_assessment = HealthRiskAssessment.query.filter_by(
             user_id=current_user.id
-        ).order_by(HealthRiskAssessment.assessment_date.desc()).first()
+        ).order_by(
+            HealthRiskAssessment.assessment_date.desc(), HealthRiskAssessment.id.desc()
+        ).first()
+
+    stamp = _assessment_stamp(latest_assessment) if latest_assessment else None
+    if latest_assessment and not stamp:
+        return _assessment_pause('unknown_date')
     explain_data = {}
     disease_risks_data = {}
     academic_profile = {}
@@ -221,12 +237,17 @@ def health_assessment():
         disease_risks_data = safe_json_loads(latest_assessment.disease_risks, {})
     if isinstance(explain_data, dict):
         academic_profile = explain_data.get('academic_profile', {})
+    if not isinstance(academic_profile, dict):
+        academic_profile = {}
+    if not isinstance(explain_data, dict):
+        explain_data = {}
     if not isinstance(disease_risks_data, dict):
         disease_risks_data = {}
 
     return render_template(
         'health_assessment.html',
         assessment=latest_assessment,
+        assessment_stamp=stamp,
         assessment_explain=explain_data,
         assessment_disease_risks=disease_risks_data,
         assessment_academic=academic_profile

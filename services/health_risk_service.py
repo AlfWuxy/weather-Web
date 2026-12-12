@@ -16,6 +16,7 @@ from statistics import pstdev
 
 from core.db_models import Community, MedicalRecord
 from core.time_utils import utcnow
+from services.assessment_inputs import check_screening
 from utils.parsers import safe_json_loads
 
 
@@ -70,13 +71,17 @@ class HealthRiskService:
         - risk_probabilities / risk_interval / cap_semantics / impact_likelihood
         - model_paths / component_scores / community_context / methodology
         """
+        check = check_screening(screening)
+        if check.status != 'complete':
+            return {'status': check.status, 'risk_score': None, 'risk_level': None}
+
         from services.chronic_risk_service import get_chronic_service
         from services.dlnm_risk_service import get_dlnm_service
         from services.weather_service import WeatherService
 
         profile = self._normalize_user_profile(user_profile)
         weather = self._normalize_weather_data(weather_data)
-        screening_data = self._normalize_screening(screening or {})
+        screening_data = check.answers
 
         # 路径 A：DLNM 温度风险 + 个人易感性
         dlnm = get_dlnm_service()
@@ -332,33 +337,18 @@ class HealthRiskService:
             'weather_condition': str(weather_data.get('weather_condition') or '')
         }
 
-    def _normalize_screening(self, screening):
-        mapping = {
-            'outdoor_exposure': ({'low', 'medium', 'high'}, 'medium'),
-            'symptom_level': ({'none', 'mild', 'moderate', 'severe'}, 'none'),
-            'hydration': ({'good', 'normal', 'poor'}, 'normal'),
-            'medication_adherence': ({'good', 'partial', 'poor'}, 'good'),
-            'sleep_quality': ({'good', 'fair', 'poor'}, 'good')
-        }
-        data = {}
-        for key, pair in mapping.items():
-            allowed, default = pair
-            value = str(screening.get(key) or '').strip().lower()
-            data[key] = value if value in allowed else default
-        return data
-
     def _screening_score(self, screening):
         outdoor_map = {'low': 15.0, 'medium': 35.0, 'high': 60.0}
-        symptom_map = {'none': 0.0, 'mild': 35.0, 'moderate': 70.0, 'severe': 95.0}
+        symptom_map = {'none': 0.0, 'mild': 35.0}
         hydration_map = {'good': 0.0, 'normal': 15.0, 'poor': 42.0}
-        adherence_map = {'good': 0.0, 'partial': 22.0, 'poor': 45.0}
+        adherence_map = {'good': 0.0, 'not_applicable': 0.0, 'partial': 22.0, 'poor': 45.0}
         sleep_map = {'good': 0.0, 'fair': 15.0, 'poor': 35.0}
         score = (
-            0.30 * symptom_map.get(screening['symptom_level'], 0.0)
-            + 0.25 * outdoor_map.get(screening['outdoor_exposure'], 15.0)
-            + 0.15 * hydration_map.get(screening['hydration'], 0.0)
-            + 0.20 * adherence_map.get(screening['medication_adherence'], 0.0)
-            + 0.10 * sleep_map.get(screening['sleep_quality'], 0.0)
+            0.30 * symptom_map[screening['symptom_level']]
+            + 0.25 * outdoor_map[screening['outdoor_exposure']]
+            + 0.15 * hydration_map[screening['hydration']]
+            + 0.20 * adherence_map[screening['medication_adherence']]
+            + 0.10 * sleep_map[screening['sleep_quality']]
         )
         return self._clamp(score, 0.0, 100.0)
 
@@ -720,9 +710,6 @@ class HealthRiskService:
 
         if weather['aqi'] >= 150:
             add_item('空气质量', '空气质量偏差，尽量减少户外运动，必要时佩戴防护口罩。', 'high')
-
-        if screening.get('symptom_level') in ('moderate', 'severe'):
-            add_item('症状管理', '已出现明显不适，请减少活动并监测症状变化。', 'high')
 
         if screening.get('medication_adherence') in ('partial', 'poor') and profile.get('has_chronic_disease'):
             add_item('用药依从', '请按医嘱规律服药，不要自行停药或减量。', 'high')

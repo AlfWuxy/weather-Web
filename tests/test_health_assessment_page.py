@@ -83,7 +83,7 @@ def test_health_assessment_post_persists_academic_payload(
         '/health-assessment',
         data={
             'outdoor_exposure': 'high',
-            'symptom_level': 'moderate',
+            'symptom_level': 'mild',
             'hydration': 'poor',
             'medication_adherence': 'partial',
             'sleep_quality': 'poor',
