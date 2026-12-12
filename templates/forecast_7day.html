@@ -14,7 +14,7 @@
         <p>参考点的天气可能跟家门口不同。先看每天的最高、最低气温，出门前再查去程和回程的逐小时预报及当地官方预警。</p>
         <a class="btn btn-sm btn-outline-primary" href="{{ url_for('tools.forecast_7day') }}">重新查看预报</a>
     </section>
-    {% with hours=24 %}{% include "partials/hourly_reference.html" %}{% endwith %}
+    {% with hours=48 %}{% include "partials/hourly_reference.html" %}{% endwith %}
 
     {% if forecast_days %}
     <p class="text-muted my-3">

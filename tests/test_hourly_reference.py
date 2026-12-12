@@ -78,11 +78,11 @@ def test_midnight_intervals_and_rain_summary():
 
 
 def test_all_durations_and_clock_offsets():
-    # 核对 24 个本地起点与 24 种长度，含跨年和跨日。
+    # 核对 24 个本地起点、原有长度与 48 小时版本，含跨年和跨日。
     for h in range(24):
         at = datetime(2024, 12, 31, h, 3, 59, 500000, tzinfo=CST)
         start = at.replace(minute=0, second=0, microsecond=0)
-        for n in range(1, 25):
+        for n in (*range(1, 25), 48):
             x = normalized(hours=n, started=at, received=at.astimezone(timezone(-7*HOUR)))
             assert valid(x, at, n)
             assert x['expires_at'] == (at+timedelta(minutes=30)).replace(microsecond=0).isoformat()
@@ -217,7 +217,7 @@ def test_only_normalized_fields_can_pass_the_second_check():
         assert not valid(clone)
 
 
-@pytest.mark.parametrize('n', [0, 25, False, True, None, 6.5, '24'])
+@pytest.mark.parametrize('n', [0, 25, 47, 49, False, True, None, 6.5, '24'])
 def test_duration_rejected_before_request(n):
     unavailable(weather_service.WeatherService().get_short_term_nowcast(hours=n))
 
@@ -230,23 +230,24 @@ def test_no_substitution_for_invalid_server_reference(point):
     unavailable(service.get_short_term_nowcast('116.21,29.22'))
 
 
-def test_service_calls_only_server_reference_and_once(monkeypatch):
+@pytest.mark.parametrize('hours', [24, 48])
+def test_service_calls_only_server_reference_and_once(monkeypatch, hours):
     calls = []
     def request(url, **params):
         calls.append((url, params))
-        return SimpleNamespace(status_code=200, json=lambda: batch(24))
+        return SimpleNamespace(status_code=200, json=lambda: batch(hours))
     monkeypatch.setattr(weather_service.requests, 'get', request)
     monkeypatch.setattr(time_utils, 'utcnow', lambda: AT)
     service = weather_service.WeatherService()
     service.canonical_location = None
     service.default_location = '116.20,29.27'
-    data = service.get_short_term_nowcast('116.21,29.22', hours=24)
-    assert valid(data, hours=24) and len(calls) == 1
+    data = service.get_short_term_nowcast('116.21,29.22', hours=hours)
+    assert valid(data, hours=hours) and len(calls) == 1
     url, kwargs = calls[0]
     assert url == 'https://api.open-meteo.com/v1/forecast'
     assert kwargs['allow_redirects'] is False
     q = kwargs['params']
-    assert (q['longitude'], q['latitude']) == POINT and q['forecast_hours'] == 25
+    assert (q['longitude'], q['latitude']) == POINT and q['forecast_hours'] == hours + 1
     assert q['timezone'] == 'Asia/Shanghai' and q['timeformat'] == 'iso8601'
     assert '116.21' not in str(calls) and '29.22' not in str(calls)
 

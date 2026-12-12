@@ -93,3 +93,24 @@ test('允许只看回程，两个片段互不重叠，不使用已开始或越�
         }
     }
 });
+
+test('前一天早晨能看次日下午，跨日降水仍用最后一个结束点', () => {
+    const data = payload(48);
+    const morning = Date.parse('2024-12-31T07:00:00+08:00');
+    data.generated_at = at(morning);
+    data.expires_at = at(morning + hour / 2);
+    data.timeline.forEach((row, i) => {
+        row.time = at(morning + i * hour);
+        row.end = at(morning + (i + 1) * hour);
+    });
+    const pack = read(data, 48, morning);
+    const key = i => data.timeline[i].time;
+    const pair = travel(pack, key(25), key(33));
+    assert.equal(range(pair.home.start, pair.home.end), '1月1日 16:00 至 19:00');
+    assert.equal(pair.home.rows[2].key, '2025-01-01T18:00:00+08:00');
+    for (let i = 0; i < 48; i++) for (let j = 0; j < 48; j++) {
+        assert.equal(Boolean(travel(pack, key(i), key(j))), i >= 1 && j >= i + 3 && j <= 45);
+    }
+    assert.equal(segment(pack, key(45)).rows[2].until, morning + 48 * hour);
+    assert.equal(read(data, 24, morning), null);
+});

@@ -10,7 +10,7 @@ from flask_login import current_user, login_required
 from core.constants import DEFAULT_CITY_LABEL
 from core.guest import is_guest_user
 from core.heat_inputs import heat_notice, measurement, outdoor_notices, trusted
-from core.hourly_reference import validate_reference
+from core.hourly_reference import ALLOWED_HOURS, validate_reference
 from core.notifications import create_notification
 from core.security import csrf_failure_response, validate_csrf
 from core.time_utils import now_local, today_local, utcnow
@@ -187,7 +187,7 @@ def _api_weather_nowcast():
 
     empty = {'available': False, 'timeline': [], 'reason': 'hourly_unverified'}
     args = request.args.getlist('hours')
-    if args and (len(args) != 1 or args[0] not in {str(i) for i in range(1, 25)}):
+    if args and (len(args) != 1 or args[0] not in {str(i) for i in ALLOWED_HOURS}):
         return response(empty, success=False, code=400)
     hours = int(args[0]) if args else 6
     if is_demo_mode():

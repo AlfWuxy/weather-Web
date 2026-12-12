@@ -962,7 +962,7 @@ class WeatherService:
         from core import hourly_reference as hourly
         from core.time_utils import utcnow
 
-        if type(hours) is not int or not 1 <= hours <= 24:
+        if type(hours) is not int or hours not in hourly.ALLOWED_HOURS:
             return hourly.unavailable('invalid_hours')
         point = hourly.county_point(self.canonical_location, self.default_location)
         if point is None:

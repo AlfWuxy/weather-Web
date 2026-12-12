@@ -25,7 +25,7 @@
     }
 
     function read(data, count, now) {
-        if (![6, 24].includes(count) || !data || typeof data !== 'object' || flagged(data) || data.available !== true ||
+        if (![6, 24, 48].includes(count) || !data || typeof data !== 'object' || flagged(data) || data.available !== true ||
             data.schema !== 'duchang-hourly-v1' || data.reference !== 'duchang_county' ||
             data.source !== 'Open-Meteo' || data.issued_at !== null ||
             !finite(data.offset_km, 0, 15) || !Array.isArray(data.timeline) ||
@@ -135,7 +135,8 @@
 
     function attach(root) {
         const area = name => root.querySelector('[data-hour="' + name + '"]');
-        const count = root.dataset.count === '24' ? 24 : 6;
+        const count = Number(root.dataset.count);
+        if (![6, 24, 48].includes(count)) return;
         const button = area('load');
         const notice = area('notice');
         const output = area('output');
@@ -163,8 +164,15 @@
             const label = element('label', title);
             label.append(select);
             select.add(new Option('请选择时间', ''));
+            let group;
             for (const row of packet.rows.slice(1, -2)) {
-                select.add(new Option(dateTime(row.from), row.key));
+                const day = dateTime(row.from).split(' ')[0];
+                if (!group || group.label !== day) {
+                    group = element('optgroup');
+                    group.label = day;
+                    select.append(group);
+                }
+                group.append(new Option(dateTime(row.from), row.key));
             }
             return {label, select};
         }
@@ -198,10 +206,10 @@
             notice.textContent = dateTime(packet.fetched) + ' 取回。预报格点距县参考点' + distance +
                 ' 公里。到 ' + displayTime(packet.expires) + ' 请重新查看。';
             output.hidden = false;
-            if (count === 24) {
+            if (count !== 6) {
                 renderTrip();
                 const details = element('details');
-                details.append(element('summary', '查看 24 个时段，含当前小时'),
+                details.append(element('summary', '查看 ' + count + ' 个时段，含当前小时'),
                     table(packet.rows, '从当前小时起的预报'));
                 output.append(details);
             } else {

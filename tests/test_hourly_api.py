@@ -37,19 +37,20 @@ def test_only_reference_point(monkeypatch, client):
         return sample(hours)
 
     enable(monkeypatch, client, fetch)
-    for path, n in (("/api/weather/nowcast", 6), ("/api/v1/weather/nowcast?hours=24&location=任意位置", 24)):
+    for path, n in (("/api/weather/nowcast", 6), ("/api/v1/weather/nowcast?hours=24&location=任意位置", 24),
+                    ("/api/v1/weather/nowcast?hours=48", 48)):
         response = client.get(path)
         value = response.get_json()
         assert response.status_code == 200 and value["success"] is True
         assert response.cache_control.no_store and response.cache_control.private
         assert value["data"] == sample(n)
         assert '任意位置' not in str(value)
-    assert calls == [('都昌县', 6), ('都昌县', 24)]
+    assert calls == [('都昌县', 6), ('都昌县', 24), ('都昌县', 48)]
 
 
 def test_bad_duration_and_demo_never_request(client, monkeypatch):
     enable(monkeypatch, client, lambda *args, **kwargs: pytest.fail('不发请求'))
-    for arg in ('', '0', '25', '6.0', '06', '1&hours=24', '6&hours=6', '-1', 'nan'):
+    for arg in ('', '0', '25', '47', '49', '6.0', '06', '1&hours=24', '6&hours=6', '-1', 'nan'):
         response = client.get('/api/weather/nowcast?hours='+arg)
         assert response.status_code == 400
         assert response.get_json()['data']['available'] is False
@@ -57,7 +58,8 @@ def test_bad_duration_and_demo_never_request(client, monkeypatch):
     assert not client.get('/api/weather/nowcast').get_json()['data']['timeline']
 
 
-@pytest.mark.parametrize('url', ['/api/weather/nowcast', '/api/v1/weather/nowcast?hours=24'])
+@pytest.mark.parametrize('url', ['/api/weather/nowcast', '/api/v1/weather/nowcast?hours=24',
+                                 '/api/v1/weather/nowcast?hours=48'])
 def test_demo_session_never_touches_provider(client, monkeypatch, url):
     enable(monkeypatch, client, lambda *a, **kw: pytest.fail('演示会话不调用真实服务'))
     monkeypatch.setattr(api, 'get_weather_fetcher', lambda: pytest.fail('演示会话不初始化服务'))
@@ -91,7 +93,7 @@ def test_invalid_or_unavailable_service(client, monkeypatch):
 def test_hourly_pages_and_separate_sources(admin_client, monkeypatch):
     monkeypatch.setattr('blueprints.tools.get_qweather_forecast_with_cache',
                         lambda *_a, **_kw: ([], False, {}))
-    for target, n in (('/analysis/history', 6), ('/forecast-7day', 24)):
+    for target, n in (('/analysis/history', 6), ('/forecast-7day', 48)):
         response = admin_client.get(target)
         body = response.get_data(as_text=True)
         assert response.status_code == 200
@@ -99,5 +101,5 @@ def test_hourly_pages_and_separate_sources(admin_client, monkeypatch):
         assert 'js/hourly-reference.js' in body and 'css/hourly-reference.css' in body
         assert '发布时间未知' in body and 'Open-Meteo' in body
         assert 'wf-hotspot' not in body and '短临决策窗口' not in body
-        if n == 24:
+        if n == 48:
             assert '7 天天气正在更新' in body and '你选的时段只留在本页' in body

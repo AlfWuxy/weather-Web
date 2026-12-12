@@ -6,6 +6,9 @@ import re
 _LOCAL = timezone(timedelta(hours=8))
 _HOUR = timedelta(hours=1)
 _SOURCE = 'Open-Meteo'
+# 兼容原来的 1 至 24 小时请求。七日页另取整整两天，早晨即可查次日返程。
+TRIP_HOURS = 48
+ALLOWED_HOURS = frozenset((*range(1, 25), TRIP_HOURS))
 _IDENTITY = dict(available=True, source=_SOURCE, schema='duchang-hourly-v1',
                  issued_at=None, reference='duchang_county')
 # 输出名、供应商字段、单位、时间索引偏移、工程校验范围。范围不表示预警等级。
@@ -94,7 +97,7 @@ def _normalize(payload, point, hours, started, received):
     anchor = _hour(start)
     if end < start or _hour(end) != anchor:
         return unavailable('clock_changed')
-    if (type(hours) is not int or not 1 <= hours <= 24 or not isinstance(payload, dict)
+    if (type(hours) is not int or hours not in ALLOWED_HOURS or not isinstance(payload, dict)
             or payload.get('timezone') != 'Asia/Shanghai'
             or type(payload.get('utc_offset_seconds')) is not int or payload['utc_offset_seconds'] != 28800
             or any(payload.get(k, False) is not False for k in ('error', 'is_mock', 'is_demo', 'is_stale'))):
@@ -150,7 +153,7 @@ def _same(value, expected):
 def validate_reference(value, *, hours, now):
     """服务层复核准备交给页面的记录。允许省略旧摘要，禁止夹带未核实的其他字段。"""
     try:
-        if (not isinstance(value, dict) or type(hours) is not int or not 1 <= hours <= 24
+        if (not isinstance(value, dict) or type(hours) is not int or hours not in ALLOWED_HOURS
                 or not all(_same(value[k], v) for k, v in _IDENTITY.items())
                 or not _number(value['offset_km'], 0, 15)):
             return False
