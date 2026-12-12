@@ -24,11 +24,13 @@
         daily: '当日热风险等级',
         score: '综合热风险分（静态）',
         bivariate: '高温 × 高龄',
+        compare: '昼夜与人口对照',
         facility_km: '距可达性参考点（直线）'
     };
     const POI_KINDS = {villages: '聚落点', medical: '医疗机构', candidates: '避暑候选', cooling: '已发布避暑资源'};
     const WATER_FILL = '#a9cfe3';
     const NODATA_FILL = '#c9cdc6';
+    const COMPARISON_UNKNOWN = '#a7b4b6';
     const UNKNOWN_RISK = '风险暂不可判定';
     const LOCAL_DATE_FORMAT = new Intl.DateTimeFormat('en-US', {
         timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
@@ -134,6 +136,7 @@
         measurePoints: [],
         tileStats: {errors: 0, loads: 0},
         dailyLoaded: false,
+        earlyChoice: {cell: false, layer: false, town: false},
         forecastDate: null
     };
 
@@ -462,6 +465,10 @@
 
     function fillFor(cell, layer) {
         if (!cell.land) return {color: WATER_FILL, water: true};
+        if (layer === 'compare') {
+            const group = comparison?.groupFor(cell);
+            return group ? {color: group.color} : {color: COMPARISON_UNKNOWN, nodata: true};
+        }
         if (layer === 'daily' || layer === 'score' || layer === 'bivariate') {
             if (!cell.scored) return {color: NODATA_FILL, nodata: true};
             if (layer === 'bivariate') return {color: state.meta.bivariate.palette[cell.bivariate]};
@@ -480,7 +487,7 @@
         const basemapOn = state.basemap !== 'none';
         let fillOpacity = state.opacity;
         if (fill.water) fillOpacity = basemapOn ? 0 : 0.55;
-        else if (fill.nodata) fillOpacity = state.opacity * 0.45;
+        else if (fill.nodata && layer !== 'compare') fillOpacity = state.opacity * 0.45;
         return {
             stroke: !fill.water,
             color: '#ffffff',
@@ -525,6 +532,7 @@
     }
 
     function setBasemap(mode) {
+        if (!state.map || !window.L) return;
         state.basemap = mode;
         ['basemapBase', 'basemapLabels'].forEach((name) => {
             if (state.layers[name]) {
@@ -570,7 +578,7 @@
     let hovered = null;
     let hoveredMarker = null;
     function updateReadout(w) {
-        ui.readout.textContent = `${w.lon.toFixed(5)}°E · ${w.lat.toFixed(5)}°N · WGS84${state.gcj ? ' · 高德底图已纠偏' : ''}`;
+        ui.readout.textContent = `${w.lon.toFixed(5)}°E · ${w.lat.toFixed(5)}°N · WGS84${state.gcj && state.basemap !== 'none' ? ' · 高德底图已纠偏' : ''}`;
     }
     function hideGridTip() {
         if (hovered) hovered.tip.remove();
@@ -582,12 +590,17 @@
         const cell = locateCell(position.lon, position.lat);
         if (!cell) return hideGridTip();
         const layer = state.swipe && event.containerPoint.x >= state.swipeX ? 'age65_share_pct' : activeLeftLayer();
-        if (!hovered || hovered.cell !== cell || hovered.layer !== layer) {
-            hideGridTip();
+        // 跨格复用同一个提示，避免淡出时叠上上一格的数字。
+        if (!hovered) {
             const tip = window.L.tooltip({className: 'hrw-tooltip', direction: 'top', offset: [0, -6]})
                 .setLatLng(event.latlng).setContent(tooltipFor(cell, layer)).addTo(state.map);
             hovered = {cell, layer, tip};
         } else {
+            if (hovered.cell !== cell || hovered.layer !== layer) {
+                hovered.tip.setContent(tooltipFor(cell, layer));
+                hovered.cell = cell;
+                hovered.layer = layer;
+            }
             hovered.tip.setLatLng(event.latlng);
         }
     }
@@ -626,9 +639,10 @@
         const town = state.townships[cell.township];
         wrapper.appendChild(el('strong', null, town ? town.properties.name_zh : '都昌县'));
         let text;
-        if (!cell.land || (!cell.scored && ['score', 'daily', 'bivariate'].includes(layer))) {
+        if (!cell.land || (!cell.scored && ['score', 'daily', 'bivariate', 'compare'].includes(layer))) {
             text = missingReason(cell) + '（不评分）';
-        } else if (layer === 'daily') text = !isLevel(currentHazard()) ? UNKNOWN_RISK : `${demoPrefix()}当日 ${combineDailyLevel(currentHazard(), cell.level)} 级 · 综合分 ${fmt(cell.score, 1)}`;
+        } else if (layer === 'compare') text = comparison.tooltip(cell);
+        else if (layer === 'daily') text = !isLevel(currentHazard()) ? UNKNOWN_RISK : `${demoPrefix()}当日 ${combineDailyLevel(currentHazard(), cell.level)} 级 · 综合分 ${fmt(cell.score, 1)}`;
         else if (layer === 'score') text = `综合分 ${fmt(cell.score, 1)} · ${levelInfo(cell.level).label}`;
         else if (layer === 'bivariate') text = `${cell.bivariate.toUpperCase()} · 地表 ${fmt(cell.p.q3_lst_c_mean, 1)} °C · 65+ ${fmt(cell.p.age65_share_pct, 1)}%`;
         else if (layer === 'facility_km') text = `距可达性参考点 ${fmt(cell.facility_km, 1)} km（直线）`;
@@ -734,7 +748,7 @@
         Object.keys(state.overlays).forEach((key) => {
             const layer = state.layers[key];
             if (!layer) return;
-            if (state.overlays[key]) layer.addTo(state.map);
+            if (state.overlays[key] && (state.layer !== 'compare' || key === 'townships')) layer.addTo(state.map);
             else layer.remove();
         });
         renderPoiLabels();
@@ -830,6 +844,7 @@
     function renderPoiLabels() {
         if (!state.map || !state.layers.poiLabels) return;
         state.layers.poiLabels.clearLayers();
+        if (state.layer === 'compare') return;
         if (!isNum(state.map.getZoom()) || state.map.getZoom() < 14) return;
         const bounds = state.map.getBounds();
         const occupied = new Set();
@@ -905,15 +920,25 @@
         L.control.scale({position: 'bottomleft', imperial: false, maxWidth: 120}).addTo(state.map);
         L.control.attribution({position: 'bottomright', prefix: false}).addTo(state.map).addAttribution(attributionText());
 
-        // Leaflet 画布会合并连续移动事件。读数跟随原始指针，点击时再按事件本身核对。
-        ui.map.addEventListener('pointermove', (event) => {
-            updateReadout(fromMap(state.map.mouseEventToLatLng(event)));
-        }, {passive: true});
+        // 无交互点时，直接用原生鼠标事件。画布会节流移动，快速划过后提示可能停在前一格。
+        const showPoints = () => state.layer !== 'compare' &&
+            Object.keys(POI_KINDS).some((kind) => state.overlays[kind]);
+        ui.map.addEventListener('mousemove', (event) => {
+            const latlng = state.map.mouseEventToLatLng(event);
+            const position = fromMap(latlng);
+            updateReadout(position);
+            if (showPoints()) return;
+            if (event.buttons || event.target.closest('.leaflet-control, .leaflet-marker-icon')) return hideGridTip();
+            const containerPoint = state.map.mouseEventToContainerPoint(event);
+            showGridTip({latlng, containerPoint}, position);
+        }, {passive: true, capture: true});
         ui.map.addEventListener('pointerleave', () => {
             hoveredMarker = null;
             hideGridTip();
         });
-        state.map.on('mousemove', (event) => showGridTip(event, fromMap(event.latlng)));
+        state.map.on('mousemove', (event) => {
+            if (showPoints()) showGridTip(event, fromMap(event.latlng));
+        });
         state.map.on('zoomend', updateZoomClasses);
         state.map.on('zoomend moveend', renderPoiLabels);
         state.map.on('move zoom resize', updateSwipeClip);
@@ -923,6 +948,10 @@
         updateZoomClasses();
         setBasemap(state.basemap);
         ui.mapLoading.hidden = true;
+        if (window.ResizeObserver) {
+            const resize = new window.ResizeObserver(() => state.map.invalidateSize({debounceMoveend: true}));
+            resize.observe(ui.map);
+        }
         window.setTimeout(() => state.map.invalidateSize(), 80);
     }
 
@@ -936,6 +965,7 @@
     // 卷帘对比
     // ------------------------------------------------------------------
     function setSwipe(enabled) {
+        if (enabled && (state.layer === 'compare' || !state.map)) return;
         state.swipe = enabled;
         ui.swipe.setAttribute('aria-pressed', String(enabled));
         ui.swipeHandle.hidden = !enabled;
@@ -1002,6 +1032,7 @@
     // 测距
     // ------------------------------------------------------------------
     function setMeasure(enabled) {
+        if (!state.map) return;
         state.measuring = enabled;
         hideGridTip();
         ui.measure.setAttribute('aria-pressed', String(enabled));
@@ -1061,6 +1092,13 @@
         if (state.swipe) {
             nodes.push(el('div', 'hrw-legend-title', '卷帘对比'));
             nodes.push(el('p', 'hrw-legend-note', '左：晴空地表温度；右：65+ 人口比例。拖动中线比较。'));
+        } else if (state.layer === 'compare') {
+            nodes.push(el('div', 'hrw-legend-title', comparison.title()));
+            comparison.legend().forEach((row) => nodes.push(legendRow(row.color, row.label)));
+            nodes.push(legendRow(COMPARISON_UNKNOWN, '无可比资料', 'is-muted'));
+            if (state.basemap === 'none') nodes.push(legendRow(WATER_FILL, '水域达到一半', 'is-muted'));
+            ui.legend.replaceChildren(...nodes);
+            return;
         } else if (state.layer === 'daily' || state.layer === 'score') {
             const day = currentDay();
             nodes.push(el('div', 'hrw-legend-title', state.layer === 'daily' ? `当日风险 · ${day ? dayLabel(day.date) : '预报不可用'}` : '综合热风险分'));
@@ -1145,8 +1183,14 @@
     }
 
     function updateInspector() {
-        renderPoiDetails();
         const cell = state.cells[state.selected];
+        if (state.layer === 'compare') {
+            const reason = cell && !cell.scored ? missingReason(cell) +
+                (!cell.land && cell.p.positive_population_support ? '，有人口模型值，请核对位置。' : '，暂不排名。') : '';
+            comparison.details(cell, reason);
+            return;
+        }
+        renderPoiDetails();
         if (!cell) {
             ui.place.textContent = '未匹配评分网格';
             ui.coords.textContent = '';
@@ -1228,6 +1272,7 @@
     function selectCell(index, options) {
         if (index < 0 || index >= state.cells.length) return;
         state.selected = index;
+        if (!state.dailyLoaded) state.earlyChoice.cell = true;
         if (!options || !options.keepPoi) {
             const previous = state.selectedPoiId;
             state.selectedPoiId = null;
@@ -1261,7 +1306,7 @@
         if (state.map && options.pan !== false) {
             state.map.flyTo(toMap(entry.point.lon_wgs84, entry.point.lat_wgs84), Math.max(state.map.getZoom(), 14), {duration: 0.6});
         }
-        if (options.reveal && window.matchMedia && window.matchMedia('(max-width: 1280px)').matches) {
+        if (options.reveal && state.layer !== 'compare' && window.matchMedia && window.matchMedia('(max-width: 1280px)').matches) {
             ui.poiDetails.scrollIntoView({behavior: 'smooth', block: 'start'});
         }
     }
@@ -1269,7 +1314,7 @@
     function syncSelectedPoi() {
         if (!state.selectedPoiId) return;
         const entry = state.poiById.get(state.selectedPoiId);
-        if (!entry || !matchesTown(entry.point)) {
+        if (!entry || (state.layer !== 'compare' && !matchesTown(entry.point))) {
             state.selectedPoiId = null;
             state.selected = -1;
             return;
@@ -1505,6 +1550,7 @@
     }
 
     function setTownFilter(name, zoom) {
+        if (!state.dailyLoaded) state.earlyChoice.town = true;
         state.townFilter = name;
         state.poiListLimit = 20;
         state.unmappedListLimit = 20;
@@ -1716,7 +1762,7 @@
     function buildSearchOptions() {
         ui.searchOptions.replaceChildren();
         state.searchByLabel.clear();
-        const entries = Array.from(state.poiById.values()).filter((entry) => matchesTown(entry.point)).sort((a, b) => a.id.localeCompare(b.id));
+        const entries = Array.from(state.poiById.values()).filter((entry) => state.layer === 'compare' || matchesTown(entry.point)).sort((a, b) => a.id.localeCompare(b.id));
         entries.forEach((entry) => {
             let label = `${entry.point.name} · ${entry.point.township || '乡镇待核验'} · ${POI_KINDS[entry.kind]}`;
             const base = label;
@@ -1733,7 +1779,9 @@
             option.value = town.properties.name_zh;
             ui.searchOptions.appendChild(option);
         });
-        ui.searchNote.textContent = '同名点按乡镇区分；放大地图后显示局部名称，也可从点位列表选择。';
+        ui.searchNote.textContent = state.layer === 'compare'
+            ? '搜索全县点位定位网格。对照时暂隐藏点位和原版统计热点。'
+            : '同名点按乡镇区分。放大地图后显示局部名称，也可从点位列表选择。';
     }
 
     function runSearch() {
@@ -1742,13 +1790,19 @@
         const exact = state.searchByLabel.get(query);
         if (exact) { selectPoi(exact, {reveal: true}); return; }
         const town = state.townships.find((feature) => feature.properties.name_zh === query);
-        if (town) { setTownFilter(query, true); return; }
-        const matches = Array.from(state.poiById.values()).filter((entry) => matchesTown(entry.point) && entry.point.name.includes(query));
+        if (town) {
+            if (state.layer === 'compare') zoomToTownship(town);
+            else setTownFilter(query, true);
+            return;
+        }
+        const matches = Array.from(state.poiById.values()).filter((entry) =>
+            (state.layer === 'compare' || matchesTown(entry.point)) && entry.point.name.includes(query));
         if (matches.length === 1) { selectPoi(matches[0].id, {reveal: true}); return; }
         ui.searchNote.textContent = matches.length ? `找到 ${matches.length} 个同名或近似点，请从建议列表选择包含乡镇的完整名称。` : '当前范围未找到；可切换全县或查看乡镇收录表。';
     }
 
     function printSheet() {
+        if (state.layer === 'compare') return;
         syncDailyLayer();
         renderPriority();
         const day = currentDay();
@@ -1781,6 +1835,8 @@
         if (!window.history || !window.history.replaceState) return;
         const url = new URL(window.location.href);
         url.searchParams.set('layer', state.layer);
+        comparison?.setParams(url.searchParams, state.layer === 'compare');
+        if (state.layer !== 'compare' && url.hash === '#hrwCmpDetail') url.hash = '';
         url.searchParams.set('day', String(state.dayIndex));
         if (state.selected >= 0) url.searchParams.set('cell', state.cells[state.selected].id);
         else url.searchParams.delete('cell');
@@ -1791,22 +1847,76 @@
         window.history.replaceState({}, '', url);
     }
 
-    function setLayer(layer) {
+    function setLayer(layer, initial = false) {
+        if (!initial && !state.dailyLoaded) state.earlyChoice.layer = true;
         if (layer === 'daily' && !isLevel(currentHazard())) layer = 'score';
+        if (layer === 'compare' && !comparison) layer = 'score';
+        const compare = layer === 'compare';
+        const changingMode = compare !== app.classList.contains('hrw-comparing');
         state.layer = layer;
+        app.classList.toggle('hrw-comparing', compare);
         ui.layerTabs.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.layer === layer)));
         ui.moreLayers.value = ui.layerTabs.some((b) => b.dataset.layer === layer) ? '' : layer;
         if (state.swipe) setSwipe(false);
+        ui.swipe.disabled = compare || !window.L;
+        if (compare) comparison.open();
+        if (changingMode) {
+            ui.printSheet.replaceChildren();
+            ui.map.setAttribute('aria-label', compare
+                ? '都昌人口与热环境对照地图。可用各类网格按钮逐格查看。'
+                : '都昌县热风险地图。也可用乡镇表和巡访清单查看。');
+            app.classList.toggle('hrw-controls-open', false);
+            ui.controlsToggle.setAttribute('aria-expanded', 'false');
+            ui.controlsToggle.setAttribute('aria-pressed', 'false');
+            // 保留逐日工作台的叠加选择。历史模式仅显示县、乡镇边界。
+            if (!compare && state.selectedPoiId) {
+                const poi = state.poiById.get(state.selectedPoiId);
+                if (poi && !matchesTown(poi.point)) {
+                    // 乡镇只筛选点位。返回时保留在全县对照页选中的网格。
+                    state.selectedPoiId = null;
+                    ui.search.value = '';
+                } else {
+                    syncSelectedPoi();
+                }
+            }
+            if (state.map) {
+                applyOverlayVisibility();
+                state.map.invalidateSize({pan: false});
+                drawSelection();
+            }
+            if (state.dailyLoaded) buildSearchOptions();
+            updateInspector();
+        }
         restyleCells();
         renderLegend();
         updateUrl();
     }
 
     function bindEvents() {
+        const start = document.getElementById('hrwCmpStart');
+        const tab = ui.layerTabs.find((button) => button.dataset.layer === 'compare');
+        if (comparison && tab) {
+            start.disabled = tab.disabled = false;
+            const enter = () => {
+                setLayer('compare');
+                document.getElementById('hrwCmpHeading').focus({preventScroll: true});
+                document.getElementById('hrwCmpHeader').scrollIntoView({block: 'start'});
+            };
+            start.addEventListener('click', enter);
+            tab.addEventListener('click', enter);
+            document.getElementById('hrwCmpBack').addEventListener('click', () => {
+                setLayer(isLevel(currentHazard()) ? 'daily' : 'score');
+                start.focus();
+            });
+        } else if (tab) {
+            document.getElementById('hrwCmpMissing').hidden = false;
+        }
         ui.townFilter.addEventListener('change', () => setTownFilter(ui.townFilter.value, true));
         ui.poiMore.addEventListener('click', () => { state.poiListLimit += 20; renderPoiCounts(); });
         ui.unmappedMore.addEventListener('click', () => { state.unmappedListLimit += 20; renderUnmappedResources(); });
-        ui.layerTabs.forEach((button) => button.addEventListener('click', () => setLayer(button.dataset.layer)));
+        ui.layerTabs.forEach((button) => {
+            if (button !== tab) button.addEventListener('click', () => setLayer(button.dataset.layer));
+        });
         ui.moreLayers.addEventListener('change', () => {
             if (ui.moreLayers.value) setLayer(ui.moreLayers.value);
         });
@@ -1892,7 +2002,8 @@
         };
         buildPoiCatalog();
         const firstLoad = !state.dailyLoaded;
-        if (firstLoad) {
+        // 首次取回逐日资料时，只恢复尚未被主动选择覆盖的深链接。
+        if (firstLoad && !state.earlyChoice.town) {
             const town = initialParams.get('town');
             if (town === '__unknown__' || state.townships.some((feature) => feature.properties.name_zh === town)) state.townFilter = town;
         }
@@ -1903,7 +2014,7 @@
         const requestedDay = firstLoad ? Number(initialParams.get('day')) : state.dayIndex;
         state.dayIndex = Number.isInteger(requestedDay) && requestedDay >= 0 && requestedDay < state.daily.days.length ? requestedDay : 0;
         syncDailyLayer();
-        if (firstLoad && isLevel(currentHazard()) && (!initialParams.get('layer') || initialParams.get('layer') === 'daily')) {
+        if (firstLoad && !state.earlyChoice.layer && state.layer === 'score' && isLevel(currentHazard()) && (!initialParams.get('layer') || initialParams.get('layer') === 'daily')) {
             setLayer(initialParams.get('layer') === 'daily' || currentHazard() > 0 ? 'daily' : 'score');
         }
         renderDays();
@@ -1913,11 +2024,13 @@
         buildSearchOptions();
         restyleCells();
         renderLegend();
-        if (firstLoad && !initialParams.get('cell')) {
+        if (firstLoad && !state.earlyChoice.cell && state.layer !== 'compare' && !initialParams.get('cell')) {
             const top = priorityForDay()[0];
             if (top && top.cell_id && state.cellById.has(top.cell_id)) selectCell(state.cellById.get(top.cell_id));
         }
-        if (firstLoad && initialParams.get('poi')) selectPoi(initialParams.get('poi'), {pan: false});
+        if (firstLoad && !state.earlyChoice.cell && !state.earlyChoice.town && initialParams.get('poi')) {
+            selectPoi(initialParams.get('poi'), {pan: false});
+        }
         updateInspector();
         drawSelection();
         updateUrl();
@@ -1957,17 +2070,39 @@
     // ------------------------------------------------------------------
     const initialParams = new URLSearchParams(window.location.search);
     const params = initialParams;
+    const comparison = window.DuchangComparison?.create({
+        app, params, cells: () => state.cells, node: el,
+        townName: (cell) => state.townships[cell.township]?.properties.name_zh || '都昌县',
+        choose: (id) => {
+            if (!state.cellById.has(id)) return;
+            selectCell(state.cellById.get(id), {zoom: true});
+            if (window.matchMedia?.('(max-width: 860px)').matches) {
+                document.getElementById('hrwCmpPeek').scrollIntoView({block: 'start'});
+            }
+        },
+        changed: () => {
+            if (state.layer !== 'compare') return;
+            restyleCells();
+            renderLegend();
+            updateInspector();
+            updateUrl();
+            state.map?.invalidateSize({pan: false});
+        }
+    });
     const requestedLayer = params.get('layer');
-    if (requestedLayer && (requestedLayer in RAW_LAYERS || requestedLayer in LAYER_TITLES)) state.layer = requestedLayer;
+    if (requestedLayer && [RAW_LAYERS, LAYER_TITLES].some((source) =>
+        Object.prototype.hasOwnProperty.call(source, requestedLayer))) {
+        state.layer = requestedLayer;
+    }
 
     Promise.all([
         fetch(app.dataset.geojsonUrl, {headers: {Accept: 'application/geo+json, application/json'}}).then((r) => {
             if (!r.ok) throw new Error(`GeoJSON HTTP ${r.status}`);
-            return r.json();
+            return comparison ? comparison.readBase(r, 'grid') : r.json();
         }),
         fetch(app.dataset.workbenchUrl, {headers: {Accept: 'application/json'}}).then((r) => {
             if (!r.ok) throw new Error(`Workbench HTTP ${r.status}`);
-            return r.json();
+            return comparison ? comparison.readBase(r, 'workbench') : r.json();
         })
     ]).then(([geojson, workbench]) => {
         prepareData(geojson, workbench);
@@ -1976,11 +2111,13 @@
         bindEvents();
         renderTownTable();
         renderMethod();
-        setLayer(state.layer);
+        setLayer(state.layer, true);
         if (window.L) initializeMap();
         else {
             ui.mapLoading.hidden = true;
             ui.mapFallback.hidden = false;
+            [ui.measure, ui.swipe, ui.reset, ui.controlsToggle, ui.opacity,
+                ...ui.overlayInputs, ...ui.basemapButtons].forEach((control) => { control.disabled = true; });
         }
         updateInspector();
         drawSelection();

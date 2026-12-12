@@ -925,6 +925,8 @@ def render_heat_risk_workbench():
         gis_data_url=_versioned_static(CELLS_GEOJSON_FILENAME),
         workbench_data_url=_versioned_static(WORKBENCH_FILENAME),
         workbench_js_url=_versioned_static("js/heat-risk-workbench.js"),
+        comparison_data_url=_versioned_static("data/gis/duchang_heat_comparison.json"),
+        comparison_js_url=_versioned_static("js/heat-risk-comparison.js"),
         workbench_css_url=_versioned_static("css/heat-risk-workbench.css"),
         daily_url=url_for("user.heat_exposure_gis_daily"),
         default_cell_id=DEFAULT_CELL_ID,

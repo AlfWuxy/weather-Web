@@ -1,0 +1,47 @@
+<aside class="hrw-panel hrw-compare-only hrw-compare-panel" aria-labelledby="hrwCmpTitle">
+    <div class="hrw-panel-head">
+        <span class="hrw-pill">历史对照</span>
+        <h2 id="hrwCmpTitle">两张名单有多少重合？</h2>
+    </div>
+    <div id="hrwCmpStatus" role="status">正在核验图层版本…</div>
+    <button type="button" class="hrw-tool" id="hrwCmpRetry" hidden>重试</button>
+    <div id="hrwCmpResult" hidden>
+        <div class="hrw-compare-total" aria-live="polite" aria-atomic="true">
+            <strong id="hrwCmpShared"></strong>
+            <p id="hrwCmpExplanation"></p>
+        </div>
+        <div class="hrw-compare-controls">
+            <label for="hrwCmpPeriod">晴空地表温度</label>
+            <select id="hrwCmpPeriod" class="hrw-select">
+                <option value="day">白天</option>
+                <option value="night">夜间</option>
+                <option value="both" selected>白天与夜间等权</option>
+            </select>
+            <label for="hrwCmpContext">环境条件</label>
+            <select id="hrwCmpContext" class="hrw-select">
+                <option value="surface">树木与建成区</option>
+                <option value="reference">另加参考点直线距离</option>
+            </select>
+            <label for="hrwCmpBudget">每张名单</label>
+            <select id="hrwCmpBudget" class="hrw-select">
+                <option value="50">前 50 格</option>
+                <option value="100" selected>前 100 格</option>
+                <option value="200">前 200 格</option>
+            </select>
+        </div>
+        <button type="button" class="hrw-tool" id="hrwCmpPreset">用原版条件对照</button>
+        <p class="hrw-compare-caption" id="hrwCmpContextHint"></p>
+        <div class="hrw-compare-sets">
+            <h3>点一类，查看其中一格</h3>
+            <div id="hrwCmpGroups"></div>
+            <p class="hrw-compare-caption">再次点击可顺序查看下一格。所有名次均按全县计算。</p>
+        </div>
+        <div class="hrw-compare-stability" id="hrwCmpRobust"></div>
+        <details class="hrw-compare-method">
+            <summary>怎样算出名单？</summary>
+            <p>两份名单的温度和环境条件完全相同。人口项一份看 65 岁及以上占比，另一份看同年龄组的模型估计量。</p>
+            <p>三项各自换为全县可比格中的相对位置，等权取几何平均。白天与夜间各自排序，等权合并后重新排位，有效观测日可能不同。</p>
+            <p>再让每项占 20% 到 50%，三项合计 100%。只有在整个范围内都入选的格子才算稳定入选。这项检查不包括观测和人口估计误差。</p>
+        </details>
+    </div>
+</aside>

@@ -5,12 +5,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {createHash} = require('node:crypto');
 const test = require('node:test');
 
 const root = path.resolve(__dirname, '..');
 const script = fs.readFileSync(path.join(root, 'static/js/heat-risk-workbench.js'), 'utf8');
 const geojson = JSON.parse(fs.readFileSync(path.join(root, 'static/data/gis/duchang_heat_exposure_cells.geojson'), 'utf8'));
 const workbench = JSON.parse(fs.readFileSync(path.join(root, 'static/data/gis/duchang_heat_risk_workbench.json'), 'utf8'));
+const comparisonCode = fs.readFileSync(path.join(root, 'static/js/heat-risk-comparison.js'), 'utf8');
+const sourceBytes = Object.fromEntries(Object.entries({
+    grid: 'duchang_heat_exposure_cells.geojson', workbench: 'duchang_heat_risk_workbench.json',
+    comparison: 'duchang_heat_comparison.json'
+}).map(([key, file]) => [key, fs.readFileSync(path.join(root, 'static/data/gis', file))]));
 const unknown = '风险暂不可判定';
 
 class Element {
@@ -53,6 +59,7 @@ class Element {
         return result;
     }
     scrollIntoView() {}
+    focus() {}
     cloneNode(deep) {
         const clone = new Element(this.tagName);
         clone._text = this._text;
@@ -75,12 +82,29 @@ async function page(search = '', options = {}) {
         button.dataset.layer = layer;
         return button;
     });
-    getElement('heatRiskWorkbench').dataset = {geojsonUrl: 'geojson', workbenchUrl: 'workbench', dailyUrl: 'daily'};
+    if (options.comparison) {
+        const button = new Element('button');
+        button.dataset.layer = 'compare';
+        buttons.push(button);
+    }
+    getElement('heatRiskWorkbench').dataset = {
+        geojsonUrl: 'geojson', workbenchUrl: 'workbench', dailyUrl: 'daily', comparisonUrl: 'comparison'
+    };
     const document = {
         getElementById: getElement,
         createElement: (tag) => new Element(tag),
         createTextNode: (text) => { const node = new Element('#text'); node.textContent = text; return node; },
-        querySelectorAll: (selector) => selector.includes('#hrwLayerTabs') ? buttons : [],
+        querySelectorAll: (selector) => {
+            if (selector.includes('#hrwLayerTabs')) return buttons;
+            if (selector.includes('#hrwBasemap')) {
+                return ['map', 'imagery', 'none'].map((basemap) => {
+                    const button = new Element('button');
+                    button.dataset.basemap = basemap;
+                    return button;
+                });
+            }
+            return [];
+        },
         addEventListener() {}
     };
     let now = Date.parse('2026-09-27T04:00:00Z');
@@ -94,12 +118,25 @@ async function page(search = '', options = {}) {
         location: {search, href: `https://weather.example/heat-exposure-gis${search}`},
         history: {replaceState() {}},
         matchMedia: () => ({matches: false}),
-        addEventListener() {}, setInterval() {}, setTimeout() {}, print() {}
+        addEventListener() {}, setInterval() {}, setTimeout() {}, clearTimeout() {}, print() {},
+        crypto: options.altered === 'noCrypto' ? undefined : {
+            subtle: {digest: async (_, buffer) => createHash('sha256').update(buffer).digest()}
+        }
     };
     const context = vm.createContext({
-        document, window, URL, URLSearchParams, Intl, Date: TestDate,
+        document, window, URL, URLSearchParams, Intl, Date: TestDate, TextDecoder, AbortController,
         console: {error: (...args) => errors.push(args)},
         fetch: (url) => {
+            if (options.comparison && url !== 'daily') {
+                const key = url === 'geojson' ? 'grid' : url;
+                const data = sourceBytes[key];
+                const raw = options.altered === key ? Buffer.concat([data, Buffer.from(' ')]) : data;
+                const response = {ok: true, json: async () => JSON.parse(raw), arrayBuffer: async () => raw};
+                if (key === 'comparison' && options.pending) {
+                    return new Promise((resolve) => { options.pending.resolve = () => resolve(response); });
+                }
+                return Promise.resolve(response);
+            }
             if (url === 'geojson') return Promise.resolve({ok: true, json: async () => options.geodata || geojson});
             if (url === 'workbench') return Promise.resolve({ok: true, json: async () => options.bench || workbench});
             return new Promise((resolve, reject) => requests.push({resolve, reject}));
@@ -107,6 +144,7 @@ async function page(search = '', options = {}) {
     });
     // 仅测试运行时暴露闭包；业务文件不添加测试开关，也不重写风险算法。
     const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, printSheet, renderVillages, fillFor, tooltipFor, refreshAfterMidnight, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell, cellLatLngs, locateCell, toMap, fromMap, selectAt, hotspotSegments};\n    Promise.all([');
+    if (options.comparison) vm.runInContext(comparisonCode, context, {filename: 'heat-risk-comparison.js'});
     vm.runInContext(exposed, context, {filename: 'heat-risk-workbench.js'});
     await flush();
     if (options.reject) {
@@ -117,7 +155,7 @@ async function page(search = '', options = {}) {
     assert.equal(requests.length, 1, '应完成静态数据初始化并请求逐日预报');
     const api = context.hrw;
     api.state.selected = api.state.cells.findIndex((cell) => cell.scored);
-    return {...api, requests, window, advance: (value) => { now = Date.parse(value); }};
+    return {...api, requests, window, get: getElement, advance: (value) => { now = Date.parse(value); }};
 }
 
 // 独立用两侧边的线性内插判断横截面，避免用被测函数给自己生成期望值。
@@ -293,6 +331,162 @@ function payload(options = {}) {
         action_cards: workbench.metadata.action_cards, ...options.payload
     };
 }
+
+test('昼夜与人口对照的 18 个组合各自保留相同的 1,606 格，天气返回不改排名', async () => {
+    const h = await page('?layer=compare', {comparison: true});
+    const field = (id) => h.get('hrwCmp' + id);
+    assert.equal(h.state.layer, 'compare');
+    assert.equal(field('Shared').textContent, '29 / 100 格');
+    const data = payload({day: {level: 3, temperature_max: 38}});
+    h.requests[0].resolve({ok: true, json: async () => data});
+    await flush();
+    assert.equal(h.state.layer, 'compare');
+    assert.equal(h.currentHazard(), 3);
+    const matches = {
+        day: {reference: [7, 25, 82], surface: [6, 22, 78]},
+        night: {reference: [6, 25, 81], surface: [8, 32, 91]},
+        both: {reference: [8, 23, 81], surface: [7, 29, 81]}
+    };
+    for (const [period, cases] of Object.entries(matches)) {
+        for (const [context, shared] of Object.entries(cases)) {
+            [50, 100, 200].forEach((k, j) => {
+                field('Period').value = period;
+                field('Context').value = context;
+                field('Budget').value = String(k);
+                field('Budget').listeners.change();
+                assert.equal(field('Shared').textContent, shared[j] + ' / ' + k + ' 格');
+                const counts = {};
+                h.state.cells.forEach((cell) => {
+                    const fill = h.fillFor(cell, 'compare');
+                    if (!cell.scored) {
+                        assert.ok(fill.nodata || fill.water);
+                        return;
+                    }
+                    counts[fill.color] = (counts[fill.color] || 0) + 1;
+                });
+                const buttons = field('Groups').children;
+                assert.deepEqual(buttons.map((btn) => counts[btn.children[0].style.backgroundColor]),
+                    [shared[j], k - shared[j], k - shared[j], 1606 - 2*k + shared[j]]);
+            });
+        }
+    }
+    h.printSheet();
+    assert.equal(h.ui.printSheet.textContent, '');
+    h.setLayer('daily');
+    assert.equal(h.currentHazard(), 3);
+    assert.equal(h.state.layer, 'daily');
+    assert.match(h.ui.dailyChip.textContent, /级/);
+});
+
+test('点击占比与估计量组分别定位网格，混合水域和未入模格不借邻格数值', async () => {
+    const h = await page('?layer=compare&period=unknown&k=3&context=unknown', {comparison: true});
+    const node = (id) => h.get('hrwCmp' + id);
+    node('Preset').listeners.click();
+    assert.equal(node('Shared').textContent, '25 / 100 格');
+    assert.match(node('Robust').textContent, /47 格/);
+    node('Preset').listeners.click();
+    const labels = ['共同入选', '仅占比入选', '仅估计量入选', '均未入选'];
+    node('Groups').children.forEach((button, j) => {
+        button.listeners.click();
+        const i = h.state.selected;
+        assert.ok(node('Peek').textContent.includes(labels[j]));
+        assert.ok(h.tooltipFor(h.state.cells[i], 'compare').textContent.includes(node('Peek').textContent));
+        button.listeners.click();
+        assert.notEqual(h.state.selected, i);
+    });
+    const coastal = h.state.cells.find((cell) => cell.scored && cell.p.permanent_water_pct >= 20);
+    h.selectCell(coastal.i);
+    assert.match(node('Evidence').textContent, /水陆混合/);
+    for (const c of h.state.cells.filter((cell) => !cell.scored)) {
+        h.selectCell(c.i);
+        assert.doesNotMatch(node('Evidence').textContent, /排名第|估计量口径|相对位置/);
+        if (c.p.positive_population_support) assert.match(node('Peek').textContent, /有人口模型值/);
+    }
+});
+
+for (const altered of ['grid', 'workbench', 'comparison', 'noCrypto']) {
+    test('底图或对照包未通过核验时保留独立的逐日功能 · ' + altered, async () => {
+        const h = await page('?layer=compare', {comparison: true, altered});
+        assert.ok(h.get('hrwCmpResult').hidden);
+        assert.match(h.get('hrwCmpStatus').textContent, /核实|暂停/);
+        const cell = h.state.cells[h.state.selected];
+        assert.ok(h.fillFor(cell, 'compare').nodata);
+        h.applyDaily(payload());
+        h.setLayer('daily');
+        assert.equal(h.currentHazard(), 0);
+        assert.equal(h.state.layer, 'daily');
+        assert.doesNotMatch(h.ui.dailyChip.textContent, /不可判定/);
+    });
+}
+
+test('首个预报晚到时不覆盖主动选中的地图位置和图层，未交互时保留点位链接', async () => {
+    for (const search of ['?layer=compare&poi=test%3Avillage', '?layer=compare', '']) {
+        const h = await page(search, {comparison: true});
+        h.selectCell(500);
+        h.setLayer('score');
+        const data = poiPayload();
+        data.days[0].level = 2;
+        h.requests[0].resolve({ok: true, json: async () => data});
+        await flush();
+        assert.equal(h.state.selected, 500);
+        assert.equal(h.state.selectedPoiId, null);
+        assert.equal(h.state.layer, 'score');
+        assert.equal(h.currentHazard(), 2);
+    }
+    const direct = await page('?layer=compare&poi=test%3Avillage', {comparison: true});
+    direct.applyDaily(poiPayload());
+    assert.equal(direct.state.selectedPoiId, 'test:village');
+});
+
+test('跨乡镇搜索返回逐日时保留所在网格和原筛选，只清出范围点位', async () => {
+    for (const id of ['test:village', 'test:second']) {
+        const h = await page('', {comparison: true});
+        const data = poiPayload();
+        h.applyDaily(data);
+        h.setTownFilter(data.villages[0].township, false);
+        h.setLayer('compare');
+        await flush();
+        h.ui.search.value = h.ui.searchOptions.children.find((option) => option.dataset.poiId === id).value;
+        h.runSearch();
+        const index = h.state.selected;
+        assert.ok(index >= 0);
+        assert.equal(h.state.selectedPoiId, id);
+        h.setLayer('daily');
+        assert.equal(h.state.townFilter, data.villages[0].township);
+        assert.equal(h.state.selected, index);
+        assert.equal(h.state.selectedPoiId, id === 'test:second' ? null : id);
+        assert.equal(h.ui.search.value === '', id === 'test:second');
+    }
+});
+
+test('地图组件不可用时关闭地图工具，仍可查阅网格对照', async () => {
+    const h = await page('?layer=compare', {comparison: true});
+    const {ui} = h;
+    assert.equal(ui.basemapButtons.length, 3);
+    for (const mode of ['score', 'compare']) {
+        h.setLayer(mode);
+        for (const button of [ui.measure, ui.swipe, ui.reset, ui.controlsToggle, ui.opacity, ...ui.basemapButtons]) {
+            assert.equal(button.disabled, true);
+        }
+        ui.measure.listeners.click();
+        ui.basemapButtons[1].listeners.click();
+        assert.equal(Boolean(h.state.measuring), false);
+    }
+    assert.equal(h.get('hrwCmpShared').textContent, '29 / 100 格');
+});
+
+test('晚到的对照响应不能覆盖已经切回的工作台', async () => {
+    const pending = {};
+    const h = await page('', {comparison: true, pending});
+    assert.equal(pending.resolve, undefined);
+    h.setLayer('compare');
+    h.setLayer('score');
+    pending.resolve();
+    await flush();
+    assert.equal(h.state.layer, 'score');
+    h.setLayer('compare');
+    assert.equal(h.get('hrwCmpShared').textContent, '29 / 100 格');
+});
 
 function assertUnknown(h) {
     assert.equal(h.currentHazard(), null);

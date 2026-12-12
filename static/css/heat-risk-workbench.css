@@ -794,6 +794,118 @@
     .hrw-sources ul { columns: 1; }
 }
 
+/* 历史对照与当日巡访互斥，退出时按原开关重新显示工作区。 */
+.hrw-page:not(.hrw-comparing) .hrw-compare-only,
+.hrw-comparing .hrw-standard,
+.hrw-comparing #hrwSwipe,
+.hrw-comparing .hrw-compare-panel [hidden] { display: none !important; }
+
+.hrw-compare-head { scroll-margin-top: 84px; }
+.hrw-compare-head h1 { font-size: clamp(1.55rem, 3vw, 2.5rem); line-height: 1.22; }
+.hrw-compare-head .hrw-lede { max-width: 54em; font-size: 1rem; }
+.hrw-compare-head .hrw-button { flex-shrink: 0; }
+.hrw-comparing .hrw-controls-toggle { display: inline-flex !important; }
+.hrw-comparing:not(.hrw-controls-open) .hrw-map-controls { display: none; }
+.hrw-comparing .hrw-map { background: #f0f2ef; }
+.hrw-comparing .hrw-legend { min-width: 0; }
+.hrw-compare-panel,
+.hrw-compare-detail { font-size: .94rem; line-height: 1.55; max-height: none; }
+.hrw-compare-panel h2,
+.hrw-compare-detail h2 { font-size: 1.15rem; line-height: 1.4; }
+.hrw-compare-panel h3,
+.hrw-compare-detail h3 { font-size: .98rem; font-weight: 700; line-height: 1.45; margin: 0 0 9px; }
+.hrw-compare-panel p,
+.hrw-compare-detail p { margin: 0; }
+.hrw-compare-caption { color: var(--hrw-ink-soft); font-size: .86rem; line-height: 1.6; }
+#hrwCmpResult,
+#hrwCmpEvidence { display: grid; align-content: start; gap: 14px; min-width: 0; }
+#hrwCmpStatus { line-height: 1.7; }
+.hrw-compare-total { padding: 10px 14px 13px; border-radius: var(--hrw-radius); background: #f2eff8; color: #38234d; }
+.hrw-compare-total strong { display: block; margin-bottom: 2px; font-size: 1.85rem; font-weight: 720; }
+.hrw-compare-controls { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 9px 8px; }
+.hrw-compare-controls label { margin: 0; font-size: .88rem; }
+.hrw-compare-controls .hrw-select { padding: 0 5px; min-height: 42px; width: 100%; min-width: 0; border-radius: 9px; }
+.hrw-compare-panel .hrw-tool { min-height: 40px; justify-content: center; border-radius: 10px; color: var(--hrw-brand-ink); }
+.hrw-compare-panel .hrw-tool:hover { background: var(--hrw-brand-50); }
+.hrw-compare-panel button:focus-visible,
+.hrw-compare-panel select:focus-visible,
+.hrw-compare-detail:focus-visible { outline: 3px solid #85552a; outline-offset: 2px; }
+#hrwCmpGroups { display: grid; gap: 5px; margin-bottom: 7px; }
+.hrw-compare-group {
+    display: grid;
+    grid-template-columns: 12px 1fr auto;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 11px;
+    color: var(--hrw-ink);
+    min-height: 42px;
+    text-align: left;
+    border: 1px solid var(--hrw-line);
+    border-radius: 9px;
+    background: #fff;
+}
+.hrw-compare-group:hover { background: var(--hrw-brand-50); border-color: var(--hrw-brand-200); }
+.hrw-compare-group i { height: 12px; width: 12px; border-radius: 3px; border: 1px solid rgba(0,0,0,.08); }
+.hrw-compare-stability { padding-top: 10px; border-top: 1px solid var(--hrw-line); }
+.hrw-compare-method summary { color: var(--hrw-brand-ink); font-weight: 620; font-size: .91rem; }
+.hrw-compare-method p { margin-top: 8px; font-size: .9rem; }
+.hrw-compare-peek {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    background: #f7f4ec;
+    font-size: .93rem;
+}
+.hrw-compare-peek p { margin: 0; scroll-margin-top: 100px; }
+.hrw-compare-peek a,
+.hrw-compare-top { flex-shrink: 0; color: var(--hrw-brand-ink); font-weight: 630; }
+.hrw-compare-detail { scroll-margin-top: 95px; }
+.hrw-compare-rank { border-radius: 12px; border: 1px solid var(--hrw-line); padding: 10px 12px; }
+.hrw-compare-rank > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.hrw-compare-rank span { font-size: 1.18rem; font-weight: 740; }
+.hrw-compare-rank p { font-size: .85rem; color: var(--hrw-ink-soft); margin-top: 5px; }
+.hrw-compare-facts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 10px; margin: 0; font-size: .88rem; }
+.hrw-compare-facts dt { font-weight: 500; color: var(--hrw-ink-soft); }
+.hrw-compare-facts dd { text-align: right; margin: 0; }
+.hrw-compare-outcome { color: #50276e; }
+.hrw-compare-water { padding: 10px; color: #2d5263; background: #eff6fb; border-radius: 10px; }
+.hrw-compare-sources { line-height: 1.75; overflow-wrap: anywhere; }
+.hrw-compare-sources h2 { font-size: 1.16rem; font-weight: 700; }
+.hrw-compare-sources p { color: var(--hrw-ink-soft); max-width: 80em; }
+.hrw-compare-sources p:last-child { margin-bottom: 0; font-size: .86rem; }
+
+@media (max-width: 1280px) {
+    .hrw-compare-controls { grid-template-columns: 1fr; gap: 5px; }
+    .hrw-compare-detail #hrwCmpEvidence { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #hrwCmpEvidence > :not(.hrw-compare-rank) { grid-column: 1 / -1; }
+    .hrw-compare-facts { max-width: 30rem; }
+}
+@media (max-width: 860px) {
+    .hrw-compare-controls { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto auto; grid-auto-flow: column; column-gap: 10px; }
+    .hrw-compare-panel { padding: 16px; gap: 10px; }
+    #hrwCmpGroups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hrw-compare-method { font-size: .95rem; }
+    .hrw-compare-controls .hrw-select,
+    .hrw-compare-group,
+    .hrw-compare-panel .hrw-tool { min-height: 44px; }
+    .hrw-compare-peek { font-size: .88rem; }
+    .hrw-compare-peek a { padding: 9px 0; }
+    .hrw-comparing .hrw-map-stage { min-height: clamp(410px, 62svh, 640px); }
+}
+@media (max-width: 600px) {
+    .hrw-compare-controls { grid-template-columns: max-content minmax(0, 1fr); grid-auto-flow: row; gap: 8px 10px; }
+    .hrw-compare-detail #hrwCmpEvidence { grid-template-columns: minmax(0, 1fr); }
+    .hrw-compare-group { grid-template-columns: 12px 1fr; gap: 1px 7px; padding: 7px 9px; font-size: .88rem; }
+    .hrw-compare-group strong { grid-column: 2; font-size: 1rem; }
+    .hrw-compare-facts { gap: 6px; }
+}
+@media (max-width: 370px) {
+    .hrw-compare-controls { grid-template-columns: minmax(0, 1fr); }
+    .hrw-compare-group { font-size: .81rem; }
+}
+
 @media print {
     body.heat-risk-workbench-page * { visibility: hidden; }
     .hrw-print-sheet,
