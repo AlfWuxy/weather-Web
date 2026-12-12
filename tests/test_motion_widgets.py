@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """首页与避暑页数据动效回归测试。"""
 import json
-from datetime import timedelta
 from pathlib import Path
 
 from core.time_utils import today_local, utcnow
@@ -97,91 +96,42 @@ def test_dashboard_renders_temperature_and_registered_metric_widgets(client, db_
 
 def test_dashboard_forecast_uses_qweather_cards(client, db_session, monkeypatch):
     from core.db_models import User
+    from forecast_week_cases import no_clinical_model, weather_week
 
     user = User(username='dashboard_qweather_user', role='user', community='都昌')
     user.set_password('testpass')
     db_session.add(user)
     db_session.commit()
     _login_as(client, user.id)
-    start = today_local()
-
-    qweather_days = []
-    for idx in range(7):
-        day = start + timedelta(days=idx)
-        qweather_days.append({
-            'date': day.strftime('%Y-%m-%d'),
-            'temperature_max': 23 + idx,
-            'temperature_min': 13 + idx,
-            'temperature_mean': 18 + idx,
-            'condition': '多云',
-            'humidity': 64,
-            'data_source': 'QWeather',
-            'is_mock': False,
-        })
-    qweather_days[1]['temperature_max'] = 26
-    qweather_days[1]['temperature_min'] = 18
-
-    captured = {}
+    calls = []
 
     def fake_qweather(location, days=7):
-        captured['location'] = location
-        captured['days'] = days
-        return qweather_days, False, {'source': 'QWeather'}
+        calls.append((location, days))
+        return weather_week()
 
-    class FakeForecastService:
-        def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
-            captured['start_date'] = start_date
-            captured['context'] = context
-            forecasts = []
-            for idx, _entry in enumerate(forecast_temps):
-                day = start + timedelta(days=idx)
-                forecasts.append({
-                    'date': day.strftime('%Y-%m-%d'),
-                    'probability_high_visits': 10 + idx,
-                    'composite_exposure': {'score': 18 + idx, 'level': '低'},
-                })
-            return forecasts, {'recommendations': []}
-
-    monkeypatch.setattr(
-        'services.user.dashboard_service.get_qweather_forecast_with_cache',
-        fake_qweather,
-        raising=False,
-    )
+    monkeypatch.setattr('services.user.dashboard_service.get_qweather_forecast_with_cache', fake_qweather)
     monkeypatch.setattr(
         'services.user.dashboard_service.get_weather_with_cache',
         lambda _location: ({
             'observed_at': utcnow().isoformat(), 'temperature_range_source': 'daily',
             'temperature_range_updated_at': utcnow().isoformat(), 'temperature_range_date': today_local().isoformat(),
             'air_quality_available': True, 'air_observed_at': utcnow().isoformat(),
-            'aqi_standard': 'cn-mee',
-            'temperature': 27,
-            'temperature_max': 30,
-            'temperature_min': 22,
-            'humidity': 64,
-            'pm25': 18,
-            'aqi': 42,
-            'data_source': 'QWeather',
-            'is_mock': False,
+            'aqi_standard': 'cn-mee', 'temperature': 27, 'temperature_max': 30, 'temperature_min': 22,
+            'humidity': 64, 'pm25': 18, 'aqi': 42, 'data_source': 'QWeather', 'is_mock': False,
         }, False),
-        raising=False,
     )
-    monkeypatch.setattr(
-        'services.user.dashboard_service.get_forecast_service',
-        lambda: FakeForecastService(),
-        raising=False,
-    )
-
+    monkeypatch.setattr('services.forecast_service.get_forecast_service', no_clinical_model)
     response = client.get('/dashboard')
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert captured['location'] == '都昌'
-    assert captured['days'] == 7
-    assert captured['start_date'] == start
-    assert captured['context'] == {'pm25': 18.0, 'aqi': 42.0}
-    assert '26° / 18°' in body
-    assert '演示风险' not in body
-    assert '34°/26°' not in body
+    assert calls == [('都昌县', 7)]
+    assert '26° / 18°' in body and '34.99° / 6°' in body
+    assert '暂停健康评分' in body
+    assert '演示风险' not in body and '34°/26°' not in body
+    assert 'data-metric-info="forecast_visit_probability"' not in body
+    assert 'data-metric-info="forecast_exposure_score"' not in body
+    assert '高温参考' in body and '低温参考' in body
 
 
 def test_dashboard_forecast_failure_does_not_render_demo_heat(client, db_session, monkeypatch):
@@ -208,51 +158,28 @@ def test_dashboard_forecast_failure_does_not_render_demo_heat(client, db_session
     assert '34°/26°' not in body
 
 
-def test_dashboard_forecast_generation_failure_marks_risk_unknown(client, db_session, monkeypatch):
+def test_dashboard_forecast_missing_air_keeps_temperatures(client, db_session, monkeypatch):
     from core.db_models import User
+    from forecast_week_cases import no_clinical_model, weather_week
 
     user = User(username='dashboard_forecast_unknown_user', role='user', community='都昌')
     user.set_password('testpass')
     db_session.add(user)
     db_session.commit()
     _login_as(client, user.id)
-    start = today_local()
-
-    qweather_days = []
-    for idx in range(7):
-        day = start + timedelta(days=idx)
-        qweather_days.append({
-            'date': day.strftime('%Y-%m-%d'),
-                'temperature_max': 24,
-                'temperature_min': 16,
-                'temperature_mean': 20,
-                'humidity': 70,
-                'condition': '阴',
-            'data_source': 'QWeather',
-            'is_mock': False,
-        })
-
-    class FailingForecastService:
-        def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
-            raise RuntimeError('forecast unavailable')
-
     monkeypatch.setattr(
         'services.user.dashboard_service.get_qweather_forecast_with_cache',
-        lambda location, days=7: (qweather_days, False, {'source': 'QWeather'}),
-        raising=False,
+        lambda location, days=7: weather_week(),
     )
-    monkeypatch.setattr(
-        'services.user.dashboard_service.get_forecast_service',
-        lambda: FailingForecastService(),
-        raising=False,
-    )
+    monkeypatch.setattr('services.user.dashboard_service.get_weather_with_cache', lambda _: ({}, False))
+    monkeypatch.setattr('services.forecast_service.get_forecast_service', no_clinical_model)
 
     response = client.get('/dashboard')
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '待计算' in body
-    assert '风险 低风险 · 阴 · 24°/16°' not in body
+    assert '26° / 18°' in body and '暂停健康评分' in body
+    assert '风险 低风险 · 阴' not in body and '高负荷 ' not in body
 
 
 def test_dashboard_current_risk_does_not_use_mock_weather(client, db_session, monkeypatch):

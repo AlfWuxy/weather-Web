@@ -32,83 +32,32 @@ def test_forecast_page_loads_chartjs(client, db_session):
 
 
 def test_forecast_page_uses_qweather_only_data(client, db_session, monkeypatch):
-    from datetime import timedelta
-
-    from core.time_utils import today_local
+    from datetime import datetime
+    from core.heat_inputs import LOCAL
+    from forecast_week_cases import no_clinical_model, weather_week
 
     user = _create_user(db_session, username='forecast_qweather_user')
     _login_as(client, user.id)
-    start = today_local()
-
-    qweather_days = []
-    for idx in range(7):
-        day = start + timedelta(days=idx)
-        qweather_days.append({
-            'date': day.strftime('%Y-%m-%d'),
-            'temperature_max': 24 + idx,
-            'temperature_min': 14 + idx,
-            'temperature_mean': 19 + idx,
-            'condition': '阴' if idx == 1 else '多云',
-            'condition_night': '中雨' if idx == 1 else '多云',
-            'humidity': 72,
-            'wind_speed': 3.2,
-            'data_source': 'QWeather',
-            'is_mock': False,
-        })
-    qweather_days[1]['temperature_max'] = 26
-    qweather_days[1]['temperature_min'] = 18
-
-    captured = {}
+    rows, _, meta = weather_week()
+    calls = []
 
     def fake_qweather(location, days=7):
-        captured['location'] = location
-        captured['days'] = days
-        return qweather_days, False, {
-            'source': 'QWeather',
-            'update_time': '2026-04-26T19:43+08:00',
-        }
+        calls.append((location, days))
+        return rows, True, meta
 
-    class FakeForecastService:
-        def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
-            captured['start_date'] = start_date
-            captured['context'] = context
-            forecasts = []
-            for idx, entry in enumerate(forecast_temps):
-                day = start + timedelta(days=idx)
-                forecasts.append({
-                    'date': day.strftime('%Y-%m-%d'),
-                    'probability_high_visits': 12 + idx,
-                    'composite_exposure': {'score': 20 + idx, 'level': '低'},
-                })
-            return forecasts, {'recommendations': []}
+    monkeypatch.setattr('blueprints.tools.get_qweather_forecast_with_cache', fake_qweather)
+    monkeypatch.setattr('blueprints.tools.get_weather_with_cache', no_clinical_model)
+    monkeypatch.setattr('services.forecast_service.get_forecast_service', no_clinical_model)
 
-    monkeypatch.setattr('blueprints.tools.get_qweather_forecast_with_cache', fake_qweather, raising=False)
-    monkeypatch.setattr(
-        'blueprints.tools.get_weather_with_cache',
-        lambda _location: ({
-            'temperature': 27,
-            'pm25': 18,
-            'aqi': 42,
-            'data_source': 'QWeather',
-            'is_mock': False,
-        }, False),
-        raising=False,
-    )
-    monkeypatch.setattr('blueprints.tools.get_forecast_service', lambda: FakeForecastService(), raising=False)
-
-    response = client.get('/forecast-7day?location=都昌')
-
+    response = client.get('/forecast-7day?location=合成位置不应外传')
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert captured['location'] == '都昌'
-    assert captured['days'] == 7
-    assert captured['start_date'] == start
-    assert captured['context'] == {'pm25': 18.0, 'aqi': 42.0}
-    assert '26° / 18°' in body
-    assert '来源：和风天气' in body
-    assert '2026-04-26 19:43' in body
-    assert '34° / 26°' not in body
-    assert 'value="都昌"' in body
+    assert calls == [('都昌县', 7)]
+    assert '合成位置不应外传' not in body
+    assert '26° / 18°' in body and '34° / 26°' not in body
+    assert '来源：和风天气 QWeather' in body and '读取自缓存' in body
+    assert datetime.fromisoformat(meta['update_time']).astimezone(LOCAL).strftime('%Y-%m-%d %H:%M') in body
+    assert '都昌县参考点' in body and '当天实况' not in body
 
 
 def test_forecast_page_qweather_failure_does_not_render_demo_heat(client, db_session, monkeypatch):
@@ -131,75 +80,69 @@ def test_forecast_page_qweather_failure_does_not_render_demo_heat(client, db_ses
 
 
 def test_forecast_api_default_uses_qweather_only_data(client, db_session, monkeypatch):
-    from datetime import timedelta
-
     from core.time_utils import today_local
+    from forecast_week_cases import no_clinical_model, weather_week
 
     user = _create_user(db_session, username='forecast_api_qweather_user')
     _login_as(client, user.id)
-    start = today_local()
-
-    qweather_days = []
-    for idx in range(7):
-        day = start + timedelta(days=idx)
-        qweather_days.append({
-            'date': day.strftime('%Y-%m-%d'),
-            'temperature_max': 24 + idx,
-            'temperature_min': 14 + idx,
-            'temperature_mean': 19 + idx,
-            'condition': '多云',
-            'humidity': 70,
-            'aqi': 42,
-            'data_source': 'QWeather',
-            'is_mock': False,
-        })
-
-    captured = {}
+    calls = []
 
     def fake_qweather(location, days=7):
-        captured['location'] = location
-        captured['days'] = days
-        return qweather_days, False, {'source': 'QWeather'}
+        calls.append((location, days))
+        rows, cached, meta = weather_week()
+        rows[0].update(aqi=42, pm25=18, probability_high_visits=90)
+        return rows, cached, meta
 
-    class FakeForecastService:
-        def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
-            captured['forecast_temps'] = forecast_temps
-            captured['start_date'] = start_date
-            captured['context'] = context
-            return [
-                {
-                    'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
-                    'composite_exposure': {'score': 22 + idx, 'level': '低'},
-                }
-                for idx in range(7)
-            ], {'recommendations': [], 'high_risk_days': 0}
+    monkeypatch.setattr('services.api_service.get_qweather_forecast_with_cache', fake_qweather)
+    monkeypatch.setattr('services.api_service.get_weather_with_cache', no_clinical_model)
+    monkeypatch.setattr('services.forecast_service.get_forecast_service', no_clinical_model)
+    for path in ('/api/forecast/7day', '/api/v1/forecast/7day'):
+        response = client.post(path, json={'city': '都昌'}, headers={'X-CSRF-Token': 'test-csrf-token'})
+        assert response.status_code == 200
+        payload = response.get_json()
+        assert payload['success'] is True and payload['data_source'] == 'QWeather'
+        assert payload['status'] == 'weather_only' and payload['location'] == '都昌县参考点'
+        assert payload['health_available'] is False
+        assert payload['summary']['high_risk_days'] is None and payload['summary']['overall_risk'] is None
+        forecasts = payload['forecasts']
+        assert len(forecasts) == 7 and forecasts[0]['date'] == today_local().isoformat()
+        assert forecasts[1]['temperature']['max'] == 26
+        assert forecasts[2]['weather_signals']['heat'] and forecasts[2]['weather_signals']['cold']
+        assert 'pm25' not in response.get_data(as_text=True)
+        for day in forecasts:
+            assert all(day[key] is None for key in (
+                'composite_exposure', 'risk_level', 'probability_high_visits', 'confidence',
+            ))
+            assert day['visits']['point_estimate'] is None
+    assert calls == [('都昌县', 7)] * 2
 
-    monkeypatch.setattr('services.api_service.get_qweather_forecast_with_cache', fake_qweather, raising=False)
-    monkeypatch.setattr(
-        'services.api_service.get_weather_with_cache',
-        lambda location: ({'temperature': 24, 'aqi': 42, 'pm25': 18, 'data_source': 'QWeather', 'is_mock': False}, False),
-        raising=False,
-    )
-    monkeypatch.setattr('services.forecast_service.get_forecast_service', lambda: FakeForecastService(), raising=False)
 
-    with client.session_transaction() as session:
-        session['_csrf_token'] = 'forecast-csrf'
+def test_temperature_input_does_not_trigger_unverified_health_models(authenticated_client, monkeypatch):
+    from forecast_week_cases import no_clinical_model
 
-    response = client.post(
-        '/api/forecast/7day',
-        json={'city': '都昌'},
-        headers={'X-CSRF-Token': 'forecast-csrf'},
-    )
-
-    assert response.status_code == 200
-    payload = response.get_json()
-    assert payload['success'] is True
-    assert payload['data_source'] == 'QWeather'
-    assert captured['location'] == '都昌'
-    assert captured['days'] == 7
-    assert captured['forecast_temps'] == qweather_days
-    assert captured['start_date'] == start
-    assert captured['context'] == {'aqi': 42, 'pm25': 18}
+    monkeypatch.setattr('services.forecast_service.get_forecast_service', no_clinical_model)
+    monkeypatch.setattr('services.api_service.get_qweather_forecast_with_cache', no_clinical_model)
+    headers = {'X-CSRF-Token': 'test-csrf-token'}
+    for prefix in ('/api/', '/api/v1/'):
+        daily, week = prefix + 'forecast/daily', prefix + 'forecast/7day'
+        for invalid in [None, True, 'NaN', '72', {}, ['x']]:
+            r = authenticated_client.post(daily, json={'temperature': invalid}, headers=headers)
+            assert r.status_code == 400 and r.get_json()['error'] == 'invalid_temperature'
+            r = authenticated_client.post(week, json={'forecast_temps': [invalid] + [20] * 6}, headers=headers)
+            assert r.status_code == 400 and r.get_json()['error'] == 'invalid_forecast_temps'
+        assert authenticated_client.post(daily, json={}, headers=headers).status_code == 400
+        r = authenticated_client.post(daily, json={'temperature': 0, 'lag_temperatures': [4] * 7}, headers=headers)
+        assert r.status_code == 503 and r.get_json()['prediction'] is None
+        for inputs in ([], None, False):
+            r = authenticated_client.post(week, json={'forecast_temps': inputs}, headers=headers)
+            assert r.status_code == 400
+        r = authenticated_client.post(week, json={'forecast_temps': [0, -3, '13.5', 16, 22, 27, 28]}, headers=headers)
+        payload = r.get_json()
+        assert r.status_code == 200 and payload['status'] == 'provided_temperatures'
+        assert payload['health_available'] is False and payload['issued_at'] is None
+        assert payload['forecasts'][0]['temperature']['forecast'] == 0
+        assert payload['forecasts'][2]['temperature']['forecast'] == 13.5
+        assert all(day['weather_signals'] is None and day['visits']['p50'] is None for day in payload['forecasts'])
 
 
 def test_comprehensive_alert_rejects_mock_current_weather(client, db_session, monkeypatch):
@@ -255,84 +198,39 @@ def test_comprehensive_alert_rejects_incomplete_qweather_forecast(client, db_ses
     assert payload['error'] == 'forecast_data_incomplete'
 
 
-def test_comprehensive_alert_uses_qweather_forecast_with_today_start(client, db_session, monkeypatch):
-    from datetime import timedelta
-
-    from core.time_utils import today_local
+def test_comprehensive_alert_keeps_weather_without_health_claim(client, db_session, monkeypatch):
+    from core.time_utils import utcnow
+    from forecast_week_cases import no_clinical_model, weather_week
+    from services.weather_service import WeatherService
 
     user = _create_user(db_session, username='alert_qweather_user', role='admin')
     _login_as(client, user.id)
-    start = today_local()
-    qweather_days = [
-        {
-            'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
-            'temperature_max': 25 + idx,
-            'temperature_min': 15 + idx,
-            'temperature_mean': 20 + idx,
-            'condition': '多云',
-            'humidity': 66,
-            'aqi': 38,
-            'data_source': 'QWeather',
-            'is_mock': False,
-        }
-        for idx in range(7)
-    ]
-    captured = {}
-
-    class FakeDlnmService:
-        def calculate_rr(self, temperature):
-            return 1.0, {}
-
-        def identify_extreme_weather_events(self, temperature):
-            return []
-
-    class FakeForecastService:
-        def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
-            captured['forecast_temps'] = forecast_temps
-            captured['start_date'] = start_date
-            captured['context'] = context
-            return [
-                {
-                    'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
-                    'composite_exposure': {'score': 20 + idx, 'level': '低'},
-                }
-                for idx in range(7)
-            ], {'high_risk_days': 0, 'recommendations': []}
-
-    class FakeCommunityService:
-        def generate_community_risk_map(self, current_weather):
-            return {'summary': {'total': 0}, 'rankings': []}
+    current = {
+        'temperature': 36, 'aqi': 38, 'pm25': 14, 'data_source': 'QWeather', 'is_mock': False,
+        'location': '都昌县', 'observed_at': utcnow().isoformat(),
+        'weather_point_hash': WeatherService().weather_point_hash('都昌县'),
+    }
+    monkeypatch.setattr('services.api_service.get_weather_with_cache', lambda _: (current, False))
+    monkeypatch.setattr('services.api_service.get_qweather_forecast_with_cache', lambda *a, **k: weather_week())
+    monkeypatch.setattr('services.dlnm_risk_service.get_dlnm_service', no_clinical_model)
+    monkeypatch.setattr('services.forecast_service.get_forecast_service', no_clinical_model)
+    monkeypatch.setattr('services.community_risk_service.get_community_service', no_clinical_model)
+    for path in ('/api/alert/comprehensive', '/api/v1/alert/comprehensive'):
+        response = client.post(path, json={'city': '都昌'}, headers={'X-CSRF-Token': 'test-csrf-token'})
+        assert response.status_code == 503
+        payload = response.get_json()
+        assert payload['success'] is False and payload['error'] == 'health_forecast_unavailable'
+        assert payload['alert'] is None and '36°C' in payload['weather_signals']['heat']
+        assert payload['weather_week']['forecasts'][1]['temperature']['max'] == 26
+        assert 'current_weather' not in payload and 'community_summary' not in payload
 
     monkeypatch.setattr(
-        'services.api_service.get_weather_with_cache',
-        lambda location: ({'temperature': 24, 'aqi': 38, 'pm25': 14, 'data_source': 'QWeather', 'is_mock': False}, False),
-        raising=False,
+        'services.api_service.get_qweather_forecast_with_cache', lambda *a, **k: ([], False, {})
     )
-    monkeypatch.setattr(
-        'services.api_service.get_qweather_forecast_with_cache',
-        lambda location, days=7: (qweather_days, False, {'source': 'QWeather'}),
-        raising=False,
-    )
-    monkeypatch.setattr('services.dlnm_risk_service.get_dlnm_service', lambda: FakeDlnmService(), raising=False)
-    monkeypatch.setattr('services.forecast_service.get_forecast_service', lambda: FakeForecastService(), raising=False)
-    monkeypatch.setattr('services.community_risk_service.get_community_service', lambda: FakeCommunityService(), raising=False)
-
-    with client.session_transaction() as session:
-        session['_csrf_token'] = 'alert-csrf'
-
-    response = client.post(
-        '/api/alert/comprehensive',
-        json={'city': '都昌'},
-        headers={'X-CSRF-Token': 'alert-csrf'},
-    )
-
-    assert response.status_code == 200
-    payload = response.get_json()
-    assert payload['success'] is True
-    assert payload['alert']['text'] == '蓝色预警'
-    assert captured['forecast_temps'] == qweather_days
-    assert captured['start_date'] == start
-    assert captured['context'] == {'aqi': 38, 'pm25': 14}
+    failed = client.post('/api/alert/comprehensive', json={}, headers={'X-CSRF-Token': 'test-csrf-token'})
+    assert failed.status_code == 503
+    assert failed.get_json()['error'] == 'forecast_data_incomplete'
+    assert '36°C' in failed.get_json()['weather_signals']['heat']
 
 
 def test_authenticated_nav_uses_desktop_mega_menu(client, db_session):

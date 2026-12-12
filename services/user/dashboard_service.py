@@ -2,7 +2,6 @@
 """User dashboard routes."""
 import json
 import logging
-import math
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -10,7 +9,7 @@ from flask import current_app, render_template, request
 from flask_login import current_user
 
 from core.extensions import db
-from core.heat_inputs import air_available, checked_weather, heat_notice, heat_ready, parse_stamp, LOCAL, outdoor_notices
+from core.heat_inputs import checked_weather, heat_notice, heat_ready, parse_stamp, LOCAL, outdoor_notices
 from core.guest import is_guest_user
 from core.time_utils import ensure_utc_aware, today_local, utcnow
 from core.weather import (
@@ -29,8 +28,7 @@ from core.db_models import (
     WeatherData
 )
 from services.heat_action_service import HeatActionService
-from services.forecast_cards import build_forecast_cards
-from services.forecast_service import get_forecast_service
+from services.forecast_cards import load_weather_week
 from utils.parsers import safe_json_loads
 
 from ._common import HEAT_RISK_LABELS, _action_plan
@@ -128,18 +126,6 @@ def _dashboard_weather_available(weather_data):
     return heat_ready(weather_data)
 
 
-def _forecast_weather_context(weather_data):
-    """提取真实和风实况中的有限空气质量值，供未来日代理链使用。"""
-    if not air_available(weather_data):
-        return {}
-    context = {}
-    for field in ('pm25', 'aqi'):
-        value = _parse_float((weather_data or {}).get(field))
-        if value is not None and math.isfinite(value):
-            context[field] = value
-    return context
-
-
 def _parse_systolic(value):
     """从画像指标里提取收缩压，支持 138/82 或单个数字。"""
     if isinstance(value, str) and '/' in value:
@@ -213,27 +199,9 @@ def _dashboard_metric_cards(user_id):
 
 
 def _dashboard_forecast_days(location, start_date, current_weather=None):
-    """首页 7 日预测只使用和风实时预报，失败时不展示演示风险。"""
-    qweather_days, _, meta = get_qweather_forecast_with_cache(location, days=7)
-    if len(qweather_days or []) < 7:
-        logger.warning(
-            "首页和风7日预报不可用: location=%s meta=%s count=%s",
-            location,
-            meta,
-            len(qweather_days or []),
-        )
-        return []
-
-    health_forecasts = []
-    try:
-        health_forecasts, _ = get_forecast_service().generate_7day_forecast(
-            qweather_days,
-            start_date=start_date,
-            context=_forecast_weather_context(current_weather),
-        )
-    except Exception as exc:
-        logger.warning("首页7日健康预测生成失败，仅展示和风天气: %s", exc)
-    return build_forecast_cards(qweather_days, health_forecasts, start_date)
+    """沿用首页入口，只使用县级逐日预报，不使用个人地址和当前空气实况外推。"""
+    days, _ = load_weather_week(get_qweather_forecast_with_cache, start_date)
+    return days
 
 
 def user_dashboard(force_elder=False):

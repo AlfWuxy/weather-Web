@@ -346,69 +346,25 @@
         <section class="yl-section yl-fade-up yl-fade-up-d3 yl-panel yl-panel-forecast">
             <div class="section-heading compact d-flex justify-content-between align-items-center flex-wrap gap-3 yl-section-head">
                 <div>
-                    <span class="section-kicker">7 日健康预测</span>
-                    <h3 style="font-size:1.2rem; margin:4px 0 0;">接下来一周的风险趋势 {{ metric_info('forecast_exposure_score') }}</h3>
+                    <span class="section-kicker">7 日天气预报</span>
+                    <h3 style="font-size:1.2rem; margin:4px 0 0;">先核对这周的出行安排</h3>
                 </div>
                 <a class="btn btn-sm btn-outline-primary" href="{{ url_for('tools.forecast_7day') }}">查看详情 <i class="bi bi-arrow-right"></i></a>
             </div>
 
+            {% if forecast_days %}
+            <p class="text-muted mt-2 mb-0">都昌县参考点 · QWeather · 北京时间 {{ forecast_days[0].issued_at[:16]|replace('T', ' ') }} 更新</p>
+            <p class="mb-0">只显示每天最高和最低气温。逐日空气预报、就诊基线未核实，暂停健康评分。</p>
+            {% endif %}
             <div class="yl-forecast-row mt-3">
                 {% if forecast_days %}
                     {% for d in forecast_days %}
-                    <div class="day" data-risk="{{ d.risk_level or 'unknown' }}">
-                        {% set forecast_context = {
-                            '限幅前评分': d.composite_pre_clip_score if d.composite_pre_clip_score is not none else '--',
-                            '最终评分': d.composite_final_score if d.composite_final_score is not none else '--',
-                            '协同加分': d.composite_synergy_bonus if d.composite_synergy_bonus is not none else '--',
-                            '热分项': d.risk_components.heat if d.risk_components and d.risk_components.heat is not none else '--',
-                            'PM2.5分项': d.risk_components.pm25 if d.risk_components and d.risk_components.pm25 is not none else '--',
-                            '湿度分项': d.risk_components.humidity if d.risk_components and d.risk_components.humidity is not none else '--',
-                            '热夜分项': d.risk_components.hot_night if d.risk_components and d.risk_components.hot_night is not none else '--',
-                            'PM2.5实际使用': ((d.pm25_used|string) ~ ' μg/m³') if d.pm25_used is not none else '--',
-                            'PM2.5来源': ('未来日直接值' if d.pm25_source == 'direct' else '当前实况复用（非未来预报）' if d.pm25_source == 'current_observation_reuse' else '未来日AQI×0.65代理' if d.pm25_source == 'aqi_proxy' else '当前实况AQI×0.65代理' if d.pm25_source == 'current_observation_aqi_proxy' else '默认AQI 50代理' if d.pm25_source == 'default_aqi_50' else '--'),
-                            'AQI代理输入': d.pm25_aqi_used if d.pm25_source in ['aqi_proxy', 'current_observation_aqi_proxy', 'default_aqi_50'] and d.pm25_aqi_used is not none else '--',
-                            '湿度实际使用': ((d.humidity_used|string) ~ '%' ~ ('（插补）' if d.humidity_imputed else '（直接）')) if d.humidity_used is not none else '--',
-                            '夜间最低温实际使用': ((d.temp_min_used|string) ~ '°C' ~ ('（插补）' if d.temp_min_imputed else '（直接）')) if d.temp_min_used is not none else '--'
-                        } %}
-                        <div class="dow">{{ d.dow }}</div>
+                    <div class="day" aria-label="{{ d.full_date }} 天气">
+                        <div class="dow">{{ d.date }} · {{ d.full_date[5:]|replace('-', '/') }}</div>
                         <div class="t">{{ d.temp_high }}° / {{ d.temp_low }}°</div>
-                        <div class="mt-1" style="font-size:.78rem; color:var(--yl-muted);">{{ d.condition }}</div>
-                        <span class="rk {{ d.risk_level or 'unknown' }}">{{ d.risk_label or '待计算' }}</span>
-                        {{ metric_info('forecast_exposure_score', forecast_context) }}
-                        {% if d.probability_high_visits is not none or d.predictability_score is not none %}
-                        <div class="mt-1" style="font-size:.7rem; line-height:1.35; color:var(--yl-muted);">
-                            {% if d.probability_high_visits is not none %}
-                                {% set visit_context = {
-                                    '本日概率': (d.probability_high_visits|round(1)|string) ~ '%',
-                                    '概率所用原始门诊量': d.visit_raw_point_estimate if d.visit_raw_point_estimate is not none else '--',
-                                    '页面门诊量': d.visit_point_estimate if d.visit_point_estimate is not none else '--',
-                                    '温度RR': d.visit_rr if d.visit_rr is not none else '--',
-                                    '季节基线': d.visit_baseline if d.visit_baseline is not none else '--',
-                                    '星期系数': d.visit_dow_factor if d.visit_dow_factor is not none else '--',
-                                    '历史P90阈值': d.visit_threshold_p90 if d.visit_threshold_p90 is not none else '--',
-                                    '概率标准差': d.visit_std_estimate if d.visit_std_estimate is not none else '--',
-                                    '概率路径': ('正态近似' if d.visit_probability_method == 'normal_approximation' else '10%回退' if d.visit_probability_method == 'fallback_0.1' else '--')
-                                } %}
-                                高负荷 {{ d.probability_high_visits|round(0) }}% {{ metric_info('forecast_visit_probability', visit_context) }}
-                            {% endif %}
-                            {% if d.predictability_score is not none %}
-                                {% set predictability_context = {
-                                    '本日评分': d.predictability_score|round(1),
-                                    '等级': d.predictability_label or '--',
-                                    '计算分支': ('上游外部分数' if d.predictability_branch == 'external' else '本地推导公式' if d.predictability_branch == 'derived' else '--'),
-                                    '限幅前分数': d.predictability_raw_score if d.predictability_raw_score is not none else '--',
-                                    '外部分数输入': d.predictability_external_score if d.predictability_external_score is not none else '--',
-                                    '模型温差': d.predictability_model_spread if d.predictability_model_spread is not none else '--',
-                                    '提前天数': d.predictability_lead_day if d.predictability_lead_day is not none else '--',
-                                    '模型数量': d.predictability_model_count if d.predictability_model_count is not none else '--',
-                                    '提前期惩罚': d.predictability_lead_penalty if d.predictability_lead_penalty is not none else '--',
-                                    '多模型奖励': d.predictability_model_bonus if d.predictability_model_bonus is not none else '--'
-                                } %}
-                                <br>可预报性 {{ d.predictability_score|round(0) }} {{ metric_info('forecast_predictability', predictability_context) }}
-                            {% endif %}
-                        </div>
-                        {% endif %}
-                        <div class="why-tip">风险 {{ d.risk_label or '待计算' }} · {{ d.condition }} · {{ d.temp_high }}°/{{ d.temp_low }}°</div>
+                        <div class="mt-1">{{ d.condition }}</div>
+                        {% if d.heat %}<div class="text-danger fw-semibold">高温参考</div>{% endif %}
+                        {% if d.cold %}<div class="text-primary fw-semibold">低温参考</div>{% endif %}
                     </div>
                     {% endfor %}
                 {% else %}

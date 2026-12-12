@@ -1,8 +1,5 @@
 # -*- coding: utf-8 -*-
 """Tooling and prediction pages."""
-from datetime import datetime
-import math
-
 from flask import Blueprint, current_app, flash, render_template, request
 from flask_login import current_user, login_required
 
@@ -10,15 +7,13 @@ from core.db_models import FamilyMember
 from core.time_utils import today_local
 from core.weather import (
     ensure_user_location_valid,
-    get_location_options,
     get_qweather_forecast_with_cache,
     get_weather_with_cache,
     is_qweather_online_weather,
     normalize_location_name,
 )
 from services.chronic_risk_service import get_chronic_service
-from services.forecast_cards import build_forecast_cards
-from services.forecast_service import get_forecast_service
+from services.forecast_cards import load_weather_week
 from services.ml_prediction_service import get_ml_service
 from utils.parsers import parse_float, parse_int
 from utils.validators import sanitize_input
@@ -89,28 +84,6 @@ def _level_bucket(score):
     if score >= 40:
         return 'mid'
     return 'low'
-
-
-def _format_qweather_update_time(raw_value):
-    if not raw_value:
-        return ''
-    try:
-        normalized = str(raw_value).replace('Z', '+00:00')
-        return datetime.fromisoformat(normalized).strftime('%Y-%m-%d %H:%M')
-    except Exception:
-        return str(raw_value)
-
-
-def _forecast_weather_context(weather_data):
-    """仅把真实和风实况中的有限空气质量值传给未来日风险计算。"""
-    if not is_qweather_online_weather(weather_data):
-        return {}
-    context = {}
-    for field in ('pm25', 'aqi'):
-        value = parse_float((weather_data or {}).get(field))
-        if value is not None and math.isfinite(value):
-            context[field] = value
-    return context
 
 
 def _build_ml_factor_cards(result, age, weather_info):
@@ -317,58 +290,9 @@ def ai_qa():
 @bp.route('/forecast-7day', endpoint='forecast_7day')
 @login_required
 def forecast_7day():
-    """7天健康预测页面"""
-    current_location = _normalized_location(request.args.get('location'))
-    start_date = today_local()
-    forecast_days = []
-    weekly_tips = None
-    forecast_error = None
-    forecast_meta = {'source': 'QWeather'}
-    qweather_days, from_cache, forecast_meta = get_qweather_forecast_with_cache(current_location, days=7)
-    forecast_meta = dict(forecast_meta or {})
-    forecast_meta['source_label'] = '和风天气'
-    forecast_meta['from_cache'] = bool(from_cache)
-    forecast_meta['update_time_label'] = _format_qweather_update_time(forecast_meta.get('update_time'))
-
-    if len(qweather_days or []) < 7:
-        forecast_error = '7 天天气正在更新，预报暂不显示。请稍后重试。'
-    else:
-        health_forecasts = []
-        current_weather, _ = get_weather_with_cache(current_location)
-        weather_context = _forecast_weather_context(current_weather)
-        try:
-            health_forecasts, summary = get_forecast_service().generate_7day_forecast(
-                qweather_days,
-                start_date=start_date,
-                context=weather_context,
-            )
-            recommendations = (summary or {}).get('recommendations') or []
-            if recommendations:
-                weekly_tips = [
-                    {
-                        'icon': 'lightbulb',
-                        'title': item.get('category') or item.get('priority') or '健康提醒',
-                        'detail': item.get('advice') or item.get('description') or '',
-                    }
-                    for item in recommendations[:4]
-                    if isinstance(item, dict)
-                ] or None
-        except Exception as exc:
-            current_app.logger.warning("7天健康预测生成失败，仅展示和风天气: %s", exc)
-        forecast_days = build_forecast_cards(qweather_days, health_forecasts, start_date)
-        if not forecast_days:
-            forecast_error = '7 天天气正在更新，预报暂不显示。请稍后重试。'
-
-    return render_template(
-        'forecast_7day.html',
-        family_members=_tool_family_members(),
-        current_location=current_location,
-        location_options=get_location_options(),
-        forecast_days=forecast_days,
-        forecast_error=forecast_error,
-        forecast_meta=forecast_meta,
-        weekly_tips=weekly_tips,
-    )
+    """只展示可核实的逐日气温。当天空气观测不能当作后续六天的预报。"""
+    days, cached = load_weather_week(get_qweather_forecast_with_cache, today_local())
+    return render_template('forecast_7day.html', forecast_days=days, from_cache=cached)
 
 
 @bp.route('/chronic-risk', methods=['GET', 'POST'], endpoint='chronic_risk')
