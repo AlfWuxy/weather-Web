@@ -2,6 +2,8 @@
 """热环境规则。分数只用于比较防暑准备，不能推算个人发病概率。"""
 import math
 
+from core.heat_inputs import HeatWindow
+
 
 def _value(raw, low, high):
     if type(raw) not in (float, int, str):
@@ -17,6 +19,27 @@ class HeatActionService:
     """Compute heat risk level from heat index, night min, and hot-day streak."""
 
     def calculate_heat_risk(self, weather_data, consecutive_hot_days=None):
+        if isinstance(consecutive_hot_days, HeatWindow):
+            window = consecutive_hot_days
+            if (type(window.minimum) is not int or type(window.maximum) is not int
+                    or not (0 <= window.minimum <= window.maximum <= 5)
+                    or (window.minimum == 0 and window.maximum != 0)):
+                raise ValueError('连续高温日期范围有误')
+            low = self.calculate_heat_risk(weather_data, window.minimum)
+            if window.minimum == window.maximum:
+                return low
+            high = self.calculate_heat_risk(weather_data, window.maximum)
+            # 连热项单调，按两个端点检验即可囊括所有与现有资料相容的历史。
+            level = low['risk_level'] if low['risk_level'] == high['risk_level'] else None
+            return {
+                **low, 'risk_score': None, 'risk_score_norm': None, 'risk_level': level,
+                'consecutive_hot_days': None, 'factor_scores': [],
+                'window': {
+                    'min_days': window.minimum, 'max_days': window.maximum,
+                    'min_score': low['risk_score'], 'max_score': high['risk_score'],
+                    'min_level': low['risk_level'], 'max_level': high['risk_level'],
+                }
+            }
         temp = _value(weather_data.get('temperature'), -90, 65)
         humidity = _value(weather_data.get('humidity'), 0, 100)
         heat_index = self._heat_index_c(temp, humidity)
@@ -50,7 +73,7 @@ class HeatActionService:
             {
                 'key': 'hot_streak',
                 'label': '连续高温天数',
-                'value': f'{streak_days}天',
+                'value': '5天及以上' if streak_days >= 5 else f'{streak_days}天',
                 'score': streak_score,
                 'weight': 0.2
             }
@@ -67,7 +90,7 @@ class HeatActionService:
             'heat_index': heat_index,
             'night_min': night_min,
             'consecutive_hot_days': streak_days,
-            'factor_scores': factors
+            'factor_scores': factors, 'window': None
         }
 
     def build_risk_reasons(self, heat_result):

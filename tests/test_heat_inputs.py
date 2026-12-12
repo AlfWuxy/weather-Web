@@ -203,3 +203,96 @@ def test_cache_across_midnight_keeps_evidence_private_and_rechecks_day(app, db_s
     assert weather._current_cache(second, clock[0], '另一位置') is None
     assert weather._current_cache(second, clock[0] + timedelta(hours=3), calls[0]) is None
     assert weather.verified_heat_window('都昌', dict(second, weather_point_hash='b' * 64)) == HeatWindow(1, 5)
+
+
+@pytest.mark.parametrize('path', ['/dashboard', '/elder-mode', '/risk'])
+@pytest.mark.parametrize('case', ['hot_only', 'hourly', 'stable', 'ambiguous', 'stale', 'cold'])
+def test_boundaries_and_independent_heat_notice(
+    path, case, authenticated_client, db_session, monkeypatch,
+):
+    from core.db_models import WeatherData
+    from services import public_service
+    from services.user import dashboard_service
+
+    clock = utcnow()
+    raw = current(clock)
+    if case == 'hot_only':
+        raw.update(temperature=39, temperature_max=None, humidity=None)
+    elif case == 'hourly':
+        raw.update(temperature_range_source='hourly', temperature_max=39, temperature_estimated=True,
+                   temperature_range_updated_at=clock.isoformat(),
+                   temperature_range_hours=[[(clock + timedelta(hours=i + 1)).isoformat(), v]
+                                            for i, v in enumerate([17, 20, 37, 39])])
+    elif case == 'ambiguous':
+        raw.update(temperature=36, humidity=72, temperature_min=28, temperature_max=38)
+    elif case == 'stable':
+        raw.update(temperature=36, humidity=72, temperature_min=29, temperature_max=38)
+    elif case == 'stale':
+        raw.update(temperature=39, observed_at=(clock - timedelta(hours=3)).isoformat(),
+                   temperature_range_date='2000-01-01')
+    elif case == 'cold':
+        raw.update(temperature=0, temperature_min=-2, temperature_max=5, humidity=90)
+
+    for module in (dashboard_service, public_service):
+        monkeypatch.setattr(module, 'get_weather_with_cache', lambda *_: (raw, True))
+    monkeypatch.setattr(dashboard_service, 'ensure_user_location_valid', lambda: '都昌')
+    monkeypatch.setattr(dashboard_service, '_dashboard_forecast_days', lambda *_: [])
+    response = authenticated_client.get(path)
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    if case in ('hot_only', 'hourly', 'ambiguous', 'stable'):
+        assert '请核对去程、返程和接送安排' in body
+        assert 'id="heatRiskAdjust"' not in body
+    if case in ('hot_only', 'hourly', 'stale'):
+        assert not WeatherData.query.filter_by(location='都昌').count()
+        assert '热环境参考为 低风险' not in body
+    if case == 'hot_only':
+        assert '39°C' in body and '今日预报最高' not in body
+    if case == 'hourly':
+        assert '小时预报中' in body and '今日预报最高' not in body
+    if case == 'stale':
+        assert '39°C' not in body and '请核对去程' not in body
+    if case == 'stable':
+        assert '75.0 到 95.0 分' in body and '范围都在极高档' in body
+    if case == 'ambiguous':
+        assert '70.0 到 90.0 分' in body and '可能从高到极高档' in body
+        assert '规律补水' not in body
+    if case == 'cold':
+        assert '高温参考线' not in body and '热环境参考在' not in body
+
+
+def test_interval_scores_cover_all_admissible_assignments():
+    from services.heat_action_service import HeatActionService
+
+    service = HeatActionService()
+    for t, rh, minimum in product((20, 30, 35, 40), (5, 40, 90), (21, 24, 26, 28, 30)):
+        data = current(temperature=t, humidity=rh, temperature_min=minimum, temperature_max=40)
+        for start in range(1, 5):
+            for end in range(start + 1, 6):
+                possible = [service.calculate_heat_risk(data, d) for d in range(start, end + 1)]
+                levels = {row['risk_level'] for row in possible}
+                value = service.calculate_heat_risk(data, HeatWindow(start, end))
+                assert value['risk_score'] is None and value['risk_score_norm'] is None
+                assert not service.build_risk_reasons(value)
+                assert value['window']['min_score'] == min(row['risk_score'] for row in possible)
+                assert value['window']['max_score'] == max(row['risk_score'] for row in possible)
+                assert value['risk_level'] == (next(iter(levels)) if len(levels) == 1 else None)
+
+
+def test_future_alerts_never_suppress_current_entries(authenticated_client, db_session, monkeypatch):
+    from core.db_models import WeatherAlert
+    from services.user import dashboard_service
+
+    now = utcnow()
+    for i in range(-1, 8):
+        db_session.add(WeatherAlert(
+            location='都昌', alert_date=now - timedelta(minutes=10 * i),
+            alert_type='记录', alert_level='中', description=f'程序检查项{i}',
+        ))
+    db_session.commit()
+    monkeypatch.setattr(dashboard_service, 'get_weather_with_cache', lambda *_: (None, True))
+    monkeypatch.setattr(dashboard_service, 'ensure_user_location_valid', lambda: '都昌')
+    monkeypatch.setattr(dashboard_service, '_dashboard_forecast_days', lambda *_: [])
+    body = authenticated_client.get('/dashboard').get_data(as_text=True)
+    assert '显示最近 5 条站内记录' in body and '共 5 条' not in body
+    assert '程序检查项-1' not in body and '程序检查项4' in body and '程序检查项5' not in body

@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Caregiver-related routes and helpers."""
 import logging
-import math
 from datetime import datetime, timedelta
 
 from flask import current_app, flash, redirect, render_template, request, session, url_for
@@ -11,10 +10,10 @@ from core.db_models import Community, DailyStatus, Debrief, FamilyMember, Pair, 
 from core.extensions import db
 from core.guest import is_guest_user
 from core.time_utils import today_local, utcnow, local_datetime_to_utc
+from core.heat_inputs import checked_weather, heat_ready, heat_notice
 from core.weather import (
-    get_consecutive_hot_days,
+    verified_heat_window,
     get_weather_with_cache,
-    is_qweather_online_weather,
     normalize_location_name,
 )
 from core.usage import log_usage_event
@@ -49,27 +48,11 @@ from ._helpers import (
 
 logger = logging.getLogger(__name__)
 
-_REQUIRED_HEAT_WEATHER_FIELDS = (
-    'temperature',
-    'temperature_max',
-    'temperature_min',
-    'humidity',
-)
 _WEATHER_WAITING_LABEL = '天气更新中'
 
 
 def _heat_weather_available(weather_data):
-    """仅允许字段完整的真实和风天气进入热风险计算。"""
-    if not is_qweather_online_weather(weather_data):
-        return False
-    for field in _REQUIRED_HEAT_WEATHER_FIELDS:
-        try:
-            value = float(weather_data.get(field))
-        except (AttributeError, TypeError, ValueError):
-            return False
-        if not math.isfinite(value):
-            return False
-    return True
+    return heat_ready(weather_data)
 
 
 def _build_weather_waiting_message(pair, action_link):
@@ -87,22 +70,18 @@ def _build_weather_waiting_message(pair, action_link):
 
 def _load_heat_risk(location):
     """读取真实天气并计算热风险；任一步失败都返回不可用状态。"""
-    weather_data, _ = get_weather_with_cache(location)
-    if not _heat_weather_available(weather_data):
-        return weather_data, None, None
+    raw, _ = get_weather_with_cache(location)
+    weather_data = checked_weather(raw)
+    if not weather_data:
+        return None, None, None
     try:
-        consecutive_hot_days = get_consecutive_hot_days(
-            location,
-            today_max=weather_data.get('temperature_max')
-        )
         heat_result = HeatActionService().calculate_heat_risk(
-            weather_data,
-            consecutive_hot_days=consecutive_hot_days
+            weather_data, consecutive_hot_days=verified_heat_window(location, weather_data)
         )
     except Exception:
         logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
         return weather_data, None, None
-    risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
+    risk_label = HEAT_RISK_LABELS.get(heat_result.get('risk_level'))
     return weather_data, heat_result, risk_label
 
 
@@ -251,20 +230,18 @@ def _build_pair_management_context(caregiver_mode=False):
         display_name = resolved.get('display_name') or label or code
         weather_data = weather_by_code.get(code, {}) if code else {}
 
-        weather_available = _heat_weather_available(weather_data)
+        heat_signal = heat_notice(weather_data)
+        weather_data = checked_weather(weather_data)
+        weather_available = weather_data is not None
         risk_label = _WEATHER_WAITING_LABEL
         heat_result = {}
         if weather_available:
             try:
-                consecutive_hot_days = get_consecutive_hot_days(
-                    code or normalize_location_name(pair.community_code),
-                    today_max=weather_data.get('temperature_max')
-                )
-                heat_result = heat_service.calculate_heat_risk(
-                    weather_data,
-                    consecutive_hot_days=consecutive_hot_days
-                )
-                risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
+                window = verified_heat_window(code or normalize_location_name(pair.community_code), weather_data)
+                heat_result = heat_service.calculate_heat_risk(weather_data, consecutive_hot_days=window)
+                level = HEAT_RISK_LABELS.get(heat_result.get('risk_level'))
+                weather_available = level is not None
+                risk_label = level or _WEATHER_WAITING_LABEL
             except Exception:
                 weather_available = False
                 heat_result = {}
@@ -282,9 +259,9 @@ def _build_pair_management_context(caregiver_mode=False):
                 alert_label = f'高温（{float(tmax):.0f}°C）'
             elif tmin is not None and float(tmin) <= 5:
                 alert_kind = 'cold'
-                alert_label = f'寒潮（{float(tmin):.0f}°C）'
+                alert_label = f'低温参考（{float(tmin):g}°C）'
             else:
-                alert_label = '暂无预警'
+                alert_label = '请核对当地预警'
 
         confirmed = bool(status and status.confirmed_at)
         is_overdue = bool(now >= deadline and not confirmed)
@@ -310,6 +287,7 @@ def _build_pair_management_context(caregiver_mode=False):
             'status': status,
             'risk_label': risk_label,
             'heat_result': heat_result,
+            'heat_signal': heat_signal,
             'weather_available': weather_available,
             'alert_kind': alert_kind,
             'alert_label': alert_label,

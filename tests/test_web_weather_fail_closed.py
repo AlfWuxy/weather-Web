@@ -19,14 +19,17 @@ MOCK_WEATHER = {
     'is_demo': True,
 }
 
-REAL_WEATHER = {
-    'temperature': 37.0,
-    'temperature_max': 39.0,
-    'temperature_min': 29.0,
-    'humidity': 70.0,
-    'data_source': 'QWeather',
-    'is_mock': False,
-}
+def _real_weather():
+    return {
+        'observed_at': utcnow().isoformat(), 'temperature_range_source': 'daily',
+        'temperature_range_updated_at': utcnow().isoformat(), 'temperature_range_date': today_local().isoformat(),
+        'temperature': 37.0,
+        'temperature_max': 39.0,
+        'temperature_min': 29.0,
+        'humidity': 70.0,
+        'data_source': 'QWeather',
+        'is_mock': False,
+    }
 
 
 def _login_as(client, user_id, csrf_token='test-csrf-token'):
@@ -77,13 +80,13 @@ def test_heat_weather_guard_rejects_mock_and_missing_critical_fields():
     from services.user.caregiver_service import _heat_weather_available as caregiver_ready
     from services.user.community_service import _heat_weather_available as community_ready
 
-    assert caregiver_ready(REAL_WEATHER) is True
-    assert community_ready(REAL_WEATHER) is True
+    assert caregiver_ready(_real_weather()) is True
+    assert community_ready(_real_weather()) is True
     assert caregiver_ready(MOCK_WEATHER) is False
     assert community_ready(MOCK_WEATHER) is False
 
     for missing_field in ('temperature', 'temperature_max', 'temperature_min', 'humidity'):
-        incomplete = dict(REAL_WEATHER)
+        incomplete = dict(_real_weather())
         incomplete.pop(missing_field)
         assert caregiver_ready(incomplete) is False
         assert community_ready(incomplete) is False
@@ -135,7 +138,7 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
         lambda _location: (dict(MOCK_WEATHER), False),
     )
     monkeypatch.setattr(
-        'services.user.caregiver_service.get_consecutive_hot_days',
+        'services.user.caregiver_service.verified_heat_window',
         lambda *_args, **_kwargs: pytest.fail('mock 天气不应读取连续高温天数'),
     )
 
@@ -219,18 +222,18 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
     _patch_caregiver_location(monkeypatch)
     monkeypatch.setattr(
         'services.user.caregiver_service.get_weather_with_cache',
-        lambda _location: (dict(REAL_WEATHER), False),
+        lambda _location: (dict(_real_weather()), False),
     )
     monkeypatch.setattr(
         'services.user.community_service.get_weather_with_cache',
-        lambda _location: (dict(REAL_WEATHER), False),
+        lambda _location: (dict(_real_weather()), False),
     )
     monkeypatch.setattr(
-        'services.user.caregiver_service.get_consecutive_hot_days',
+        'services.user.caregiver_service.verified_heat_window',
         lambda *_args, **_kwargs: 0,
     )
     monkeypatch.setattr(
-        'services.user.community_service.get_consecutive_hot_days',
+        'services.user.community_service.verified_heat_window',
         lambda *_args, **_kwargs: 0,
     )
 

@@ -9,7 +9,7 @@ import pytest
 from werkzeug.datastructures import MultiDict
 
 from core.db_models import HealthRiskAssessment, User
-from core.time_utils import utcnow
+from core.time_utils import today_local, utcnow
 from services.assessment_inputs import OPTIONS, check_screening
 from services.health_risk_service import HealthRiskService
 from services.user.profile_service import _assessment_stamp
@@ -136,7 +136,6 @@ def test_current_checklist_never_recycles_a_dated_assessment(
     authenticated_client, db_session, monkeypatch, path, status
 ):
     from core.db_models import MedicationReminder, WeatherData
-    from core.time_utils import today_local
     from services.user import dashboard_service as srv
 
     old_record(db_session, delta=timedelta(days=110))
@@ -154,12 +153,14 @@ def test_current_checklist_never_recycles_a_dated_assessment(
     db_session.add(saved)
     db_session.commit()
 
-    now = dict(temperature='24', temperature_max=37, temperature_min=22, humidity=70, aqi=40,
+    now = dict(observed_at=utcnow().isoformat(), temperature_range_date=today_local().isoformat(),
+               temperature_range_updated_at=utcnow().isoformat(), temperature_range_source='daily',
+               temperature='24', temperature_max=37, temperature_min=22, humidity=70, aqi=40,
                weather_condition='合成新时次', data_source='QWeather')
     monkeypatch.setattr(srv, 'ensure_user_location_valid', lambda: '都昌')
     monkeypatch.setattr(srv, 'get_weather_with_cache',
                         lambda *_: (None if status == 'no_weather' else now, True))
-    monkeypatch.setattr(srv, 'get_consecutive_hot_days', lambda *_a, **_k: 1)
+    monkeypatch.setattr(srv, 'verified_heat_window', lambda *_a, **_k: 1)
     monkeypatch.setattr(srv, '_dashboard_forecast_days', lambda *_a, **_k: [])
     monkeypatch.setattr('services.weather_service.WeatherService.identify_extreme_weather',
                         lambda *_a: dict(conditions=[], is_extreme=False))
@@ -196,7 +197,9 @@ def test_current_checklist_never_recycles_a_dated_assessment(
 ])
 def test_rejects_corrupt_dashboard_inputs(changes):
     from services.user.dashboard_service import _dashboard_weather_available
-    data = dict(temperature=22., temperature_min=15., temperature_max=35., humidity=63., data_source='QWeather')
+    data = dict(observed_at=utcnow().isoformat(), temperature_range_date=today_local().isoformat(),
+                temperature_range_updated_at=utcnow().isoformat(), temperature_range_source='daily',
+                temperature=22., temperature_min=15., temperature_max=35., humidity=63., data_source='QWeather')
     assert _dashboard_weather_available(data)
     assert not _dashboard_weather_available({**data, **changes})
 

@@ -80,7 +80,7 @@ def test_dashboard_renders_weather_alert_real_fields_with_local_date(
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     assert '高温预警 · 红色' in html
-    assert '2026-01-02 · 都昌' in html
+    assert '2026-01-02 02:00 · 都昌' in html
     assert '测试预警详情' in html
     assert 'yl-alert-item level-high' in html
     assert '<strong></strong>' not in html

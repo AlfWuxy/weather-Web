@@ -10,15 +10,15 @@ from flask import current_app, render_template, request
 from flask_login import current_user
 
 from core.extensions import db
+from core.heat_inputs import air_available, checked_weather, heat_notice, heat_ready, parse_stamp, LOCAL
 from core.guest import is_guest_user
-from core.time_utils import today_local, utc_to_local_date, utcnow
+from core.time_utils import ensure_utc_aware, today_local, utcnow
 from core.weather import (
     ensure_user_location_valid,
-    get_consecutive_hot_days,
+    verified_heat_window,
     get_qweather_forecast_with_cache,
     get_weather_with_cache,
     is_demo_mode,
-    is_qweather_online_weather,
     resolve_weather_city_label
 )
 from core.db_models import (
@@ -36,13 +36,6 @@ from utils.parsers import safe_json_loads
 from ._common import HEAT_RISK_LABELS, _action_plan
 
 logger = logging.getLogger(__name__)
-
-_REQUIRED_DASHBOARD_WEATHER_FIELDS = (
-    'temperature',
-    'temperature_max',
-    'temperature_min',
-    'humidity',
-)
 
 
 def _clamp(value, lower=0.0, upper=1.0):
@@ -107,7 +100,7 @@ def _dashboard_hero_theme(temperature):
 
 def _dashboard_alert_card(alert):
     """将 WeatherAlert 真字段转换成首页展示字段。"""
-    local_date = utc_to_local_date(alert.alert_date)
+    local_date = ensure_utc_aware(alert.alert_date).astimezone(LOCAL) if alert.alert_date else None
     level_text = (alert.alert_level or '未分级').strip()
     normalized_level = level_text.lower()
     is_high = normalized_level in {'high', 'severe', 'red'} or any(
@@ -116,7 +109,7 @@ def _dashboard_alert_card(alert):
     return {
         'alert_type': alert.alert_type or '天气预警',
         'alert_level': level_text,
-        'alert_date_local': local_date.strftime('%Y-%m-%d') if local_date else '日期未标注',
+        'alert_date_local': local_date.strftime('%Y-%m-%d %H:%M') if local_date else '日期未标注',
         'location': alert.location or '地点未标注',
         'description': alert.description,
         'is_high': is_high,
@@ -131,22 +124,13 @@ def _parse_float(value):
 
 
 def _dashboard_weather_available(weather_data):
-    """真实和风天气且热风险关键输入完整时才允许展示和落库。"""
-    if not isinstance(weather_data, dict):
-        return False
-    for field in _REQUIRED_DASHBOARD_WEATHER_FIELDS:
-        raw = weather_data.get(field)
-        value = _parse_float(raw)
-        if isinstance(raw, bool) or value is None or not math.isfinite(value):
-            return False
-    return (is_qweather_online_weather(weather_data) and
-            0 <= float(weather_data['humidity']) <= 100 and
-            float(weather_data['temperature_min']) <= float(weather_data['temperature_max']))
+    """同一当地日的实况与日预报，只对完整资料计算热环境分。"""
+    return heat_ready(weather_data)
 
 
 def _forecast_weather_context(weather_data):
     """提取真实和风实况中的有限空气质量值，供未来日代理链使用。"""
-    if not is_qweather_online_weather(weather_data):
+    if not air_available(weather_data):
         return {}
     context = {}
     for field in ('pm25', 'aqi'):
@@ -269,11 +253,9 @@ def user_dashboard(force_elder=False):
     weather_source_city = resolve_weather_city_label(user_location)
     weather_data, used_cache = get_weather_with_cache(user_location)
     weather_is_mock = bool(weather_data.get('is_mock')) if isinstance(weather_data, dict) else False
-    weather_available = _dashboard_weather_available(weather_data)
-    if weather_available:
-        weather_data = dict(weather_data)
-        for field in _REQUIRED_DASHBOARD_WEATHER_FIELDS:
-            weather_data[field] = float(weather_data[field])
+    heat_signal = heat_notice(weather_data)
+    weather_data = checked_weather(weather_data, today)
+    weather_available = weather_data is not None
 
     from services.weather_service import WeatherService
     weather_service = WeatherService()
@@ -311,7 +293,7 @@ def user_dashboard(force_elder=False):
     heat_result = None
     heat_risk_label = '暂不可用'
     heat_actions = []
-    hot_peak = False
+    hot_peak = bool(heat_signal)
     if weather_available:
         # 今日页只用这次通过检查的天气。数据库中的同日快照可能属于另一时次。
         weather = SimpleNamespace(**{
@@ -321,88 +303,49 @@ def user_dashboard(force_elder=False):
             )
         })
         weather.is_extreme = extreme_result['is_extreme']
-        threshold = _parse_float(current_app.config.get('HEAT_HOT_DAY_THRESHOLD', 35))
-        if threshold is not None and math.isfinite(threshold):
-            hot_peak = weather.temperature_max >= threshold or weather.temperature >= threshold
-        consecutive_hot_days = get_consecutive_hot_days(
-            user_location,
-            today_max=weather_data.get('temperature_max')
-        )
-        candidate = HeatActionService().calculate_heat_risk(
-            weather_data,
-            consecutive_hot_days=consecutive_hot_days
-        )
+        weather.observed_label = parse_stamp(weather_data['observed_at']).astimezone(LOCAL).strftime('%H:%M')
+        try:
+            candidate = HeatActionService().calculate_heat_risk(
+                weather_data, consecutive_hot_days=verified_heat_window(user_location, weather_data, today)
+            )
+        except (ValueError, TypeError, OverflowError):
+            logger.warning("热环境资料失效，暂停评分")
+            candidate = None
         if isinstance(candidate, dict):
             label = HEAT_RISK_LABELS.get(candidate.get('risk_level'))
             score = candidate.get('risk_score')
-            if label and type(score) in (float, int) and 0 <= score <= 100:
+            if candidate.get('window') or (label and type(score) in (float, int) and 0 <= score <= 100):
                 heat_result = candidate
-                heat_risk_label = label
-                heat_actions = _action_plan(label)
+                heat_risk_label = label or '档位待核实'
+                heat_actions = _action_plan(label) if label else []
     dashboard_hero_theme = _dashboard_hero_theme(
         getattr(weather, 'temperature', None) if weather_available else None
     )
     dashboard_metric_cards = [] if is_guest else _dashboard_metric_cards(current_user.id)
     forecast_days = _dashboard_forecast_days(user_location, today, weather_data)
 
-    # 如果是极端天气，生成预警（避免重复）
+    # 同类同档才去重，异类提醒、未来日期或旧低档不能压住当前信号。
+    end = utcnow()
     if weather_available and extreme_result['is_extreme'] and not used_cache:
-        recent_alert = WeatherAlert.query.filter(
-            WeatherAlert.location.in_(alert_locations),
-            WeatherAlert.alert_date >= utcnow() - timedelta(hours=6)
-        ).first()
-        if not recent_alert:
-            alert = weather_service.generate_weather_alert(user_location, weather_data)
-            if alert:
-                weather_alert = WeatherAlert(
-                    alert_date=utcnow(),
-                    location=alert['location'],
-                    alert_type=alert['alert_type'],
-                    alert_level=alert['alert_level'],
-                    description=alert['description'],
-                    affected_communities=json.dumps([user_location]),
-                    disease_correlation=json.dumps({})
-                )
-                db.session.add(weather_alert)
+        alert = weather_service.generate_weather_alert(user_location, weather_data)
+        if alert:
+            recent_alert = WeatherAlert.query.filter(
+                WeatherAlert.location.in_(alert_locations),
+                WeatherAlert.alert_type == alert['alert_type'],
+                WeatherAlert.alert_level == alert['alert_level'],
+                WeatherAlert.alert_date >= end - timedelta(hours=6), WeatherAlert.alert_date <= end,
+            ).first()
+            if not recent_alert:
+                db.session.add(WeatherAlert(
+                    alert_date=end, location=alert['location'], alert_type=alert['alert_type'],
+                    alert_level=alert['alert_level'], description=alert['description'],
+                    affected_communities=json.dumps([user_location]), disease_correlation=json.dumps({})
+                ))
                 db.session.commit()
-
-    # 获取天气预警（最近24小时）
     alerts = WeatherAlert.query.filter(
-        WeatherAlert.alert_date >= utcnow() - timedelta(days=1),
+        WeatherAlert.alert_date >= end - timedelta(days=1), WeatherAlert.alert_date <= end,
         WeatherAlert.location.in_(alert_locations)
-    ).order_by(WeatherAlert.alert_date.desc()).limit(5).all()
-
-    # 如果没有预警但有极端天气，创建预警
-    if weather_available and not alerts and weather and weather.is_extreme:
-        from services.weather_service import WeatherService
-        weather_service = WeatherService()
-        weather_data = {
-            'temperature': weather.temperature,
-            'temperature_max': weather.temperature_max,
-            'temperature_min': weather.temperature_min,
-            'humidity': weather.humidity,
-            'aqi': weather.aqi,
-            'wind_speed': weather.wind_speed,
-        }
-        recent_alert = WeatherAlert.query.filter(
-            WeatherAlert.location.in_(alert_locations),
-            WeatherAlert.alert_date >= utcnow() - timedelta(hours=6)
-        ).first()
-        if not recent_alert:
-            alert = weather_service.generate_weather_alert(user_location, weather_data)
-            if alert:
-                weather_alert = WeatherAlert(
-                    alert_date=utcnow(),
-                    location=alert['location'],
-                    alert_type=alert['alert_type'],
-                    alert_level=alert['alert_level'],
-                    description=alert['description'],
-                    affected_communities=json.dumps([user_location]),
-                    disease_correlation=json.dumps({})
-                )
-                db.session.add(weather_alert)
-                db.session.commit()
-                alerts = [weather_alert]
+    ).order_by(WeatherAlert.alert_date.desc(), WeatherAlert.id.desc()).limit(5).all()
 
     # 首页不展示用药提醒，打开页面也不能写入提醒的发送时间。
     notifications = []
@@ -434,6 +377,7 @@ def user_dashboard(force_elder=False):
             weather_available=weather_available,
             demo_mode=demo_mode,
             hot_peak=hot_peak,
+            heat_signal=heat_signal,
             emergency_contact=emergency_contact,
             heat_result=heat_result,
             heat_risk_label=heat_risk_label,
@@ -450,6 +394,7 @@ def user_dashboard(force_elder=False):
                          weather_available=weather_available,
                          demo_mode=demo_mode,
                          hot_peak=hot_peak,
+                         heat_signal=heat_signal,
                          heat_result=heat_result,
                          heat_risk_label=heat_risk_label,
                          heat_actions=heat_actions,

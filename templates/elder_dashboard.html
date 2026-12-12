@@ -12,7 +12,7 @@
 {% set elder_risk_context = {
     '今日分数': risk_score if risk_score is not none else '--',
     '体感热': ((heat_result.heat_index|string) ~ '°C') if heat_result and heat_result.heat_index is not none else '--',
-    '夜间最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
+    '预报日最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
     '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '--'
 } %}
 
@@ -24,7 +24,7 @@
                 {% if risk_level in ['high', 'extreme'] %}
                     先别急着出门
                 {% elif hot_peak %}
-                    今天会热，先看回程
+                    有高温提示，先看回程
                 {% elif risk_level == 'medium' %}
                     出门前先准备好
                 {% elif not weather_available %}
@@ -38,14 +38,13 @@
             <p>
                 {% if weather_available %}
                     {{ weather.weather_condition if weather.weather_condition else '天气未知' }},
-                    当前 {{ weather.temperature|round(0) if weather.temperature is not none else '--' }}°C,
+                    {{ weather.observed_label }} 实况 {{ weather.temperature|round(1) if weather.temperature is not none else '--' }}°C，
                     热环境参考为{{ heat_risk_label or '待计算' }}。身体不适时请先求助。
-                    {% if hot_peak %}
-                        <strong>气温达到站内高温参考线，请核对去程、返程和接送安排。</strong>
-                    {% endif %}
+
                 {% else %}
-                    先补水、通风并避免暴晒，不舒服时及时联系家人。
+                    综合参考暂时不能确定，不舒服时请及时求助。
                 {% endif %}
+                {% include 'partials/heat_evidence.html' %}
             </p>
         </div>
 
@@ -53,7 +52,7 @@
             <span>热环境参考 {{ metric_info('heat_risk_score', elder_risk_context, label='查看热环境分数怎么算') }}</span>
             <strong>
                 {% if risk_score is not none %}
-                    {{ risk_score|round(0) }}
+                    {{ risk_score|round(1) }}
                 {% else %}
                     --
                 {% endif %}

@@ -232,3 +232,26 @@ def heat_window(today_max, history=(), site=None, at=None):
         if lower == offset:
             lower += 1
     return HeatWindow(lower, 5)
+
+
+def checked_weather(data, day=None, at=None):
+    """筛掉未确认时刻的空气、未标明单位的风速和非有限数，保留独立热环境输入。"""
+    now = at or utcnow()
+    if not heat_ready(data, day, now):
+        return None
+    clean = dict(data)
+    for key in ('temperature', 'temperature_min', 'temperature_max'):
+        clean[key] = measurement(data[key])
+    clean['humidity'] = measurement(data['humidity'], 0, 100)
+    clean['wind_speed'] = (
+        measurement(data.get('wind_speed'), 0, 150) if data.get('wind_speed_unit') == 'm/s' else None
+    )
+    clean['pressure'] = measurement(data.get('pressure'), 100, 1200)
+    clean['air_quality_available'] = air_available(data, now)
+    if clean['air_quality_available']:
+        clean['aqi'] = measurement(data.get('aqi'), 0, 500)
+        clean['pm25'] = measurement(data.get('pm25'), 0, 5000)
+    else:
+        clean['aqi'] = clean['pm25'] = None
+        clean.pop('air_quality', None)
+    return clean

@@ -41,7 +41,7 @@
 {% set heat_context = {
     '综合分': risk_score if risk_score is not none else '--',
     '体感热': ((heat_result.heat_index|string) ~ '°C') if heat_result and heat_result.heat_index is not none else '--',
-    '夜间最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
+    '预报日最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
     '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '--'
 } %}
 <div class="yl-dashboard-shell">
@@ -65,7 +65,7 @@
                     {% if risk_level in ['high', 'extreme'] %}
                         今天先把外出和防暑安排好。
                     {% elif hot_peak %}
-                        今天气温较高，出发前先看回程。
+                        有高温提示，出发前先看回程。
                     {% elif risk_level == 'medium' %}
                         今天适合提前做一点防护。
                     {% elif not weather_available %}
@@ -78,14 +78,13 @@
                 </h1>
                 <p>
                     {% if weather_available %}
-                        当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，
+                        {{ weather.observed_label }} 实况为{{ weather.weather_condition if weather.weather_condition else '未知' }}，
                         今日热环境参考为 {{ heat_risk_label or '待计算' }}。身体不适时请先求助。
-                        {% if hot_peak %}
-                            <strong>气温达到站内高温参考线，请核对去程、返程和接送安排。</strong>
-                        {% endif %}
+
                     {% else %}
                         天气正在更新，风险等级暂不显示。你仍可查看通用防护和附近避暑资源。
                     {% endif %}
+                    {% include 'partials/heat_evidence.html' %}
                 </p>
 
                 <div class="yl-academic-actions">
@@ -120,7 +119,7 @@
                     <span>当前温度</span>
                     <strong>
                     {% if weather_available and weather.temperature is not none %}
-                        <span class="yl-count" data-target="{{ weather.temperature }}" data-decimals="0">{{ weather.temperature }}</span>
+                        <span class="yl-count" data-target="{{ weather.temperature }}" data-decimals="1">{{ weather.temperature }}</span>
                     {% else %}
                         --
                     {% endif %}<small>°C</small>
@@ -142,7 +141,7 @@
                         <span>热环境参考 {{ metric_info('heat_risk_score', heat_context) }}</span>
                         <strong class="{{ risk_score_class }}">
                             {% if risk_score is not none %}
-                                <span class="yl-count" data-target="{{ risk_score }}" data-decimals="0">{{ risk_score }}</span>
+                                <span class="yl-count" data-target="{{ risk_score }}" data-decimals="1">{{ risk_score }}</span>
                             {% else %}
                                 --
                             {% endif %}
@@ -174,7 +173,7 @@
                 <div class="yl-academic-table">
                     <div><span>湿度</span><strong>{{ weather.humidity if weather_available and weather.humidity is not none else '--' }}{% if weather_available and weather.humidity is not none %}%{% endif %}</strong></div>
                     <div><span>气压</span><strong>{{ weather.pressure if weather_available and weather.pressure is not none else '--' }}{% if weather_available and weather.pressure is not none %} hPa{% endif %}</strong></div>
-                    <div><span>风速</span><strong>{{ weather.wind_speed if weather_available and weather.wind_speed is not none else '--' }}{% if weather_available and weather.wind_speed is not none %} m/s{% endif %}</strong></div>
+                    <div><span>风速</span><strong>{{ weather.wind_speed|round(1) if weather_available and weather.wind_speed is not none else '--' }}{% if weather_available and weather.wind_speed is not none %} m/s{% endif %}</strong></div>
                     <div><span>AQI</span><strong>{{ weather.aqi if weather_available and weather.aqi is not none else '--' }}</strong></div>
                 </div>
             </aside>
@@ -198,7 +197,7 @@
         <section class="yl-section yl-fade-up yl-fade-up-d1 mb-3 yl-panel yl-panel-wide yl-panel-alerts">
             <div class="section-heading compact">
                 <span class="section-kicker"><i class="bi bi-exclamation-triangle"></i> 近 24 小时的天气记录</span>
-                <h3 style="font-size:1.2rem; margin:4px 0 0;">共 {{ alerts|length }} 条，当前状态请查最新正式预警</h3>
+                <h3 style="font-size:1.2rem; margin:4px 0 0;">显示最近 {{ alerts|length }} 条站内记录，当前状态请查最新正式预警</h3>
             </div>
             <div class="yl-alert-list mt-3">
                 {% for a in alerts %}
@@ -354,7 +353,7 @@
             <div class="yl-forecast-row mt-3">
                 {% if forecast_days %}
                     {% for d in forecast_days %}
-                    <div class="day" data-risk="{{ d.risk_level or 'low' }}">
+                    <div class="day" data-risk="{{ d.risk_level or 'unknown' }}">
                         {% set forecast_context = {
                             '限幅前评分': d.composite_pre_clip_score if d.composite_pre_clip_score is not none else '--',
                             '最终评分': d.composite_final_score if d.composite_final_score is not none else '--',

@@ -4,7 +4,7 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
-from core.time_utils import today_local
+from core.time_utils import today_local, utcnow
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +63,8 @@ def test_dashboard_renders_temperature_and_registered_metric_widgets(client, db_
     monkeypatch.setattr(
         'services.user.dashboard_service.get_weather_with_cache',
         lambda location: ({
+            'observed_at': utcnow().isoformat(), 'temperature_range_source': 'daily',
+            'temperature_range_updated_at': utcnow().isoformat(), 'temperature_range_date': today_local().isoformat(),
             'temperature': 27.5,
             'temperature_max': 30,
             'temperature_min': 22,
@@ -148,6 +150,10 @@ def test_dashboard_forecast_uses_qweather_cards(client, db_session, monkeypatch)
     monkeypatch.setattr(
         'services.user.dashboard_service.get_weather_with_cache',
         lambda _location: ({
+            'observed_at': utcnow().isoformat(), 'temperature_range_source': 'daily',
+            'temperature_range_updated_at': utcnow().isoformat(), 'temperature_range_date': today_local().isoformat(),
+            'air_quality_available': True, 'air_observed_at': utcnow().isoformat(),
+            'aqi_standard': 'cn-mee',
             'temperature': 27,
             'temperature_max': 30,
             'temperature_min': 22,

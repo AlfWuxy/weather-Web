@@ -2,7 +2,6 @@
 """Public-facing business logic extracted from blueprints."""
 import json
 import logging
-import math
 import secrets
 from datetime import timedelta
 from urllib.parse import urlparse
@@ -12,14 +11,14 @@ from flask_login import current_user, login_user, logout_user
 from sqlalchemy import or_
 
 from core.constants import GUEST_ID_PREFIX
+from core.heat_inputs import checked_weather, heat_notice
 from core.extensions import db
 from core.security import hash_identifier, hash_pair_token, hash_short_code, rate_limit_key, verify_pair_token
 from core.time_utils import today_local, utcnow, ensure_utc_aware
 from core.usage import log_usage_event
 from core.weather import (
-    get_consecutive_hot_days,
+    verified_heat_window,
     get_weather_with_cache,
-    is_qweather_online_weather,
     normalize_location_name,
 )
 from core.guest import GuestUser, guest_experience_error_response, is_guest_user
@@ -36,7 +35,7 @@ from core.db_models import (
     User
 )
 from services.heat_action_service import HeatActionService
-from utils.parsers import parse_bool, parse_float
+from utils.parsers import parse_bool
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
 from utils.validators import (
@@ -74,20 +73,23 @@ IDENTITY_SCOPED_SESSION_KEYS = frozenset({
     'guest_id',
 })
 
-_HEAT_RISK_WEATHER_FIELDS = (
-    'temperature',
-    'temperature_max',
-    'temperature_min',
-    'humidity',
-)
 
-
-def _heat_risk_weather_is_ready(weather_data):
-    """生产热风险只接受来源明确且关键字段齐全的真实天气。"""
-    if not is_qweather_online_weather(weather_data):
-        return False
-    values = [parse_float(weather_data.get(field)) for field in _HEAT_RISK_WEATHER_FIELDS]
-    return all(value is not None and math.isfinite(value) for value in values)
+def _public_heat(location, raw, day=None):
+    """没有完整分数也保留独立高温信号，不输出虚构的低档。"""
+    signal = heat_notice(raw)
+    limited = {'heat_signal': signal} if signal else None
+    data = checked_weather(raw, day)
+    if not data:
+        return limited, None, None, []
+    data['heat_signal'] = signal
+    service = HeatActionService()
+    try:
+        result = service.calculate_heat_risk(
+            data, consecutive_hot_days=verified_heat_window(location, data, day)
+        )
+    except (TypeError, ValueError, OverflowError):
+        return limited, None, None, []
+    return data, result, HEAT_RISK_LABELS.get(result.get('risk_level')), service.build_risk_reasons(result)
 
 
 def _store_pair_token(token):
@@ -546,23 +548,9 @@ def _build_action_context(pair, status_date):
         community_code=pair.community_code,
         is_active=True
     ).all()
-    if not _heat_risk_weather_is_ready(weather_data):
-        status = _get_or_create_daily_status(pair, status_date, None)
-        return status, [], resources, None, None, None, []
-
-    heat_service = HeatActionService()
-    consecutive_hot_days = get_consecutive_hot_days(
-        location,
-        today_max=weather_data.get('temperature_max')
-    )
-    heat_result = heat_service.calculate_heat_risk(
-        weather_data,
-        consecutive_hot_days=consecutive_hot_days
-    )
-    risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
-    risk_reasons = heat_service.build_risk_reasons(heat_result)
+    weather_data, heat_result, risk_label, risk_reasons = _public_heat(location, weather_data, status_date)
     status = _get_or_create_daily_status(pair, status_date, risk_label)
-    actions = _action_plan(risk_label)
+    actions = _action_plan(risk_label) if risk_label else []
     return status, actions, resources, weather_data, heat_result, risk_label, risk_reasons
 
 
@@ -1240,29 +1228,8 @@ def render_cooling_resources_page(community, resource_type, has_ac_raw, is_acces
 def render_public_risk_page(location):
     location = normalize_location_name(location) if location else normalize_location_name(None)
     weather_data, _ = get_weather_with_cache(location)
-    if not _heat_risk_weather_is_ready(weather_data):
-        return render_template(
-            'risk.html',
-            location=location,
-            weather=None,
-            heat_result=None,
-            risk_label=None,
-            actions=[],
-            risk_reasons=[]
-        )
-
-    heat_service = HeatActionService()
-    consecutive_hot_days = get_consecutive_hot_days(
-        location,
-        today_max=weather_data.get('temperature_max')
-    )
-    heat_result = heat_service.calculate_heat_risk(
-        weather_data,
-        consecutive_hot_days=consecutive_hot_days
-    )
-    risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
-    actions = _action_plan(risk_label)
-    risk_reasons = heat_service.build_risk_reasons(heat_result)
+    weather_data, heat_result, risk_label, risk_reasons = _public_heat(location, weather_data)
+    actions = _action_plan(risk_label) if risk_label else []
     return render_template(
         'risk.html',
         location=location,
