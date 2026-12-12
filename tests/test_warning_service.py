@@ -268,3 +268,30 @@ def test_subsecond_issuance_and_expiration_do_not_round_down(site):
     assert service.get_warning_snapshot("都昌")["warnings"][0]["phase"] == "active"
     site.now = expires
     assert service.get_warning_snapshot("都昌")["status"] == "ended"
+
+
+@pytest.mark.parametrize("entry", ["headline", "description", "attributions", "id", "senderName"])
+@pytest.mark.parametrize("candidate", ["138" + "0" * 8, "１３８-００００ ００００", "3" * 17 + "X", "a@example.invalid"])
+def test_private_content_is_unavailable_before_caching(site, entry, candidate):
+    site.payload = _payload(_alert())
+    if entry == "attributions":
+        site.payload["metadata"]["attributions"].append(candidate)
+    else:
+        site.payload["alerts"][0][entry] = candidate
+    assert service.get_warning_snapshot("都昌") == service._unavailable()
+    assert not service._LOCAL_WARNING_CACHE
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_private_content_cannot_reappear_from_cache(site, shared):
+    if shared:
+        site.redis = MemoryRedis()
+    site.payload = _payload(_alert())
+    assert service.get_warning_snapshot("都昌")["status"] == "active"
+    cache = site.redis.values if shared else service._LOCAL_WARNING_CACHE
+    key = next(iter(cache))
+    record = json.loads(cache[key])
+    record["body"]["messages"][0]["instruction"] = "138" + "0" * 8
+    cache[key] = json.dumps(record)
+    site.allowed = False
+    assert service.get_warning_snapshot("都昌") == service._unavailable()

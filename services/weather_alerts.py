@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from graphlib import TopologicalSorter
+from unicodedata import normalize
 import re
 
 
@@ -40,6 +41,10 @@ def _text(value, required=False):
         return ""
     _require(isinstance(value, str) and (not required or value.strip()))
     _require(not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", value))
+    # 不把疑似私人号码带入共享缓存、家庭端和转发材料，也不截短原文或署名。
+    compact = re.sub(r"[\s()\u200b\u200c\u200d\-\u2010-\u2015]", "", normalize("NFKC", value))
+    _require(not re.search(r"(?<!\d)(?:1[3-9]\d{9}|\d{17}[\dXx])(?!\d)", compact))
+    _require(not re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", value))
     return value
 
 
