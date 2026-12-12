@@ -10,9 +10,10 @@ from flask_login import current_user, login_required
 from core.constants import DEFAULT_CITY_LABEL
 from core.guest import is_guest_user
 from core.heat_inputs import heat_notice, measurement, outdoor_notices, trusted
+from core.hourly_reference import validate_reference
 from core.notifications import create_notification
 from core.security import csrf_failure_response, validate_csrf
-from core.time_utils import now_local, today_local
+from core.time_utils import now_local, today_local, utcnow
 from core.weather import (
     ensure_user_location_valid,
     get_qweather_forecast_with_cache,
@@ -177,30 +178,29 @@ def _api_current_weather():
 
 
 def _api_weather_nowcast():
-    """获取未来小时级降水时间轴（短临预报）"""
-    location = sanitize_input(request.args.get('location'), max_length=100)
-    if location:
-        location = normalize_location_name(location)
-    else:
-        location = ensure_user_location_valid()
+    """逐小时参考只使用服务端县级点，不查询家庭位置或转发来访参数。"""
+    def response(data, *, success=True, code=200):
+        result = jsonify({'success': success, 'data': data})
+        result.headers['Cache-Control'] = 'private, no-store'
+        return result, code
 
+    empty = {'available': False, 'timeline': [], 'reason': 'hourly_unverified'}
+    args = request.args.getlist('hours')
+    if args and (len(args) != 1 or args[0] not in {str(i) for i in range(1, 25)}):
+        return response(empty, success=False, code=400)
+    hours = int(args[0]) if args else 6
+    if current_app.config.get('DEMO_MODE'):
+        return response(empty)
+    service = get_weather_fetcher()
+    if service is None or not callable(getattr(service, 'get_short_term_nowcast', None)):
+        return response(empty, success=False)
     try:
-        hours = int(request.args.get('hours', 6))
-    except Exception:
-        hours = 6
-    hours = max(1, min(hours, 24))
-
-    weather_service = get_weather_fetcher()
-    if weather_service is None or not hasattr(weather_service, 'get_short_term_nowcast'):
-        return jsonify({'success': False, 'message': '短临服务未启用', 'data': {'available': False, 'timeline': []}})
-
-    try:
-        nowcast = weather_service.get_short_term_nowcast(location, hours=hours)
-    except (ValueError, TypeError, RuntimeError, OSError) as exc:
-        logger.warning("Nowcast fetch failed: %s", exc)
-        nowcast = {'available': False, 'timeline': [], 'reason': 'fetch_failed'}
-
-    return jsonify({'success': True, 'data': nowcast})
+        data = service.get_short_term_nowcast(DEFAULT_CITY_LABEL, hours=hours)
+        if validate_reference(data, hours=hours, now=utcnow()):
+            return response(data)
+    except (*API_EXCEPTIONS, OverflowError, AttributeError):
+        logger.warning("县级小时天气暂未通过核实")
+    return response(empty)
 
 
 def api_v1_current_weather():

@@ -958,112 +958,44 @@ class WeatherService:
         return merged
 
     def get_short_term_nowcast(self, city="都昌", hours=6):
-        """获取未来小时级降水时间轴（短临交互数据）。"""
-        logger = logging.getLogger(__name__)
-        hours = max(1, min(int(hours or 6), 24))
-        location = self._get_location(city)
-        parsed = self._parse_lon_lat(location)
-        if not parsed:
-            return {
-                'available': False,
-                'source': 'Open-Meteo',
-                'reason': 'location_not_lon_lat',
-                'timeline': []
-            }
-        lon, lat = parsed
+        """小时参考固定使用配置的县级经纬度，不外发来访者位置或行程。"""
+        from core import hourly_reference as hourly
+        from core.time_utils import utcnow
 
+        if type(hours) is not int or not 1 <= hours <= 24:
+            return hourly.unavailable('invalid_hours')
+        point = hourly.county_point(self.canonical_location, self.default_location)
+        if point is None:
+            return hourly.unavailable('invalid_reference')
+        lon, lat = point
+        params = {
+            'latitude': lat,
+            'longitude': lon,
+            'hourly': 'precipitation_probability,precipitation,temperature_2m',
+            'forecast_hours': hours + 1,  # 最后一小时的降水要读右端点。
+            'timezone': 'Asia/Shanghai',
+            'timeformat': 'iso8601',
+            'temperature_unit': 'celsius',
+            'precipitation_unit': 'mm',
+        }
+        started = utcnow()
+        start_ts = time.perf_counter()
         try:
-            url = "https://api.open-meteo.com/v1/forecast"
-            params = {
-                'latitude': lat,
-                'longitude': lon,
-                'hourly': 'precipitation_probability,precipitation,temperature_2m,weather_code',
-                'forecast_hours': hours,
-                'timezone': 'Asia/Shanghai'
-            }
-            start_ts = time.perf_counter()
-            response = requests.get(url, params=params, timeout=10)
+            response = requests.get(
+                "https://api.open-meteo.com/v1/forecast", params=params, timeout=10, allow_redirects=False
+            )
             _record_external_api_timing(
-                'openmeteo_nowcast_hourly',
-                (time.perf_counter() - start_ts) * 1000,
-                response.status_code
+                'openmeteo_nowcast_hourly', (time.perf_counter() - start_ts) * 1000, response.status_code
             )
             if response.status_code != 200:
-                return {
-                    'available': False,
-                    'source': 'Open-Meteo',
-                    'reason': f'http_{response.status_code}',
-                    'timeline': []
-                }
+                return hourly.unavailable('http_status')
             payload = response.json()
-            hourly = payload.get('hourly') or {}
-            times = hourly.get('time') or []
-            pops = hourly.get('precipitation_probability') or []
-            precs = hourly.get('precipitation') or []
-            temps = hourly.get('temperature_2m') or []
-            wcodes = hourly.get('weather_code') or []
+        except (requests.RequestException, ValueError, TypeError, OSError, RuntimeError, OverflowError):
+            return hourly.unavailable('request_failed')
+        return hourly.normalize_reference(
+            payload, point=point, hours=hours, started=started, received=utcnow()
+        )
 
-            size = min(hours, len(times), len(pops), len(precs), len(temps))
-            timeline = []
-            for i in range(size):
-                pop = self._safe_float(pops[i], 0.0) or 0.0
-                entry = {
-                    'time': str(times[i]),
-                    'precipitation_probability': round(pop, 1),
-                    'precipitation_mm': round(self._safe_float(precs[i], 0.0) or 0.0, 2),
-                    'temperature': round(self._safe_float(temps[i], 0.0) or 0.0, 1),
-                    'condition': self._weather_code_to_text(wcodes[i] if i < len(wcodes) else None),
-                    'risk_level': '高' if pop >= 70 else '中' if pop >= 40 else '低'
-                }
-                timeline.append(entry)
-
-            peak = max(timeline, key=lambda x: x.get('precipitation_probability', 0), default=None)
-            rain_threshold = 40.0
-            rain_windows = []
-            current_window = None
-            for item in timeline:
-                prob = self._safe_float(item.get('precipitation_probability'), 0.0) or 0.0
-                raining = prob >= rain_threshold
-                if raining and current_window is None:
-                    current_window = {
-                        'start_time': item.get('time'),
-                        'end_time': item.get('time'),
-                        'max_probability': prob
-                    }
-                elif raining and current_window is not None:
-                    current_window['end_time'] = item.get('time')
-                    current_window['max_probability'] = max(current_window['max_probability'], prob)
-                elif (not raining) and current_window is not None:
-                    rain_windows.append(current_window)
-                    current_window = None
-            if current_window is not None:
-                rain_windows.append(current_window)
-
-            next_rain = rain_windows[0] if rain_windows else None
-            replay_meta = {
-                'frame_interval_minutes': 60,
-                'total_frames': len(timeline)
-            }
-            return {
-                'available': bool(timeline),
-                'source': 'Open-Meteo',
-                'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                'timeline': timeline,
-                'peak': peak,
-                'rain_window': next_rain,
-                'rain_windows': rain_windows,
-                'rain_probability_threshold': rain_threshold,
-                'replay': replay_meta
-            }
-        except Exception as exc:
-            logger.warning("Open-Meteo短临时间轴调用失败: %s", exc)
-            return {
-                'available': False,
-                'source': 'Open-Meteo',
-                'reason': 'exception',
-                'timeline': []
-            }
-    
     def _get_mock_weather(self):
         """兼容旧的缺失标记。禁止随机生成天气。"""
         return {'is_mock': True, 'data_source': 'Unavailable', 'weather_condition': '暂无数据'}
