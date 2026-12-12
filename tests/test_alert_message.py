@@ -542,3 +542,44 @@ def test_optional_weather_failure_cannot_block_an_official_update(trial, monkeyp
     assert trial.run(NOW)["sent"] == 0
     trial.snapshot = _snapshot(_row("B", message_type="update", supersedes=["A"]))
     assert trial.run(NOW)["sent"] == 1
+
+
+def test_reference_point_is_checked_once_per_owner(trial, db_session, monkeypatch):
+    from services.push import dispatch
+
+    for index in range(2, 8):
+        _pair(db_session, trial.user.id, index)
+    db_session.commit()
+    calls = []
+
+    def resolve(query, *, user_id):
+        calls.append((query, user_id))
+        return {"location_code": POINT, "provider": "map"}
+
+    monkeypatch.setattr(dispatch, "resolve_location", resolve)
+    assert trial.run(NOW)["sent"] == 1
+    assert calls == [("都昌县", trial.user.id)]
+
+
+@pytest.mark.parametrize("status", [200, 302, 503, None, "malformed"])
+def test_transport_failure_cannot_be_an_acknowledgement(app, status, monkeypatch, caplog):
+    from services.push import dispatch, wxpusher
+
+    app.config["WXPUSHER_APP_TOKEN"] = "fixture-only"
+    uid = "sample-recipient"
+    payload = {"code": 1000, "data": [{"uid": uid, "status": "success", "code": 1000}]}
+    secret = "synthetic-private-response"
+
+    def send(url, **kwargs):
+        assert kwargs["allow_redirects"] is False
+        if status is None:
+            raise TimeoutError(secret)
+        if status == "malformed":
+            return SimpleNamespace(status_code=200, json=lambda: [secret], content=True)
+        return SimpleNamespace(status_code=status, json=lambda: payload, content=True)
+
+    monkeypatch.setattr(wxpusher.requests, "post", send)
+    with app.app_context(), caplog.at_level("INFO"):
+        response = wxpusher.send(uid, "合成标题", "合成预警")
+    assert dispatch._accepted(response, uid) is (status == 200)
+    assert secret not in repr(response) + caplog.text

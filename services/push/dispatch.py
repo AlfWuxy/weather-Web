@@ -284,6 +284,7 @@ def _subscribers(at, owner=None):
     if owner is not None:
         rows = rows.filter(Pair.caregiver_id == owner)
     subscribers = {}
+    verified = {}
     for row in rows:
         uid = (row.wxpusher_uid or "").strip()
         if not uid or any((v or "").strip().lower().startswith("qa_")
@@ -293,8 +294,14 @@ def _subscribers(at, owner=None):
             continue
         labels = _cfg("CITY_LOCATION_MAP")
         if owner is None:
-            fixed = resolve_location(DEFAULT_CITY_LABEL, user_id=row.caregiver_id)
-            if fixed.get("provider") != "map" or fixed.get("location_code") != labels[DEFAULT_CITY_LABEL]:
+            if row.caregiver_id not in verified:
+                try:
+                    fixed = resolve_location(DEFAULT_CITY_LABEL, user_id=row.caregiver_id)
+                    verified[row.caregiver_id] = (fixed.get("provider") == "map"
+                                                  and fixed.get("location_code") == labels[DEFAULT_CITY_LABEL])
+                except Exception:
+                    verified[row.caregiver_id] = False
+            if not verified[row.caregiver_id]:
                 continue
         if (row.community_code or "").strip() not in _COUNTY_LABELS:
             continue
