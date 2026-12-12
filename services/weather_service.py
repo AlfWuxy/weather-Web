@@ -3,6 +3,7 @@
 模块一：天气预警服务
 功能：自动天气数据采集、极端天气识别与定义、天气疾病相关分析、宏观气象风险预警
 """
+import hashlib
 import logging
 import math
 import os
@@ -21,6 +22,7 @@ from services.qweather_auth import (
     is_qweather_configured,
 )
 from services.qweather_budget import reserve_qweather_request
+from core.heat_inputs import measurement
 from core.time_utils import today_local
 
 class WeatherService:
@@ -217,45 +219,51 @@ class WeatherService:
                 if not isinstance(now, dict):
                     logger.warning("和风天气API缺少实况字段，尝试备用API")
                     return self._get_fallback_weather(city, logger)
-                temp_val = self._safe_float(now.get('temp'))
-                humidity_val = self._safe_float(now.get('humidity'))
-                if (
-                    temp_val is None
-                    or humidity_val is None
-                    or not math.isfinite(temp_val)
-                    or not math.isfinite(humidity_val)
-                ):
-                    logger.warning("和风天气API关键实况字段不完整，尝试备用API")
+                temp_val = measurement(now.get('temp'))
+                humidity_val = measurement(now.get('humidity'), 0, 100)
+                if temp_val is None:
+                    logger.warning("和风天气实况气温无效，尝试备用源")
                     return self._get_fallback_weather(city, logger)
+                # V7 实况为 km/h，站内强风规则和页面使用 m/s。
+                speed = measurement(now.get('windSpeed'), 0, 500)
                 result = {
                     'temperature': temp_val,
-                    # 优先使用真实日极值，必要时回退到小时序列推导
+                    # 日预报和小时估计保留不同出处，不能把下一天的高温算到今天。
                     'temperature_max': None,
                     'temperature_min': None,
                     'temperature_estimated': True,
                     'temperature_range_source': 'unavailable',
                     'temperature_range_confidence': 'none',
                     'humidity': humidity_val,
-                    'pressure': self._safe_float(now.get('pressure')),
-                    'weather_condition': now.get('text', '晴'),
-                    'wind_speed': self._safe_float(now.get('windSpeed')),
+                    'pressure': measurement(now.get('pressure'), 100, 1200),
+                    'weather_condition': now.get('text') if isinstance(now.get('text'), str) else '',
+                    'wind_speed': speed / 3.6 if speed is not None else None,
+                    'wind_speed_unit': 'm/s',
                     'wind_dir': now.get('windDir', ''),
                     'feels_like': self._safe_float(now.get('feelsLike'), temp_val),
                     'pm25': None,
                     'aqi': None,
                     'location': city,
-                    'update_time': now.get('obsTime', datetime.now().strftime('%Y-%m-%d %H:%M')),
+                    'observed_at': now.get('obsTime'),
+                    'update_time': now.get('obsTime'),
+                    'weather_point_hash': hashlib.sha256(str(location).encode()).hexdigest(),
+                    'air_quality_available': False,
+                    'air_observed_at': None,
                     'is_mock': False,
                     'data_source': 'QWeather'
                 }
 
-                tmax, tmin, range_source, range_confidence = self._resolve_qweather_current_temperature_range(location)
+                tmax, tmin, range_source, range_confidence, *evidence = (
+                    self._resolve_qweather_current_temperature_range(location)
+                )
                 if tmax is not None and tmin is not None:
                     result['temperature_max'] = tmax
                     result['temperature_min'] = tmin
                     result['temperature_estimated'] = (range_source != 'daily')
                     result['temperature_range_source'] = range_source
                     result['temperature_range_confidence'] = range_confidence
+                    if evidence:
+                        result.update(evidence[0])
                 
                 # 空气质量失败不影响实时天气主链路。
                 air_quality = self._get_qweather_air_quality(location, logger)
@@ -338,38 +346,28 @@ class WeatherService:
                 return {}
 
             indexes = payload.get('indexes') or []
-            # 健康风险阈值优先采用中国 AQI 标准，不能依赖上游数组顺序。
-            local_index = None
-            for preferred_code in ('cn-mee', 'cn-mee-1h'):
-                local_index = next(
-                    (
-                        item for item in indexes
-                        if isinstance(item, dict)
-                        and str(item.get('code') or '').lower() == preferred_code
-                    ),
-                    None,
-                )
-                if local_index:
-                    break
-            if local_index is None:
-                # 非中国部署仍允许使用当地标准，排除 0-10 量纲的通用 QAQI。
-                local_index = next(
-                    (
-                        item for item in indexes
-                        if isinstance(item, dict)
-                        and str(item.get('code') or '').lower() != 'qaqi'
-                    ),
-                    None,
-                )
-
+            # v1 的当前响应未提供独立观测时刻。保留来源，不借用实况或抓取时刻。
             result = {}
-            if local_index:
-                aqi = self._safe_float(local_index.get('aqi'))
-                if aqi is not None and math.isfinite(aqi) and 0 <= aqi <= 500:
+            if not isinstance(indexes, list):
+                return result
+            for code in ('cn-mee', 'cn-mee-1h'):
+                candidates = [
+                    item for item in indexes if isinstance(item, dict)
+                    and str(item.get('code') or '').strip().lower() == code
+                ]
+                if not candidates:
+                    continue
+                if len(candidates) != 1:
+                    break
+                local_index = candidates[0]
+                aqi = measurement(local_index.get('aqi'), 0, 500)
+                if aqi is not None:
                     result['aqi'] = int(round(aqi))
-                category = str(local_index.get('category') or '').strip()
-                if category:
-                    result['air_quality'] = category
+                    result['aqi_standard'] = code
+                    category = local_index.get('category')
+                    if isinstance(category, str) and category.strip():
+                        result['air_quality'] = category.strip()
+                break
 
             pollutants = payload.get('pollutants') or []
             pm25_item = next(
@@ -381,11 +379,12 @@ class WeatherService:
                 None,
             )
             concentration = pm25_item.get('concentration') if pm25_item else None
-            pm25 = self._safe_float(
-                concentration.get('value') if isinstance(concentration, dict) else None
-            )
-            if pm25 is not None and math.isfinite(pm25) and pm25 >= 0:
-                result['pm25'] = pm25
+            if isinstance(concentration, dict) and concentration.get('unit') in (
+                'μg/m3', 'µg/m3', 'μg/m³', 'µg/m³', 'ug/m3',
+            ):
+                pm25 = measurement(concentration.get('value'), 0, 5000)
+                if pm25 is not None:
+                    result['pm25'] = pm25
             return result
         except requests.exceptions.Timeout:
             logger.debug("空气质量 v1 请求超时")
@@ -564,8 +563,18 @@ class WeatherService:
                     invalidate_qweather_token()
                 return None, None, 'none'
             hourly = payload.get('hourly') or []
-            temps = [item.get('temp') for item in hourly if isinstance(item, dict)]
-            return self._derive_temperature_range(temps)
+            if not isinstance(hourly, list) or not 4 <= len(hourly) <= 24:
+                return None, None, 'none'
+            hours = [
+                [row.get('fxTime'), measurement(row.get('temp'))]
+                for row in hourly if isinstance(row, dict)
+            ]
+            if len(hours) != len(hourly) or any(value is None for _, value in hours):
+                return None, None, 'none'
+            return (*self._derive_temperature_range([value for _, value in hours]), {
+                'temperature_range_hours': hours,
+                'temperature_range_updated_at': payload.get('updateTime'),
+            })
         except Exception as exc:
             logger.debug("获取和风 hourly 高低温失败: %s", exc)
             return None, None, 'none'
@@ -610,12 +619,12 @@ class WeatherService:
 
     def _resolve_qweather_current_temperature_range(self, location):
         """获取当前天气所需温差：daily 优先，失败则回退 hourly。"""
-        tmax, tmin = self._get_qweather_today_extremes(location)
+        tmax, tmin, *daily = self._get_qweather_today_extremes(location)
         if tmax is not None and tmin is not None:
-            return tmax, tmin, 'daily', 'high'
-        tmax_hourly, tmin_hourly, confidence = self._get_qweather_hourly_extremes(location)
-        if tmax_hourly is not None and tmin_hourly is not None:
-            return tmax_hourly, tmin_hourly, 'hourly', confidence
+            return tmax, tmin, 'daily', 'high', *daily
+        high, low, confidence, *hours = self._get_qweather_hourly_extremes(location)
+        if high is not None and low is not None:
+            return high, low, 'hourly', confidence, *hours
         return None, None, 'unavailable', 'none'
 
     def _get_qweather_today_extremes(self, location):
@@ -652,15 +661,21 @@ class WeatherService:
                 if str(payload.get('code')) == '401':
                     invalidate_qweather_token()
                 return None, None
-            daily = payload.get('daily') or []
-            if not daily:
+            daily = payload.get('daily')
+            if not isinstance(daily, list):
                 return None, None
-            today = daily[0]
-            tmax = self._safe_float(today.get('tempMax'))
-            tmin = self._safe_float(today.get('tempMin'))
-            if tmax is None or tmin is None:
+            stamp = today_local().isoformat()
+            matches = [row for row in daily if isinstance(row, dict) and row.get('fxDate') == stamp]
+            if len(matches) != 1:
                 return None, None
-            return round(tmax, 1), round(tmin, 1)
+            tmax = measurement(matches[0].get('tempMax'))
+            tmin = measurement(matches[0].get('tempMin'))
+            if tmax is None or tmin is None or tmax < tmin:
+                return None, None
+            return tmax, tmin, {
+                'temperature_range_date': stamp,
+                'temperature_range_updated_at': payload.get('updateTime'),
+            }
         except Exception as exc:
             logger.debug("获取当日高低温失败（将回退估算）: %s", exc)
             return None, None
@@ -1221,7 +1236,7 @@ class WeatherService:
             extreme_conditions.append({
                 'type': '高温',
                 'severity': '高',
-                'description': f"当前温度{temp_now}°C，极易引发中暑、心脑血管疾病"
+                'description': f"实况气温 {temp_now:g}°C，出门前请核对回程天气和避暑安排"
             })
         
         # 低温
@@ -1236,25 +1251,19 @@ class WeatherService:
         temp_max = self._safe_float(weather_data.get('temperature_max'))
         temp_min = self._safe_float(weather_data.get('temperature_min'))
         temp_range_source = str(weather_data.get('temperature_range_source') or '').strip().lower()
-        temp_range_confidence = str(weather_data.get('temperature_range_confidence') or '').strip().lower()
         if temp_max is not None and temp_min is not None:
             temp_diff = temp_max - temp_min
         else:
             temp_diff = None
 
-        # 明确标记 unavailable/heuristic 的来源不参与高风险温差规则
-        range_usable = True
-        if temp_range_source in {'unavailable', 'heuristic'}:
-            range_usable = False
-        # 小时样本过少时，保守地不触发“温差过大”强规则
-        if temp_range_source == 'hourly' and temp_range_confidence == 'none':
-            range_usable = False
+        # 未来小时段可能跨午夜，不能当作今日日温差。
+        range_usable = temp_range_source not in {'unavailable', 'heuristic', 'hourly'}
 
         if temp_diff is not None and temp_diff > 15 and range_usable:
             extreme_conditions.append({
                 'type': '温差过大',
                 'severity': '中',
-                'description': f"日温差达{temp_diff}°C，易引发感冒、关节炎复发"
+                'description': f"预报日温差 {temp_diff:g}°C，请按出发和返程的气温准备衣物"
             })
         
         # 高湿度
@@ -1270,7 +1279,7 @@ class WeatherService:
             extreme_conditions.append({
                 'type': '强风',
                 'severity': '中',
-                'description': f"风速{wind_speed}m/s，老年人应减少外出"
+                'description': f"风速 {wind_speed:.1f} m/s，请核对当地大风预警和出行条件"
             })
         
         # 空气污染

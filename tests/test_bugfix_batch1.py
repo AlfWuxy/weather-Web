@@ -8,6 +8,8 @@
 import json
 import pytest
 
+from core.time_utils import today_local
+
 
 # ── helpers ──────────────────────────────────────────────────────────
 
@@ -390,7 +392,7 @@ class TestOpenMeteoAqiFlag:
             mock_daily.status_code = 200
             mock_daily.json.return_value = {
                 'code': '200',
-                'daily': [{'tempMax': '37', 'tempMin': '19'}]
+                'daily': [{'fxDate': today_local().isoformat(), 'tempMax': '37', 'tempMin': '19'}]
             }
 
             with patch('requests.get', side_effect=[mock_resp, mock_daily, mock_air]):
