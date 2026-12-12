@@ -1,161 +1,270 @@
-# -*- coding: utf-8 -*-
+"""县级参考点的预警请求、鉴权与缓存。全部使用固定时钟和合成响应。"""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
-
-@pytest.fixture(autouse=True)
-def isolate_warning_cache(monkeypatch):
-    from services import warning_service
-
-    warning_service._LOCAL_WARNING_CACHE.clear()
-    monkeypatch.setattr(warning_service, "get_qweather_redis_client", lambda: None)
-    monkeypatch.setattr(warning_service, "reserve_qweather_request", lambda _endpoint: True)
+from services import warning_service as service
+from services.qweather_auth import QWeatherAuthError
 
 
-def test_warning_service_no_key_returns_empty(app):
-    from services.warning_service import get_qweather_warnings
-
-    with app.app_context():
-        app.config["QWEATHER_KEY"] = ""
-        warnings = get_qweather_warnings("116.20,29.27")
-        assert warnings == []
+NOW = datetime(2026, 7, 12, 15, 56, tzinfo=timezone.utc)
 
 
-def test_warning_service_parses_payload(app, monkeypatch):
-    from services.warning_service import get_qweather_warnings
-
-    class FakeResp:
-        status_code = 200
-
-        def json(self):
-            return {
-                "code": "200",
-                "warning": [
-                    {
-                        "title": "高温黄色预警",
-                        "typeName": "高温",
-                        "level": "黄色",
-                        "text": "请注意防暑降温",
-                        "startTime": "2026-02-09T08:00+08:00",
-                        "endTime": "2026-02-09T20:00+08:00"
-                    }
-                ],
-            }
-
-    monkeypatch.setattr("services.warning_service.requests.get", lambda *args, **kwargs: FakeResp())
-
-    with app.app_context():
-        app.config["QWEATHER_KEY"] = "x"
-        app.config["QWEATHER_API_BASE"] = "https://example.com/v7"
-
-        warnings = get_qweather_warnings("116.20,29.27")
-        assert len(warnings) == 1
-        item = warnings[0]
-        assert item["title"] == "高温黄色预警"
-        assert item["type"] == "高温"
-        assert "text" in item
-        assert item["severity"] == "Minor"
-        assert item["certainty"] == "Likely"
-        assert item["urgency"] == "Expected"
+def _alert():
+    return {
+        "id": "fixture-message", "messageType": {"code": "alert", "supersedes": []},
+        "senderName": "示例气象台", "headline": "示例大风黄色预警", "description": "合成内容",
+        "eventType": {"name": "大风"}, "color": {"code": "yellow"},
+        "issuedTime": "2026-07-12T15:55Z", "effectiveTime": "2026-07-13T00:00+08:00",
+        "expireTime": "2026-07-13T00:05+08:00",
+    }
 
 
-def test_warning_service_reuses_duchang_cache_and_hides_key_from_url(app, monkeypatch):
-    from services.warning_service import get_qweather_warnings
-
-    calls = []
-
-    class FakeResp:
-        status_code = 200
-
-        def json(self):
-            return {"code": "200", "warning": []}
-
-    def fake_get(url, **kwargs):
-        calls.append((url, kwargs))
-        return FakeResp()
-
-    monkeypatch.setattr("services.warning_service.requests.get", fake_get)
-
-    with app.app_context():
-        app.config["QWEATHER_KEY"] = "secret-test-key"
-        app.config["QWEATHER_API_BASE"] = "https://example.com/v7"
-        app.config["QWEATHER_CANONICAL_LOCATION"] = "116.20,29.27"
-
-        assert get_qweather_warnings("101010100") == []
-        assert get_qweather_warnings("101020100") == []
-
-    assert len(calls) == 1
-    _url, kwargs = calls[0]
-    assert kwargs["params"] == {"location": "116.20,29.27"}
-    assert kwargs["headers"] == {"X-QW-Api-Key": "secret-test-key"}
+def _payload(*messages):
+    return {
+        "metadata": {"zeroResult": not messages, "attributions": ["示例数据源"]},
+        "alerts": list(messages),
+    }
 
 
-def test_warning_service_uses_only_jwt_header(app, monkeypatch):
-    from services import warning_service
+class MemoryRedis:
+    def __init__(self):
+        self.values = {}
 
-    calls = []
+    def get(self, key):
+        return self.values.get(key)
 
-    class FakeResp:
-        status_code = 200
+    def setex(self, key, ttl, value):
+        assert ttl in (600, 1200)
+        self.values[key] = value
 
-        def json(self):
-            return {"code": "200", "warning": []}
 
-    monkeypatch.setattr(
-        warning_service,
-        "get_qweather_request_headers",
-        lambda **_kwargs: {"Authorization": "Bearer unit-test-token"},
+@pytest.fixture
+def site(app, monkeypatch):
+    app.config.update(
+        QWEATHER_AUTH_MODE="api_key", QWEATHER_KEY="fixture",
+        QWEATHER_API_BASE="https://example.invalid/v7",
+        QWEATHER_CANONICAL_LOCATION="116.20,29.27",
     )
-    monkeypatch.setattr(
-        warning_service.requests,
-        "get",
-        lambda url, **kwargs: calls.append((url, kwargs)) or FakeResp(),
+    service._LOCAL_WARNING_CACHE.clear()
+    state = SimpleNamespace(app=app, now=NOW, calls=[], spent=[], allowed=True, redis=None,
+                            payload=_payload(), status=200)
+
+    def request(url, **kwargs):
+        state.calls.append((url, kwargs))
+        return SimpleNamespace(status_code=state.status, json=lambda: state.payload)
+
+    monkeypatch.setattr(service, "get_qweather_redis_client", lambda: state.redis)
+    monkeypatch.setattr(service, "reserve_qweather_request", lambda name: state.spent.append(name) or state.allowed)
+    monkeypatch.setattr(service, "utcnow", lambda: state.now)
+    monkeypatch.setattr(service.requests, "get", request)
+    with app.app_context():
+        yield state
+    service._LOCAL_WARNING_CACHE.clear()
+
+
+def test_zero_result_caches_one_public_point_and_keeps_key_out_of_url(site):
+    first = service.get_warning_snapshot("村甲")
+    assert first == {
+        "status": "empty", "warnings": [], "changes": [], "attributions": ["示例数据源"],
+        "checked_at": NOW.isoformat(), "expires_at": (NOW + timedelta(minutes=20)).isoformat(),
+    }
+    assert service.get_warning_snapshot("村乙") == first
+    assert service.get_qweather_warnings("村丙") == []
+    assert len(site.calls) == len(site.spent) == 1
+    url, params = site.calls[0]
+    assert url == "https://example.invalid/weatheralert/v1/current/29.27/116.20"
+    assert params["headers"] == {"X-QW-Api-Key": "fixture"}
+    assert "params" not in params and params["allow_redirects"] is False
+    assert "fixture" not in str(service._LOCAL_WARNING_CACHE)
+
+
+def test_signing_before_budget_and_401_invalidates_token(site, monkeypatch):
+    site.app.config.update(
+        QWEATHER_AUTH_MODE="jwt", QWEATHER_API_BASE="https://unit-test.qweatherapi.com/v7",
+        QWEATHER_JWT_KID="kid", QWEATHER_JWT_PROJECT_ID="project", QWEATHER_JWT_PRIVATE_KEY_PATH="unused",
     )
 
-    with app.app_context():
-        app.config.update(
-            QWEATHER_AUTH_MODE="jwt",
-            QWEATHER_API_BASE="https://unit-test.qweatherapi.com/v7",
-            QWEATHER_JWT_KID="KID1234567",
-            QWEATHER_JWT_PROJECT_ID="PROJECT1234",
-            QWEATHER_JWT_PRIVATE_KEY_PATH="/server-only/private.pem",
-            QWEATHER_CANONICAL_LOCATION="116.20,29.27",
-        )
-        assert warning_service.get_qweather_warnings("任意村庄") == []
+    def bad(**_):
+        raise QWeatherAuthError("fixture")
 
-    assert len(calls) == 1
-    assert calls[0][1]["headers"] == {"Authorization": "Bearer unit-test-token"}
+    monkeypatch.setattr(service, "get_qweather_request_headers", bad)
+    assert service.get_warning_snapshot("都昌")["status"] == "unavailable"
+    assert site.calls == site.spent == []
+    resets = []
+    monkeypatch.setattr(service, "get_qweather_request_headers", lambda **_: {"Authorization": "Bearer fixture"})
+    monkeypatch.setattr(service, "invalidate_qweather_token", lambda: resets.append(True))
+    site.status = 401
+    assert service.get_warning_snapshot("都昌")["status"] == "unavailable"
+    assert resets == [True]
+    site.status = 200
+    assert service.get_warning_snapshot("都昌")["status"] == "empty"
+    assert len(site.calls) == 2
+    assert site.calls[0][1]["headers"] == {"Authorization": "Bearer fixture"}
 
 
-def test_warning_auth_failure_does_not_use_budget_or_network(app, monkeypatch):
-    from services import warning_service
-    from services.qweather_auth import QWeatherAuthError
+def test_failures_never_cache_as_no_warnings(site, monkeypatch, caplog):
+    site.app.config["QWEATHER_KEY"] = ""
+    assert service.get_qweather_warnings("都昌") == []
+    assert service.get_warning_snapshot("都昌")["status"] == "unavailable"
+    site.app.config["QWEATHER_KEY"] = "fixture"
+    site.allowed = False
+    assert service.get_warning_snapshot("都昌")["status"] == "unavailable"
+    assert not site.calls
+    site.allowed = True
+    for payload in [None, {}, {"code": "200", "warning": []}, {"error": "bad", **_payload()}]:
+        site.payload = payload
+        assert service.get_warning_snapshot("都昌")["status"] == "unavailable"
+    for code in (301, 403, 429, 500):
+        site.status = code
+        assert service.get_warning_snapshot("都昌")["status"] == "unavailable"
 
-    budget_calls = []
-    monkeypatch.setattr(
-        warning_service,
-        "get_qweather_request_headers",
-        lambda **_kwargs: (_ for _ in ()).throw(QWeatherAuthError("qweather_jwt_sign_failed")),
-    )
-    monkeypatch.setattr(
-        warning_service,
-        "reserve_qweather_request",
-        lambda endpoint: budget_calls.append(endpoint) or True,
-    )
-    monkeypatch.setattr(
-        warning_service.requests,
-        "get",
-        lambda *_args, **_kwargs: pytest.fail("认证失败后不应发送网络请求"),
-    )
+    def fail(*_, **__):
+        raise service.requests.Timeout("do-not-log-this-input")
 
-    with app.app_context():
-        app.config.update(
-            QWEATHER_AUTH_MODE="jwt",
-            QWEATHER_API_BASE="https://unit-test.qweatherapi.com/v7",
-            QWEATHER_JWT_KID="KID1234567",
-            QWEATHER_JWT_PROJECT_ID="PROJECT1234",
-            QWEATHER_JWT_PRIVATE_KEY_PATH="/server-only/private.pem",
-        )
-        assert warning_service.get_qweather_warnings("116.20,29.27") == []
+    monkeypatch.setattr(service.requests, "get", fail)
+    assert service.get_warning_snapshot("都昌") == {
+        "status": "unavailable", "warnings": [], "changes": [], "attributions": [],
+        "checked_at": None, "expires_at": None,
+    }
+    assert "do-not-log-this-input" not in caplog.text
+    assert not service._LOCAL_WARNING_CACHE
 
-    assert budget_calls == []
+
+def test_only_configured_reference_point_can_reach_provider(site):
+    config = site.app.config
+    for raw in ["都昌", None, "29.27,116.20", "116.20,NaN", "181,0", "1,2,3", "1,2?key=3", "1,2/"]:
+        config.update(QWEATHER_CANONICAL_LOCATION=raw, DEFAULT_LOCATION=None)
+        assert service.get_warning_snapshot("116.20,29.27")["status"] == "unavailable"
+    config.update(DEFAULT_LOCATION="116.20,29.27", QWEATHER_CANONICAL_LOCATION="")
+    for bad in ["", "https://example.invalid/bad", "http://example.invalid/v7",
+                "https://a@b.invalid/v7", "https://example.invalid/v7?x=3"]:
+        config["QWEATHER_API_BASE"] = bad
+        assert service.get_warning_snapshot("都昌")["status"] == "unavailable"
+    assert site.calls == site.spent == []
+    config["QWEATHER_API_BASE"] = "https://example.invalid/v7/"
+    assert service.get_warning_snapshot("都昌")["status"] == "empty"
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_cache_rechecks_phase_expiry_and_content_at_read_time(site, shared):
+    if shared:
+        site.redis = MemoryRedis()
+    site.payload = _payload(dict(_alert(), internal="not-in-allowlist"))
+    first = service.get_warning_snapshot("都昌")
+    assert first["warnings"][0]["phase"] == "upcoming"
+    first["warnings"][0].update(title="调用方改动")
+    first["attributions"].clear()
+    site.now += timedelta(minutes=4)
+    second = service.get_warning_snapshot("都昌")
+    assert second["warnings"][0]["title"] == "示例大风黄色预警"
+    assert second["warnings"][0]["phase"] == "active" and second["attributions"]
+    assert service.get_qweather_warnings("都昌") == second["warnings"]
+    cache = site.redis.values if shared else service._LOCAL_WARNING_CACHE
+    assert "not-in-allowlist" not in str(cache)
+    site.now = NOW + timedelta(minutes=9)
+    expired = service.get_warning_snapshot("都昌")
+    assert expired["status"] == "ended" and expired["warnings"] == []
+    assert len(site.calls) == 1
+    site.now = NOW + timedelta(minutes=20)
+    site.payload = _payload()
+    assert service.get_warning_snapshot("都昌")["status"] == "empty"
+    assert len(site.calls) == 2
+
+
+def test_cache_does_not_cross_hosts_points_or_clock_rollbacks(site):
+    site.redis = MemoryRedis()
+    config = site.app.config
+    assert service.get_warning_snapshot("都昌")["status"] == "empty"
+    key, original = next(iter(site.redis.values.items()))
+    site.payload = _payload(_alert())
+    for changed in [
+        {"QWEATHER_API_BASE": "https://second.invalid/v7"},
+        {"QWEATHER_CANONICAL_LOCATION": "116.25,29.28"},
+        {"QWEATHER_WARNING_CACHE_TTL_MINUTES": 10},
+    ]:
+        config.update(changed)
+        assert service.get_warning_snapshot("都昌")["status"] == "active"
+    assert len(site.calls) == 4
+    config.update(QWEATHER_API_BASE="https://example.invalid/v7", QWEATHER_CANONICAL_LOCATION="116.20,29.27",
+                  QWEATHER_WARNING_CACHE_TTL_MINUTES=20)
+    site.now = NOW - timedelta(seconds=1)
+    assert service.get_warning_snapshot("都昌")["status"] == "active"
+    site.now = NOW
+    bad_rows = dict(json.loads(original), body={"zero": False, "attributions": [], "messages": [{}]})
+    for bad in ["[]", "not-json", json.dumps(bad_rows), json.dumps(dict(json.loads(original), key="other"))]:
+        site.redis.values[key] = bad
+        assert service.get_warning_snapshot("都昌")["status"] == "active"
+    assert len(site.calls) == 9
+
+
+def test_redis_eviction_cannot_revive_older_local_warning(site):
+    site.redis = MemoryRedis()
+    site.payload = _payload(_alert())
+    assert service.get_warning_snapshot("都昌")["status"] == "active"
+    site.redis.values.clear()
+    site.payload = _payload()
+    assert service.get_warning_snapshot("都昌")["status"] == "empty"
+    assert len(site.calls) == 2
+
+
+def test_source_switch_never_uses_the_previous_process_copy(site):
+    site.payload = _payload(_alert())
+    assert service.get_warning_snapshot("都昌")["status"] == "active"
+    site.redis = MemoryRedis()
+    site.payload = _payload()
+    assert service.get_warning_snapshot("都昌")["status"] == "empty"
+    site.redis = None
+    site.allowed = False
+    assert service.get_warning_snapshot("都昌")["status"] == "unavailable"
+
+
+def test_wait_for_other_worker_and_never_commit_after_lease_loss(site):
+    class SharedCache(MemoryRedis):
+        on_enter = {}
+        owns = True
+
+        @contextmanager
+        def lock(self, key, timeout, blocking_timeout):
+            assert key.endswith(":refresh") and 0 < blocking_timeout < timeout
+            self.values.update(self.on_enter)
+            yield SimpleNamespace(owned=lambda: self.owns)
+
+    shared = site.redis = SharedCache()
+    cancel = dict(_alert(), id="new", messageType={"code": "cancel", "supersedes": ["fixture-message"]})
+    site.payload = _payload(cancel)
+    first = service.get_warning_snapshot("都昌")
+    assert first["status"] == "ended"
+    shared.on_enter, shared.values = shared.values, {}
+    site.payload = _payload(_alert())
+    assert service.get_warning_snapshot("都昌") == first
+    assert len(site.calls) == 1
+    shared.on_enter, shared.values, shared.owns = {}, {}, False
+    assert service.get_warning_snapshot("都昌")["status"] == "unavailable"
+    assert not shared.values and len(site.calls) == 2
+
+
+def test_simultaneous_requests_share_one_county_budget_slot(site):
+    def read(_):
+        with site.app.app_context():
+            return service.get_warning_snapshot("都昌")["status"]
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        assert list(pool.map(read, range(12))) == ["empty"] * 12
+    assert len(site.calls) == len(site.spent) == 1
+
+
+def test_subsecond_issuance_and_expiration_do_not_round_down(site):
+    site.now = NOW + timedelta(microseconds=250000)
+    expires = NOW + timedelta(microseconds=251000)
+    site.payload = _payload(dict(
+        _alert(), issuedTime=site.now.isoformat(), effectiveTime=site.now.isoformat(), expireTime=expires.isoformat(),
+    ))
+    assert service.get_warning_snapshot("都昌")["warnings"][0]["phase"] == "active"
+    site.now = expires
+    assert service.get_warning_snapshot("都昌")["status"] == "ended"
