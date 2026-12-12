@@ -43,6 +43,20 @@ def test_all_real_sources_fail_reports_unknown(production_forecasts, authenticat
     assert "cooling_resources" in payload
 
 
+def test_daily_does_not_read_community_population(production_forecasts, authenticated_client, monkeypatch):
+    from core import db_models
+
+    class Unverified:
+        @property
+        def query(self):
+            pytest.fail("村名和档案统计无法核验村人口")
+
+    monkeypatch.setattr(db_models, "Community", Unverified())
+    payload = authenticated_client.get("/heat-exposure-gis/daily.json").get_json()
+    assert payload["villages"]
+    assert all(v["population"] is None and v["elderly_ratio"] is None for v in payload["villages"])
+
+
 def test_real_fallback_is_labeled_and_cached(production_forecasts, authenticated_client, monkeypatch):
     calls = []
 

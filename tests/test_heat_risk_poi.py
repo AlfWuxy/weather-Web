@@ -56,10 +56,6 @@ def test_imported_wgs84_is_not_converted_again(catalogs, monkeypatch):
 
 def test_only_same_name_same_township_nearby_merges(catalogs):
     legacy = _legacy()
-    profile = SimpleNamespace(name=legacy[0]["name"], population=123, elderly_ratio=0.2)
-    from config import COMMUNITY_COORDS_GCJ
-
-    legacy = workbench.village_points(COMMUNITY_COORDS_GCJ, [profile])
     other_town = next(v for v in legacy if v["township"] != legacy[0]["township"])
     catalogs([
         _feature("settlement:near", legacy[0]["name"], legacy[0], potential_duplicate=True, potential_duplicate_ids=["settlement:far"]),
@@ -68,7 +64,7 @@ def test_only_same_name_same_township_nearby_merges(catalogs):
     ])
     villages = poi.build_poi_payload(legacy)["villages"]
     original = next(v for v in villages if v["id"] == legacy[0]["id"])
-    assert original["population"] == 123 and original["elderly_ratio"] == 0.2
+    assert original["population"] is None and original["elderly_ratio"] is None
     assert original["potential_duplicate"] and original["potential_duplicate_ids"] == ["settlement:far"]
     assert original["cell_id"] == legacy[0]["cell_id"]
     assert len(villages) == len(legacy) + 2

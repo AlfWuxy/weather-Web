@@ -681,6 +681,26 @@ test('同名跨乡点位以稳定ID选择；未知人口不显示成0', async ()
     assert.doesNotMatch(h.ui.poiDetails.textContent, /人口0 人/);
 });
 
+test('村级同分不读未核验人口，旧榜单、重复编号和无效分数不能进入打印单', async () => {
+    const h = await page();
+    const data = poiPayload();
+    data.villages = Array.from({length: 7}, (_, i) => ({
+        ...data.villages[0], name: '同名点', id: 'site' + i,
+        static_score: i < 6 ? 65 : null, population: 1230 + i, elderly_ratio: .9,
+        reasons: ['约 8888 位老人']
+    }));
+    data.priority[0].village_ids = ['test:village', 'medical:one', 'site6', 'site5', 'site5',
+        'site4', 'site3', 'site2', 'site1', 'site0'];
+    h.applyDaily(data);
+    assert.deepEqual([...h.priorityForDay()].map((v) => v.id), ['site0', 'site1', 'site2', 'site3', 'site4']);
+    h.selectPoi('site0', {pan: false});
+    assert.doesNotMatch(h.ui.poiDetails.textContent, /1230|90.0%/);
+    assert.match(h.ui.priorityNote.textContent, /另有 1 个点与第 5 位同分/);
+    h.printSheet();
+    assert.match(h.ui.printSheet.textContent, /另有 1 个点与第 5 位同分/);
+    assert.doesNotMatch(h.ui.printSheet.textContent, /8888|估计老人/);
+});
+
 test('按乡镇筛选全量排序ID，能选出县级top5之外的村点', async () => {
     const h = await page();
     const data = poiPayload();

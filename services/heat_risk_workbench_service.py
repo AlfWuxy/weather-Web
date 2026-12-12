@@ -753,15 +753,14 @@ def locate_township(lon, lat, townships):
     return None
 
 
-def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = ()) -> list[dict[str, Any]]:
-    """把站内高德坐标（GCJ-02）村点换算为 WGS84，并挂接网格风险与村档案。"""
+def village_points(coords_gcj: dict[str, Any]) -> list[dict[str, Any]]:
+    """把站内村坐标换算为 WGS84，只挂接对应网格的资料。"""
     from services.heat_risk_poi_service import stable_legacy_id
 
     workbench = load_workbench()
     fields = workbench["cells"]
     index = {cell_id: i for i, cell_id in enumerate(fields["cell_id"])}
     townships = workbench["townships"]["features"]
-    profiles = {getattr(row, "name", None): row for row in community_rows}
     villages = []
     for name, coords in (coords_gcj or {}).items():
         if not coords or len(coords) != 2:
@@ -769,7 +768,6 @@ def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (
         lon, lat = gcj02_to_wgs84(float(coords[0]), float(coords[1]))
         cell_id = locate_cell(lon, lat)
         i = index.get(cell_id) if cell_id else None
-        profile = profiles.get(name)
         villages.append({
             "id": stable_legacy_id(name),
             "name": name,
@@ -789,41 +787,39 @@ def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (
             "risk_data_status": "available" if i is not None and fields["level"][i] is not None else "no_grid_data",
             "hotspot": fields["gi_bin"][i] if i is not None else 0,
             "facility_km": fields["facility_km"][i] if i is not None else None,
-            "population": getattr(profile, "population", None) if profile else None,
-            "elderly_ratio": getattr(profile, "elderly_ratio", None) if profile else None,
+            # 同名档案可能只统计就诊记录，暂不推断村级常住人口与年龄结构。
+            "population": None,
+            "elderly_ratio": None,
         })
     return villages
 
 
 def rank_villages(villages: list[dict[str, Any]], day: dict[str, Any] | None, limit: int = 5) -> list[dict[str, Any]]:
-    """按当日风险、静态风险分、老人数排序，生成巡访优先清单。"""
+    """按当日等级、静态分列出巡访参考。同分按名称与编号稳定列示。"""
     from services.heat_risk_poi_service import priority_exclusion_reason
 
     hazard = day.get("level") if day else None
-    if hazard is None:
+    if type(hazard) is not int or not 0 <= hazard <= 4:
         return []
     ranked = []
     for village in villages:
         if priority_exclusion_reason(village) or village.get("priority_eligible") is False:
             continue
-        daily = combine_daily_level(hazard, village.get("static_level"))
-        elderly = None
-        if village.get("population") and village.get("elderly_ratio") is not None:
-            elderly = round(village["population"] * village["elderly_ratio"])
-        reasons = []
-        if village.get("static_score") is not None:
-            reasons.append(f"静态风险分 {village['static_score']:.1f}")
+        level, score = village.get("static_level"), village.get("static_score")
+        if (type(level) is not int or not 0 <= level <= 4
+                or type(score) not in (float, int) or not 0 <= score <= 100):
+            continue
+        daily = combine_daily_level(hazard, level)
+        reasons = [f"静态风险分 {score:.1f}"]
         if village.get("hotspot", 0) > 0:
             reasons.append("位于统计显著热点")
-        if elderly:
-            reasons.append(f"约 {elderly} 位老人")
         if village.get("facility_km") is not None and village["facility_km"] >= 3:
             reasons.append(f"距可达性参考点 {village['facility_km']:.1f} km")
-        ranked.append({**village, "daily_level": daily, "elderly_estimate": elderly, "reasons": reasons})
+        ranked.append({**village, "daily_level": daily, "reasons": reasons,
+                       "population": None, "elderly_ratio": None, "elderly_estimate": None})
     ranked.sort(key=lambda v: (
         -v["daily_level"],
-        -(v.get("static_score") or 0),
-        -(v.get("elderly_estimate") or 0),
+        -v["static_score"],
         v["name"], v.get("id", ""),
     ))
     return ranked[:limit] if limit else ranked
@@ -860,10 +856,10 @@ def _cooling_points(rows) -> list[dict[str, Any]]:
 
 
 def daily_payload_for_request():
-    """供路由调用：读取预报、村档案与避暑点，返回逐日工作台数据。"""
+    """读取预报、村点与避暑点，返回逐日工作台数据。"""
     from flask import current_app
 
-    from core.db_models import Community, CoolingResource
+    from core.db_models import CoolingResource
     from core.weather import _weather_cache_location, get_consecutive_hot_days
     from services.heat_risk_workbench_forecast import get_workbench_forecast
     from services.heat_risk_poi_service import build_poi_payload
@@ -878,14 +874,10 @@ def daily_payload_for_request():
     except Exception:
         prior = 0
     try:
-        communities = Community.query.all()
-    except Exception:
-        communities = []
-    try:
         cooling_rows = CoolingResource.query.filter_by(is_active=True).all()
     except Exception:
         cooling_rows = []
-    villages = village_points(current_app.config.get("COMMUNITY_COORDS_GCJ") or {}, communities)
+    villages = village_points(current_app.config.get("COMMUNITY_COORDS_GCJ") or {})
     points = build_poi_payload(villages, cooling_rows)
     payload = build_daily_payload(forecast, prior, points["villages"], points["cooling_resources"], source, status, notice)
     payload.update(points)

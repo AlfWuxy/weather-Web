@@ -196,9 +196,23 @@ def test_rank_villages_orders_by_daily_then_static():
     ranked = rank_villages(villages, {"level": 2, "reasons": []}, limit=0)
     assert [v["name"] for v in ranked] == ["丙", "乙", "甲"]
     assert [v["daily_level"] for v in ranked] == [3, 3, 1]
-    assert ranked[0]["elderly_estimate"] == 80
+    assert all(v["elderly_estimate"] is None and v["population"] is None and v["elderly_ratio"] is None
+               for v in ranked)
+    villages[1]["population"], villages[2]["population"] = 900, 1
+    assert ranked == rank_villages(villages[::-1], {"level": 2}, limit=0)
     villages[0]["static_score"] = 39.9
     assert "静态风险分 39.9" in rank_villages(villages, {"level": 2}, limit=0)[-1]["reasons"]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("static_level", True), ("static_level", -1), ("static_level", 5),
+    ("static_score", True), ("static_score", None), ("static_score", float("nan")),
+    ("static_score", -1), ("static_score", 101),
+])
+def test_unverified_scores_cannot_fill_a_priority_slot(field, value):
+    village = {"name": "甲", "static_level": 2, "static_score": 42}
+    assert rank_villages([{**village, field: value}], {"level": 1}) == []
+    assert rank_villages([village], {"level": True}) == []
 
 
 # ---------------------------------------------------------------------------

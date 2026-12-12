@@ -1394,8 +1394,8 @@
         if (p.verification_note && (!locationVerified || p.verification_note !== p.location_verification_note)) fact(details, '核验说明', p.verification_note);
         if (entry.kind === 'villages') {
             fact(details, '聚落级别', {administrative_village: '行政村', natural_village: '自然村', hamlet: '小聚落（行政级别待核验）', village: '村落（行政级别待核验）'}[p.settlement_level] || '行政村 / 自然村级别待核验');
-            fact(details, '人口', isNum(p.population) ? `${fmt(p.population, 0)} 人` : '待补充（未知）');
-            fact(details, '老人比例', isNum(p.elderly_ratio) ? `${fmt(p.elderly_ratio * 100, 1)}%` : '待补充（未知）');
+            fact(details, '村常住人口', '待补充（未知）');
+            fact(details, '村老年人口比例', '待核实，不从网格换算');
             fact(details, '距已收录医疗机构', isNum(p.nearest_medical_km) ? `${fmt(p.nearest_medical_km, 1)} km（直线）` : '暂无可用记录，不代表附近无机构');
             if (!isLevel(p.static_level)) {
                 const cell = state.cells[state.cellById.get(p.cell_id)];
@@ -1618,28 +1618,58 @@
         updateUrl();
     }
 
-    function priorityForDay() {
+    // 与后端相同的字符顺序。同分仅稳定列示，不从旧缓存的估计人数或理由推断。
+    function byText(a, b) {
+        const x = Array.from(a), y = Array.from(b);
+        for (let i = 0; i < Math.min(x.length, y.length); i += 1) {
+            const delta = x[i].codePointAt(0) - y[i].codePointAt(0);
+            if (delta) return delta;
+        }
+        return x.length - y.length;
+    }
+
+    function priorityForDay(limit = 5) {
         if (!state.daily || !isLevel(currentHazard())) return [];
         const entry = state.daily.priority[state.dayIndex];
         if (!entry || !Array.isArray(entry.villages) || entry.date !== currentDay().date) return [];
-        const ranked = new Map(entry.villages.map((point) => [poiId(point, 'villages'), point]));
-        const ids = Array.isArray(entry.village_ids) ? entry.village_ids : Array.from(ranked.keys());
-        return ids.map((id) => {
+        const ids = Array.isArray(entry.village_ids) ? entry.village_ids :
+            entry.villages.filter(Boolean).map((p) => poiId(p, 'villages'));
+        const ranked = [];
+        for (const id of new Set(ids)) {
+            // 仅使用当前目录中有资格的村点，禁用旧榜单中独有的点和重复编号。
             const record = state.poiById.get(id);
-            const point = record ? {...ranked.get(id), ...record.point} : ranked.get(id);
-            if (!point || !matchesTown(point) || !isLevel(point.static_level) || point.potential_duplicate || point.priority_eligible === false) return null;
+            if (!record || record.kind !== 'villages') continue;
+            const point = record.point;
+            if (!matchesTown(point) || typeof point.name !== 'string' || !point.name ||
+                point.potential_duplicate || point.priority_eligible === false ||
+                !isNum(point.static_score) || point.static_score < 0 || point.static_score > 100) continue;
+            const level = villageDailyLevel(point);
+            if (!isLevel(level)) continue;
             const reasons = [`静态风险分 ${fmt(point.static_score, 1)}`];
-            if (isNum(point.nearest_medical_km)) reasons.push(`距已收录医疗机构 ${fmt(point.nearest_medical_km, 1)} km（直线）`);
-            const displayReasons = Array.isArray(point.reasons) ? point.reasons.slice() : reasons;
-            return {...point, daily_level: villageDailyLevel(point), reasons: displayReasons};
-        }).filter((point) => point && isLevel(point.daily_level)).slice(0, 5);
+            if (isNum(point.hotspot) && point.hotspot > 0) reasons.push('位于统计显著热点');
+            if (isNum(point.facility_km) && point.facility_km >= 3) {
+                reasons.push(`距可达性参考点 ${fmt(point.facility_km, 1)} km（直线）`);
+            }
+            ranked.push({id, name: point.name, township: point.township, cell_id: point.cell_id,
+                static_score: point.static_score, daily_level: level, reasons});
+        }
+        ranked.sort((a, b) => b.daily_level - a.daily_level || b.static_score - a.static_score ||
+            byText(a.name, b.name) || byText(String(a.id), String(b.id)));
+        return limit ? ranked.slice(0, limit) : ranked;
     }
 
     function renderPriority() {
         ui.priorityList.replaceChildren();
-        const villages = priorityForDay();
+        const ranked = priorityForDay(0);
+        const villages = ranked.slice(0, 5);
         const known = isLevel(currentHazard());
-        ui.priorityNote.textContent = known ? `${demoPrefix()}${state.townFilter && state.townFilter !== '__unknown__' ? state.townFilter + ' · ' : ''}按当日风险、静态风险分、已知老人数排序；人口未知不记为 0，疑似同名点待核验后再参与排序。` : '仅保留静态风险参考，天气恢复后生成当日巡访顺序。';
+        ui.priorityNote.textContent = known ? `${demoPrefix()}${state.townFilter && state.townFilter !== '__unknown__' ? state.townFilter + ' · ' : ''}按当日等级、静态分排序。同分按名称和编号列示。村级人口待核实，不参与排序。疑似重复点暂不入选。` : '仅保留静态风险参考，天气恢复后生成当日巡访顺序。';
+        if (ranked.length > 5) {
+            const last = villages[4];
+            const tied = ranked.slice(5).filter((point) => point.daily_level === last.daily_level &&
+                point.static_score === last.static_score);
+            if (tied.length) ui.priorityNote.textContent += `另有 ${tied.length} 个点与第 5 位同分。`;
+        }
         if (!villages.length) {
             ui.priorityList.appendChild(el('li', 'hrw-empty', !known ? UNKNOWN_RISK : '当前范围暂无可参与风险排序的村点；可在点位列表查看已收录资料。'));
         }
@@ -1826,6 +1856,7 @@
             table.appendChild(tr);
         });
         sheet.appendChild(table);
+        if (villages.length) sheet.appendChild(el('p', null, ui.priorityNote.textContent));
         sheet.appendChild(ui.actionCard.cloneNode(true));
         sheet.appendChild(el('p', 'hrw-print-foot', `生成于 ${new Date().toLocaleString('zh-CN')} · 宜老天气通热风险工作台 · 排序为辅助判断，需结合实地情况`));
         window.print();
