@@ -88,16 +88,26 @@
             #assessForm .assess-choice {
                 display: inline-flex;
                 align-items: center;
-                gap: .4rem;
-                min-height: 44px;
+                gap: .55rem;
+                padding: .65rem .9rem;
+                font-size: 1.05rem;
+                line-height: 1.4;
+                min-height: 48px;
                 border-radius: 12px;
+                transition: none;
+                color: #3f352d;
+                background: #fff;
+                border: 1px solid #9d8a7e;
+                cursor: pointer;
             }
             #assessForm .assess-opt {width: 1.1em; height: 1.1em; accent-color: #954011}
             #assessForm .assess-choice:focus-within {outline: 3px solid #783c23; outline-offset: 3px}
             #assessForm .assess-choice.active, #assessForm .assess-choice:has(:checked) {
-                background: #8c3a0b;
-                border-color: #8c3a0b;
-                color: #fff;
+                background: #fff0de;
+                border-color: #954011;
+                color: #692c0f;
+                box-shadow: inset 0 0 0 1px #954011;
+                font-weight: 700;
             }
             #assessmentRecord summary {cursor: pointer; font-weight: 600; line-height: 1.6; padding-block: 12px}
         </style>
@@ -116,11 +126,11 @@
         ] %}
 
         {% for q in questions %}
-        <fieldset class="card p-3 mb-3"{% if not loop.first %} data-score-only{% endif %}>
+        <fieldset class="card p-3 mb-4"{% if not loop.first %} data-score-only{% endif %}>
             <legend class="float-none w-auto px-1 fs-5 fw-semibold">{{ loop.index }}. {{ q.text }}</legend>
             <div class="d-flex flex-wrap gap-2">
                 {% for val, label in q.options %}
-                <label class="btn btn-outline-secondary assess-choice">
+                <label class="assess-choice">
                     <input type="radio" name="{{ q.id }}" value="{{ val }}" class="assess-opt"{{ ' checked' if answers.get(q.id) == val else '' }}>
                     {{ label }}
                 </label>
