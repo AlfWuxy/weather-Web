@@ -475,3 +475,14 @@ def test_missing_providers_and_unverified_members_never_create_future_weather(mo
     both = service._merge_multimodel_forecast([item], [alternate], 1)[0]
     assert both['temperature_max'] == 35 and both['temperature_min'] == 31
     assert both['temperature_ensemble_p10'] == 31.4 and both['temperature_ensemble_p90'] == 34.6
+
+
+def test_current_and_daily_both_visible_when_streak_threshold_changes(app):
+    raw = current(temperature=35, temperature_min=4, temperature_max=36)
+    with app.app_context():
+        app.config['HEAT_HOT_DAY_THRESHOLD'] = 37
+        assert heat_window(36, at=NOW).maximum == 0
+        notice = heat_notice(raw, NOW)
+        assert '35°C' in notice and '今日预报最高 36°C' in notice
+        app.config['HEAT_HOT_DAY_THRESHOLD'] = 32
+        assert heat_notice(dict(raw, temperature=32, temperature_max=33), NOW) is None

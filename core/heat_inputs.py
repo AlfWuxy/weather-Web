@@ -113,12 +113,12 @@ def heat_notice(data, at=None):
     now = at or utcnow()
     t = observed_temperature(data, now)
     bounds = daily_range(data, now)
-    threshold = hot_threshold()
-    if threshold is None:
-        return None
+    # 当日参考线与小程序和推送一致。可配的连续天数判定线仅用于跨日计算。
+    threshold = 35
     if t is not None and t >= threshold:
         stamp = parse_stamp(data['observed_at']).astimezone(LOCAL)
-        return f'实况 {stamp:%m月%d日 %H:%M} 为 {t:g}°C，达到站内高温参考线'
+        daily = f'，今日预报最高 {bounds[1]:g}°C' if bounds and bounds[1] >= threshold else ''
+        return f'实况 {stamp:%m月%d日 %H:%M} 为 {t:g}°C{daily}，达到站内高温参考线'
     if bounds and bounds[1] >= threshold:
         return f'今日预报最高 {bounds[1]:g}°C，达到站内高温参考线'
     if (trusted(data) and data.get('temperature_range_source') == 'hourly'
@@ -313,7 +313,8 @@ def outdoor_notices(data, at=None):
     bounds = daily_range(data, now)
     result = {}
     if t is not None and t <= 5:
-        result['cold'] = f'实况气温 {t:g}°C。注意保暖，出门前核对路面和接送安排。'
+        daily = f'，今日预报最低 {bounds[0]:g}°C' if bounds and bounds[0] <= 5 else ''
+        result['cold'] = f'实况气温 {t:g}°C{daily}。注意保暖，出门前核对路面和接送安排。'
     elif bounds and bounds[0] <= 5:
         result['cold'] = f'今日预报最低 {bounds[0]:g}°C。备好衣物，先核对来回时段的气温。'
     if t is not None and data.get('wind_speed_unit') == 'm/s':

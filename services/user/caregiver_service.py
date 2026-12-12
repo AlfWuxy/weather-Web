@@ -15,7 +15,6 @@ from core.heat_inputs import checked_weather, heat_ready, heat_notice, outdoor_n
 from core.weather import (
     verified_heat_window,
     get_weather_with_cache,
-    normalize_location_name,
 )
 from core.usage import log_usage_event
 from core.resource_budget import ResourceLimitError, setting
@@ -31,7 +30,6 @@ from ._common import (
     HEAT_RISK_LABELS,
     RELAY_STAGE_LABELS,
     RELAY_STAGE_ORDER,
-    _action_plan,
     _build_pair_action_link,
     _create_pair_link_record,
     _create_pair_record,
@@ -64,21 +62,32 @@ def _build_weather_waiting_message(signals):
     return '\n'.join(lines)
 
 
-def _load_heat_risk(location):
-    """读取真实天气并计算热风险；任一步失败都返回不可用状态。"""
-    raw, _ = get_weather_with_cache(location)
-    weather_data = checked_weather(raw)
-    if not weather_data:
-        return None, None, None
-    try:
-        heat_result = HeatActionService().calculate_heat_risk(
-            weather_data, consecutive_hot_days=verified_heat_window(location, weather_data)
-        )
-    except Exception:
-        logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
-        return weather_data, None, None
-    risk_label = HEAT_RISK_LABELS.get(heat_result.get('risk_level'))
-    return weather_data, heat_result, risk_label
+def _county_weather(status_date, *, enabled=True):
+    """单独保留可核验的气温和风速。所有入口都不读取或转发私人地址。"""
+    raw = None
+    if enabled:
+        try:
+            raw, _ = get_weather_with_cache(DEFAULT_CITY_LABEL)
+        except Exception as exc:
+            logger.warning("加载县级天气失败，异常类型=%s", type(exc).__name__)
+    heat_signal, notices = heat_notice(raw), outdoor_notices(raw)
+    weather = checked_weather(raw, day=status_date)
+    result, level = {}, None
+    if weather is not None:
+        try:
+            window = verified_heat_window(DEFAULT_CITY_LABEL, weather, status_date)
+            result = HeatActionService().calculate_heat_risk(weather, consecutive_hot_days=window)
+            level = HEAT_RISK_LABELS.get(result.get('risk_level'))
+        except Exception as exc:
+            logger.warning("暂不分档，异常类型=%s", type(exc).__name__)
+            result = {}
+    return weather, result, level, heat_signal, notices
+
+
+def _family_text(weather, level, heat_signal, notices):
+    if level:
+        return _build_caregiver_message(weather, level)
+    return _build_weather_waiting_message(([heat_signal] if heat_signal else []) + list(notices.values()))
 
 
 def _create_pair_link(community_code):
@@ -149,23 +158,9 @@ def _build_pair_management_context(caregiver_mode=False):
         Pair.created_at.desc(), Pair.id.desc()).offset((page - 1) * page_size).limit(page_size + 1).all()
     has_more = len(pairs) > page_size
     pairs = pairs[:page_size]
-    # 先完成县级天气读取，再生成私人行动链接。全页只取一次，不对老人住址做地理编码。
-    raw = None
-    if pairs:
-        try:
-            raw, _ = get_weather_with_cache(DEFAULT_CITY_LABEL)
-        except Exception as exc:
-            logger.warning("加载县级天气失败，异常类型=%s", type(exc).__name__)
-    heat_signal, notices = heat_notice(raw), outdoor_notices(raw)
-    weather_data = checked_weather(raw)
-    heat_result, level = {}, None
-    if weather_data is not None:
-        try:
-            window = verified_heat_window(DEFAULT_CITY_LABEL, weather_data, status_date)
-            heat_result = HeatActionService().calculate_heat_risk(weather_data, consecutive_hot_days=window)
-            level = HEAT_RISK_LABELS.get(heat_result.get('risk_level'))
-        except (TypeError, ValueError, OverflowError):
-            logger.warning("热环境依据不完整，暂不分档")
+    # 同一页只取一次，且在生成私人链接之前完成天气读取。
+    weather_data, heat_result, level, heat_signal, notices = _county_weather(status_date, enabled=bool(pairs))
+    reminder_message = _family_text(weather_data, level, heat_signal, notices)
     weather_available = level is not None
     risk_label = level or _WEATHER_WAITING_LABEL
     communities = Community.query.order_by(Community.name).all()
@@ -213,9 +208,9 @@ def _build_pair_management_context(caregiver_mode=False):
         alert_kind = None
         alert_label = '天气待更新'
         if weather_available:
-            if heat_signal:
+            if heat_signal or level in ('高风险', '极高'):
                 alert_kind = 'heat'
-                alert_label = '高温参考'
+                alert_label = '高温参考' if heat_signal else '湿热参考'
             elif 'cold' in notices:
                 alert_kind = 'cold'
                 alert_label = '低温参考'
@@ -232,13 +227,6 @@ def _build_pair_management_context(caregiver_mode=False):
             relay_stage_label = RELAY_STAGE_LABELS.get(relay_stage, relay_stage)
         member = member_map.get(pair.member_id) if getattr(pair, 'member_id', None) else None
         action_link = _build_pair_action_link(pair)
-        reminder_message = (
-            _build_caregiver_message(weather_data)
-            if weather_available
-            else _build_weather_waiting_message(
-                ([heat_signal] if heat_signal else []) + list(notices.values())
-            )
-        )
         pair_cards.append({
             'pair': pair,
             'status': status,
@@ -402,14 +390,7 @@ def caregiver_pair_detail(pair_id):
     recent_series = _build_recent_series(pair.id, days=7)
     debrief_today = Debrief.query.filter_by(pair_id=pair.id, date=status_date).first()
     community_snapshot = _build_community_snapshot(pair.community_code, status_date)
-    action_link = _build_pair_action_link(pair)
-    db.session.commit()
-    wechat_template_url = url_for(
-        'user.caregiver_wechat_template',
-        short_code=pair.short_code,
-        token=action_link.rsplit('/e/', 1)[-1].split('?', 1)[0] if '/e/' in action_link else None,
-        community_code=pair.community_code
-    )
+    wechat_template_url = url_for('user.caregiver_wechat_template')
     actions_today = safe_json_loads(status_today.caregiver_actions, []) if status_today else []
     if not isinstance(actions_today, list):
         actions_today = []
@@ -448,8 +429,7 @@ def caregiver_action_log(pair_id):
     status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
     weather_waiting = False
     if not status:
-        location = normalize_location_name(pair.location_query or pair.community_code)
-        _weather_data, _heat_result, risk_label = _load_heat_risk(location)
+        _, _, risk_label, _, _ = _county_weather(status_date)
         weather_waiting = risk_label is None
         status = DailyStatus(
             pair_id=pair.id,
@@ -485,76 +465,20 @@ def caregiver_wechat_template():
     if not _require_roles('caregiver', 'admin'):
         return redirect(url_for('user.user_dashboard'))
 
-    short_code = sanitize_input(request.args.get('short_code'), max_length=12)
-    token = sanitize_input(request.args.get('token'), max_length=200)
-    community_code = sanitize_input(request.args.get('community_code'), max_length=100)
-
-    if not token and short_code:
-        pair_query = Pair.query.filter_by(short_code=short_code, status='active')
-        if getattr(current_user, 'role', None) != 'admin':
-            pair_query = pair_query.filter_by(caregiver_id=current_user.id)
-        pair = pair_query.first()
-        if pair:
-            action_link = _build_pair_action_link(pair)
-            db.session.commit()
-            token = action_link.rsplit('/e/', 1)[-1].split('?', 1)[0] if '/e/' in action_link else None
-
-    if token:
-        action_link = url_for(
-            'public.elder_token_entry',
-            token=token,
-            short_code=short_code,
-            _external=True
-        )
+    # 旧书签可能带短码和私人令牌。先清除查询参数，不在天气模板加载任何配对。
+    if request.query_string:
+        response = redirect(url_for('user.caregiver_wechat_template'))
+        response.headers['Referrer-Policy'] = 'no-referrer'
     else:
-        action_link = url_for(
-            'public.elder_entry',
-            short_code=short_code,
-            _external=True
-        )
-
-    risk_label = None
-    actions = []
-    weather_data = None
-    weather_available = False
-    if community_code:
-        location = normalize_location_name(community_code)
-        weather_data, _heat_result, risk_label = _load_heat_risk(location)
-        weather_available = risk_label is not None
-        if weather_available:
-            actions = _action_plan(risk_label, weather_data)
-
-    if weather_available:
-        message_lines = [
-            '【高温行动提醒】',
-            f'行动链接：{action_link}',
-            f'短码：{short_code or "请填写"}'
-        ]
-        if community_code:
-            message_lines.insert(1, f'社区：{community_code}')
-        message_lines.append(f'今日热风险：{risk_label}')
-        message_lines.append('行动建议（非医疗诊断/治疗）：')
-        for item in actions:
-            message_lines.append(f'- {item["title"]}：{item["detail"]}')
-        message_lines.append('如需帮助请在页面内点击“我需要帮助”。')
-    else:
-        message_lines = [
-            '【天气更新中】',
-            '风险等级暂不显示。仍可打开行动页完成安全确认或求助。',
-        *signals,
-            f'行动链接：{action_link}',
-            f'短码：{short_code or "请填写"}',
-        ]
-
-    return render_template(
-        'caregiver_wechat_template.html',
-        message='\n'.join(message_lines),
-        action_link=action_link,
-        short_code=short_code,
-        community_code=community_code,
-        weather=weather_data,
-        weather_available=weather_available,
-    )
+        weather, _, level, heat_signal, notices = _county_weather(today_local())
+        response = current_app.make_response(render_template(
+            'caregiver_wechat_template.html',
+            message=_family_text(weather, level, heat_signal, notices),
+            weather_available=level is not None,
+        ))
+    response.cache_control.private = True
+    response.cache_control.no_store = True
+    return response
 
 
 def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
@@ -571,8 +495,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
     status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
 
     if not status:
-        location = normalize_location_name(pair.location_query or pair.community_code)
-        _weather_data, _heat_result, risk_label = _load_heat_risk(location)
+        _, _, risk_label, _, _ = _county_weather(status_date)
         status = DailyStatus(
             pair_id=pair.id,
             status_date=status_date,

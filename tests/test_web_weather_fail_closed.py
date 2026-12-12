@@ -115,7 +115,7 @@ def test_caregiver_dashboard_does_not_calculate_mock_weather(
     assert '天气更新中' in body
     assert '风险等级暂不显示' in body
     assert '仍可发送行动链接并记录确认结果' in body
-    assert '复制行动链接说明' in body
+    assert '复制核对提示' in body
     assert '热风险：极高' not in body
     assert '高温（39°C）' not in body
     assert DailyStatus.query.count() == 0
@@ -298,3 +298,53 @@ def test_independent_signals_survive_missing_heat_grade_without_disclosing_famil
             assert '预报最高 39°C' in message and '风速 14.0 m/s' in message
             assert '低风险' not in message and 'QWeather' in message and '16180339' not in message
     assert DailyStatus.query.count() == 0
+
+
+@pytest.mark.parametrize('case', ['missing', 'stale', 'partial', 'humid', 'cold'])
+def test_family_share_page_and_dashboard_agree(case, client, db_session, monkeypatch):
+    import html
+    import re
+    from core.db_models import PairActionToken
+
+    user = _create_user(db_session, 'weather_template', 'caregiver')
+    pair = _create_pair(db_session, user.id, short_code='11002233')
+    _login_as(client, user.id)
+    calls = []
+
+    def weather(point):
+        calls.append(point)
+        if case == 'missing':
+            raise TimeoutError
+        changes = {
+            'stale': dict(is_stale=True),
+            'partial': dict(humidity=None, wind_speed=14, wind_speed_unit='m/s'),
+            'humid': dict(temperature=31, temperature_min=30, temperature_max=34, humidity=85),
+            'cold': dict(temperature=4, temperature_min=1, temperature_max=9, humidity=60),
+        }[case]
+        return dict(_real_weather(), **changes), False
+
+    monkeypatch.setattr('services.user.caregiver_service.get_weather_with_cache', weather)
+    monkeypatch.setattr('services.user.caregiver_service.verified_heat_window', lambda *_args: 0)
+    link = '/caregiver/wechat_template'
+    detail = client.get(f'/caregiver/pair/{pair.id}').get_data(as_text=True)
+    assert f'href="{link}"' in detail and link + '?' not in detail
+    old = client.get(link + '?short_code=11002233&token=private-code&community_code=private-area')
+    assert old.status_code == 302 and old.location.endswith(link)
+    assert old.cache_control.no_store
+    response = client.get(link)
+    assert response.status_code == 200 and response.cache_control.no_store
+    assert PairActionToken.query.count() == 0 and calls == ['都昌县']
+    raw = response.get_data(as_text=True)
+    text = html.unescape(re.search(r'id="wechatMessage"[^>]*>(.*?)</textarea>', raw, re.S).group(1))
+    assert all(word not in raw for word in ('11002233', 'private-area', 'private-code'))
+    dashboard = client.get('/caregiver').get_data(as_text=True)
+    assert calls == ['都昌县', '都昌县']
+    assert html.unescape(re.search(r'data-message="([^"]+)"', dashboard).group(1)).replace('\\n', '\n') == text
+    if case == 'humid':
+        assert '热风险：极高' in text and '确认今天谁方便照看' in text and '湿热参考' in dashboard
+    if case == 'cold':
+        assert '预报最低 1°C' in text and '保暖衣物' in text and '高温行动' not in text
+    if case == 'partial':
+        assert '预报最高 39°C' in text and '风速 14.0 m/s' in text and '热风险：' not in text
+    if case in ('missing', 'stale'):
+        assert '天气更新中' in text and '39°C' not in text

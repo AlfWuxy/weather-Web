@@ -127,12 +127,10 @@ def _shareable_weather(weather, label=None, at=None):
     return lines
 
 
-def _build_caregiver_message(weather):
-    lines = ['【家人天气提醒】', *_shareable_weather(weather)]
-    if heat_notice(weather):
-        lines.append('去程和回程都尽量避开最热时段，找好凉快的休息处。饮水如有限制请按医嘱。')
-    if not heat_notice(weather) and not outdoor_notices(weather):
-        lines.append('出门前看一下去程和回程的天气，提前约好接送。')
+def _build_caregiver_message(weather, label):
+    lines = ['【家人天气提醒】', *_shareable_weather(weather, label)]
+    for item in _action_plan(label, weather):
+        lines.append(f'- {item["title"]}。{item["detail"]}')
     lines.append('记得再看当地官方预警。有不适请及时联系医生，到家后跟家里说一声。')
     return '\n'.join(lines)
 
