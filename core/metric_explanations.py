@@ -577,8 +577,9 @@ METRIC_EXPLANATIONS = {
         'summary': 'Aqua MYD11A1.061 在 Q3 质量口径下的白天晴空地表温度多年夏季均值。',
         'formula': 'LST_C = Raw×0.02−273.15；Mean = ΣLST_C / n_Q3',
         'variables': [
-            'Raw = MYD11A1 LST_Day_1km 有效原始编码',
-            'n_Q3 = mandatory QA 位为 00 或 01 且原始编码有效的网格日数',
+            'Raw = MYD11A1 LST_Day_1km 原始编码，至少为 7500',
+            'n_Q3 = 编码有效、QC_Day 低两位为 00 或 01 且高两位为 00 或 01 的网格日数',
+            '高两位表示平均地表温度误差等级，筛至 ≤2 K，不能保证每一次测量的误差',
         ],
         'thresholds': ['地图六分位色阶来自全县有效网格分布，只用于相对空间比较'],
         'method': 'NASA Aqua MYD11A1.061 原生 1 km 像元逐日质量筛选后求均值',
