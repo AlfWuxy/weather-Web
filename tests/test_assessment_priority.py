@@ -1,5 +1,6 @@
 """以封闭的合成选择验证不适提示与评分的优先顺序。"""
 from datetime import datetime, timedelta, timezone
+from fractions import Fraction
 from itertools import product
 import json
 from types import SimpleNamespace
@@ -210,12 +211,13 @@ def test_four_omissions_match_integer_reference():
     for scores in product((0, 39, 40, 69, 70, 100), repeat=4):
         total = sum(x * w for x, w in zip(scores, weights))
         reference = band(total, 10000)
-        check = HealthRiskService._path_sensitivity(paths, scores, reference)
+        value, label, check = HealthRiskService._weighted_scenarios(paths, scores)
+        assert label == reference and value == float(round(Fraction(total, 10000), 1))
         expected = 0
         for j, row in enumerate(check['scenarios']):
             num, denom = total - weights[j] * scores[j], 10000 - weights[j]
             changed = band(num, denom) != reference
-            assert row['score'] == round(num / denom, 1)
+            assert row['score'] == float(round(Fraction(num, denom), 1))
             assert row['level'] == band(num, denom)
             assert row['changed'] == changed
             assert row['omit'] == str(j)
@@ -239,3 +241,37 @@ def test_stored_legacy_matrix_is_not_reactivated(authenticated_client, db_sessio
     assert all(k not in text for k in ('old_likelihood', 'old_impact', '发生可能性', '100×P(high)'))
     db_session.refresh(record)
     assert record.explain == before
+
+
+@pytest.mark.parametrize('scores, cut, below, at', [
+    ([32.3, 49.8, 42.1, 40], 40, '低风险', '中风险'),
+    ([67.6, 79.1, 63.4, 70], 70, '中风险', '高风险'),
+])
+def test_omissions_cannot_change_bands_by_numeric_noise(scores, cut, below, at):
+    import math
+    weights = [0.3825, 0.255, 0.2125, 0.15]
+    paths = [{'weight': weight, 'name': str(j)} for j, weight in enumerate(weights)]
+    for first, expected in [(scores[0], at), (math.nextafter(scores[0], 0), below),
+                            (math.nextafter(scores[0], 100), at)]:
+        value, label, changes = HealthRiskService._weighted_scenarios(paths, [first, *scores[1:]])
+        assert value == cut and label == expected
+        assert changes['scenarios'][3]['level'] == expected
+        assert not changes['scenarios'][3]['changed']
+
+    with pytest.raises(ValueError):
+        HealthRiskService._weighted_scenarios([*paths[:3], dict(paths[3], weight=0.1500000000001)], scores)
+    for bad in (None, True, -1, 101, math.nan, math.inf, 10 ** 500):
+        with pytest.raises(ValueError):
+            HealthRiskService._weighted_scenarios(paths, [bad, *scores[1:]])
+
+
+def test_scored_range_after_priority_check():
+    service = HealthRiskService()
+    scores = []
+    for row in product(*OPTIONS.values()):
+        check = check_screening(dict(zip(OPTIONS, row)))
+        if check.status == 'complete':
+            scores.append(service._screening_score(check.answers))
+    assert len(scores) == 216
+    assert (min(scores), max(scores)) == pytest.approx((3.75, 44.30))
+    assert [round(x * .85 * .30 * .25, 2) for x in (min(scores), max(scores))] == [.24, 2.82]

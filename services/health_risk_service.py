@@ -131,44 +131,20 @@ class HealthRiskService:
             30.0
         )
 
-        # 保留四路原始配权供复核。
-        path_fused_score = (
-            model_a_score * 0.45
-            + model_b_score * 0.30
-            + model_c_score * 0.25
+        raw_scores = (model_a_score, model_b_score, model_c_score, chronic_overall_score)
+        model_paths = []
+        for name, value, inner, weight in zip(
+            ('温度与易感性', '天气与自评', '社区与易感性', '慢病参考'),
+            raw_scores, (0.45, 0.30, 0.25, 1.0), (0.3825, 0.255, 0.2125, 0.15),
+        ):
+            model_paths.append({
+                'name': name, 'score': round(value, 1), 'path_weight': inner,
+                'weight': weight, 'contribution': round(value * weight, 2),
+            })
+        fused_score, risk_level, sensitivity = self._weighted_scenarios(model_paths, raw_scores)
+        path_fused_score = sum(
+            score * path['path_weight'] for score, path in zip(raw_scores[:3], model_paths)
         )
-        model_paths = [
-            {
-                'name': '温度与易感性',
-                'score': round(model_a_score, 1),
-                'path_weight': 0.45,
-                'weight': 0.85 * 0.45,
-                'contribution': round(model_a_score * 0.85 * 0.45, 2),
-            },
-            {
-                'name': '天气与自评',
-                'score': round(model_b_score, 1),
-                'path_weight': 0.30,
-                'weight': 0.85 * 0.30,
-                'contribution': round(model_b_score * 0.85 * 0.30, 2),
-            },
-            {
-                'name': '社区与易感性',
-                'score': round(model_c_score, 1),
-                'path_weight': 0.25,
-                'weight': 0.85 * 0.25,
-                'contribution': round(model_c_score * 0.85 * 0.25, 2),
-            },
-            {
-                'name': '慢病参考',
-                'score': round(chronic_overall_score, 1),
-                'path_weight': 1.0,
-                'weight': 0.15,
-                'contribution': round(chronic_overall_score * 0.15, 2),
-            },
-        ]
-        fused_score = 0.85 * path_fused_score + 0.15 * chronic_overall_score
-        fused_score = self._clamp(fused_score, 0.0, 100.0)
 
         component_scores = {
             '温度风险': round(temp_score, 1),
@@ -193,16 +169,6 @@ class HealthRiskService:
             screening_data
         )
 
-        risk_level = self._bucket_three(
-            fused_score,
-            low=40.0,
-            high=70.0,
-            labels=('低风险', '中风险', '高风险')
-        )
-
-        sensitivity = self._path_sensitivity(
-            model_paths, (model_a_score, model_b_score, model_c_score, chronic_overall_score), risk_level
-        )
         # 停用未作个人结局校准的概率、区间和矩阵。保留字段以兼容旧读取端。
         return {
             'status': 'complete',
@@ -541,30 +507,43 @@ class HealthRiskService:
         return 12.0
 
     @staticmethod
-    def _path_sensitivity(paths, raw_scores, original_level):
+    def _weighted_scenarios(paths, raw_scores):
         """每次只移去一条规则，给剩余项目按原比例配权。分档使用未舍入的分数。"""
         if len(paths) != 4 or len(raw_scores) != 4:
             raise ValueError('评估路径数不符')
         w = [p['weight'] for p in paths]
-        if not all(math.isfinite(v) and 0 < v < 1 for v in w) or not math.isclose(sum(w), 1.0):
+        def valid(v, lo, hi):
+            return type(v) in (int, float) and lo <= v <= hi and math.isfinite(v)
+
+        if not all(valid(v, 0, 1) and v > 0 for v in w):
             raise ValueError('评估权重不完整')
-        if not all(math.isfinite(v) and 0 <= v <= 100 for v in raw_scores):
+        if not all(valid(v, 0, 100) for v in raw_scores):
             raise ValueError('评估分项不完整')
         weights = [Fraction(str(value)) for value in w]
+        if sum(weights) != 1:
+            raise ValueError('评估权重总和有误')
         values = [Fraction(str(value)) for value in raw_scores]
+
+        def combine(omit):
+            # 基准和删项都在原始分项的小数表示上计算，分档前不转浮点。
+            keep = [i for i in range(4) if i != omit]
+            score = sum(values[i] * weights[i] for i in keep) / sum(weights[i] for i in keep)
+            level = HealthRiskService._bucket_three(
+                score, low=40, high=70, labels=('低风险', '中风险', '高风险')
+            )
+            return float(round(score, 1)), level
+
+        score, original = combine(None)
         rows = []
         for j, path in enumerate(paths):
-            other = [k for k in range(4) if k != j]
-            # 直接从其余项求和，避免总分先四舍五入后再减去贡献。
-            score = sum(values[k] * weights[k] for k in other) / sum(weights[k] for k in other)
-            level = HealthRiskService._bucket_three(
-                score, low=40.0, high=70.0, labels=('低风险', '中风险', '高风险')
-            )
+            value, level = combine(j)
             rows.append({
-                'omit': path['name'], 'score': round(float(score), 1), 'level': level,
-                'changed': level != original_level
+                'omit': path['name'], 'score': value, 'level': level,
+                'changed': level != original
             })
-        return {'changed_count': sum(item['changed'] for item in rows), 'scenarios': rows}
+        return score, original, {
+            'changed_count': sum(item['changed'] for item in rows), 'scenarios': rows
+        }
 
     def _compose_recommendations(
         self,
@@ -673,7 +652,6 @@ class HealthRiskService:
 
     @staticmethod
     def _bucket_three(score, low, high, labels):
-        score = float(score)
         if score < low:
             return labels[0]
         if score < high:
