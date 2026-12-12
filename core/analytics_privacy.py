@@ -7,7 +7,7 @@ _ENUMS = {
     'channel': frozenset({'wxpusher', 'wxoa'}),
     'relay_stage': frozenset({'none', 'caregiver', 'backup', 'community', 'emergency'}),
     'alert_type': frozenset({'heat', 'cold', 'rain', 'wind', 'warning', 'threshold'}),
-    'alert_kind': frozenset({'heat', 'cold', ''}),
+    'alert_kind': frozenset({'heat', 'cold', 'heat_cold', ''}),
     'kind': frozenset({'reminded', 'acted'}),
 }
 _SCHEMA = {

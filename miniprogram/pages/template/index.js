@@ -1,117 +1,135 @@
 const { api } = require('../../utils/request');
+const { clock, forecastView } = require('../alerts/snapshot');
 
-function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }) {
-  let address = '你';
-  if (relation === '母亲' || relation === '妈妈' || relation === '妈') address = '妈';
-  else if (relation === '父亲' || relation === '爸爸' || relation === '爸') address = '爸';
-  else if (elderName) address = elderName;
-
-  if (trigger === 'cold') {
-    let line1 = `【寒潮提醒】${address}，我看到你那边今天可能比较冷`;
-    if (tmin) line1 += `（最低约 ${tmin}°C）`;
-    line1 += '。';
-    return [
-      line1,
-      '建议：尽量少出门，外出注意保暖防滑；室内注意保暖，别受凉。',
-      `地点：${locationText || '-'}`,
-      '说明：这是行动提醒，不提供医疗诊断/治疗建议；如明显不适请及时就医。',
-    ].join('\n');
+function buildMessage(relation, forecast) {
+  let greeting = '';
+  if (['母亲', '妈妈', '妈'].includes(relation)) greeting = '妈，';
+  if (['父亲', '爸爸', '爸'].includes(relation)) greeting = '爸，';
+  const lines = [greeting + '今天有安排出门吗？'];
+  if (forecast) {
+    lines.push(forecast.day + ' 都昌县参考点预报，最低 ' + forecast.low + '°C，最高 ' + forecast.high + '°C。');
+    if (forecast.heat) lines.push('可能有很热的时段，我们看看能不能错开。');
+    if (forecast.cold) lines.push('早晚可能比较冷，出门注意保暖和路面。');
+    lines.push('QWeather · 北京时间 ' + forecast.updated + ' 更新');
+  } else {
+    lines.push('今天的高低温还没核实。');
   }
-  if (trigger === 'heat') {
-    let line1 = `【高温提醒】${address}，我看到你那边今天可能会很热`;
-    if (tmax) line1 += `（最高约 ${tmax}°C）`;
-    line1 += '。';
-    return [
-      line1,
-      '建议：避开中午外出，多喝水；室内开风扇/空调或找阴凉处休息。',
-      `地点：${locationText || '-'}`,
-      '说明：这是行动提醒，不提供医疗诊断/治疗建议；如明显不适请及时就医。',
-    ].join('\n');
-  }
-  return [
-    `【日常提醒】${address}，我这边看看你那边天气有变化，注意劳逸结合，出门记得带水/外套。`,
-    `地点：${locationText || '-'}`,
-    '说明：这是行动提醒，不提供医疗诊断/治疗建议；如明显不适请及时就医。',
-  ].join('\n');
+  lines.push('出门前我们再看一下当地预警和回程天气。需要我接送或帮忙代办吗？');
+  return lines.join('\n');
 }
 
 Page({
-  data: {
-    pairId: null,
-    loading: false,
-    message: '',
-    locationText: '',
-    elderName: '',
-    relation: '',
-    tmax: '',
-    tmin: '',
-    trigger: '',
-  },
+  data: { pairId: null, loading: false, elderName: '', message: '', forecast: null, failed: false },
 
   getToken() {
     return (wx.getStorageSync('api_token') || '').trim();
   },
 
-  async onLoad(options) {
-    const pairId = options.pair_id ? parseInt(options.pair_id, 10) : null;
+  onLoad(options) {
+    const raw = (options && options.pair_id) || '';
+    const pairId = Number(raw);
+    if (!/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(pairId)) {
+      this.setData({ failed: true });
+      return;
+    }
     this.setData({ pairId });
-    if (pairId) {
-      await this.loadTemplate(pairId);
+    return this.loadTemplate(pairId);
+  },
+
+  onShow() {
+    if (this.hidden && this.data.pairId) {
+      this.hidden = false;
+      return this.loadTemplate(this.data.pairId);
     }
   },
 
+  onHide() {
+    this.hidden = true;
+    this.stop();
+    this.setData({ message: '', forecast: null, elderName: '' });
+  },
+
+  onUnload() {
+    this.hidden = true;
+    this.stop();
+  },
+
+  stop() {
+    if (this.expiry) clearTimeout(this.expiry);
+    this.version = (this.version || 0) + 1;
+    this.copyAllowed = null;
+  },
+
   async loadTemplate(pairId) {
+    this.stop();
     const token = this.getToken();
     if (!token) {
+      this.setData({ loading: false, failed: true, message: '', forecast: null, elderName: '' });
       wx.reLaunch({ url: '/pages/bind-token/index' });
       return;
     }
-    this.setData({ loading: true });
+    this.setData({ loading: true, failed: false, message: '', forecast: null, elderName: '' });
+    const version = this.version;
+    const sent = Date.now();
     try {
-      const elders = await api({ method: 'GET', path: `/mp/api/v1/elders?pair_id=${pairId}`, token });
-      const item = (elders || []).find((x) => x.pair_id === pairId);
-      if (!item) throw new Error('not_found');
-      const elderName = item.member && item.member.name ? item.member.name : '';
-      const relation = item.member && item.member.relation ? item.member.relation : '';
-      const locationText = item.location_query || item.community_code || '';
-      const tmax = item.today && item.today.temperature_max ? String(item.today.temperature_max) : '';
-      const tmin = item.today && item.today.temperature_min ? String(item.today.temperature_min) : '';
-      const trigger = item.today && item.today.trigger ? item.today.trigger : '';
-      const message = buildMessage({ trigger, elderName, relation, locationText, tmax, tmin });
-      this.setData({ message, locationText, elderName, relation, tmax, tmin, trigger });
+      const body = await api({ method: 'GET', path: '/mp/api/v1/elders?pair_id=' + pairId, token, includeMeta: true });
+      if (version !== this.version) return;
+      const item = body.data.find((x) => x.pair_id === pairId);
+      if (!item || token !== this.getToken()) throw new Error('not_found');
+      const elderName = (item.member && item.member.name) || '';
+      const relation = (item.member && item.member.relation) || '';
+      const daily = item.today;
+      const now = daily && daily.weather_available && clock(body.served_at, sent);
+      const forecast = now ? forecastView(daily, now()) : null;
+      const message = buildMessage(relation, forecast);
+      this.setData({ message, elderName, forecast });
+      this.copyAllowed = () => token === this.getToken() && (!this.data.forecast || !!forecastView(daily, now()));
+      if (forecast) {
+        this.expiry = setTimeout(() => {
+          if (version === this.version) this.setData({ forecast: null, message: buildMessage(relation, null) });
+        }, forecast.remaining);
+      }
     } catch (e) {
-      wx.showToast({ title: '加载失败', icon: 'none' });
+      if (version !== this.version) return;
+      this.setData({ failed: true });
+      if (String(e && e.message) === 'unauthorized' && token === this.getToken()) {
+        wx.removeStorageSync('api_token');
+        wx.reLaunch({ url: '/pages/bind-token/index' });
+      }
     } finally {
-      this.setData({ loading: false });
+      if (version === this.version) this.setData({ loading: false });
     }
   },
 
   async copyMessage() {
     const token = this.getToken();
     const message = this.data.message || '';
-    if (!message) return;
+    if (!message || !this.copyAllowed) return;
+    // 后台停留或系统延迟计时器时，复制前再检查一次日期与有效期。
+    if (!this.copyAllowed()) {
+      wx.showToast({ title: '请核对最新内容再复制', icon: 'none' });
+      return this.loadTemplate(this.data.pairId);
+    }
+    const version = this.version;
+    const forecast = this.data.forecast;
+    const alertKind = ['heat', 'cold'].filter(code => forecast && forecast[code]).join('_');
     try {
       await new Promise((resolve, reject) => {
-        wx.setClipboardData({
-          data: message,
-          success: resolve,
-          fail: reject,
-        });
+        wx.setClipboardData({ data: message, success: resolve, fail: reject });
       });
+      if (version !== this.version || token !== this.getToken()) return;
       wx.showToast({ title: '已复制', icon: 'success' });
-      if (token) {
-        // fire-and-forget
-        api({
-          method: 'POST',
-          path: '/mp/api/v1/events',
-          token,
-          data: {
-            event_type: 'template_copy',
-            pair_id: this.data.pairId,
-            meta: { trigger: this.data.trigger },
-          },
-        }).catch(() => {});
-      }
+      // 只保留已有事件和封闭的温度标记，记录中不含话术正文。
+      api({
+        method: 'POST',
+        path: '/mp/api/v1/events',
+        token,
+        data: {
+          event_type: 'template_copy',
+          pair_id: this.data.pairId,
+          meta: { alert_kind: alertKind },
+        },
+      }).catch(() => {});
     } catch (e) {
       wx.showToast({ title: '复制失败', icon: 'none' });
     }
