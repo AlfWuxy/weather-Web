@@ -15,7 +15,8 @@
             <select id="hrwCmpPeriod" class="hrw-select">
                 <option value="day">白天</option>
                 <option value="night">夜间</option>
-                <option value="both" selected>白天与夜间等权</option>
+                <option value="both" selected>昼夜等权 · 各自采样</option>
+                <option value="paired">昼夜等权 · 仅看配对</option>
             </select>
             <label for="hrwCmpContext">环境条件</label>
             <select id="hrwCmpContext" class="hrw-select">
@@ -37,10 +38,11 @@
             <p class="hrw-compare-caption">再次点击可顺序查看下一格。所有名次均按全县计算。</p>
         </div>
         <div class="hrw-compare-stability" id="hrwCmpRobust"></div>
+        <p class="hrw-compare-caption" id="hrwCmpSampling" aria-live="polite" hidden></p>
         <details class="hrw-compare-method">
             <summary>怎样算出名单？</summary>
             <p>两份名单的温度和环境条件完全相同。人口项一份看 65 岁及以上占比，另一份看同年龄组的模型估计量。</p>
-            <p>三项各自换为全县可比格中的相对位置，等权取几何平均。白天与夜间各自排序，等权合并后重新排位，有效观测日可能不同。</p>
+            <p>三项各自换为全县可比格中的相对位置，等权取几何平均。各自采样时，白天和夜间用各自的全部合格观测。仅看配对时，同一格的午后和次日凌晨都合格才保留。昼夜各自排序，等权合并后重新排位。样本较少，更容易受几次晴天影响。</p>
             <p>再让每项占 20% 到 50%，三项合计 100%。只有在整个范围内都入选的格子才算稳定入选。这项检查不包括观测和人口估计误差。</p>
         </details>
     </div>

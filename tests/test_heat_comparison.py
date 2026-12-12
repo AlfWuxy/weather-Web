@@ -86,13 +86,15 @@ def public_map():
     data = json.loads(raw)
     assert raw == source.serialize(data)
     assert data["sources_sha256"] == source.HASHES
-    assert data["schema"] == "duchang.heat-comparison.1"
+    assert data["schema"] == "duchang.heat-comparison.2"
     assert data["settings"] == {"depth": DEPTH, "bounds": [0.2, 0.5], "budgets": list(BUDGETS)}
-    assert data["columns"] == ["cell_id", "age65_amount_rank2", "night_lst_c", "night_dates"]
+    assert data["columns"] == ["cell_id", "age65_amount_rank2", "night_lst_c", "night_dates",
+                               "paired_dates", "paired_day_dn_sum", "paired_night_dn_sum"]
     assert len(data["rows"]) == 1606
-    assert len(data["models"]) == 12
+    assert len(data["models"]) == 16
     base = source.read_base()
     axes = source.indicators(*base, data["rows"])
+    assert data["paired_rank2"] == axes[0]["paired"]
     assert data["both_rank2"] == axes[0]["both"]
     assert data["surface_rank2"] == axes[2]["surface"]
     return data, axes
@@ -119,6 +121,24 @@ def test_reference_is_restored_before_swapping_population_axis(public_map):
     models = public_map[0]["models"]
     top = lambda k, aim: {i for i, r in enumerate(models["day.reference." + aim]["position"]) if r <= k}
     assert [len(top(k, "share") & top(k, "amount")) for k in BUDGETS] == [7, 25, 82]
+
+
+def test_common_dates_change_the_sample_without_changing_the_grid(public_map):
+    d = public_map[0]
+    counts = sorted(row[4] for row in d["rows"])
+    assert (counts[0], counts[802], counts[803], counts[-1], sum(counts)) == (16, 31, 31, 66, 54623)
+    for aim, expected in (("share", 80), ("amount", 85)):
+        whole, paired = [d["models"][f"{p}.surface.{aim}"]["position"] for p in ("both", "paired")]
+        assert sum(a <= 100 and b <= 100 for a, b in zip(whole, paired, strict=True)) == expected
+
+
+@pytest.mark.parametrize("pair", [
+    [], [0, 0, 0], [True, 15000, 15000], [2, 15000, 15000],
+    [1, 7499, 15000], [1, 15000, 65536], [1, 15000.0, 15000],
+])
+def test_missing_common_dates_invalid_counts_or_wrong_units_stop_calculation(pair):
+    with pytest.raises(ValueError, match="共同日期"):
+        source.paired_temperature([["g", 2, 23.0, 3, *pair]], [{"q3_dates": 1}], [0])
 
 
 @pytest.mark.manual

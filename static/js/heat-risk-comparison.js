@@ -5,10 +5,10 @@
     const SHA = {
         grid: 'c72b6d1a9ac9ba2c53bdf3ffdc1aadb14775c15ced2e156674e64be3a8a40237',
         workbench: '40d9d073b87e8f711f062ce9d2ad6ec3d748c8fe51cda1761ae266838909400b',
-        comparison: 'a4f577f50eff256f72b27733235476334687cd87b4acf57c8d2d009bf044e190'
+        comparison: '40097cc0119b2dce2e5738042a41ad3d1708afcfa18b2909fe6ca0abcf4ec42e'
     };
     const N = 1606;
-    const PERIOD = ['day', 'night', 'both'];
+    const PERIOD = ['day', 'night', 'both', 'paired'];
     const CONTEXT = ['surface', 'reference'];
     const BUDGET = ['50', '100', '200'];
     const GROUPS = [
@@ -31,11 +31,17 @@
 
     function validate(data, cells) {
         const scored = cells.filter((c) => c.scored);
-        if (data.schema !== 'duchang.heat-comparison.1' || data.sources_sha256?.grid !== SHA.grid ||
+        if (data.schema !== 'duchang.heat-comparison.2' || data.sources_sha256?.grid !== SHA.grid ||
             data.sources_sha256?.workbench !== SHA.workbench || scored.length !== N ||
             data.rows?.length !== N || data.rows.some(([id], i) => id !== scored[i].id)) {
             throw new Error('对照网格不一致');
         }
+        if (data.paired_rank2?.length !== N || data.rows.some((row, i) => {
+            const [, , , nightCount, n, daySum, nightSum] = row;
+            return row.length !== 7 || !Number.isInteger(n) || n < 1 ||
+                n > Math.min(nightCount, scored[i].p.q3_dates) ||
+                ![daySum, nightSum].every((v) => Number.isInteger(v) && v >= n*7500 && v <= n*65535);
+        })) throw new Error('共同日期样本不完整');
         for (const period of PERIOD) for (const context of CONTEXT) for (const aim of ['share', 'amount']) {
             const model = data.models[period + '.' + context + '.' + aim];
             if (model.position.length !== N || new Set(model.position).size !== N ||
@@ -167,6 +173,17 @@
             get('ContextHint').textContent = context.value === 'reference'
                 ? '含距参考点的直线距离。参考点多为乡镇驻地，不能当成到院路程。'
                 : '只看树木覆盖缺口与建成区。通行条件需另查。';
+            const sampling = get('Sampling');
+            sampling.hidden = !['both', 'paired'].includes(period.value);
+            if (!sampling.hidden) {
+                const switched = (aim) => {
+                    const full = data.models['both.' + context.value + '.' + aim].position;
+                    const paired = data.models['paired.' + context.value + '.' + aim].position;
+                    return full.filter((p, j) => p <= k && paired[j] > k).length;
+                };
+                sampling.textContent = '改用两次都拍到的日期，每格可用 16–66 对。与各自采样相比，' +
+                    '占比名单换了 ' + switched('share') + ' 格，估计量名单换了 ' + switched('amount') + ' 格。';
+            }
             const options = [3, 1, 2, 0].map((g) => {
                 const set = sets[g];
                 // 审阅各组时按组内较靠前的名次浏览，所有入选和未入选格都有键盘入口。
@@ -209,7 +226,8 @@
                 return;
             }
             get('Peek').textContent = tooltip(cell);
-            const [, amount2, temp, count] = data.rows[j];
+            const [, amount2, temp, count, common, daySum, nightSum] = data.rows[j];
+            const paired = period.value === 'paired';
             const pct = (u) => (u / (2*N)).toFixed(3);
             const restore = (percent) => Math.round(percent * (2*N) / 100);
             const value = (v) => Number(v.toFixed(2)).toString();
@@ -225,20 +243,36 @@
             const age = gridCard('占比口径', share, restore(cell.exposure_pct),
                 '65 岁及以上占 ' + value(cell.p.age65_share_pct) + '%');
             const mass = gridCard('估计量口径', amount, amount2, '65 岁及以上估计量');
-            const h = period.value === 'day' ? restore(cell.hazard_pct) : period.value === 'night' ? night[j] : data.both_rank2[j];
+            const h = period.value === 'day' ? restore(cell.hazard_pct) : period.value === 'night' ? night[j] :
+                paired ? data.paired_rank2[j] : data.both_rank2[j];
             const v = context.value === 'surface' ? data.surface_rank2[j] : restore(cell.vulnerability_pct);
             const parts = node('dl', 'hrw-compare-facts');
             const fact = (key, val) => parts.append(node('dt', null, key), node('dd', null, val));
             fact('热环境相对位置', pct(h));
             fact('环境条件相对位置', pct(v));
-            fact('白天地表', value(cell.p.q3_lst_c_mean) + ' °C · ' + cell.p.q3_dates + ' 天');
-            fact('夜间地表', value(temp) + ' °C · ' + count + ' 天');
+            if (paired) {
+                const pairedTemp = (total) => value(total / common * .02 - 273.15) + ' °C';
+                fact('午后地表', pairedTemp(daySum));
+                fact('次日凌晨地表', pairedTemp(nightSum));
+                fact('配对样本', common + ' 对 · 两次均合格');
+            } else {
+                fact('白天地表', value(cell.p.q3_lst_c_mean) + ' °C · ' + cell.p.q3_dates + ' 天');
+                fact('夜间地表', value(temp) + ' °C · ' + count + ' 天');
+                fact('两次均合格', common + ' 对');
+            }
             fact('树木覆盖', value(cell.p.tree_cover_pct) + '%');
             fact('建成区', value(cell.p.built_up_pct) + '%');
             const wet = cell.p.permanent_water_pct;
             fact('永久水域', String(wet) + '%');
             if (context.value === 'reference') fact('参考点直线距离', cell.facility_km + ' km');
             evidence.replaceChildren(head, age, mass, parts);
+            if (paired || period.value === 'both') {
+                const alternate = (paired ? 'both' : 'paired') + '.' + context.value + '.';
+                const rank = (aim) => data.models[alternate + aim].position[j];
+                evidence.appendChild(node('p', 'hrw-compare-caption',
+                    (paired ? '各自采样时' : '只看配对时') + '，该格在占比名单排第 ' +
+                    rank('share') + '，在估计量名单排第 ' + rank('amount') + '。'));
+            }
             if (wet >= 20) {
                 evidence.appendChild(node('p', 'hrw-compare-water', '水陆混合格。请核实陆地和聚落位置，未给温度另加固定修正值。'));
             }

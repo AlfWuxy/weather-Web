@@ -360,7 +360,7 @@ const uncertain = {
     temperature_max: 35, temperature_min: 26.4
 };
 
-test('昼夜与人口对照的 18 个组合各自保留相同的 1,606 格，天气返回不改排名', async () => {
+test('昼夜与人口对照的 24 个组合各自保留相同的 1,606 格，天气返回不改排名', async () => {
     const h = await page('?layer=compare', {comparison: true});
     const field = (id) => h.get('hrwCmp' + id);
     assert.equal(h.state.layer, 'compare');
@@ -373,7 +373,8 @@ test('昼夜与人口对照的 18 个组合各自保留相同的 1,606 格，天
     const matches = {
         day: {reference: [7, 25, 82], surface: [6, 22, 78]},
         night: {reference: [6, 25, 81], surface: [8, 32, 91]},
-        both: {reference: [8, 23, 81], surface: [7, 29, 81]}
+        both: {reference: [8, 23, 81], surface: [7, 29, 81]},
+        paired: {reference: [9, 31, 89], surface: [9, 31, 89]}
     };
     for (const [period, cases] of Object.entries(matches)) {
         for (const [context, shared] of Object.entries(cases)) {
@@ -383,6 +384,11 @@ test('昼夜与人口对照的 18 个组合各自保留相同的 1,606 格，天
                 field('Budget').value = String(k);
                 field('Budget').listeners.change();
                 assert.equal(field('Shared').textContent, shared[j] + ' / ' + k + ' 格');
+                const sampling = field('Sampling');
+                assert.equal(sampling.hidden, ['day', 'night'].includes(period));
+                if (!sampling.hidden && context === 'surface' && k === 100) {
+                    assert.match(sampling.textContent, /占比名单换了 20 格，估计量名单换了 15 格/);
+                }
                 const counts = {};
                 h.state.cells.forEach((cell) => {
                     const fill = h.fillFor(cell, 'compare');
