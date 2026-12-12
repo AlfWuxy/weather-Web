@@ -22,6 +22,7 @@ from services.qweather_auth import (
 )
 from services.qweather_budget import reserve_qweather_request
 from core.time_utils import today_local
+from utils.daily_weather_fields import consistent_source, decimal_number, valid_qweather_numbers
 
 class WeatherService:
     """天气服务类"""
@@ -686,12 +687,9 @@ class WeatherService:
 
     def _normalize_qweather_daily_entry(self, day):
         """将和风天气 daily 条目标准化为统一结构"""
-        tmax = self._safe_float(day.get('tempMax'))
-        tmin = self._safe_float(day.get('tempMin'))
-        humidity = self._safe_float(day.get('humidity'))
-        tmax = tmax if tmax is not None and math.isfinite(tmax) else None
-        tmin = tmin if tmin is not None and math.isfinite(tmin) else None
-        humidity = humidity if humidity is not None and math.isfinite(humidity) else None
+        tmax = decimal_number(day.get('tempMax'))
+        tmin = decimal_number(day.get('tempMin'))
+        humidity = decimal_number(day.get('humidity'))
         temperature_mean = round((tmax + tmin) / 2, 2) if tmax is not None and tmin is not None else None
         return {
             'date': day.get('fxDate', ''),
@@ -772,26 +770,19 @@ class WeatherService:
                 logger.warning("和风-only预报返回错误[%s]: %s", code, meta['error_message'])
                 return {'success': False, 'daily': [], 'meta': meta}
 
-            daily = [
-                self._normalize_qweather_daily_entry(day)
-                for day in (payload.get('daily') or [])[:days]
-                if isinstance(day, dict)
-            ]
+            raw = payload.get('daily')
+            if (not isinstance(raw, list) or len(raw) < days or
+                    any(not consistent_source(item, 'QWeather') or 'receipt' in item or 'expires_at' in item
+                        for item in [payload, *raw[:days]])):
+                meta['error'] = 'qweather_source_conflict'
+                return {'success': False, 'daily': [], 'meta': meta}
+            daily = [self._normalize_qweather_daily_entry(day) for day in raw[:days]]
             for entry in daily:
                 entry['forecast_date'] = entry.get('date')
                 entry['update_time'] = payload.get('updateTime')
             meta['update_time'] = payload.get('updateTime')
             meta['fx_link'] = payload.get('fxLink')
-            required_fields = ('temperature_max', 'temperature_min', 'temperature_mean', 'humidity')
-            data_complete = len(daily) == days and all(
-                all(
-                    isinstance(entry.get(field), (int, float))
-                    and math.isfinite(float(entry.get(field)))
-                    for field in required_fields
-                )
-                for entry in daily
-            )
-            if not data_complete:
+            if not all(valid_qweather_numbers(entry) for entry in daily):
                 meta['error'] = 'qweather_data_incomplete'
                 logger.warning("和风-only预报关键字段不完整，整组数据不进入缓存: city=%s count=%s", city, len(daily))
                 return {'success': False, 'daily': [], 'meta': meta}
