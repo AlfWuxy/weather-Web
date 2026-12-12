@@ -109,6 +109,8 @@ def test_daily_api_payload_in_demo_mode(authenticated_client):
 
     assert payload["forecast_source"] == "演示数据"
     assert payload["forecast_status"] == "demo"
+    assert response.cache_control.private and response.cache_control.no_store
+    assert payload["forecast_receipt"]["provider"] == "Demo"
     assert payload["hot_night_tmin_c"] == 26.5
     assert len(payload["days"]) == 7
     # 演示天气：最高 39 °C、最低 29 °C → 基础 3 级，热夜上调为 4 级。
@@ -137,7 +139,7 @@ def _days(*pairs):
     [(None, None), (32.9, 0), (33.0, 1), (34.9, 1), (35.0, 2), (36.9, 2), (37.0, 3), (39.9, 3), (40.0, 4)],
 )
 def test_base_hazard_thresholds(tmax, expected):
-    day = classify_daily_hazard([{"temperature_max": tmax, "temperature_min": 20}], hot_night_tmin_c=26.5)[0]
+    day = classify_daily_hazard([{"temperature_max": tmax, "temperature_min": 20}], hot_night_tmin_c=26.5, prior_hot_days=0)[0]
     assert day["base_level"] == expected
     assert day["level"] == expected
 
@@ -149,7 +151,7 @@ def test_hot_night_escalates_one_level_only_when_hot():
 
 
 def test_heatwave_escalates_from_third_consecutive_hot_day():
-    days = classify_daily_hazard(_days((35, 24), (36, 24), (35, 24), (34, 24), (35, 24)), hot_night_tmin_c=26.5)
+    days = classify_daily_hazard(_days((35, 24), (36, 24), (35, 24), (34, 24), (35, 24)), hot_night_tmin_c=26.5, prior_hot_days=0)
     assert [d["level"] for d in days] == [2, 2, 3, 1, 2]
     assert [d["hot_day_run"] for d in days] == [1, 2, 3, 0, 1]
 

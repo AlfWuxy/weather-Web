@@ -230,18 +230,17 @@ def test_suspected_duplicate_villages_remain_on_map_but_do_not_take_priority_slo
 
 def test_expanded_daily_uses_one_county_forecast(authenticated_client, monkeypatch):
     from services import heat_risk_workbench_forecast as forecast
-    from core.time_utils import today_local
-
+    get_batch = forecast.get_workbench_forecast
     calls = []
 
     def get_forecast(location):
         calls.append(location)
-        return ([{"forecast_date": (today_local() + timedelta(days=i)).isoformat(),
-                  "temperature_max": 36, "temperature_min": 24} for i in range(7)], "demo", "演示数据", "演示")
+        return get_batch(location)
 
     monkeypatch.setattr(forecast, "get_workbench_forecast", get_forecast)
     payload = authenticated_client.get("/heat-exposure-gis/daily.json").get_json()
     assert len(calls) == 1
+    assert len(payload["priority"]) == 7
     assert len(payload["poi_coverage"]) == 24
     ids = {v["id"] for v in payload["villages"]}
     assert len(ids) == len(payload["villages"])
