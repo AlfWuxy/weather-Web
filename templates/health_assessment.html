@@ -130,16 +130,12 @@
         {% set weather_ref = explain.get('academic_profile', {}).get('weather', {}) if explain else {} %}
         {% set model_paths = assessment_academic.get('model_paths', []) if assessment_academic else [] %}
         {% set fusion_breakdown = assessment_academic.get('fusion_breakdown', {}) if assessment_academic else {} %}
-        {% set risk_interval = assessment_academic.get('risk_interval', {}) if assessment_academic else {} %}
-        {% set matrix = assessment_academic.get('impact_likelihood', {}) if assessment_academic else {} %}
+        {% set sensitivity = assessment_academic.get('path_sensitivity') if assessment_academic else none %}
         {% set community_context = assessment_academic.get('community_context', {}) if assessment_academic else {} %}
         {% set health_context = {
             '最终分': assessment.risk_score|round(1) if assessment.risk_score is not none else '--',
             'A/B/C融合分': fusion_breakdown.get('path_fused_score', '--'),
-            '慢病专项分': fusion_breakdown.get('chronic_overall_score', '--'),
-            '区间下界': risk_interval.get('low', '--'),
-            '区间上界': risk_interval.get('high', '--'),
-            '不确定性': risk_interval.get('label', '--')
+            '慢病专项分': fusion_breakdown.get('chronic_overall_score', '--')
         } %}
         <div class="row g-3">
             <div class="col-md-4">
@@ -254,7 +250,7 @@
                             {% for path in model_paths %}
                             <div class="d-flex justify-content-between small">
                                 <span>{{ path.get('name', '未命名路径') }}</span>
-                                <span class="text-muted">分值 {{ path.get('score', '-') }} × 最终权重 {{ ((path.get('weight', 0) * 100)|round(1)) }}% = 贡献 {{ path.get('contribution', '-') }}</span>
+                                <span class="text-muted">分值 {{ path.get('score', '-') }} · 权重 {{ ((path.get('weight', 0) * 100)|round(2)) }}% · 贡献 {{ path.get('contribution', '-') }}</span>
                             </div>
                             {% endfor %}
                             {% if fusion_breakdown %}
@@ -273,22 +269,27 @@
             <div class="col-md-6">
                 <div class="card h-100 border-0 shadow-sm">
                     <div class="card-body">
-                        <div class="fw-semibold mb-3">风险分布 {{ metric_info('personal_impact_likelihood', {
-                            'Impact连续分': matrix.get('impact_score', '--'),
-                            'Likelihood原始分': matrix.get('likelihood_raw_score', '--'),
-                            '确定性修正': matrix.get('certainty_adjustment', '--'),
-                            'Likelihood修正后': matrix.get('likelihood_score', '--'),
-                            '矩阵得分': matrix.get('matrix_score', '--')
-                        }) }}</div>
-                        {% if matrix and matrix.get('matrix_score') is not none %}
-                            <div class="small mb-2">影响程度：<strong>{{ matrix.get('impact_bucket', '--') }}</strong>（{{ matrix.get('impact_score', '--') }}）</div>
-                            <div class="small mb-2">发生可能性：<strong>{{ matrix.get('likelihood_bucket', '--') }}</strong>（{{ matrix.get('likelihood_score', '--') }}）</div>
-                            <div class="small text-muted">综合位置 {{ matrix.get('matrix_score') }} / 16</div>
+                        <div class="fw-semibold mb-3">少算一项，档位会变吗？ {{ metric_info('personal_impact_likelihood') }}</div>
+                        {% if sensitivity is mapping and sensitivity.get('scenarios') is sequence
+                              and sensitivity.get('scenarios')|length == 4 %}
+                        <p class="small">
+                            {% if sensitivity.get('changed_count') == 0 %}
+                                依次去掉一项，四次的档位都没变。
+                            {% else %}
+                                依次去掉一项，四次中有 {{ sensitivity.get('changed_count') }} 次改变了档位。
+                            {% endif %}
+                        </p>
+                        <ul class="list-unstyled">
+                            {% for row in sensitivity.get('scenarios') if row is mapping %}
+                            <li class="d-flex flex-wrap justify-content-between gap-1 py-2 border-top">
+                                <span>去掉{{ row.get('omit') }}</span>
+                                <span>{{ row.get('score') }} 分 · {{ row.get('level') }}{% if row.get('changed') %}（有变化）{% endif %}</span>
+                            </li>
+                            {% endfor %}
+                        </ul>
+                        <p class="small text-muted">每次给其余项目按原比例分配权重。先按原始分数分档，再取一位小数显示。不同项目可能参考了同一天气。这只能检查规则对取舍的敏感程度，不能说明发生疾病的概率。</p>
                         {% else %}
-                            <div class="small mb-2">影响程度：<strong>--</strong>（--）</div>
-                            <div class="small mb-2">发生可能性：<strong>--</strong>（--）</div>
-                            <div class="small text-muted">综合位置 -- / 16</div>
-                            <div class="alert alert-light border small mt-3 mb-0" role="note">这条历史记录没有完整的评估依据，详细分布暂不显示。</div>
+                        <p class="text-muted mb-0">这条历史记录没有完整的评估依据，无法复核当时去掉一项后的变化。</p>
                         {% endif %}
                     </div>
                 </div>

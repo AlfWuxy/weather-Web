@@ -4,15 +4,11 @@
 
 功能：
 1) 社区脆弱性指数计算（供管理后台使用）
-2) 个人健康风险评估（学术实践增强版）：
-   - 多路径融合（DLNM + 规则暴露 + 社区脆弱性）
-   - 概率化输出（低/中/高风险概率 + 不确定性区间）
-   - 事件语义（severity / certainty / urgency）
-   - Impact × Likelihood 矩阵化表达
+2) 个人天气参考分与分项敏感性。未建立个人结局概率，不作诊断。
 """
 import math
 from datetime import timedelta
-from statistics import pstdev
+from fractions import Fraction
 
 from core.db_models import Community, MedicalRecord
 from core.time_utils import utcnow
@@ -24,7 +20,7 @@ class HealthRiskService:
     """健康风险评估服务类"""
 
     def __init__(self):
-        self.model_version = 'health-risk-fusion-2.0'
+        self.model_version = 'health-risk-fusion-2.1'
 
     # ---------------------------
     # 社区脆弱性（兼容旧接口）
@@ -63,13 +59,7 @@ class HealthRiskService:
     # ---------------------------
     def assess_personal_weather_health_risk(self, user_profile, weather_data, screening=None):
         """
-        学术实践增强版个人风险评估。
-
-        返回字段兼容旧逻辑：
-        - risk_score / risk_level / recommendations / disease_risks
-        同时增加：
-        - risk_probabilities / risk_interval / cap_semantics / impact_likelihood
-        - model_paths / component_scores / community_context / methodology
+        五项自评先分流。可评分时另算四种删项结果，历史接口的概率相关数值返回空。
         """
         check = check_screening(screening)
         if check.status != 'complete':
@@ -141,7 +131,7 @@ class HealthRiskService:
             30.0
         )
 
-        # 模型融合 + 不确定性
+        # 保留四路原始配权供复核。
         path_fused_score = (
             model_a_score * 0.45
             + model_b_score * 0.30
@@ -149,28 +139,28 @@ class HealthRiskService:
         )
         model_paths = [
             {
-                'name': 'DLNM个体模型',
+                'name': '温度与易感性',
                 'score': round(model_a_score, 1),
                 'path_weight': 0.45,
                 'weight': 0.85 * 0.45,
                 'contribution': round(model_a_score * 0.85 * 0.45, 2),
             },
             {
-                'name': '规则暴露模型',
+                'name': '天气与自评',
                 'score': round(model_b_score, 1),
                 'path_weight': 0.30,
                 'weight': 0.85 * 0.30,
                 'contribution': round(model_b_score * 0.85 * 0.30, 2),
             },
             {
-                'name': '社区脆弱性模型',
+                'name': '社区与易感性',
                 'score': round(model_c_score, 1),
                 'path_weight': 0.25,
                 'weight': 0.85 * 0.25,
                 'contribution': round(model_c_score * 0.85 * 0.25, 2),
             },
             {
-                'name': '慢病专项模型',
+                'name': '慢病参考',
                 'score': round(chronic_overall_score, 1),
                 'path_weight': 1.0,
                 'weight': 0.15,
@@ -179,31 +169,6 @@ class HealthRiskService:
         ]
         fused_score = 0.85 * path_fused_score + 0.15 * chronic_overall_score
         fused_score = self._clamp(fused_score, 0.0, 100.0)
-
-        spread = pstdev([model_a_score, model_b_score, model_c_score]) if len(model_paths) > 1 else 0.0
-        spread = max(spread, 4.0)
-        interval_half = self._clamp(spread * 1.45, 6.0, 22.0)
-        score_low = self._clamp(fused_score - interval_half, 0.0, 100.0)
-        score_high = self._clamp(fused_score + interval_half, 0.0, 100.0)
-        uncertainty_label = self._bucket_three(
-            spread, low=6.0, high=11.0, labels=('低', '中', '高')
-        )
-
-        probability = self._risk_probabilities(fused_score, sigma=max(6.0, spread + 5.0))
-        high_risk_probability = probability['high']
-
-        cap_semantics = self._cap_semantics(
-            score=fused_score,
-            high_probability=high_risk_probability,
-            uncertainty_label=uncertainty_label
-        )
-        impact_input_score = 0.7 * fused_score + 0.3 * screening_score
-        likelihood_input_score = high_risk_probability * 100.0
-        impact_likelihood = self._impact_likelihood_bucket(
-            impact_score=impact_input_score,
-            likelihood_score=likelihood_input_score,
-            certainty=cap_semantics['certainty']
-        )
 
         component_scores = {
             '温度风险': round(temp_score, 1),
@@ -221,15 +186,8 @@ class HealthRiskService:
             explain.get('reasons', []),
             self._top_component_reasons(component_scores)
         )[:4]
-        explain['actions'] = self._merge_unique(
-            explain.get('actions', []),
-            self._matrix_actions(impact_likelihood)
-        )[:6]
-
         recommendations = self._compose_recommendations(
             chronic_result.get('recommendations', []),
-            cap_semantics,
-            impact_likelihood,
             weather,
             profile,
             screening_data
@@ -242,23 +200,21 @@ class HealthRiskService:
             labels=('低风险', '中风险', '高风险')
         )
 
+        sensitivity = self._path_sensitivity(
+            model_paths, (model_a_score, model_b_score, model_c_score, chronic_overall_score), risk_level
+        )
+        # 停用未作个人结局校准的概率、区间和矩阵。保留字段以兼容旧读取端。
         return {
+            'status': 'complete',
             'risk_score': round(fused_score, 1),
             'risk_level': risk_level,
-            'risk_interval': {
-                'low': round(score_low, 1),
-                'high': round(score_high, 1),
-                'spread': round(spread, 2),
-                'label': uncertainty_label
-            },
-            'risk_probabilities': {
-                'low': round(probability['low'], 4),
-                'medium': round(probability['medium'], 4),
-                'high': round(probability['high'], 4)
-            },
-            'high_risk_probability': round(high_risk_probability, 4),
-            'cap_semantics': cap_semantics,
-            'impact_likelihood': impact_likelihood,
+            'path_sensitivity': sensitivity,
+            'risk_interval': {'status': 'disabled_uncalibrated', 'low': None, 'high': None},
+            'risk_probabilities': {'low': None, 'medium': None, 'high': None},
+            'high_risk_probability': None,
+            'probability_status': 'disabled_uncalibrated',
+            'cap_semantics': {'severity': 'unknown', 'urgency': 'unknown', 'certainty': 'unknown'},
+            'impact_likelihood': {'impact_score': None, 'likelihood_score': None, 'matrix_score': None},
             'model_paths': model_paths,
             'fusion_breakdown': {
                 'path_fused_score': round(path_fused_score, 2),
@@ -276,12 +232,12 @@ class HealthRiskService:
             'rule_version': chronic_result.get('rule_version'),
             'triggered_rules': chronic_result.get('triggered_rules', []),
             'methodology': [
-                '路径A: DLNM温度风险 + 年龄/慢病敏感性',
-                '路径B: 规则暴露(空气质量/湿度/极端天气) + 即时筛查',
-                '路径C: 社区脆弱性指数 + 30天病例负担',
-                '融合分数 = 0.45*A + 0.30*B + 0.25*C，并与慢病专项结果做轻量校准',
-                '概率化输出基于分数分布计算低/中/高风险概率，并给出区间与不确定性等级',
-                '行动优先级采用 Impact × Likelihood 四级矩阵（1-16分）'
+                '温度、易感性和空气质量作为第一项',
+                '极端天气、空气质量、湿度和自评作为第二项',
+                '社区背景、易感性和温度作为第三项',
+                '前三项依次按 45%、30%、25% 加权，再取 85%，另外 15% 来自慢病参考',
+                '逐次拿掉一项，保持其余权重的比例，检查参考档位的变化',
+                '这些是规则分数，不能推算个人发病概率'
             ],
             'model_version': self.model_version,
             'rr_breakdown': rr_breakdown
@@ -584,97 +540,35 @@ class HealthRiskService:
             return self._clamp((humidity - 75.0) * 2.6, 0.0, 100.0)
         return 12.0
 
-    def _risk_probabilities(self, mean_score, sigma):
-        sigma = max(self._to_float(sigma, 10.0), 1.0)
-
-        def cdf(x):
-            z = (x - mean_score) / (sigma * math.sqrt(2.0))
-            return 0.5 * (1.0 + math.erf(z))
-
-        p_low = self._clamp(cdf(40.0), 0.0, 1.0)
-        p_high = self._clamp(1.0 - cdf(70.0), 0.0, 1.0)
-        p_medium = self._clamp(1.0 - p_low - p_high, 0.0, 1.0)
-
-        total = p_low + p_medium + p_high
-        if total <= 0:
-            return {'low': 0.33, 'medium': 0.34, 'high': 0.33}
-        return {
-            'low': p_low / total,
-            'medium': p_medium / total,
-            'high': p_high / total
-        }
-
-    def _cap_semantics(self, score, high_probability, uncertainty_label):
-        if score >= 85:
-            severity = 'extreme'
-        elif score >= 70:
-            severity = 'severe'
-        elif score >= 50:
-            severity = 'moderate'
-        else:
-            severity = 'minor'
-
-        if high_probability >= 0.7:
-            certainty = 'likely'
-        elif high_probability >= 0.45:
-            certainty = 'possible'
-        else:
-            certainty = 'unlikely'
-
-        if severity in ('extreme', 'severe') and certainty == 'likely':
-            urgency = 'immediate'
-        elif severity in ('severe', 'moderate'):
-            urgency = 'expected'
-        else:
-            urgency = 'future'
-
-        if uncertainty_label == '高' and certainty == 'likely':
-            certainty = 'possible'
-
-        return {
-            'severity': severity,
-            'certainty': certainty,
-            'urgency': urgency
-        }
-
-    def _impact_likelihood_bucket(self, impact_score, likelihood_score, certainty):
-        raw_likelihood = self._clamp(self._to_float(likelihood_score, 0.0), 0.0, 100.0)
-        likelihood = raw_likelihood
-        certainty_adjustment = 0.0
-        if certainty == 'likely':
-            certainty_adjustment = 8.0
-        elif certainty == 'unlikely':
-            certainty_adjustment = -8.0
-        likelihood = self._clamp(likelihood + certainty_adjustment, 0.0, 100.0)
-
-        impact_bucket = self._to_four_bucket(impact_score)
-        likelihood_bucket = self._to_four_bucket(likelihood)
-        rank = {'low': 1, 'medium': 2, 'high': 3, 'very_high': 4}
-        return {
-            'impact_bucket': impact_bucket,
-            'likelihood_bucket': likelihood_bucket,
-            'matrix_score': rank[impact_bucket] * rank[likelihood_bucket],
-            'impact_score': round(self._clamp(self._to_float(impact_score), 0.0, 100.0), 1),
-            'likelihood_raw_score': round(raw_likelihood, 1),
-            'certainty_adjustment': round(certainty_adjustment, 1),
-            'likelihood_score': round(likelihood, 1),
-        }
-
-    def _to_four_bucket(self, score):
-        score = self._clamp(self._to_float(score, 0.0), 0.0, 100.0)
-        if score >= 75:
-            return 'very_high'
-        if score >= 50:
-            return 'high'
-        if score >= 25:
-            return 'medium'
-        return 'low'
+    @staticmethod
+    def _path_sensitivity(paths, raw_scores, original_level):
+        """每次只移去一条规则，给剩余项目按原比例配权。分档使用未舍入的分数。"""
+        if len(paths) != 4 or len(raw_scores) != 4:
+            raise ValueError('评估路径数不符')
+        w = [p['weight'] for p in paths]
+        if not all(math.isfinite(v) and 0 < v < 1 for v in w) or not math.isclose(sum(w), 1.0):
+            raise ValueError('评估权重不完整')
+        if not all(math.isfinite(v) and 0 <= v <= 100 for v in raw_scores):
+            raise ValueError('评估分项不完整')
+        weights = [Fraction(str(value)) for value in w]
+        values = [Fraction(str(value)) for value in raw_scores]
+        rows = []
+        for j, path in enumerate(paths):
+            other = [k for k in range(4) if k != j]
+            # 直接从其余项求和，避免总分先四舍五入后再减去贡献。
+            score = sum(values[k] * weights[k] for k in other) / sum(weights[k] for k in other)
+            level = HealthRiskService._bucket_three(
+                score, low=40.0, high=70.0, labels=('低风险', '中风险', '高风险')
+            )
+            rows.append({
+                'omit': path['name'], 'score': round(float(score), 1), 'level': level,
+                'changed': level != original_level
+            })
+        return {'changed_count': sum(item['changed'] for item in rows), 'scenarios': rows}
 
     def _compose_recommendations(
         self,
         chronic_recommendations,
-        cap_semantics,
-        impact_likelihood,
         weather,
         profile,
         screening
@@ -714,11 +608,6 @@ class HealthRiskService:
         if screening.get('medication_adherence') in ('partial', 'poor') and profile.get('has_chronic_disease'):
             add_item('用药依从', '请按医嘱规律服药，不要自行停药或减量。', 'high')
 
-        if cap_semantics['urgency'] == 'immediate':
-            add_item('紧急分流', '若出现胸痛、呼吸困难、意识模糊等症状，请立即就医。', 'urgent')
-        elif impact_likelihood['matrix_score'] >= 12:
-            add_item('行动升级', '当前风险已进入高优先级，请联系家属或村医协助观察。', 'high')
-
         if not result:
             add_item('日常管理', '保持规律作息、均衡饮食与适量活动，留意天气变化。', 'low')
 
@@ -746,17 +635,6 @@ class HealthRiskService:
             if reason:
                 reasons.append(reason)
         return reasons
-
-    def _matrix_actions(self, impact_likelihood):
-        impact = impact_likelihood.get('impact_bucket')
-        likelihood = impact_likelihood.get('likelihood_bucket')
-        if impact in ('high', 'very_high') and likelihood in ('high', 'very_high'):
-            return ['建议立即执行高优先级防护并启动家庭/社区协同监测。']
-        if impact in ('high', 'very_high'):
-            return ['建议提前准备药物、补水和降温/保暖资源。']
-        if likelihood in ('high', 'very_high'):
-            return ['建议今天增加自我监测频次，必要时减少户外活动。']
-        return ['保持常规防护，关注后续天气与健康提示更新。']
 
     @staticmethod
     def _merge_unique(base_items, extra_items):

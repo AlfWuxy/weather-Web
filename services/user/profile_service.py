@@ -135,6 +135,8 @@ def health_assessment():
                 'triggered_rules': risk_result.get('triggered_rules', []),
                 'academic_profile': {
                     'model_version': risk_result.get('model_version'),
+                    'path_sensitivity': risk_result.get('path_sensitivity'),
+                    'probability_status': 'disabled_uncalibrated',
                     'risk_interval': risk_result.get('risk_interval', {}),
                     'risk_probabilities': risk_result.get('risk_probabilities', {}),
                     'high_risk_probability': risk_result.get('high_risk_probability'),

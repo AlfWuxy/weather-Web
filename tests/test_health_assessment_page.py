@@ -96,7 +96,8 @@ def test_health_assessment_post_persists_academic_payload(
     html = response.get_data(as_text=True)
     assert '最新评估结果' in html
     assert '评估依据' in html
-    assert '风险分布' in html
+    assert '少算一项，档位会变吗' in html
+    assert '发生可能性' not in html and '综合位置' not in html
 
     assessment = HealthRiskAssessment.query.order_by(HealthRiskAssessment.id.desc()).first()
     assert assessment is not None
@@ -108,7 +109,11 @@ def test_health_assessment_post_persists_academic_payload(
 
     academic = explain_payload['academic_profile']
     assert 'risk_interval' in academic
-    assert 'risk_probabilities' in academic
+    assert academic['risk_interval']['high'] is None
+    assert set(academic['risk_probabilities'].values()) == {None}
+    assert academic['high_risk_probability'] is None
+    assert academic['probability_status'] == 'disabled_uncalibrated'
+    assert len(academic['path_sensitivity']['scenarios']) == 4
     assert 'cap_semantics' in academic
     assert 'impact_likelihood' in academic
     assert 'model_paths' in academic
@@ -118,8 +123,9 @@ def test_health_assessment_post_persists_academic_payload(
         sum(path['contribution'] for path in academic['model_paths'])
         - academic['fusion_breakdown']['final_score']
     ) <= 0.2
-    assert 'impact_score' in academic['impact_likelihood']
-    assert 'likelihood_score' in academic['impact_likelihood']
+    assert academic['impact_likelihood']['matrix_score'] is None
+    assert academic['impact_likelihood']['impact_score'] is None
+    assert academic['impact_likelihood']['likelihood_score'] is None
     assert 'component_scores' in academic
     assert 'community_context' in academic
     community_context = academic['community_context']
@@ -285,7 +291,6 @@ def test_legacy_assessment_without_matrix_does_not_render_false_low_bucket(
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     assert '这条历史记录没有完整的评估依据' in html
-    assert '影响程度：<strong>--</strong>' in html
-    assert '发生可能性：<strong>--</strong>' in html
-    assert '综合位置 -- / 16' in html
-    assert '影响程度：<strong>low</strong>' not in html
+    assert '发生可能性' not in html
+    assert '综合位置' not in html
+    assert '影响程度：<strong>' not in html

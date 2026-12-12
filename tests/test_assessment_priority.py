@@ -198,3 +198,44 @@ def test_rejects_corrupt_dashboard_inputs(changes):
     data = dict(temperature=22., temperature_min=15., temperature_max=35., humidity=63., data_source='QWeather')
     assert _dashboard_weather_available(data)
     assert not _dashboard_weather_available({**data, **changes})
+
+
+def test_four_omissions_match_integer_reference():
+    weights = [3825, 2550, 2125, 1500]
+    paths = [{'weight': value / 10000, 'name': str(j)} for j, value in enumerate(weights)]
+
+    def band(dot, total):
+        return '低风险' if dot < 40 * total else '中风险' if dot < 70 * total else '高风险'
+
+    for scores in product((0, 39, 40, 69, 70, 100), repeat=4):
+        total = sum(x * w for x, w in zip(scores, weights))
+        reference = band(total, 10000)
+        check = HealthRiskService._path_sensitivity(paths, scores, reference)
+        expected = 0
+        for j, row in enumerate(check['scenarios']):
+            num, denom = total - weights[j] * scores[j], 10000 - weights[j]
+            changed = band(num, denom) != reference
+            assert row['score'] == round(num / denom, 1)
+            assert row['level'] == band(num, denom)
+            assert row['changed'] == changed
+            assert row['omit'] == str(j)
+            expected += changed
+        assert expected == check['changed_count']
+
+
+def test_stored_legacy_matrix_is_not_reactivated(authenticated_client, db_session):
+    record = old_record(db_session)
+    record.explain = json.dumps({'academic_profile': {
+        'high_risk_probability': .8352,
+        'impact_likelihood': {
+            'matrix_score': 15, 'likelihood_bucket': 'old_likelihood', 'likelihood_score': 89.7,
+            'impact_bucket': 'old_impact',
+        },
+    }})
+    db_session.commit()
+    before = record.explain
+    text = authenticated_client.get(ENDPOINT).get_data(as_text=True)
+    assert '旧建议测试' in text and '无法复核当时' in text
+    assert all(k not in text for k in ('old_likelihood', 'old_impact', '发生可能性', '100×P(high)'))
+    db_session.refresh(record)
+    assert record.explain == before
