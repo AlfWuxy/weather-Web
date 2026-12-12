@@ -7,6 +7,7 @@
 {% endblock %}
 
 {% block content %}
+{% from 'partials/forecast_week_guard.html' import weather_batch with context %}
 <div class="container" style="max-width:1160px;">
     <section class="section-heading yl-fade-up">
         <span class="section-kicker"><i class="bi bi-calendar-week"></i> 都昌县参考点 · 7 天预报</span>
@@ -16,6 +17,7 @@
     </section>
     {% with hours=48 %}{% include "partials/hourly_reference.html" %}{% endwith %}
 
+    {% call weather_batch(forecast_days) %}
     {% if forecast_days %}
     <p class="text-muted my-3">
         来源：和风天气 QWeather · 北京时间 {{ forecast_days[0].issued_at[:16]|replace('T', ' ') }} 更新{% if from_cache %} · 读取自缓存{% endif %}
@@ -65,14 +67,15 @@
         {% endif %}
     </div>
 
+    {% endcall %}
     <p class="text-muted">七日预报缺少逐日核实的空气资料和就诊基线，暂不显示健康评分、就诊量和概率。</p>
 </div>
 
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const ctx = document.getElementById('forecastChart');
-    if (!ctx || typeof Chart === 'undefined') return;
-    const labels = {{ forecast_days|map(attribute='date')|list|tojson }};
+    if (!ctx || ctx.closest('[hidden]') || typeof Chart === 'undefined') return;
+    const labels = {{ forecast_days|map(attribute='full_date')|list|tojson }}.map(day => day.slice(5).replace('-', '/'));
     if (!labels.length) return;
     const highs = {{ forecast_days|map(attribute='temp_high')|list|tojson }};
     const lows = {{ forecast_days|map(attribute='temp_low')|list|tojson }};

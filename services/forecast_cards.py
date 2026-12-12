@@ -7,6 +7,7 @@ from flask import current_app
 
 from core.constants import DEFAULT_CITY_LABEL
 from core.heat_inputs import DAILY_LIMIT, LOCAL, measurement, parse_stamp, trusted
+from core.hourly_reference import county_point
 from core.time_utils import utcnow
 from utils.parsers import parse_float
 
@@ -67,22 +68,41 @@ _CONDITIONS = frozenset("""
 """.split())
 
 
-def _batch_current(meta, issued, now):
-    """兼容只含上游发布时间的旧批次。有首次获取凭据时必须成对核对，不能续期。"""
+def _week_point():
+    """沿用小时参考点的区域约束，仍须与来源返回的原始点位标识相同。"""
+    canonical = current_app.config.get('QWEATHER_CANONICAL_LOCATION')
+    default = current_app.config.get('DEFAULT_LOCATION')
+    if county_point(canonical, default) is None:
+        return None
+    return canonical or default
+
+
+def _week_expiry(meta, entries, issued, now):
+    """当前日、上游和各条资料须同时有效。七日卡和图表共用最早到期时刻。"""
+    local_now = now.astimezone(LOCAL)
+    midnight = (local_now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    deadline = min(midnight, issued + DAILY_LIMIT)
+    for item in (meta, *entries):
+        if not isinstance(item, dict):
+            return None
+        if 'expires_at' in item:
+            expiry = parse_stamp(item['expires_at'])
+            if not expiry or expiry <= now:
+                return None
+            deadline = min(deadline, expiry)
+    # 兼容仅含上游发布时间的旧批次。出现缓存凭据时必须成对核对，不能从打开页面时续期。
     if 'cache_fetched_at_utc' not in meta and 'cache_valid_until_utc' not in meta:
-        return True
+        return deadline
     fetched = parse_stamp(meta.get('cache_fetched_at_utc'))
     expires = parse_stamp(meta.get('cache_valid_until_utc'))
     ttl = measurement(current_app.config.get('FORECAST_CACHE_TTL_MINUTES', 20), 0, 1440)
-    return bool(
-        fetched and expires and ttl
-        and issued <= fetched <= now < expires
-        and now - fetched < timedelta(minutes=min(ttl, 120))
-        and fetched.astimezone(LOCAL).date() == now.astimezone(LOCAL).date()
-    )
+    if (not fetched or not expires or not ttl or not issued <= fetched <= now < expires
+            or fetched.astimezone(LOCAL).date() != local_now.date()):
+        return None
+    return min(deadline, expires, fetched + timedelta(minutes=min(ttl, 120)))
 
 
-def _same_week(item, issued, point, now):
+def _same_week(item, issued, point):
     if (not trusted(item) or item.get('error') or item.get('success', True) is not True
             or any(k in item for k in ('receipt', 'fetched_at_utc', 'valid_until_utc', 'issued_at_utc'))
             or item.get('stale', False) is not False or item.get('temperature_estimated', False) is not False
@@ -93,16 +113,14 @@ def _same_week(item, issued, point, now):
             or item.get('location_code', point) != point
             or parse_stamp(item.get('update_time')) != issued):
         return False
-    if 'expires_at' in item:
-        expiry = parse_stamp(item['expires_at'])
-        if not expiry or expiry <= now:
-            return False
     return True
 
 
 def load_weather_week(fetch, start_date):
     """县内共用同一参考点。页面切换家庭或位置时无需向气象服务传递住址。"""
     try:
+        if _week_point() is None:
+            return [], False
         entries, cached, meta = fetch(DEFAULT_CITY_LABEL, days=7)
         return verified_weather_week(entries, meta, start_date), cached is True
     except (ValueError, TypeError, RuntimeError, OverflowError, OSError):
@@ -116,22 +134,20 @@ def verified_weather_week(entries, meta, start_date):
             or start_date != now.astimezone(LOCAL).date() or meta.get('source') != 'QWeather'
             or meta.get('location') != DEFAULT_CITY_LABEL):
         return []
-    point = current_app.config.get('QWEATHER_CANONICAL_LOCATION') or current_app.config.get('DEFAULT_LOCATION')
-    if not isinstance(point, str) or point.count(',') != 1:
-        return []
-    lon, lat = point.split(',')
-    if measurement(lon, -180, 180) is None or measurement(lat, -90, 90) is None:
-        return []
+    point = _week_point()
     issued = parse_stamp(meta.get('update_time'))
-    if (meta.get('location_code') != point or not issued
+    if (point is None or meta.get('location_code') != point or not issued
             or not timedelta(0) <= now - issued < DAILY_LIMIT
-            or not _same_week(meta, issued, point, now) or not _batch_current(meta, issued, now)):
+            or not _same_week(meta, issued, point)):
+        return []
+    expires = _week_expiry(meta, entries, issued, now)
+    if not expires or now >= expires:
         return []
     threshold = 35
     cards = []
     for offset, entry in enumerate(entries):
         day = start_date + timedelta(days=offset)
-        if (not _same_week(entry, issued, point, now) or entry.get('data_source') != 'QWeather'
+        if (not _same_week(entry, issued, point) or entry.get('data_source') != 'QWeather'
                 or entry.get('is_mock') is not False or 'cache_fetched_at_utc' in entry
                 or 'cache_valid_until_utc' in entry or entry.get('date') != day.isoformat()
                 or any(entry.get(key, day.isoformat()) != day.isoformat() for key in ('forecast_date', 'fxDate'))):
@@ -157,6 +173,8 @@ def verified_weather_week(entries, meta, start_date):
             'condition': condition if isinstance(condition, str) and condition in _CONDITIONS else '天气现象待核实',
             'heat_threshold': threshold, 'heat': high >= threshold,
             'cold': low <= 5, 'issued_at': issued.astimezone(LOCAL).isoformat(),
+            'checked_at': now.astimezone(LOCAL).isoformat(timespec='milliseconds'),
+            'expires_at': expires.astimezone(LOCAL).isoformat(timespec='milliseconds'),
         })
     return cards
 
