@@ -29,9 +29,9 @@
         </div>
         <div class="col-6 col-md-3">
             <div class="yl-stat-card accent">
-                <div class="k">高风险 {{ metric_info('member_risk_score') }}</div>
-                <div class="v" style="color:var(--yl-danger);">{{ high_risk_count or 0 }}</div>
-                <div class="sub">按登记档案估算</div>
+                <div class="k">档案关注较多 {{ metric_info('member_risk_score') }}</div>
+                <div class="v" style="color:var(--yl-danger);">{{ high_risk_count }}</div>
+                <div class="sub">另有 {{ risk_counts.unknown }} 份待核实</div>
             </div>
         </div>
         <div class="col-6 col-md-3">
@@ -58,12 +58,13 @@
                 <input type="text" class="form-control" name="q" value="{{ search_query or '' }}" placeholder="家人名字…">
             </div>
             <div class="col-md-3">
-                <label class="form-label">风险等级</label>
+                <label class="form-label">档案关注项</label>
                 <select name="risk_level" class="form-select">
                     <option value="">全部</option>
-                    <option value="high" {% if risk_filter == 'high' %}selected{% endif %}>高风险</option>
+                    <option value="high" {% if risk_filter == 'high' %}selected{% endif %}>较多</option>
                     <option value="medium" {% if risk_filter == 'medium' %}selected{% endif %}>中等</option>
-                    <option value="low" {% if risk_filter == 'low' %}selected{% endif %}>低风险</option>
+                    <option value="low" {% if risk_filter == 'low' %}selected{% endif %}>较少</option>
+                    <option value="unknown" {% if risk_filter == 'unknown' %}selected{% endif %}>待核实</option>
                 </select>
             </div>
             <div class="col-md-2 d-grid">
@@ -88,7 +89,7 @@
         <div class="row g-3 yl-fade-up yl-fade-up-d2">
             {% for m in family_members %}
             <div class="col-md-6 col-xl-4">
-                <div class="card member-card risk-{{ m.risk_level or 'low' }} h-100">
+                <div class="card member-card risk-{{ m.risk_level or 'unknown' }} h-100">
                     <div class="card-body">
                         <div class="d-flex align-items-center gap-3 mb-3">
                             <div class="member-avatar">{{ m.name[:1] }}</div>
@@ -98,8 +99,8 @@
                                     {{ (m.age|string ~ '岁') if m.age is not none else '年龄未填' }} · {{ m.gender or '—' }} · 与我的关系 {{ m.relation or '—' }}
                                 </div>
                             </div>
-                            <span class="risk-badge risk-{{ m.risk_level or 'low' }} badge">{{ m.risk_label or '低风险' }}</span>
-                            {{ metric_info('member_risk_score', {'成员': m.name, '本次得分': m.risk.score if m.risk else '--', '原因': m.risk.reasons|join('、') if m.risk and m.risk.reasons else '暂无加分原因'}) }}
+                            <span class="risk-badge risk-{{ m.risk_level or 'unknown' }} badge">{{ m.risk_label or '档案待核实' }}</span>
+                            {{ metric_info('member_risk_score', {'档案分范围': m.risk.minimum ~ '–' ~ m.risk.maximum, '待核实': m.risk.missing|join('、') or '无'}) }}
                         </div>
 
                         <div class="d-flex flex-wrap gap-2 mb-3" style="font-size:.85rem;">

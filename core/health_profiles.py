@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Health profile helpers."""
 import json
-import logging
 import re
 
 from core.heat_inputs import LOCAL, air_available, measurement, parse_stamp, recent, trusted
@@ -15,7 +14,6 @@ from utils.parsers import (
 )
 from utils.validators import sanitize_input
 
-logger = logging.getLogger(__name__)
 
 def _parse_chronic_diseases_from_form(form):
     """解析慢病列表（含自由输入）"""
@@ -197,94 +195,49 @@ def member_weather_triggered(profile, weather):
 
 
 def compute_member_risk(member, profile):
-    """估算成员健康风险"""
-    score = 15
-    reasons = []
+    """档案关注项与天气订阅分离。缺失项按可取范围核查，不视作没有慢病或标签。"""
+    from core.constants import CHRONIC_OPTIONS, RISK_TAG_OPTIONS
 
-    age = member.age or 0
-    if age >= 80:
-        score += 30
-        reasons.append('高龄')
-    elif age >= 70:
-        score += 25
-        reasons.append('老年')
-    elif age >= 60:
-        score += 20
-        reasons.append('中老年')
-    elif age >= 50:
-        score += 10
-
-    diseases = safe_json_loads(member.chronic_diseases, [])
-    if diseases:
-        score += min(30, 8 * len(diseases))
-        reasons.append('慢性病')
-
-    risk_tags = []
-    metrics = {}
-    thresholds = {}
-    if profile:
-        risk_tags = safe_json_loads(profile.risk_tags, [])
-        metrics = safe_json_loads(profile.metrics, {})
-        thresholds, _ = _member_thresholds(profile)
-
-    if risk_tags:
-        score += min(20, 5 * len(risk_tags))
-        reasons.append('风险标签')
-
-    blood_pressure = metrics.get('blood_pressure')
-    if blood_pressure and isinstance(blood_pressure, str):
-        try:
-            sys_val, dia_val = blood_pressure.split('/')
-            sys_val = int(sys_val)
-            dia_val = int(dia_val)
-            if sys_val >= 140 or dia_val >= 90:
-                score += 10
-                reasons.append('血压偏高')
-        except (ValueError, TypeError) as exc:
-            logger.debug("Invalid blood pressure format: %s", exc)
-
-    blood_sugar = metrics.get('blood_sugar')
-    if blood_sugar is not None:
-        try:
-            if float(blood_sugar) >= 7.0:
-                score += 10
-                reasons.append('血糖偏高')
-        except (TypeError, ValueError) as exc:
-            logger.debug("Invalid blood sugar format: %s", exc)
-
-    heart_rate = metrics.get('heart_rate')
-    if heart_rate is not None:
-        try:
-            if int(heart_rate) >= 100:
-                score += 8
-                reasons.append('心率偏快')
-        except (TypeError, ValueError) as exc:
-            logger.debug("Invalid heart rate format: %s", exc)
-
-    if thresholds:
-        if thresholds.get('high_temp') is not None and thresholds.get('high_temp') <= 32:
-            score += 6
-            reasons.append('高温敏感')
-        if thresholds.get('low_temp') is not None and thresholds.get('low_temp') >= 5:
-            score += 6
-            reasons.append('低温敏感')
-
-    score = max(0, min(100, score))
-    if score >= 70:
-        level = 'high'
-        label = '高风险'
-    elif score >= 40:
-        level = 'medium'
-        label = '中风险'
+    lower, upper = 15, 15
+    reasons, missing = [], []
+    age = member.age
+    if type(age) is int and 0 <= age <= 120:
+        age_points = next(points for floor, points in ((80, 30), (70, 25), (60, 20), (50, 10), (0, 0))
+                          if age >= floor)
+        lower += age_points
+        upper += age_points
+        if age_points:
+            reasons.append('年龄段')
     else:
-        level = 'low'
-        label = '低风险'
+        upper += 30
+        missing.append('年龄')
 
+    for raw, codes, name, weight, cap in (
+        (member.chronic_diseases, CHRONIC_OPTIONS, '慢病选项', 8, 30),
+        (getattr(profile, 'risk_tags', None), RISK_TAG_OPTIONS, '关注标签', 5, 20),
+    ):
+        values = safe_json_loads(raw)
+        known = {v for v in values if type(v) is str and v in codes} if isinstance(values, list) else set()
+        subtotal = min(cap, weight * len(known))
+        lower += subtotal
+        if known:
+            reasons.append(name)
+        # 空表单无法区分未询问和确实没有。保留已知项，只将可能遗漏的分数计入上界。
+        if not values or not isinstance(values, list) or any(type(v) is not str or v not in codes for v in values):
+            upper += cap
+            missing.append(name)
+        else:
+            upper += subtotal
+
+    def band(score):
+        return 'high' if score >= 70 else ('medium' if score >= 40 else 'low')
+
+    level = band(lower) if band(lower) == band(upper) else 'unknown'
+    labels = {'high': '档案关注较多', 'medium': '档案关注中等', 'low': '档案关注较少', 'unknown': '档案待核实'}
     return {
-        'score': score,
-        'level': level,
-        'label': label,
-        'reasons': list(dict.fromkeys(reasons))
+        'score': lower if lower == upper else None,
+        'level': level, 'label': labels[level], 'reasons': reasons,
+        'minimum': lower, 'maximum': upper, 'missing': missing,
     }
 
 

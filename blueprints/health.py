@@ -154,7 +154,7 @@ def family_members():
     weather, weather_available = _family_weather()
 
     member_cards = []
-    risk_counts = {'low': 0, 'medium': 0, 'high': 0}
+    risk_counts = {'low': 0, 'medium': 0, 'high': 0, 'unknown': 0}
     completion_values = []
     chronic_count = 0
     alert_trigger_count = 0
@@ -211,7 +211,7 @@ def family_members():
         if search_query:
             if search_query not in (card['name'] or '') and search_query not in (card['relation'] or ''):
                 continue
-        if risk_filter in ('low', 'medium', 'high'):
+        if risk_filter in risk_counts:
             if card['risk']['level'] != risk_filter:
                 continue
         filtered_cards.append(card)
@@ -222,8 +222,8 @@ def family_members():
         relation_counts[relation] = relation_counts.get(relation, 0) + 1
 
     avg_completion = int(round(sum(completion_values) / len(completion_values))) if completion_values else 0
-    risk_chart_labels = ['低风险', '中风险', '高风险']
-    risk_chart_values = [risk_counts['low'], risk_counts['medium'], risk_counts['high']]
+    risk_chart_labels = ['档案关注较少', '档案关注中等', '档案关注较多', '档案待核实']
+    risk_chart_values = list(risk_counts.values())
 
     return render_template(
         'family_members.html',

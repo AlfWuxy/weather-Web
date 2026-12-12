@@ -117,7 +117,7 @@ def test_family_members_page_does_not_trigger_alerts_from_mock_weather(client, d
      ['触发：高温≥32°C', '待核实：高湿度、AQI'], ['未触发', 'AQI≥', '300.0', 'None%']),
     (True, {'low_temp': 0, 'high_humidity': 0, 'high_aqi': 0},
      {'temperature': 0, 'humidity': 0, 'aqi': 0},
-     ['触发：低温≤0°C、高湿度≥0%、AQI≥0'], ['待核实', '未触发']),
+     ['触发：低温≤0°C、高湿度≥0%、AQI≥0'], ['待核实：低温', '待核实：高湿度', '待核实：AQI', '待核实：阈值设置', '未触发']),
     (True, {'low_temp': 5, 'high_aqi': 90}, {'temperature': None, 'aqi': 91},
      ['触发：AQI≥90', '待核实：低温'], ['未触发', '低温≤']),
     (True, {'high_temp': 30}, {'weather_point_hash': 'f' * 64},
@@ -295,3 +295,24 @@ def test_family_member_edit_prefills_existing_chronic_diseases(client, db_sessio
     snippet_start = body.index(marker)
     snippet = body[max(0, snippet_start - 80): snippet_start + 120]
     assert 'checked' in snippet
+
+
+def test_incomplete_profile_and_subscription_do_not_become_health_facts():
+    from core.health_profiles import compute_member_risk
+
+    member = SimpleNamespace(age=None, chronic_diseases=None)
+    empty = compute_member_risk(member, None)
+    assert (empty['level'], empty['minimum'], empty['maximum'], empty['score']) == ('unknown', 15, 95, None)
+    member.age = 72
+    member.chronic_diseases = json.dumps(['高血压', '高血压'])
+    profile = SimpleNamespace(risk_tags=None, weather_thresholds=None, metrics=None)
+    result = compute_member_risk(member, profile)
+    assert (result['level'], result['minimum'], result['maximum']) == ('medium', 48, 68)
+    profile.weather_thresholds = json.dumps({'high_temp': 28, 'low_temp': 10})
+    profile.metrics = json.dumps({'blood_sugar': 200, 'heart_rate': 102})
+    assert compute_member_risk(member, profile) == result
+    profile.risk_tags = json.dumps(['户外劳动者'])
+    assert compute_member_risk(member, profile)['score'] == 53
+    for invalid in (None, '[]', '{}', 'null', '["未知"]', '[["高血压"]]'):
+        member.chronic_diseases = invalid
+        assert compute_member_risk(member, profile)['level'] == 'unknown'
