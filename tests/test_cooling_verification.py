@@ -92,7 +92,7 @@ def _load_cli():
 
 def test_cooling_verification_migration_is_current_head():
     script = ScriptDirectory.from_config(Config('alembic.ini'))
-    assert script.get_heads() == ['0016_cooling_verification']
+    assert script.get_heads() == ['0017_holistic_prep_and_vintage']
 
 
 def test_cooling_verification_migration_up_and_down_on_sqlite(monkeypatch):
@@ -395,3 +395,173 @@ def test_admin_verify_form_records_verification(client, db_session):
     assert resource.verify_method == 'onsite'
     assert resource.verify_status == 'verified'
     assert resource.open_during_alert == 'yes'
+
+
+def test_cooling_queries_exclude_closed_and_alert_no_preserve_null_and_sort_verified_first(
+    client,
+    db_session,
+    monkeypatch,
+):
+    from core.db_models import Community
+
+    comm = Community(name='都昌')
+    db_session.add(comm)
+    verified = _resource(name='已核验开放点', community_code='都昌')
+    unverified = _resource(name='未核验点NULL', community_code='都昌')
+    closed_reported = _resource(
+        name='已报关闭点',
+        community_code='都昌',
+        verify_status='closed_reported',
+        open_during_alert='yes',
+    )
+    alert_closed = _resource(
+        name='预警不开放点',
+        community_code='都昌',
+        verify_status='verified',
+        open_during_alert='no',
+    )
+    record_verification(
+        verified,
+        'onsite',
+        'yes',
+        'same_hours',
+        {'ac': True},
+        'walkable',
+        'admin',
+    )
+    db_session.commit()
+    assert unverified.verify_status is None
+    assert closed_reported.id and alert_closed.id
+
+    live_weather = {
+        'temperature': 36.0,
+        'temperature_max': 38.0,
+        'temperature_min': 28.0,
+        'humidity': 70.0,
+        'pressure': 1004.0,
+        'wind_speed': 2.0,
+        'weather_condition': '晴',
+        'data_source': 'QWeather',
+        'observed_at': utcnow().isoformat(),
+        'quality_version': 1,
+        'is_mock': False,
+    }
+    monkeypatch.setattr('services.public_service.get_weather_with_cache', lambda _loc: (live_weather, False))
+    monkeypatch.setattr('services.user.community_service.get_weather_with_cache', lambda _loc: (live_weather, False))
+
+    cooling_resp = client.get('/cooling?community=都昌')
+    assert cooling_resp.status_code == 200
+    cooling_body = cooling_resp.get_data(as_text=True)
+    assert '已核验开放点' in cooling_body
+    assert '未核验点NULL' in cooling_body
+    assert '已报关闭点' not in cooling_body
+    assert '预警不开放点' not in cooling_body
+    assert cooling_body.index('已核验开放点') < cooling_body.index('未核验点NULL')
+    assert cooling_body.count('data-verify-status=') == 2
+
+    caregiver = _user('cooling_action_cg', role='user')
+    pair = _pair(caregiver, '77112233', 'elder-cooling-filter', community_code='都昌')
+    token = _csrf(client, 'action-cooling-csrf')
+    action_resp = client.post(
+        '/action',
+        data={'csrf_token': token, 'short_code': pair.short_code},
+    )
+    assert action_resp.status_code == 200
+    action_body = action_resp.get_data(as_text=True)
+    assert '已核验开放点' in action_body
+    assert '未核验点NULL' in action_body
+    assert '已报关闭点' not in action_body
+    assert '预警不开放点' not in action_body
+
+    comm_user = User(username='cooling_comm_mgr', role='community', authorized_community='都昌')
+    comm_user.set_password('pw123456')
+    db_session.add(comm_user)
+    db_session.commit()
+    comm_client = client.application.test_client()
+    comm_csrf = _csrf(comm_client, 'comm-cooling-login-csrf')
+    comm_client.post(
+        '/login',
+        data={'username': 'cooling_comm_mgr', 'password': 'pw123456', 'csrf_token': comm_csrf},
+        follow_redirects=True,
+    )
+    detail_resp = comm_client.get('/community/都昌')
+    assert detail_resp.status_code == 200
+    detail_body = detail_resp.get_data(as_text=True)
+    assert '已核验开放点' in detail_body
+    assert '未核验点NULL' in detail_body
+    assert '已报关闭点' not in detail_body
+    assert '预警不开放点' not in detail_body
+
+
+def test_overnight_open_help_and_escalation_notify_authorized_community(
+    app,
+    client,
+    db_session,
+    monkeypatch,
+):
+    from core.db_models import Community, DailyStatus, Notification
+    from services.action_events import pair_hash
+    from services.user._helpers import _auto_escalate_overdue_statuses, _build_community_snapshot
+
+    app.config['FEATURE_NOTIFICATIONS'] = True
+    monkeypatch.setattr(
+        'services.user.community_service.get_weather_with_cache',
+        lambda _loc: ({'temperature': 30.0, 'is_mock': True}, False),
+    )
+
+    c_a = Community(name='甲村')
+    c_b = Community(name='乙村')
+    caregiver = _user('overnight_cg', role='user')
+    comm_user_a = User(username='comm_a_mgr', role='community', authorized_community='甲村')
+    comm_user_a.set_password('pw123456')
+    comm_user_b = User(username='comm_b_mgr', role='community', authorized_community='乙村')
+    comm_user_b.set_password('pw123456')
+    db_session.add_all([c_a, c_b, comm_user_a, comm_user_b])
+    db_session.commit()
+
+    pair = _pair(caregiver, '88223344', 'elder-overnight', community_code='甲村')
+    yesterday = today_local() - timedelta(days=1)
+    overnight_status = DailyStatus(
+        pair_id=pair.id,
+        status_date=yesterday,
+        community_code='甲村',
+        risk_level='高风险',
+        help_flag=True,
+        relay_stage='backup',
+        created_at=utcnow() - timedelta(hours=18),
+        closed_at=None,
+    )
+    overdue_today = DailyStatus(
+        pair_id=pair.id,
+        status_date=today_local(),
+        community_code='甲村',
+        risk_level='高风险',
+        help_flag=False,
+        relay_stage='caregiver',
+        created_at=utcnow() - timedelta(hours=3),
+        confirmed_at=None,
+    )
+    db_session.add_all([overnight_status, overdue_today])
+    db_session.commit()
+
+    snap = _build_community_snapshot('甲村', today_local())
+    assert snap['overnight_help_count'] == 1
+    assert snap['open_help_count'] >= 1
+
+    escalated = _auto_escalate_overdue_statuses([overdue_today], today_local())
+    assert escalated == 1
+
+    _login_as(client, comm_user_a.id)
+    dash_body = client.get('/community').get_data(as_text=True)
+    detail_body = client.get('/community/甲村').get_data(as_text=True)
+    assert '甲村' in dash_body
+    assert '跨夜未闭环求助' in detail_body
+    assert pair_hash(pair.id) in detail_body
+    assert pair.short_code not in detail_body
+
+    notes_a = Notification.query.filter_by(user_id=comm_user_a.id, category='community_escalation').all()
+    notes_b = Notification.query.filter_by(user_id=comm_user_b.id, category='community_escalation').all()
+    assert len(notes_a) >= 1
+    assert len(notes_b) == 0
+    assert all(pair.short_code not in n.message for n in notes_a)
+    assert any(pair_hash(pair.id) in n.message for n in notes_a)
