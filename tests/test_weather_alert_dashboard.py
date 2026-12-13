@@ -23,7 +23,7 @@ def _alert(now, **overrides):
     return WeatherAlert(**values)
 
 
-def test_dashboard_filters_official_validity_and_recent_application_alerts(
+def test_dashboard_history_cannot_revive_official_or_unsourced_alerts(
     app,
     db_session,
 ):
@@ -75,9 +75,9 @@ def test_dashboard_filters_official_validity_and_recent_application_alerts(
     visible = _dashboard_visible_alerts(['都昌县'], now=now, limit=10)
     visible_ids = {item.id for item in visible}
 
-    assert active_official.id in visible_ids
+    assert active_official.id not in visible_ids
     assert recent_application.id in visible_ids
-    assert legacy_recent.id in visible_ids
+    assert legacy_recent.id not in visible_ids
     assert expired_official.id not in visible_ids
     assert missing_window.id not in visible_ids
     assert stale_application.id not in visible_ids
@@ -85,14 +85,10 @@ def test_dashboard_filters_official_validity_and_recent_application_alerts(
     official_card = _dashboard_alert_card(active_official, now=now)
     app_card = _dashboard_alert_card(recent_application, now=now)
     legacy_card = _dashboard_alert_card(legacy_recent, now=now)
-    assert official_card['is_official'] is True
-    assert official_card['kind_label'] == '官方预警'
-    assert official_card['source_label'] == 'QWeather 官方预警'
-    assert '有效期' in official_card['validity_label']
+    assert official_card is None and legacy_card is None
     assert app_card['is_official'] is False
     assert app_card['kind_label'] == '应用天气提醒'
     assert app_card['source_label'] == '应用阈值规则'
-    assert legacy_card['source_label'] == '来源未标明'
 
 
 def test_application_alert_never_uses_official_warning_semantics(app, db_session):

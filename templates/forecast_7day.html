@@ -1,228 +1,195 @@
-{% set health_risk_available = forecast_meta.health_risk_available|default(false) %}
-{% set needs_chartjs = health_risk_available %}
 {% extends "base.html" %}
 {% from "partials/metric_info.html" import metric_info with context %}
-{% block title %}{{ '7 天健康预测' if health_risk_available else '7 天天气预报' }} · 宜老天气通{% endblock %}
-
+{% block title %}7 天预报与安排 · 宜老天气通{% endblock %}
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/week_forecast.css') }}">
+{% endblock %}
 {% block content %}
-<div class="container" style="max-width:1160px;">
-    <section class="section-heading yl-fade-up">
-        <span class="section-kicker"><i class="bi bi-calendar-week"></i> {{ '7 天健康预测' if health_risk_available else '7 天天气预报' }}</span>
-        <h2>{{ '接下来一周，哪几天要特别留心？' if health_risk_available else '接下来一周的天气' }}</h2>
-        {% if not health_risk_available %}
-        <p>当前仅提供天气预报，不生成健康风险评分。健康判断请同时查看当地官方预警。</p>
-        {% else %}
-        <p>风险评分综合温度、PM2.5、湿度与热夜。当前是地区级暴露评分，不使用个人慢病资料。</p>
-        {% endif %}
-    </section>
-
-    <form method="GET" class="yl-section mb-4 yl-fade-up yl-fade-up-d1">
-        {% if guest_demo %}
-        <div class="alert alert-warning small mb-3" role="note">
-            游客可预览本页；生成预测需注册或登录正式账号。
+<div class="week-plan">
+    <header class="wp-top">
+        <div>
+            <p class="wp-kicker">都昌 · 7 天预报</p>
+            <h1>这周哪天要调整安排？</h1>
+            {% if week_window %}
+            <p id="wp-clock">本页“今天”为 {{ week_window.day }}。请在北京时间 {{ week_window.label }} 起重新查看。</p>
+            {% else %}
+            <p>先看这周，再查去程和回程。</p>
+            {% endif %}
         </div>
-        {% endif %}
-        <div class="row g-3 align-items-end">
-            <div class="col-md-8">
-                <label class="form-label">天气地点</label>
-                <input type="text" class="form-control" name="location" value="{{ weather_location }}" list="locOpts">
-                <datalist id="locOpts">{% for loc in (location_options or []) %}<option value="{{ loc }}"></option>{% endfor %}</datalist>
+        {% if not guest_demo %}
+        <form method="get" action="{{ url_for('tools.forecast_7day') }}">
+            <label for="wp-point">公共参考点</label>
+            <div>
+                <select name="point" id="wp-point">
+                    <option value="county"{% if not point %} selected{% endif %}>都昌县参考点</option>
+                    {% for p in points %}<option value="{{ p.code }}"{% if point == p.code %} selected{% endif %}>{{ p.name }}驻地</option>{% endfor %}
+                </select>
+                <button type="submit">查看</button>
             </div>
-            <div class="col-md-4 d-grid">
-                <button class="btn btn-primary" type="submit" {% if guest_demo %}disabled aria-disabled="true"{% endif %}><i class="bi bi-graph-up me-1"></i>生成预测</button>
-            </div>
-        </div>
-    </form>
-
-    <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3 yl-fade-up yl-fade-up-d2">
-        {% if forecast_meta.source_label %}
-        <div class="text-muted" style="font-size:.9rem;">
-            来源：{{ forecast_meta.source_label }}
-            {% if forecast_meta.update_time_label %} · 更新时间：{{ forecast_meta.update_time_label }}{% endif %}
-            {% if forecast_meta.from_cache %} · 最近一次有效数据{% endif %}
-        </div>
+        </form>
         {% endif %}
-    </div>
+    </header>
 
-    {% if forecast_error %}
-    <div class="alert alert-warning yl-fade-up yl-fade-up-d2" role="alert">
-        <i class="bi bi-exclamation-triangle me-1"></i>{{ forecast_error }}
-    </div>
-    {% endif %}
-
-    {# 7 天横向卡 #}
-    {% if forecast_days %}
-    <div class="row g-3 mb-4 yl-fade-up yl-fade-up-d2">
-        {% for d in forecast_days %}
-        <div class="col">
-            <div class="card h-100 text-center day"
-                 data-risk="{{ d.risk_level or 'unknown' }}"
-                 {% if d.risk_level == 'high' %}style="border:1px solid #F0C4B9; background:var(--yl-danger-50);"{% elif d.risk_level == 'mid' %}style="border:1px solid #F1DFB1; background:var(--yl-warn-50);"{% endif %}>
-                <div class="card-body p-3">
-                    <div class="text-muted" style="font-size:.82rem;">{{ d.date }}</div>
-                    <div class="fw-semibold mt-1">{{ d.dow }}</div>
-                    <div class="my-2" style="font-size:1.8rem; color:var(--yl-orange-500);"><i class="bi bi-cloud-sun"></i></div>
-                    <div style="font-size:1rem; font-weight:600;">{{ d.temp_high }}° / {{ d.temp_low }}°</div>
-                    <div class="text-muted" style="font-size:.78rem;">{{ d.condition }}</div>
-                    {% if d.precip_probability is not none %}
-                    <div class="text-muted" style="font-size:.76rem;">降水概率 {{ d.precip_probability|round(0) }}%</div>
-                    {% endif %}
-                    <div class="mt-2">
-                        {% if not health_risk_available %}
-                        <span class="badge risk-badge bg-secondary-subtle">未生成健康风险</span>
-                        {% else %}
-                        {% set forecast_context = {
-                            '限幅前评分': d.composite_pre_clip_score if d.composite_pre_clip_score is not none else '--',
-                            '最终评分': d.composite_final_score if d.composite_final_score is not none else '--',
-                            '协同加分': d.composite_synergy_bonus if d.composite_synergy_bonus is not none else '--',
-                            '热分项': d.risk_components.heat if d.risk_components.heat is not none else '--',
-                            'PM2.5分项': d.risk_components.pm25 if d.risk_components.pm25 is not none else '--',
-                            '湿度分项': d.risk_components.humidity if d.risk_components.humidity is not none else '--',
-                            '热夜分项': d.risk_components.hot_night if d.risk_components.hot_night is not none else '--',
-                            'PM2.5实际使用': ((d.pm25_used|string) ~ ' μg/m³') if d.pm25_used is not none else '--',
-                            'PM2.5来源': ('未来日直接值' if d.pm25_source == 'direct' else '当前实况复用（非未来预报）' if d.pm25_source == 'current_observation_reuse' else '未来日AQI×0.65代理' if d.pm25_source == 'aqi_proxy' else '当前实况AQI×0.65代理' if d.pm25_source == 'current_observation_aqi_proxy' else '默认AQI 50代理' if d.pm25_source == 'default_aqi_50' else '--'),
-                            'AQI代理输入': d.pm25_aqi_used if d.pm25_source in ['aqi_proxy', 'current_observation_aqi_proxy', 'default_aqi_50'] and d.pm25_aqi_used is not none else '--',
-                            '湿度实际使用': ((d.humidity_used|string) ~ '%' ~ ('（插补）' if d.humidity_imputed else '（直接）')) if d.humidity_used is not none else '--',
-                            '夜间最低温实际使用': ((d.temp_min_used|string) ~ '°C' ~ ('（插补）' if d.temp_min_imputed else '（直接）')) if d.temp_min_used is not none else '--'
-                        } %}
-                        <span class="badge risk-badge {% if d.risk_level=='high' %}bg-danger-subtle{% elif d.risk_level=='mid' %}bg-warning-subtle{% elif d.risk_level=='low' %}bg-success-subtle{% else %}bg-secondary-subtle{% endif %}"
-                              data-detail="温度 {{ d.temp_high }}°/{{ d.temp_low }}° · {{ d.condition }}">
-                            {% if d.risk_available %}风险 {{ d.risk_score }}{% else %}风险待计算{% endif %}
-                        </span>
-                        {{ metric_info('forecast_exposure_score', forecast_context) }}
-                        {% endif %}
-                    </div>
-                    {% if d.probability_high_visits is not none or d.predictability_score is not none %}
-                    <div class="text-muted mt-2" style="font-size:.72rem; line-height:1.45;">
-                        {% if d.probability_high_visits is not none %}
-                            {% set visit_context = {
-                                '本日概率': (d.probability_high_visits|round(1)|string) ~ '%',
-                                '概率所用原始门诊量': d.visit_raw_point_estimate if d.visit_raw_point_estimate is not none else '--',
-                                '页面门诊量': d.visit_point_estimate if d.visit_point_estimate is not none else '--',
-                                '温度RR': d.visit_rr if d.visit_rr is not none else '--',
-                                '季节基线': d.visit_baseline if d.visit_baseline is not none else '--',
-                                '星期系数': d.visit_dow_factor if d.visit_dow_factor is not none else '--',
-                                '历史P90阈值': d.visit_threshold_p90 if d.visit_threshold_p90 is not none else '--',
-                                '概率标准差': d.visit_std_estimate if d.visit_std_estimate is not none else '--',
-                                '概率路径': ('正态近似' if d.visit_probability_method == 'normal_approximation' else '10%回退' if d.visit_probability_method == 'fallback_0.1' else '--'),
-                                '页面限幅': ('是，上限 ' ~ (d.visit_guardrail_cap|string) if d.visit_guardrail_applied else '否' if d.visit_guardrail_applied is not none else '--')
-                            } %}
-                            就诊负担升高 {{ d.probability_high_visits|round(1) }}% {{ metric_info('forecast_visit_probability', visit_context) }}
-                        {% endif %}
-                        {% if d.predictability_score is not none %}
-                            {% set predictability_context = {
-                                '本日评分': d.predictability_score|round(1),
-                                '等级': d.predictability_label or '--',
-                                '计算分支': ('上游外部分数' if d.predictability_branch == 'external' else '本地推导公式' if d.predictability_branch == 'derived' else '--'),
-                                '限幅前分数': d.predictability_raw_score if d.predictability_raw_score is not none else '--',
-                                '外部分数输入': d.predictability_external_score if d.predictability_external_score is not none else '--',
-                                '模型温差': d.predictability_model_spread if d.predictability_model_spread is not none else '--',
-                                '提前天数': d.predictability_lead_day if d.predictability_lead_day is not none else '--',
-                                '模型数量': d.predictability_model_count if d.predictability_model_count is not none else '--',
-                                '提前期惩罚': d.predictability_lead_penalty if d.predictability_lead_penalty is not none else '--',
-                                '多模型奖励': d.predictability_model_bonus if d.predictability_model_bonus is not none else '--'
-                            } %}
-                            <br>预报可信度 {{ d.predictability_score|round(0) }} {{ metric_info('forecast_predictability', predictability_context) }}
-                        {% endif %}
-                    </div>
-                    {% endif %}
-                    <div class="why-tip">{% if not health_risk_available %}{{ d.condition }} · {{ d.temp_high }}°/{{ d.temp_low }}°{% if d.precip_probability is not none %} · 降水概率 {{ d.precip_probability|round(0) }}%{% endif %}{% else %}风险 {{ d.risk_score if d.risk_available else '待计算' }} · {{ d.condition }} · {{ d.temp_high }}°/{{ d.temp_low }}°{% endif %}</div>
-                </div>
-            </div>
-        </div>
-        {% endfor %}
+    {% if guest_demo %}
+    <p class="wp-empty">游客可预览本页。请使用正式账号查看预报和家庭安排。</p>
+    {% elif forecast_error %}
+    <div class="wp-empty" role="status">
+        <strong>{% if point %}{{ reference_label }} · {% endif %}7 天预报正在更新</strong>
+        <p>{{ forecast_error }}</p>
+        <a href="{{ url_for('trip_reference.index', point=point) }}">单独查 48 小时的往返天气</a>
     </div>
     {% else %}
-    <section class="yl-section text-center yl-fade-up yl-fade-up-d2">
-        <div style="font-size:2rem; color:var(--yl-orange-500);"><i class="bi bi-cloud-slash"></i></div>
-        <h4 class="mt-2" style="font-size:1.05rem;">{% if guest_demo %}游客可预览本页{% else %}7 天预报正在更新{% endif %}</h4>
-        <p class="text-muted mb-0">{% if guest_demo %}游客仅可浏览页面；7 天预报需注册或登录正式账号。{% else %}7 天天气正在更新。稍后重试，也可先查看今日风险和通用防护。{% endif %}</p>
+    <section class="wp-next" aria-label="出行提醒">
+        <div>
+            <p class="wp-kicker">{{ reference_label }}{{ '驻地' if point else '参考点' }}</p>
+            {% if focus %}
+            <h2>先看{{ focus[0].date }} · {{ focus[0].full_date[5:]|replace('-', '/') }}</h2>
+            <p>{% for s in focus[0].signals %}{{ s.text }}{% if not loop.last %}，{% endif %}{% endfor %}。提前确认接送和等车地点。</p>
+            {% else %}
+            <h2>出发前再核对一次</h2>
+            <p>已有预报未触发下面的单项提示。留意逐时体感、路况和临时预警。</p>
+            {% endif %}
+        </div>
+        <a class="wp-button" href="{{ url_for('trip_reference.index', point=point) }}">比较出门和回家时的天气 <span aria-hidden="true">↗</span></a>
     </section>
-    {% endif %}
 
-    {% if health_risk_available %}
-    <div class="row g-4 mb-4">
-        <div class="col-lg-8">
-            <section class="yl-section yl-fade-up yl-fade-up-d3">
-                <h4 style="font-size:1.1rem;">风险走势 {{ metric_info('forecast_exposure_score') }}</h4>
-                <canvas id="forecastChart" height="260" class="mt-3"></canvas>
-            </section>
-        </div>
-        <div class="col-lg-4">
-            <section class="yl-section h-100 yl-fade-up yl-fade-up-d3">
-                <h4 style="font-size:1.1rem;">本周高风险日</h4>
-                <p class="text-muted" style="font-size:.9rem;">以下日期风险评分 ≥ 70,建议重点准备。</p>
-                <ul class="list-unstyled mt-3 mb-0">
-                    {% set high_risk_count = namespace(value=0) %}
-                    {% set unknown_risk_count = namespace(value=0) %}
-                    {% for d in forecast_days %}
-                        {% if not d.risk_available %}
-                        {% set unknown_risk_count.value = unknown_risk_count.value + 1 %}
-                        {% elif (d.risk_score or 0) >= 70 %}
-                        {% set high_risk_count.value = high_risk_count.value + 1 %}
-                        <li class="d-flex justify-content-between py-2 border-bottom">
-                            <span><strong>{{ d.date }}</strong> · {{ d.condition }}</span>
-                            <span class="badge bg-danger-subtle">{{ d.risk_score }}</span>
-                        </li>
-                        {% endif %}
-                    {% endfor %}
-                    {% if unknown_risk_count.value == forecast_days|length %}
-                    <li class="text-muted py-2">风险趋势正在更新。</li>
-                    {% elif high_risk_count.value == 0 %}
-                    <li class="text-muted py-2">本周暂无高风险日。</li>
+    <div class="wp-grid">
+        <section class="wp-box" aria-labelledby="wp-days">
+            <div class="wp-head">
+                <h2 id="wp-days">每天的天气</h2>
+                <p class="wp-note">{{ forecast_meta.source }} · {{ '取得于' if forecast_meta.update_time_kind == 'retrieved' else '更新于' }} {{ update_label }}（北京时间）</p>
+            </div>
+            <div class="wp-legend" aria-hidden="true"><span>日期</span><span>最低 → 最高 °C</span><span>天气与降水</span></div>
+            <ol class="wp-range">
+            {% for d in forecast_days %}
+                <li data-day="{{ d.full_date }}" class="wp-row">
+                    <div class="wp-date"><strong>{{ d.date }}</strong> <time datetime="{{ d.full_date }}">{{ d.full_date[5:]|replace('-', '/') }}</time></div>
+                    <div class="wp-temps">
+                        <span><span class="visually-hidden">最低气温</span>{{ d.temp_low }}°</span>
+                        <div class="wp-track" aria-hidden="true"><i style="--left:{{ d.offset_pct }}%;--size:{{ d.range_pct }}%"></i></div>
+                        <span><span class="visually-hidden">最高气温</span>{{ d.temp_high }}°</span>
+                    </div>
+                    <div class="wp-condition">
+                        <span>{{ d.condition }}</span>
+                        {% if d.precipitation_mm is not none %}<span>降水 {{ '%g'|format(d.precipitation_mm) }} 毫米</span>
+                        {% elif d.precip_probability is not none %}<span>小时概率最高 {{ '%g'|format(d.precip_probability) }}%</span>
+                        {% else %}<span>降水待核</span>{% endif %}
+                    </div>
+                    {% if d.signals %}
+                    <div class="wp-flags">
+                        {% for s in d.signals %}<span data-signal="{{ s.code }}">{{ s.text }}</span>{% endfor %}
+                    </div>
                     {% endif %}
-                </ul>
+                </li>
+            {% endfor %}
+            </ol>
+            <p class="wp-note">色条共用这一周的温度刻度。最高温达到 35°C、最低温降至 5°C 及以下、{% if forecast_meta.source == 'Open-Meteo' %}一天内最高的逐小时降水概率达到 50%{% else %}日降水量大于 0 毫米{% endif %}，分别标记。这里只提示核对安排。</p>
+        </section>
+        <aside aria-label="行动清单">
+            <section class="wp-box wp-actions">
+                <h2>这周可以先做什么</h2>
+                {% for role, label in [('resident','自己出门'),('caregiver','家人接送'),('doctor','门诊排班'),('community','社区协助')] %}
+                <details data-role="{{ role }}"{% if loop.index <= 2 %} open{% endif %}>
+                    <summary>{{ label }}</summary>
+                    {% for item in role_action_cards[role] %}
+                    <article>
+                        <strong>{{ item.title }}</strong>
+                        {% if item.period %}<p class="wp-period">{{ item.period }}</p>{% endif %}
+                        <p>{{ item.action }}</p>
+                    </article>
+                    {% endfor %}
+                </details>
+                {% endfor %}
+                <p class="wp-note"><a href="{{ url_for('trip_reference.index', view='farm', point=point) }}">下地干活要换个时间吗？比较两个时段</a></p>
             </section>
-        </div>
+            {% if family_members %}
+            <details class="wp-box">
+                <summary>核对我的家人</summary>
+                <p>查看余药、储运和接送安排。选家人不会改变预报地点。</p>
+                <ul>{% for member in family_members %}
+                    <li><a href="{{ url_for('health.family_member_detail', member_id=member.id) }}">{{ member.name }}的照护安排</a></li>
+                {% endfor %}</ul>
+            </details>
+            {% endif %}
+            <p class="wp-note">{{ air_quality_note }}{{ claim_ceiling }}</p>
+        </aside>
     </div>
 
-    {# 建议 #}
-    <section class="yl-section yl-fade-up">
-        <h4 style="font-size:1.1rem;"><i class="bi bi-lightbulb text-warning me-1"></i>本周建议</h4>
-        <div class="row g-3 mt-1">
-            {% for tip in (weekly_tips or [
-                {'icon':'sun','title':'避开午后外出','detail':'11:00–15:00 紫外线最强,尽量安排室内活动。'},
-                {'icon':'cup-hot','title':'补水 1.5L+','detail':'少量多次,别等口渴才喝。'},
-                {'icon':'heart-pulse','title':'早晚测血压','detail':'高温天血压波动大,发现异常及时就医。'},
-                {'icon':'capsule','title':'带好常用药','detail':'外出时别忘了慢病药和急救药。'}
-            ]) %}
-            <div class="col-md-6 col-lg-3">
-                <div class="yl-action h-100">
-                    <i class="bi bi-{{ tip.icon }}"></i>
-                    <div><strong>{{ tip.title }}</strong><div class="detail">{{ tip.detail }}</div></div>
-                </div>
-            </div>
-            {% endfor %}
+    <details class="wp-box wp-method">
+        <summary>天气暴露分是怎么算的？</summary>
+        <p>每个可用分项先转成 0 至 100 分。最高一项乘 65%，再把每个已知分项的 8.75% 加上去。缺项不增加其他项的权重。白天和夜间都热时再加一项，最高显示 100 分。分档使用未舍入值。分值不代表发病概率。</p>
+        <p>气温波动需要前后两天的高低温，第一天缺这一项。请把单项提示与分值分开看。</p>
+        {% for d in forecast_days %}
+        <div class="wp-method-row">
+            <strong>{{ d.date }} · {{ d.full_date[5:]|replace('-', '/') }}</strong>
+            {% if d.risk_available %}
+            <span>暴露参考 {{ d.risk_score }} / 100
+            {{ metric_info('forecast_exposure_score', {'日期':d.full_date, '最高温':d.temp_high,'最低温':d.temp_low,'热分项':d.risk_components.heat,'冷分项':d.risk_components.cold,'热夜分项':d.risk_components.hot_night,'温度波动分项':d.risk_components.variability,'协同加分':d.composite_synergy_bonus,'限幅前评分':d.composite_pre_clip_score,'最终评分':d.risk_score}) }}</span>
+            <span>{% for key,label in [('heat','热'),('cold','冷'),('hot_night','热夜'),('variability','波动')] %}{{ label }} {{ d.risk_components[key] if d.risk_components[key] is not none else '待核' }}{{ ' · ' if not loop.last }}{% endfor %}</span>
+            {% else %}<span>气温可查，暴露分暂不可用。</span>{% endif %}
+            {% if d.sunrise and d.sunset %}<span>日出 {{ d.sunrise }} · 日落 {{ d.sunset }}</span>{% endif %}
         </div>
+        {% endfor %}
+    </details>
+
+    {% if forecast_days|selectattr('heat_history')|list %}
+    <details class="wp-box wp-method">
+        <summary>近三天比之前三十天热多少？</summary>
+        <p>单独使用 Open-Meteo 同一格点的历史与预报，按每天最高和最低温的中点计算。窗口截至标注日，越往后含预报的天数越多。升温幅度不单独触发预警。</p>
+        {% for d in forecast_days if d.heat_history %}
+        {% set h = d.heat_history %}
+        <div class="wp-method-row">
+            <strong>{{ d.date }} · {{ '%+.1f'|format(h.ehi_accl) }}°C</strong>
+            <span>三日 {{ '%.1f'|format(h.t3_mean) }}°C · 此前三十日 {{ '%.1f'|format(h.t30_mean) }}°C</span>
+            <span>含 {{ h.forecast_days }} 天预报</span>
+            {% if h.research_ehf %}<span>研究对照 EHF {{ '%.2f'|format(h.research_ehf.ehf_raw) }} K²</span>{% endif %}
+        </div>
+        {% endfor %}
+        {% if forecast_days[0].heat_history and forecast_days[0].heat_history.research_ehf %}
+        <p class="wp-note">研究对照使用 ERA5-Land 1991–2020 年日温中点的第 95 百分位 30.85°C。该气候格点与预报格点不同，结果不计入暴露分。</p>
+        {% endif %}
+    </details>
+    {% endif %}
+    {% if is_reviewer %}
+    <section class="wp-box wp-method">
+        <h2>机构负荷复核</h2>
+        {% if week_window.review_crossed %}
+        <p>本次查询跨过复核时刻。请<a href="{{ week_refresh }}">重新核对排班参考</a>。</p>
+        {% elif review %}
+        <p>{{ summary.clinical_scope or '机构汇总暂不可用。' }} 只复核已到报的固定版本，不依据画面中的天气临时推算。</p>
+        <p class="wp-note">两者都用日历、既往人次和换源标记，天气模型另用固定研究点的 24 小时气温。两种结果有分歧时先人工核实，系统不会自动更改排班。</p>
+        {% for d in forecast_days %}
+        <div class="wp-method-row">
+            <strong>{{ d.date }} · {{ d.horizon_day }}</strong>
+            {% if d.visits %}
+            <span>均值 {{ d.visits.point_estimate }} 人次 · 第 10 至 90 百分位 {{ d.visits.q10 }}–{{ d.visits.q90 }} 人次</span>
+            <span>至少 6 人次的估计概率 {{ d.visits.probability_label }} {{ metric_info('forecast_visit_probability') }}</span>
+            <span>{{ '达到复核线，核对排班' if d.visits.prepare else '未达复核线' }}（{{ '%.0f'|format(d.visits.threshold*100) }}%）· 上报延迟 {{ d.visits.delay }} 天</span>
+            {% if d.visits.comparison_no_weather %}
+            {% set ref = d.visits.comparison_no_weather %}
+            <span>不加天气时 {{ ref.probability_label }} · {{ '两者均达到复核线' if ref.prepare and d.visits.prepare else '两者均未达线' if not ref.prepare and not d.visits.prepare else '只有加天气时达线' if d.visits.prepare else '只有不加天气时达线' }}</span>
+            {% if not ref.same_training_rows %}<span>可用训练日不同，请勿将差异全部归于天气。</span>{% endif %}
+            {% endif %}
+            {% else %}<span>暂无可核实的到报版本，按常规核对值班安排。</span>{% endif %}
+        </div>
+        {% endfor %}
+        {% else %}<a href="{{ url_for('tools.forecast_7day', review='clinic') }}">打开单一机构排班参考</a>{% endif %}
     </section>
     {% endif %}
+    <p class="wp-note">点位来自 <a href="https://www.openstreetmap.org/copyright/en" rel="noreferrer">© OpenStreetMap contributors</a>。{% if forecast_meta.source == 'Open-Meteo' %}天气来自 <a href="https://open-meteo.com/" rel="noreferrer">Open-Meteo</a>，邻近乡镇可能共用一个预报格点。{% else %}天气来自 <a href="https://www.qweather.com/en/" rel="noreferrer">QWeather</a>。{% endif %}</p>
+    {% endif %}
 </div>
-
-{% if health_risk_available %}
-<script>
-document.addEventListener('DOMContentLoaded', function() {
-    const ctx = document.getElementById('forecastChart');
-    if (!ctx || typeof Chart === 'undefined') return;
-    const labels = {{ ((forecast_days or []) | map(attribute='date') | list)|tojson }};
-    const scores = {{ ((forecast_days or []) | map(attribute='risk_score') | list)|tojson }};
-    const highs  = {{ ((forecast_days or []) | map(attribute='temp_high') | list)|tojson }};
-    if (!labels.length) return;
-    new Chart(ctx, {
-        type: 'line',
-        data: { labels, datasets: [
-            { label: '风险评分', data: scores, borderColor:'#EE7E2D', backgroundColor:'rgba(238,126,45,0.12)', fill:true, tension:0.4, yAxisID:'y' },
-            { label: '最高气温', data: highs, borderColor:'#C7472E', borderDash:[4,4], tension:0.4, yAxisID:'y1' }
-        ]},
-        options: {
-            responsive: true,
-            interaction: { mode:'index', intersect:false },
-            scales: {
-                y: { beginAtZero:true, max:100, title:{display:true,text:'风险评分'}, grid:{color:'#F4EDDF'} },
-                y1:{ position:'right', suggestedMin:0, suggestedMax:45, grid:{display:false}, title:{display:true,text:'气温 °C'} }
-            }
-        }
-    });
-});
-</script>
+{% if week_window %}
+<template id="wp-expired" data-server-ms="{{ week_window.now }}" data-deadline-ms="{{ week_window.until }}">
+    <section class="wp-empty" role="alert">
+        <h2>{{ reference_label }}{{ '驻地' if point else '参考点' }}的预报需要重查</h2>
+        <p>本页已到重查时间。请重新核对天气和安排，出门前另看当地预警。</p>
+        <a class="wp-button" href="{{ week_refresh }}">重新查看七日预报{% if review %}和排班参考{% endif %}</a>
+        <p><a href="{{ url_for('trip_reference.index', point=point) }}">查往返天气</a> · <a href="{{ url_for('trip_reference.index', view='farm', point=point) }}">比较农活时段</a></p>
+    </section>
+</template>
 {% endif %}
+{% endblock %}
+{% block extra_js %}
+{% if week_window %}<script src="{{ url_for('static', filename='js/forecast_expiry.js') }}" defer></script>{% endif %}
 {% endblock %}

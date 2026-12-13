@@ -1,5 +1,21 @@
 const { api, isUnauthorizedError } = require('../../utils/request');
 
+// 与公开乡镇目录逐项比对。保存的后缀表示本人明确选择县级参考，不表示乡镇实况。
+const TOWNS = [
+  '都昌镇', '周溪镇', '三汊港镇', '中馆镇', '大沙镇', '万户镇', '南峰镇', '土塘镇',
+  '大港镇', '蔡岭镇', '徐埠镇', '左里镇', '和合乡', '阳峰乡', '芗溪乡', '狮山乡',
+  '鸣山乡', '春桥乡', '苏山乡', '多宝乡', '汪墩乡', '西源乡', '北山乡', '大树乡',
+];
+const NO_REFERENCE = '暂不使用都昌县参考';
+const REFERENCES = [NO_REFERENCE, '都昌县（县级参考）', ...TOWNS.map(town => '都昌县' + town + '（县级参考）')];
+
+function currentChoice(item) {
+  // 不把历史档案中的自由填写内容带入界面，也不据此替家庭选择地区。
+  const query = typeof item.location_query === 'string' ? item.location_query.trim() : '';
+  const region = typeof item.community_code === 'string' ? item.community_code.trim() : '';
+  return query === region && REFERENCES.includes(query) ? '保留' + query : '保留原记录';
+}
+
 function parsePairId(value) {
   const text = String(value || '').trim();
   if (!/^[1-9]\d*$/.test(text)) return null;
@@ -59,7 +75,9 @@ Page({
     relation: '',
     age: '',
     gender: '',
-    locationQuery: '',
+    referenceOptions: [],
+    referenceIndex: 0,
+    ready: false,
     chronicText: '',
     busy: false,
   },
@@ -71,61 +89,85 @@ Page({
   async onLoad(options = {}) {
     const mode = options.mode === 'create' ? 'create' : 'edit';
     const pairId = parsePairId(options.pair_id);
-    this.setData({ mode, pairId });
+    const referenceOptions = [mode === 'create' ? '请选择参考范围' : '保留原记录', ...REFERENCES];
+    this.setData({ mode, pairId, referenceOptions });
 
     if (mode === 'edit' && !pairId) {
       showInvalidPairAndReturn();
       return;
     }
-    if (mode === 'edit') {
-      await this.loadPair(pairId);
-    }
-  },
-
-  async loadPair(pairId) {
     const token = this.getToken();
     if (!token) {
       wx.reLaunch({ url: '/pages/bind-token/index' });
       return;
     }
+    this.sameBinding = () => token === this.getToken();
+    if (mode === 'create') {
+      this.setData({ ready: true });
+      return;
+    }
     try {
-      const elders = await api({ method: 'GET', path: '/mp/api/v1/elders', token });
-      const item = (elders || []).find((x) => x.pair_id === pairId);
-      if (!item) {
+      const elders = await api({ method: 'GET', path: '/mp/api/v1/elders?pair_id=' + pairId, token });
+      if (!this.validBinding()) return;
+      const item = Array.isArray(elders) && elders.length === 1 && elders[0];
+      if (!item || item.pair_id !== pairId) {
         showInvalidPairAndReturn();
         return;
       }
       const chronic = (item.member && item.member.chronic_diseases) ? item.member.chronic_diseases : [];
       this.setData({
-        locationQuery: item.location_query || item.community_code || '',
+        referenceOptions: [currentChoice(item), ...REFERENCES],
         chronicText: (chronic || []).join(', '),
-        name: (item.member && item.member.name) ? item.member.name : '',
-        relation: (item.member && item.member.relation) ? item.member.relation : '',
-        age: (item.member && item.member.age) ? String(item.member.age) : '',
-        gender: (item.member && item.member.gender) ? item.member.gender : '',
+        ready: true,
       });
     } catch (e) {
-      if (isUnauthorizedError(e)) return;
+      if (isUnauthorizedError(e) || !this.validBinding()) return;
       wx.showToast({ title: '加载失败', icon: 'none' });
     }
+  },
+
+  onShow() {
+    if (this.sameBinding) this.validBinding();
+  },
+
+  onUnload() {
+    this.sameBinding = null;
+  },
+
+  validBinding() {
+    if (!this.sameBinding) return false;
+    if (this.sameBinding()) return true;
+    this.sameBinding = null;
+    this.setData({ ready: false, name: '', relation: '', age: '', gender: '', chronicText: '',
+      referenceOptions: [], referenceIndex: 0, pairId: null });
+    wx.reLaunch({ url: this.getToken() ? '/pages/elders/index' : '/pages/bind-token/index' });
+    return false;
   },
 
   onName(e) { this.setData({ name: (e.detail.value || '').trim() }); },
   onRelation(e) { this.setData({ relation: (e.detail.value || '').trim() }); },
   onAge(e) { this.setData({ age: (e.detail.value || '').trim() }); },
   onGender(e) { this.setData({ gender: (e.detail.value || '').trim() }); },
-  onLocation(e) { this.setData({ locationQuery: (e.detail.value || '').trim() }); },
+  onReference(e) {
+    const raw = e && e.detail && e.detail.value;
+    const index = typeof raw === 'number' || (typeof raw === 'string' && /^(?:0|[1-9]\d*)$/.test(raw))
+      ? Number(raw) : NaN;
+    if (!Number.isInteger(index) || index < 0 || index > REFERENCES.length) {
+      this.setData({ referenceIndex: 0 });
+      return;
+    }
+    this.setData({ referenceIndex: index });
+  },
   onChronic(e) { this.setData({ chronicText: e.detail.value || '' }); },
 
   async onSave() {
-    if (this.data.busy) return;
+    if (this.data.busy || !this.data.ready || !this.validBinding()) return;
     const token = this.getToken();
-    if (!token) {
-      wx.reLaunch({ url: '/pages/bind-token/index' });
-      return;
-    }
-    if (!this.data.locationQuery) {
-      wx.showToast({ title: '请填写所在地', icon: 'none' });
+    const index = this.data.referenceIndex;
+    const selected = Number.isInteger(index) && index > 0 && index <= REFERENCES.length
+      ? REFERENCES[index - 1] : null;
+    if (!selected && (this.data.mode === 'create' || index !== 0)) {
+      wx.showToast({ title: '请先选择参考范围', icon: 'none' });
       return;
     }
     const chronic = splitChronic(this.data.chronicText);
@@ -159,10 +201,11 @@ Page({
             relation: this.data.relation,
             age: age.value,
             gender: gender.value,
-            location_query: this.data.locationQuery,
+            location_query: selected,
             chronic_diseases: chronic,
           },
         });
+        if (!this.validBinding()) return;
         wx.showToast({ title: '已创建', icon: 'success' });
         wx.navigateBack();
       } else {
@@ -171,15 +214,17 @@ Page({
           path: `/mp/api/v1/elders/${this.data.pairId}`,
           token,
           data: {
-            location_query: this.data.locationQuery,
+            // 保留旧值时不回传原地点，也不覆盖原来的社区标识。
+            ...(selected ? { location_query: selected } : {}),
             chronic_diseases: chronic,
           },
         });
+        if (!this.validBinding()) return;
         wx.showToast({ title: '已保存', icon: 'success' });
         wx.navigateBack();
       }
     } catch (e) {
-      if (isUnauthorizedError(e)) return;
+      if (isUnauthorizedError(e) || !this.validBinding()) return;
       if (e && e.code === 'not_found') {
         showInvalidPairAndReturn();
         return;

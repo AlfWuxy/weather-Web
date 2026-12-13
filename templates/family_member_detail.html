@@ -6,10 +6,10 @@
 {% block content %}
 <div class="container">
     <div class="row mb-4">
-        <div class="col-12 d-flex align-items-center justify-content-between">
+        <div class="col-12 d-flex flex-wrap gap-2 align-items-center justify-content-between">
             <div>
                 <h1 class="h2"><i class="bi bi-person-badge"></i> {{ member.name }} · {{ member.relation or '关系未填' }}</h1>
-                <p class="text-muted">家人档案、关注等级与天气阈值概览</p>
+                <p class="text-muted mb-0">关注等级来自这位家人的档案。天气使用当前查询地，请确认家人也在当地。</p>
             </div>
             <div class="d-flex gap-2">
                 <a class="btn btn-outline-secondary" href="{{ url_for('health.family_members') }}">返回列表</a>
@@ -18,6 +18,42 @@
         </div>
     </div>
 
+    <section class="card shadow-sm mb-4" id="medication-checklist" aria-labelledby="member-med-heading" style="scroll-margin-top:6.5rem; font-size:1rem; line-height:1.65">
+        <div class="card-body">
+            <h2 id="member-med-heading" class="h4 text-break">{{ member.name }}的取药与保管</h2>
+            <p class="text-muted">仅根据这份家人档案整理。{% if profile_stamp %}档案更新于 {{ profile_stamp }}，北京时间。{% endif %}请和本人核对目前的情况。</p>
+            {% if risk.static_med_prep_alerts %}
+            <ul class="ps-4">
+                {% for alert in risk.static_med_prep_alerts %}
+                <li class="mb-2"><strong>{{ alert.title }}</strong><div>{{ alert.guidance }}</div></li>
+                {% endfor %}
+            </ul>
+            {% else %}
+            <p>如果需要取药，请核对余量、药房开放时间和接送安排。</p>
+            {% endif %}
+            <p class="alert alert-warning">请勿自行停药或调整剂量。有疑问请带上药单，咨询医生或药师。</p>
+            <dl class="row mb-2">
+                <dt class="col-sm-2">用药类别</dt>
+                <dd class="col-sm-10">
+                    {% if risk.med_profile_status == 'needs_review' %}原选项待核对，请重新选择。
+                    {% elif risk.med_profile_status == 'unassessed' %}未填写，无法确认用药情况。
+                    {% elif risk.med_profile_status == 'none_reported' %}已选“暂无上述长期用药”。
+                    {% else %}
+                        {% for code in risk.medication_class_codes %}
+                        <div>{{ class_labels[code] }}</div>
+                        {% endfor %}
+                        <div class="text-muted">勾选多类药物不能确认是否同时使用。</div>
+                    {% endif %}
+                </dd>
+                {% for name, value in prep_labels %}
+                <dt class="col-sm-2">{{ name }}</dt>
+                <dd class="col-sm-10">{{ value or '待核对' }}</dd>
+                {% endfor %}
+            </dl>
+            <a class="btn btn-outline-primary" href="{{ url_for('health.family_member_edit', member_id=member.id, _anchor='family-medicine') }}">核对档案选项</a>
+        </div>
+    </section>
+
     <div class="row g-3 mb-4">
         <div class="col-lg-8">
             <div class="card shadow-sm h-100">
@@ -25,10 +61,14 @@
                     <div class="d-flex align-items-start justify-content-between">
                         <div>
                             <h5 class="mb-1">基础信息</h5>
-                            <div class="text-muted">{{ member.gender or '-' }} · {{ member.age or '-' }}岁</div>
+                            <div class="text-muted">{{ member.gender or '-' }} · {{ (member.age ~ ' 岁') if risk.score is not none else '年龄待核对' }}</div>
                         </div>
-                        <span class="badge risk-badge risk-{{ risk.level }}">{{ {'high': '高关注', 'medium': '中关注', 'low': '常规关注'}.get(risk.level, '待完善') }}</span>
-                        {{ metric_info('member_risk_score', {'本次得分': risk.score, '原因': risk.reasons|join('、') if risk.reasons else '暂无加分原因'}) }}
+                        {% if risk.score is none %}
+                            <span class="badge bg-secondary">待完善</span>
+                        {% else %}
+                            <span class="badge risk-badge risk-{{ risk.level }}">{{ {'high': '高关注', 'medium': '中关注', 'low': '常规关注'}.get(risk.level, '待完善') }}</span>
+                            {{ metric_info('member_risk_score', {'本次得分': risk.score, '原因': risk.reasons|join('、') if risk.reasons else '暂无加分原因'}) }}
+                        {% endif %}
                     </div>
                     <div class="mt-3">
                         <div class="text-muted small mb-1">关注原因</div>
@@ -79,29 +119,30 @@
                     <div class="text-muted small">{{ completion.percent }}% · 已完善 {{ completion.filled }}/{{ completion.total }}</div>
                     <div class="mt-3">
                         <h6 class="mb-2">今日阈值状态</h6>
-                        {% if not weather_available %}
+                        {% if not profile.alert_enabled %}
+                            <span class="badge bg-secondary">阈值检查已暂停</span>
+                        {% elif not profile.weather_thresholds %}
+                            <span class="badge bg-secondary">尚未设置阈值</span>
+                        {% elif not weather_available %}
                             <span class="badge bg-warning-subtle text-warning-emphasis border">天气更新中</span>
+                        {% elif not checked_thresholds %}
+                            <span class="badge bg-secondary">所设阈值暂不可判断</span>
                         {% elif alerts %}
                             <span class="badge bg-danger">达到：{{ alerts|join('、') }}</span>
-                        {% elif heat_action_weather_ready and air_quality_available %}
-                            <span class="badge bg-success-subtle text-success border">当前可用指标未达到</span>
-                        {% elif heat_action_weather_ready %}
-                            <span class="badge bg-secondary-subtle text-secondary border">温湿度阈值未达到，AQI 暂不可判断</span>
-                        {% elif air_quality_available %}
-                            <span class="badge bg-secondary-subtle text-secondary border">AQI 阈值未达到，温湿度暂不可判断</span>
                         {% else %}
-                            <span class="badge bg-warning-subtle text-warning-emphasis border">阈值数据不足，暂不判断</span>
+                            <span class="badge bg-secondary-subtle text-secondary border">已核实的指标未达到所设阈值</span>
                         {% endif %}
                         {% if weather_available and weather %}
                             {% set current_humidity = weather.humidity if weather.humidity is defined and weather.humidity is not none else none %}
                             <div class="text-muted small mt-2">
-                                当前查询地：{{ weather_location or '未设置' }} · 来源：{{ weather_source_label or '未标明' }} · 天气 {{ weather.temperature|round(1) }}°C / 湿度 {{ (current_humidity|round(0)) ~ '%' if current_humidity is not none else '--' }} / AQI {{ weather.aqi if air_quality_available else '--' }}
+                                当前查询地 {{ weather_location or '未设置' }} · 天气参考区域 {{ weather_area }} · 来源 {{ weather_source_label or '未标明' }} · 天气 {{ weather.temperature|round(1) }}°C / 湿度 {{ (current_humidity|round(0)) ~ '%' if current_humidity is not none else '--' }} / AQI {{ weather.aqi if air_quality_available else '--' }}
                             </div>
+                            <div class="small text-muted mt-1">气温实况 {{ weather.observed_local }}{% if air_quality_available %} · 空气实况 {{ weather.air_observed_local }}{% endif %}，北京时间</div>
                             {% if not air_quality_available %}
-                                <div class="text-muted small mt-1">AQI 暂不可判断：需要新鲜、非估算且同时含 PM2.5 的和风实况。</div>
+                                <div class="text-muted small mt-1">AQI 暂不可判断。需要同时核对监测时间、标准和 PM2.5。</div>
                             {% endif %}
                             {% if not heat_action_weather_ready %}
-                                <div class="text-muted small mt-1">温湿度阈值暂不可判断：基础温热字段不完整。</div>
+                                <div class="text-muted small mt-1">湿度暂不可判断，气温仍可单独核对。</div>
                             {% endif %}
                         {% else %}
                             <div class="text-muted small mt-2">风险提醒将在天气更新后显示。现在可先查看档案和日常防护建议。</div>
@@ -118,7 +159,6 @@
                 <div class="card-body">
                     <h6 class="mb-3">健康画像</h6>
                     <p class="mb-2"><strong>过敏史：</strong>{{ profile.allergies or '未填写' }}</p>
-                    <p class="mb-2"><strong>常用药：</strong>{{ profile.medications or '未填写' }}</p>
                     <p class="mb-2"><strong>血压：</strong>{{ profile.metrics.get('blood_pressure', '未填写') }}</p>
                     <p class="mb-2"><strong>血糖：</strong>{{ profile.metrics.get('blood_sugar', '未填写') }}</p>
                     <p class="mb-0"><strong>心率/体重：</strong>{{ profile.metrics.get('heart_rate', '未填写') }} / {{ profile.metrics.get('weight', '未填写') }}</p>
@@ -198,6 +238,7 @@
             <div class="card shadow-sm">
                 <div class="card-body">
                     <h6 class="mb-3">用药提醒记录</h6>
+                    <p class="text-muted">时间按北京时间显示。系统记录不能确认家人已收到或服药。</p>
                     <div class="table-responsive">
                         <table class="table table-sm">
                             <thead>
@@ -205,7 +246,7 @@
                                     <th>药品</th>
                                     <th>剂量</th>
                                     <th>频率</th>
-                                    <th>最近提醒</th>
+                                    <th>上次系统记录</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -214,7 +255,7 @@
                                     <td>{{ reminder.medicine_name }}</td>
                                     <td>{{ reminder.dosage or '-' }}</td>
                                     <td>{{ reminder.frequency or '-' }}</td>
-                                    <td>{{ reminder.last_notified_at.strftime('%Y-%m-%d %H:%M') if reminder.last_notified_at else '暂无' }}</td>
+                                    <td>{{ reminder_stamps.get(reminder.id) or '暂无' }}</td>
                                 </tr>
                                 {% endfor %}
                             </tbody>

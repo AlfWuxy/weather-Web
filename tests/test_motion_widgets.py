@@ -4,7 +4,9 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
+from config import DEFAULT_LOCATION
 from core.time_utils import today_local, utcnow
+from core.weather_evidence import point_hash
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +16,10 @@ def _production_weather(**overrides):
     """生成通过生产与空气质量门的实时和风天气。"""
     payload = {
         'temperature': 27.5,
+        'location': '都昌县', 'weather_point_hash': point_hash(DEFAULT_LOCATION),
+        'wind_speed_unit': 'm/s', 'aqi_standard': 'cn-mee',
+        'temperature_range_source': 'daily', 'temperature_estimated': False,
+        'temperature_range_date': today_local().isoformat(), 'temperature_range_updated_at': utcnow().isoformat(),
         'temperature_max': 30,
         'temperature_min': 22,
         'humidity': 64,
@@ -31,6 +37,14 @@ def _production_weather(**overrides):
     }
     payload.update(overrides)
     return payload
+
+
+def _forecast_batch(rows, source='QWeather'):
+    batch = {'forecast_point_hash': point_hash(DEFAULT_LOCATION), 'update_time': utcnow().isoformat(),
+             'update_time_kind': 'provider' if source == 'QWeather' else 'retrieved'}
+    extra = {'grid_longitude': 116.20, 'grid_latitude': 29.27} if source == 'Open-Meteo' else {}
+    return ([{**row, **batch, **extra, 'temperature_unit': '°C'} for row in rows], False,
+            dict(batch, source=source, location_code=DEFAULT_LOCATION))
 
 
 def _relative_luminance(hex_color):
@@ -124,7 +138,7 @@ def test_dashboard_labels_openmeteo_as_basic_non_official_reference(
     _login_as(client, user.id)
 
     openmeteo_weather = _production_weather(
-        data_source='Open-Meteo',
+        data_source='Open-Meteo', grid_latitude=29.27, grid_longitude=116.20,
         aqi=None,
         pm25=None,
         air_quality_available=False,
@@ -151,11 +165,7 @@ def test_dashboard_labels_openmeteo_as_basic_non_official_reference(
     )
     monkeypatch.setattr(
         'services.user.dashboard_service.get_openmeteo_forecast_with_cache',
-        lambda _location, days=7: (
-            openmeteo_days[:days],
-            False,
-            {'source': 'Open-Meteo'},
-        ),
+        lambda _location, days=7: _forecast_batch(openmeteo_days[:days], 'Open-Meteo'),
     )
 
     response = client.get('/dashboard')
@@ -163,20 +173,22 @@ def test_dashboard_labels_openmeteo_as_basic_non_official_reference(
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '今日温湿热行动参考为' in body
+    assert '今日天气行动参考为' in body
     assert '数据来源：Open-Meteo（都昌县）' in body
-    assert '基于气温和湿度的行动参考，不代表官方预警' in body
+    assert '天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警' in body
     assert '7 日天气趋势' in body
     assert '预报来源：Open-Meteo' in body
-    assert '当前仅展示天气，不生成健康风险评分' in body
-    assert '仅天气预报' in body
+    assert '本周显示天气暴露，未生成健康风险评分' in body
+    assert '接下来一周的天气暴露参考' in body
+    assert '仅天气预报' not in body
+    assert '门诊高负荷估计' not in body
     assert '接下来一周的风险趋势' not in body
     assert elder_response.status_code == 200
     elder_body = elder_response.get_data(as_text=True)
     assert '数据来源：Open-Meteo（都昌县）' in elder_body
-    assert '基于气温和湿度的行动参考，不代表官方预警' in elder_body
+    assert '天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警' in elder_body
     assert '空气质量暂无可用观测' in body
-    assert '温湿热参考' in body
+    assert '天气行动参考' in body
     assert '今日天气健康风险为' not in body
 
 
@@ -212,7 +224,9 @@ def test_dashboard_forecast_uses_qweather_cards(client, db_session, monkeypatch)
     def fake_qweather(location, days=7):
         captured['location'] = location
         captured['days'] = days
-        return qweather_days, False, {'source': 'QWeather'}
+        batch = _forecast_batch(qweather_days)
+        captured['meta'] = batch[2]
+        return batch
 
     class FakeForecastService:
         def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
@@ -251,7 +265,7 @@ def test_dashboard_forecast_uses_qweather_cards(client, db_session, monkeypatch)
     assert captured['location'] == '都昌'
     assert captured['days'] == 7
     assert captured['start_date'] == start
-    assert captured['context'] == {'pm25': 18.0, 'aqi': 42.0}
+    assert captured['context'] == {'forecast_meta': dict(captured['meta'], from_cache=False)}
     assert '26° / 18°' in body
     assert '演示风险' not in body
     assert '34°/26°' not in body
@@ -312,7 +326,7 @@ def test_dashboard_forecast_generation_failure_marks_risk_unknown(client, db_ses
 
     monkeypatch.setattr(
         'services.user.dashboard_service.get_qweather_forecast_with_cache',
-        lambda location, days=7: (qweather_days, False, {'source': 'QWeather'}),
+        lambda location, days=7: _forecast_batch(qweather_days),
         raising=False,
     )
     monkeypatch.setattr(
@@ -389,6 +403,7 @@ def test_dashboard_missing_critical_qweather_fields_stays_unavailable_and_does_n
 
     weather_payload = {
         'temperature': 36.5,
+        'weather_point_hash': point_hash(DEFAULT_LOCATION),
         'temperature_max': 39,
         'temperature_min': None,
         'humidity': 80,
@@ -423,7 +438,8 @@ def test_dashboard_missing_critical_qweather_fields_stays_unavailable_and_does_n
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '当前天气为 晴' in body
-    assert '计算今日热风险所需的数据还不完整' in body
+    assert '计算今日天气行动分所需的数据还不完整' in body
+    assert '达到站内高温参考线' in body and '达到站内高温参考线' in elder_response.get_data(as_text=True)
     assert '36.5' in body
     assert '今天风险较低' not in body
     assert WeatherData.query.filter_by(date=today_local(), location='都昌').count() == 0

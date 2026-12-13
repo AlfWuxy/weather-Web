@@ -3,6 +3,8 @@
 
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -130,11 +132,9 @@ def test_pair_push_notice_follows_capability_state(
     from core.db_models import Pair, User
     from services.user import caregiver_service
 
-    monkeypatch.setattr(
-        caregiver_service,
-        'resolve_location',
-        lambda label: {'location_code': '', 'display_name': label},
-    )
+    monkeypatch.setattr('services.location_resolver.resolve_location',
+                        lambda *_args, **_kwargs: pytest.fail('不得解析家庭地址'))
+    monkeypatch.setattr(caregiver_service, 'get_weather_with_cache', lambda _county: ({}, False))
     monkeypatch.setattr(
         caregiver_service,
         '_build_pair_action_link',
@@ -246,7 +246,8 @@ def test_ui_copy_avoids_unverified_claims_and_old_brand_titles():
     assert 'ui_version' not in history
 
     pair_template = (PROJECT_ROOT / 'templates/pair_management.html').read_text(encoding='utf-8')
-    assert '天气统一使用都昌县观测' in pair_template
+    assert '天气统一使用都昌县参考点' in pair_template
+    assert '请另查当地实况和预警' in pair_template
     assert '只用于县内照护备注' in pair_template
 
 
@@ -319,10 +320,9 @@ def test_community_risk_production_ignores_client_weather_provenance(
             }
 
     def fake_get_weather(location):
-        from core.time_utils import utcnow
-
         seen['weather_location'] = location
         return ({
+            **_fresh_publication_weather('QWeather'),
             'temperature': 26,
             'temperature_max': 31,
             'temperature_min': 21,
@@ -332,11 +332,6 @@ def test_community_risk_production_ignores_client_weather_provenance(
             'weather_condition': '多云',
             'aqi': 42,
             'pm25': 18,
-            'air_quality_available': True,
-            'observed_at': utcnow().isoformat(),
-            'air_observed_at': utcnow().isoformat(),
-            'data_source': 'QWeather',
-            'is_mock': False,
         }, True)
 
     monkeypatch.setattr(
@@ -366,6 +361,9 @@ def test_community_risk_production_ignores_client_weather_provenance(
     )
 
     assert response.status_code == 200
+    assert response.get_json()['reference_location'] == '都昌县'
+    assert response.get_json()['requested_city_ignored'] is True
+    assert '上海' not in response.get_data(as_text=True)
     assert seen == {
         'weather_location': '116.2,29.27',
         'temperature': 26,
@@ -374,20 +372,33 @@ def test_community_risk_production_ignores_client_weather_provenance(
 
 
 def _fresh_publication_weather(source):
-    from core.time_utils import utcnow
+    from core.time_utils import today_local, utcnow
+    from core.weather_evidence import point_hash
 
+    stamp = utcnow().isoformat()
     return {
         'temperature': 35,
         'temperature_max': 38,
         'temperature_min': 27,
+        'temperature_unit': '°C',
+        'temperature_range_date': today_local().isoformat(),
+        'temperature_range_source': 'daily',
+        'temperature_range_updated_at': stamp,
+        'temperature_estimated': False,
+        'weather_point_hash': point_hash('116.20,29.27'),
+        'location': '都昌县',
         'humidity': 70,
         'pressure': 1005,
         'wind_speed': 3.1,
+        'wind_speed_unit': 'm/s',
         'weather_condition': '晴',
         'aqi': 50 if source == 'QWeather' else None,
         'pm25': 20 if source == 'QWeather' else None,
+        'aqi_standard': 'cn-mee' if source == 'QWeather' else None,
+        'pm25_unit': 'μg/m³' if source == 'QWeather' else None,
+        'air_observed_at': stamp if source == 'QWeather' else None,
         'air_quality_available': source == 'QWeather',
-        'observed_at': utcnow().isoformat(),
+        'observed_at': stamp,
         'data_source': source,
         'is_mock': False,
     }
@@ -411,16 +422,31 @@ def test_public_community_copy_requires_fresh_qweather_production_ready(
 
     from services.user import community_service
 
-    openmeteo = _fresh_publication_weather('Open-Meteo')
-    monkeypatch.setattr(
-        community_service,
-        '_load_heat_risk',
-        lambda _location: (openmeteo, {'risk_level': 'high'}, '高风险'),
-    )
+    openmeteo = dict(_fresh_publication_weather('Open-Meteo'), grid_longitude=116.2, grid_latitude=29.27)
+    from services import warning_service
+
+    # 在采集入口给合成报文，保留地点、源、时限及对外传播的全部核验。
+    reads = []
+
+    def local_weather(location):
+        reads.append(location)
+        assert location == '都昌县'
+        return openmeteo, False
+
+    monkeypatch.setattr(community_service, 'get_weather_with_cache', local_weather)
+    monkeypatch.setattr(community_service, 'get_consecutive_hot_days', lambda *args, **kwargs: None)
+    monkeypatch.setattr(community_service.HeatActionService, 'calculate_heat_risk',
+                        lambda *args, **kwargs: {'status': 'ok', 'risk_level': 'high', 'risk_score': 70})
+    unlisted = client.get('/community/UI传播门测试村')
+    assert unlisted.status_code == 200 and not reads
+    assert 'id="detailGroupMessage"' not in unlisted.get_data(as_text=True)
+    assert '天气更新中' in unlisted.get_data(as_text=True)
+    monkeypatch.setattr(warning_service, '_COUNTY_LABELS', warning_service._COUNTY_LABELS | {community.name})
     local_only = client.get('/community/announce?community=都昌县')
     local_body = local_only.get_data(as_text=True)
     assert local_only.status_code == 200
-    assert '本地基础热风险：高风险 · 天气来源：Open-Meteo' in local_body
+    assert '县域天气行动参考：高风险 · 天气来源：Open-Meteo' in local_body
+    assert '都昌县公共参考点，模型有效时间' in local_body
     assert '公共传播内容待恢复' in local_body
     assert 'id="announceElder"' not in local_body
 
@@ -428,21 +454,28 @@ def test_public_community_copy_requires_fresh_qweather_production_ready(
     local_detail_body = local_detail.get_data(as_text=True)
     assert local_detail.status_code == 200
     assert 'id="detailGroupMessage"' not in local_detail_body
+    assert '当前数据只供本页查看' in local_detail_body
 
     qweather = _fresh_publication_weather('QWeather')
-    monkeypatch.setattr(
-        community_service,
-        '_load_heat_risk',
-        lambda _location: (qweather, {'risk_level': 'high'}, '高风险'),
-    )
+    monkeypatch.setattr(community_service, 'get_weather_with_cache', lambda location: (qweather, False))
     publishable = client.get('/community/announce?community=都昌县')
     publishable_body = publishable.get_data(as_text=True)
     assert publishable.status_code == 200
+    assert 'data-deadline-ms="' in publishable_body
     assert 'id="announceElder"' in publishable_body
     assert '当前天气来源：QWeather。' in publishable_body
+    assert publishable_body.count('都昌县公共参考点，观测时间') == 4
 
     publishable_detail = client.get('/community/UI传播门测试村')
     publishable_detail_body = publishable_detail.get_data(as_text=True)
     assert publishable_detail.status_code == 200
     assert 'id="detailGroupMessage"' in publishable_detail_body
     assert '天气来源：QWeather实况。' in publishable_detail_body
+
+    # 即使上游声称已算出风险，缺少可信时限也不能将文案发出去。
+    monkeypatch.setattr(community_service, '_load_heat_risk',
+                        lambda location: (qweather, {'risk_level': 'high'}, '高风险'))
+    undated = client.get('/community/announce?community=都昌县')
+    assert undated.status_code == 200
+    assert 'id="announceElder"' not in undated.get_data(as_text=True)
+    assert '公共传播内容待恢复' in undated.get_data(as_text=True)

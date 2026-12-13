@@ -98,6 +98,20 @@
         button.addEventListener('show.bs.popover', function () {
             button.setAttribute('aria-expanded', 'true');
         });
+        button.addEventListener('inserted.bs.popover', function () {
+            const panel = document.getElementById(button.getAttribute('aria-describedby'));
+            const header = panel?.querySelector('.popover-header');
+            if (!header || header.querySelector('.yl-metric-close')) return;
+            const close = document.createElement('button');
+            close.className = 'yl-metric-close';
+            close.type = 'button';
+            close.textContent = '关闭';
+            close.addEventListener('click', forceHide);
+            header.appendChild(close);
+            panel.addEventListener('keydown', function (event) {
+                if (event.key === 'Escape') forceHide();
+            });
+        });
         button.addEventListener('shown.bs.popover', function () {
             button.setAttribute('aria-expanded', 'true');
         });

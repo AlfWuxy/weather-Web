@@ -62,171 +62,56 @@ def test_forecast_page_without_health_risk_omits_chartjs(client, db_session):
 
 
 def test_forecast_page_uses_qweather_only_data(client, db_session, monkeypatch):
-    from datetime import timedelta
-
-    from core.time_utils import today_local
-
+    from week_inputs import week, use_week
     user = _create_user(db_session, username='forecast_qweather_user')
     _login_as(client, user.id)
-    start = today_local()
-
-    qweather_days = []
-    for idx in range(7):
-        day = start + timedelta(days=idx)
-        qweather_days.append({
-            'date': day.strftime('%Y-%m-%d'),
-            'temperature_max': 24 + idx,
-            'temperature_min': 14 + idx,
-            'temperature_mean': 19 + idx,
-            'condition': '阴' if idx == 1 else '多云',
-            'condition_night': '中雨' if idx == 1 else '多云',
-            'humidity': 72,
-            'wind_speed': 3.2,
-            'data_source': 'QWeather',
-            'is_mock': False,
-        })
-    qweather_days[1]['temperature_max'] = 26
-    qweather_days[1]['temperature_min'] = 18
-
-    captured = {}
-
-    def fake_qweather(location, days=7):
-        captured['location'] = location
-        captured['days'] = days
-        return qweather_days, False, {
-            'source': 'QWeather',
-            'update_time': '2026-04-26T19:43+08:00',
-        }
-
-    class FakeForecastService:
-        def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
-            captured['start_date'] = start_date
-            captured['context'] = context
-            forecasts = []
-            for idx, entry in enumerate(forecast_temps):
-                day = start + timedelta(days=idx)
-                forecasts.append({
-                    'date': day.strftime('%Y-%m-%d'),
-                    'probability_high_visits': 12 + idx,
-                    'composite_exposure': {'score': 20 + idx, 'level': '低'},
-                })
-            return forecasts, {'recommendations': []}
-
-    monkeypatch.setattr('blueprints.tools.get_qweather_forecast_with_cache', fake_qweather, raising=False)
-    monkeypatch.setattr(
-        'blueprints.tools.get_weather_with_cache',
-        lambda _location: (_production_weather(temperature=27), False),
-        raising=False,
-    )
-    monkeypatch.setattr('blueprints.tools.get_forecast_service', lambda: FakeForecastService(), raising=False)
-
+    rows, meta = week()
+    use_week(monkeypatch, rows, meta)
     response = client.get('/forecast-7day?location=都昌')
-
-    assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert captured['location'] == '都昌'
-    assert captured['days'] == 7
-    assert captured['start_date'] == start
-    assert captured['context'] == {'pm25': 18.0, 'aqi': 42.0}
-    assert '26° / 18°' in body
-    assert '来源：和风天气' in body
-    assert '2026-04-26 19:43' in body
-    assert '34° / 26°' not in body
-    assert 'value="都昌"' in body
-    assert 'id="forecastChart"' in body
-    assert '/static/vendor/chartjs/chart.umd.min.js' in body
+    assert response.status_code == 200
+    assert 'QWeather · 更新于' in body
+    assert 'value="county" selected' in body
+    assert body.count('class="wp-track"') == 7
+    assert '预报最低 0°C' in body and '34.99°' in body
+    assert '暴露参考' in body
+    assert '/static/vendor/chartjs/chart.umd.min.js' not in body
 
 
 def test_forecast_page_qweather_failure_does_not_render_demo_heat(client, db_session, monkeypatch):
     user = _create_user(db_session, username='forecast_qweather_fail_user')
     _login_as(client, user.id)
-
-    monkeypatch.setattr(
-        'blueprints.tools.get_qweather_forecast_with_cache',
-        lambda location, days=7: ([], False, {'error': 'qweather_unavailable'}),
-        raising=False,
-    )
-
+    for source in ('qweather', 'openmeteo'):
+        monkeypatch.setattr(f'blueprints.tools.get_{source}_forecast_with_cache',
+                            lambda *_a, **_k: ([], False, {'error': 'unavailable'}))
     response = client.get('/forecast-7day?location=都昌')
-
-    assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '7 天天气正在更新' in body
-    assert '34° / 26°' not in body
-    assert '35° / 27°' not in body
+    assert response.status_code == 200
+    assert '7 天预报正在更新' in body and '单独查 48 小时' in body
+    assert 'data-day=' not in body and '预报最低' not in body and '预报最高' not in body
 
 
 def test_forecast_api_default_uses_qweather_only_data(client, db_session, monkeypatch):
-    from datetime import timedelta
-
-    from core.time_utils import today_local
-
+    from week_inputs import week, use_week
     user = _create_user(db_session, username='forecast_api_qweather_user')
     _login_as(client, user.id)
-    start = today_local()
-
-    qweather_days = []
-    for idx in range(7):
-        day = start + timedelta(days=idx)
-        qweather_days.append({
-            'date': day.strftime('%Y-%m-%d'),
-            'temperature_max': 24 + idx,
-            'temperature_min': 14 + idx,
-            'temperature_mean': 19 + idx,
-            'condition': '多云',
-            'humidity': 70,
-            'aqi': 42,
-            'wind_speed': 2.5,
-            'data_source': 'QWeather',
-            'is_mock': False,
-        })
-
-    captured = {}
-
-    def fake_qweather(location, days=7):
-        captured['location'] = location
-        captured['days'] = days
-        return qweather_days, False, {'source': 'QWeather'}
-
-    class FakeForecastService:
-        def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
-            captured['forecast_temps'] = forecast_temps
-            captured['start_date'] = start_date
-            captured['context'] = context
-            return [
-                {
-                    'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
-                    'composite_exposure': {'score': 22 + idx, 'level': '低'},
-                }
-                for idx in range(7)
-            ], {'recommendations': [], 'high_risk_days': 0}
-
-    monkeypatch.setattr('services.api_service.get_qweather_forecast_with_cache', fake_qweather, raising=False)
-    monkeypatch.setattr(
-        'services.api_service.get_weather_with_cache',
-        lambda location: (_production_weather(temperature=24), False),
-        raising=False,
-    )
-    monkeypatch.setattr('services.forecast_service.get_forecast_service', lambda: FakeForecastService(), raising=False)
-
-    with client.session_transaction() as session:
-        session['_csrf_token'] = 'forecast-csrf'
-
-    response = client.post(
-        '/api/forecast/7day',
-        json={'city': '都昌'},
-        headers={'X-CSRF-Token': 'forecast-csrf'},
-    )
-
-    assert response.status_code == 200
-    payload = response.get_json()
-    assert payload['success'] is True
-    assert payload['data_source'] == 'QWeather'
-    assert captured['location'] == '都昌'
-    assert captured['days'] == 7
-    assert captured['forecast_temps'] == qweather_days
-    assert captured['start_date'] == start
-    assert captured['context'] == {'aqi': 42, 'pm25': 18}
+    rows, meta = week()
+    use_week(monkeypatch, rows, meta, module='services.api_service')
+    for endpoint in ('/api/v1/forecast/7day', '/api/forecast/7day'):
+        response = client.post(endpoint, json={'city':'都昌'}, headers={'X-CSRF-Token': 'test-csrf-token'})
+        payload = response.get_json()
+        assert response.status_code == 200 and response.cache_control.no_store
+        assert payload['success'] and payload['data_source'] == 'QWeather'
+        assert payload['location'] == '都昌县' and payload['scenario'] is False
+        assert [d['date'] for d in payload['forecasts']] == [d['date'] for d in rows]
+        assert payload['update_time'] == meta['update_time']
+        for i, day in enumerate(payload['forecasts']):
+            assert day['horizon_day'] == f'H{i}' and day['lead_day'] == i
+            assert day['temperature']['corrected'] == rows[i]['temperature_mean']
+            assert day['composite_exposure']['inputs']['pm25']['used_value'] is None
+            assert day['risk_score'] is not None and day['probability_high_visits'] is None
+        assert payload['forecasts'][0]['temperature']['low'] == 0
+        assert payload['forecasts'][2]['signals'] == [{'code': 'rain', 'text': '预报降水 0.5 毫米'}]
 
 
 def test_comprehensive_alert_rejects_mock_current_weather(client, db_session, monkeypatch):
@@ -254,12 +139,20 @@ def test_comprehensive_alert_rejects_mock_current_weather(client, db_session, mo
 
 
 def test_comprehensive_alert_rejects_incomplete_qweather_forecast(client, db_session, monkeypatch):
+    import hashlib
+    from core.time_utils import today_local
+
+    site = hashlib.sha256(b'116.20,29.27').hexdigest()
     user = _create_user(db_session, username='alert_incomplete_forecast_user')
     _login_as(client, user.id)
 
     monkeypatch.setattr(
         'services.api_service.get_weather_with_cache',
-        lambda location: (_production_weather(temperature=24, aqi=35, pm25=12), False),
+        lambda location: (_production_weather(temperature=24, aqi=35, pm25=12, location='都昌县', weather_point_hash=site,
+                                              aqi_standard='cn-mee', wind_speed_unit='m/s',
+                                              temperature_range_source='daily', temperature_estimated=False,
+                                              temperature_range_date=today_local().isoformat(),
+                                              temperature_range_updated_at=utcnow().isoformat()), False),
         raising=False,
     )
     monkeypatch.setattr(
@@ -277,12 +170,14 @@ def test_comprehensive_alert_rejects_incomplete_qweather_forecast(client, db_ses
         headers={'X-CSRF-Token': 'alert-csrf'},
     )
 
-    assert response.status_code == 503
+    assert response.status_code == 200
     payload = response.get_json()
-    assert payload['error'] == 'forecast_data_incomplete'
+    assert payload['partial'] and payload['estimate_status'] == 'forecast_data_incomplete'
+    assert payload['alert']['level'] is None and payload['current_weather']['temperature'] == 24
 
 
 def test_comprehensive_alert_uses_qweather_forecast_with_today_start(client, db_session, monkeypatch):
+    import hashlib
     from datetime import timedelta
 
     from core.time_utils import today_local
@@ -290,10 +185,15 @@ def test_comprehensive_alert_uses_qweather_forecast_with_today_start(client, db_
     user = _create_user(db_session, username='alert_qweather_user')
     _login_as(client, user.id)
     start = today_local()
+    point = '116.20,29.27'
+    site = hashlib.sha256(point.encode()).hexdigest()
+    stamp = (utcnow() - timedelta(minutes=1)).isoformat()
+    batch = {'forecast_point_hash': site, 'update_time_kind': 'provider'}
+    meta = {'source': 'QWeather', 'location_code': point, 'update_time': stamp, **batch}
     qweather_days = [
         {
-            'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
-            'temperature_max': 25 + idx,
+            'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'), 'update_time': stamp,
+            **batch, 'temperature_max': 25 + idx, 'temperature_unit': '°C',
             'temperature_min': 15 + idx,
             'temperature_mean': 20 + idx,
             'condition': '多云',
@@ -307,43 +207,30 @@ def test_comprehensive_alert_uses_qweather_forecast_with_today_start(client, db_
     ]
     captured = {}
 
-    class FakeDlnmService:
-        def calculate_rr(self, temperature):
-            return 1.0, {}
+    from services.forecast_service import ForecastService
 
-        def identify_extreme_weather_events(self, temperature):
-            return []
-
-    class FakeForecastService:
+    class RecordedForecastService(ForecastService):
         def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
             captured['forecast_temps'] = forecast_temps
             captured['start_date'] = start_date
             captured['context'] = context
-            return [
-                {
-                    'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
-                    'composite_exposure': {'score': 20 + idx, 'level': '低'},
-                }
-                for idx in range(7)
-            ], {'high_risk_days': 0, 'recommendations': []}
-
-    class FakeCommunityService:
-        def generate_community_risk_map(self, current_weather):
-            return {'summary': {'total': 0}, 'rankings': []}
+            return super().generate_7day_forecast(forecast_temps, start_date, context)
 
     monkeypatch.setattr(
         'services.api_service.get_weather_with_cache',
-        lambda location: (_production_weather(temperature=24, aqi=38, pm25=14), False),
+        lambda location: (_production_weather(temperature=24, aqi=38, pm25=14, location='都昌县', weather_point_hash=site,
+                                              aqi_standard='cn-mee', wind_speed_unit='m/s',
+                                              temperature_range_source='daily', temperature_estimated=False,
+                                              temperature_range_date=today_local().isoformat(),
+                                              temperature_range_updated_at=utcnow().isoformat()), False),
         raising=False,
     )
     monkeypatch.setattr(
         'services.api_service.get_qweather_forecast_with_cache',
-        lambda location, days=7: (qweather_days, False, {'source': 'QWeather'}),
+        lambda location, days=7: (qweather_days, False, meta),
         raising=False,
     )
-    monkeypatch.setattr('services.dlnm_risk_service.get_dlnm_service', lambda: FakeDlnmService(), raising=False)
-    monkeypatch.setattr('services.forecast_service.get_forecast_service', lambda: FakeForecastService(), raising=False)
-    monkeypatch.setattr('services.community_risk_service.get_community_service', lambda: FakeCommunityService(), raising=False)
+    monkeypatch.setattr('services.forecast_service.get_forecast_service', lambda: RecordedForecastService())
 
     with client.session_transaction() as session:
         session['_csrf_token'] = 'alert-csrf'
@@ -357,10 +244,12 @@ def test_comprehensive_alert_uses_qweather_forecast_with_today_start(client, db_
     assert response.status_code == 200
     payload = response.get_json()
     assert payload['success'] is True
-    assert payload['alert']['text'] == '蓝色预警'
+    assert payload['alert']['level'] is None and payload['alert']['rr'] is None
+    assert payload['estimate_status'] == 'weather_reference_only'
+    assert len(payload['forecast_summary']['days']) == 7 and payload['recommendations']
     assert captured['forecast_temps'] == qweather_days
     assert captured['start_date'] == start
-    assert captured['context'] == {'aqi': 38, 'pm25': 14}
+    assert captured['context'] == {'forecast_meta': meta}
 
 
 def test_authenticated_nav_uses_desktop_mega_menu(client, db_session):
@@ -379,57 +268,52 @@ def test_authenticated_nav_uses_desktop_mega_menu(client, db_session):
     assert '家人档案' in body
 
 
+class _ReviewedVisitStub:
+    def __init__(self):
+        self.profiles = []
+
+    def get_model_status(self):
+        return {'reference_available': True, 'reference_date': '2025-02-12', 'reference_hour': 8}
+
+    def predict_disease_risk(self, user_info):
+        from services.ml_prediction_service import CATEGORIES, ML_DISCLAIMER
+        self.profiles.append(user_info)
+        return {
+            'success': True, 'reference_date': '2025-02-12', 'reference_hour': 8, 'source': 'Open-Meteo',
+            'predictions': [{'disease': name, 'probability': value}
+                            for name, value in zip(CATEGORIES, [0.812, 0.188] + [0.] * 11)],
+            'disclaimer': ML_DISCLAIMER,
+        }
+
+
 def test_ml_prediction_post_renders_result_and_preserves_form(client, db_session, monkeypatch):
+    from config import DEFAULT_LOCATION
+    from core.weather_evidence import point_hash
+
     user = _create_user(db_session, username='ml_user')
     _login_as(client, user.id)
-    captured = {}
+    service = _ReviewedVisitStub()
+    locations = []
 
-    class FakeMLService:
-        def predict_disease_risk(self, user_info, weather_info=None):
-            captured['user_info'] = user_info
-            return {
-                'success': True,
-                'predictions': [
-                    {'disease': '高血压', 'probability': 0.812, 'original_probability': 0.70, 'weather_multiplier': 1.16},
-                    {'disease': '支气管炎', 'probability': 0.421, 'original_probability': 0.40, 'weather_multiplier': 1.0525},
-                ],
-                'risk_factors': [
-                    '高温天气增加心血管负担',
-                    '湿度偏高可能放大呼吸系统不适',
-                ],
-            }
+    def weather(point):
+        locations.append(point)
+        return _production_weather(temperature=31, humidity=68, weather_point_hash=point_hash(DEFAULT_LOCATION)), False
 
-    monkeypatch.setattr(
-        'blueprints.tools.get_weather_with_cache',
-        lambda _location: (_production_weather(temperature=31, humidity=68), False),
-    )
-    monkeypatch.setattr('blueprints.tools.get_ml_service', lambda: FakeMLService())
-
-    response = client.post(
-        '/ml-prediction',
-        data={
-            'location': '都昌',
-            'age': '72',
-            'chronic': ['高血压', '糖尿病'],
-            'csrf_token': 'test-csrf-token',
-        },
-        follow_redirects=True,
-    )
-
+    monkeypatch.setattr('blueprints.tools.get_weather_with_cache', weather)
+    monkeypatch.setattr('blueprints.tools.get_ml_service', lambda: service)
+    response = client.post('/ml-prediction', data={
+        'location': '未登记的地点', 'age': '72', 'gender': '女', 'chronic': ['高血压', '糖尿病'],
+        'csrf_token': 'test-csrf-token',
+    })
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '本次天气调整关注分' in body
-    assert '关注排序第 1' in body
-    assert '81.2/100' in body
-    assert 'data-metric-context=' in body
-    assert '70.0%' in body
-    assert '高血压' in body
-    assert 'Method Not Allowed' not in body
-    assert 'value="72"' in body
-    assert 'value="都昌"' in body
-    assert 'name="chronic"' not in body
-    assert '慢病档案不会参与这项类别排序' in body
-    assert captured['user_info'] == {'age': 72, 'gender': '男'}
+    assert '13 类中的模型权重' in body and '81.2%' in body
+    assert 'data-metric-context=' in body and '2025-02-12' in body and '高血压' in body
+    assert 'value="72"' in body and '31°C' in body and 'name="chronic"' not in body
+    assert '慢病与用药信息不参与对照' in body and '个人患病概率' in body
+    assert '本次天气调整关注分' not in body and '81.2/100' not in body
+    assert locations == ['都昌县'] and '未登记的地点' not in body
+    assert service.profiles == [{'age': 72, 'gender': '女'}]
 
 
 def test_ml_prediction_selected_member_uses_age_and_gender_only(client, db_session, monkeypatch):
@@ -437,55 +321,34 @@ def test_ml_prediction_selected_member_uses_age_and_gender_only(client, db_sessi
     from core.db_models import FamilyMember
 
     user = _create_user(db_session, username='ml_member_user')
-    member = FamilyMember(
-        user_id=user.id,
-        name='母亲',
-        relation='母亲',
-        age=74,
-        gender='女',
-        chronic_diseases=json.dumps(['慢性阻塞性肺病', '脑卒中史', '关节炎'], ensure_ascii=False),
-    )
-    db_session.add(member)
+    other = _create_user(db_session, username='ml_other')
+    member = FamilyMember(user_id=user.id, name='母亲', relation='母亲', age=74, gender='女',
+                          chronic_diseases=json.dumps(['慢性阻塞性肺病', '脑卒中史'], ensure_ascii=False))
+    foreign = FamilyMember(user_id=other.id, name='另一个对象', relation='父亲', age=66, gender='男')
+    db_session.add_all([member, foreign])
     db_session.commit()
     _login_as(client, user.id)
-    captured = {}
-
-    class FakeMLService:
-        def predict_disease_risk(self, user_info, weather_info=None):
-            captured['user_info'] = user_info
-            return {
-                'success': True,
-                'predictions': [{'disease': '支气管炎', 'probability': 0.52}],
-                'risk_factors': ['高温天气增加呼吸负担'],
-            }
-
-    monkeypatch.setattr(
-        'blueprints.tools.get_weather_with_cache',
-        lambda _location: (_production_weather(temperature=30, humidity=66), False),
-    )
-    monkeypatch.setattr('blueprints.tools.get_ml_service', lambda: FakeMLService())
-
-    response = client.post(
-        '/ml-prediction',
-        data={
-            'member_id': str(member.id),
-            'location': '都昌',
-            'age': '',
-            'csrf_token': 'test-csrf-token',
-        },
-        follow_redirects=True,
-    )
-
-    assert response.status_code == 200
-    body = response.get_data(as_text=True)
-    assert 'value="74"' in body
-    assert f'<option value="{member.id}" selected>' in body
-    assert 'name="chronic"' not in body
-    assert captured['user_info'] == {'age': 74, 'gender': '女'}
+    service = _ReviewedVisitStub()
+    monkeypatch.setattr('blueprints.tools.get_weather_with_cache', lambda _loc: ({}, False))
+    monkeypatch.setattr('blueprints.tools.get_ml_service', lambda: service)
+    data = {'member_id': str(member.id), 'age': '', 'csrf_token': 'test-csrf-token'}
+    body = client.post('/ml-prediction', data=data).get_data(as_text=True)
+    assert 'value="74"' in body and f'<option value="{member.id}" selected>' in body
+    assert 'name="chronic"' not in body and '另一个对象' not in body
+    assert '当前天气资料不足' in body and '13 类中的模型权重' in body
+    for invalid in (str(foreign.id), 'not-id', '0'):
+        rejected = client.post('/ml-prediction', data=dict(data, member_id=invalid)).get_data(as_text=True)
+        assert '请选择本人或名下的家人' in rejected
+        assert '13 类中的模型权重' not in rejected and '另一个对象' not in rejected
+    assert service.profiles == [{'age': 74, 'gender': '女'}]
 
 
 def test_chronic_risk_post_no_longer_returns_405(client, db_session, monkeypatch):
+    from core.weather_evidence import point_hash
+
     user = _create_user(db_session, username='chronic_user')
+    user.age, user.community = 71, '都昌县'
+    db_session.commit()
     _login_as(client, user.id)
     captured = {}
 
@@ -493,45 +356,26 @@ def test_chronic_risk_post_no_longer_returns_405(client, db_session, monkeypatch
         def predict_individual_risk(self, user_info, weather_data, target_diseases=None):
             captured['user_info'] = user_info
             return {
+                'status': 'ok',
                 'overall_risk': {'score': 87.3, 'level': '高风险'},
                 'disease_risks': {
                     'cardiovascular': {
-                        'risk_score': 87.3,
-                        'risk_level': '高风险',
-                        'raw_dlnm_rr': 1.2,
-                        'dlnm_disease_modifier': 1.1,
-                        'dlnm_age_modifier': 1.3,
-                        'dlnm_adjusted_rr': 1.716,
-                        'dlnm_rr_cap': 3.5,
-                        'chronic_age_amplifier': 1.1,
-                        'comorbidity_amplifier': 1.4,
-                        'personal_rr': 2.643,
-                        'vital_adjustment': 8,
-                    },
-                    'respiratory': {
-                        'risk_score': 34,
-                        'risk_level': '低风险',
-                        'raw_dlnm_rr': 1.05,
-                        'dlnm_disease_modifier': 1.0,
-                        'dlnm_age_modifier': 1.0,
-                        'dlnm_adjusted_rr': 1.05,
-                        'dlnm_rr_cap': 3.5,
-                        'chronic_age_amplifier': 1.0,
-                        'comorbidity_amplifier': 1.0,
-                        'personal_rr': 1.05,
+                        'dlnm_calculation_branch': 'trained_model',
+                        'is_cases_60plus_aligned': True,
+                        'outcome_scope': 'cases_60plus_dedup',
+                        'raw_dlnm_rr': 1.2, 'personal_rr': 2.643, 'vital_adjustment': 8,
                     },
                 },
-                'recommendations': [{'advice': '按时服药'}, {'advice': '本周内复诊'}],
-                'vital_adjustment': {
-                    'score_adjustment': 8,
-                    'factors': ['近7天最高收缩压142mmHg，血压略高'],
-                    'recommendations': ['建议连续记录血压']
-                },
+                'recommendations': [{'advice': '本周内复诊'}],
             }
 
     monkeypatch.setattr(
         'blueprints.tools.get_weather_with_cache',
-        lambda _location: (_production_weather(temperature=32, humidity=70), False),
+        lambda _location: (_production_weather(
+            temperature=32, humidity=70,
+            weather_point_hash=point_hash(client.application.config.get('QWEATHER_CANONICAL_LOCATION')
+                                          or client.application.config.get('DEFAULT_LOCATION')),
+        ), False),
     )
     monkeypatch.setattr('blueprints.tools.get_chronic_service', lambda: FakeChronicService())
 
@@ -542,7 +386,7 @@ def test_chronic_risk_post_no_longer_returns_405(client, db_session, monkeypatch
             'sbp': '142',
             'fbg': '7.8',
             'adherence': 'loose',
-            'symptoms': '头晕',
+            'symptom_level': 'mild',
             'csrf_token': 'test-csrf-token',
         },
         follow_redirects=True,
@@ -550,23 +394,20 @@ def test_chronic_risk_post_no_longer_returns_405(client, db_session, monkeypatch
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert 'Method Not Allowed' not in body
-    assert '综合风险评分' in body
-    assert '按时服药' in body
-    assert 'Raw DLNM RR 1.2' in body
-    assert 'DLNM病种修正 ×1.1' in body
-    assert 'DLNM年龄修正 ×1.3' in body
-    assert '慢病层年龄修正 ×1.1' in body
-    assert '共病修正 ×1.4' in body
-    assert 'Personal RR 2.643' in body
-    assert 'DLNM内层：1.2 × 1.1 × 1.3，上限 3.5 未触发，得 1.716' in body
-    assert '生命体征修正 +8.0' in body
-    assert '近7天最高收缩压142mmHg' in body
+    assert '今天先核对这些事' in body
+    assert '漏服或中断用药' in body and '核对测量时间和单位' in body
+    assert '60 岁及以上去重就诊记录' in body and '>1.20<' in body
+    assert '不能用来判断个人病情或发病概率' in body
+    for word in ('综合风险评分', 'Personal RR', '生命体征修正', '2.643', '本周内复诊'):
+        assert word not in body
     assert captured['user_info']['vitals'] == {'sbp': 142.0, 'fbg': 7.8}
+    assert captured['user_info']['age'] == 71
 
 
 def test_ml_and_chronic_pages_reject_mock_weather(client, db_session, monkeypatch):
     user = _create_user(db_session, username='tool_mock_weather_user')
+    user.age, user.community = 71, '都昌县'
+    db_session.commit()
     _login_as(client, user.id)
 
     monkeypatch.setattr(
@@ -578,7 +419,11 @@ def test_ml_and_chronic_pages_reject_mock_weather(client, db_session, monkeypatc
         def __getattr__(self, _name):
             raise AssertionError('模拟天气不应进入风险服务')
 
-    monkeypatch.setattr('blueprints.tools.get_ml_service', lambda: UnexpectedService())
+    class UnavailableML(UnexpectedService):
+        def get_model_status(self):
+            return {'model_loaded': False, 'reference_available': False}
+
+    monkeypatch.setattr('blueprints.tools.get_ml_service', lambda: UnavailableML())
     monkeypatch.setattr('blueprints.tools.get_chronic_service', lambda: UnexpectedService())
 
     ml_response = client.post(
@@ -588,14 +433,15 @@ def test_ml_and_chronic_pages_reject_mock_weather(client, db_session, monkeypatc
     )
     chronic_response = client.post(
         '/chronic-risk',
-        data={'disease': 'hypertension', 'csrf_token': 'test-csrf-token'},
+        data={'disease': 'hypertension', 'symptom_level': 'none', 'csrf_token': 'test-csrf-token'},
         follow_redirects=True,
     )
 
     assert ml_response.status_code == 200
     assert chronic_response.status_code == 200
     assert '健康关注线索暂时无法生成' in ml_response.get_data(as_text=True)
-    assert '天气正在更新，本次提醒暂未生成' in chronic_response.get_data(as_text=True)
+    assert '暂时无法核对实况' in chronic_response.get_data(as_text=True)
+    assert '核对余药' in chronic_response.get_data(as_text=True)
     assert '模拟值不会进入' not in ml_response.get_data(as_text=True)
     assert '模拟值不会进入' not in chronic_response.get_data(as_text=True)
     assert '本次天气调整关注分' not in ml_response.get_data(as_text=True)
@@ -610,8 +456,11 @@ def test_chronic_risk_get_shows_empty_state_without_synthetic_result(client, db_
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '填写信息后生成评估' in body
-    assert '可查看风险提示与行动建议' in body
+    assert '今天出门或取药，要准备什么' in body
+    assert '查看本人清单' in body
+    assert 'name="symptom_level"' in body
+    assert 'name="symptoms"' not in body
+    assert '今天先核对这些事' not in body
     assert '示例评分或示例医疗建议' not in body
     assert '>58<' not in body
     assert '本周内到社区医生处复诊' not in body
@@ -798,3 +647,76 @@ def test_cooling_community_filter_supports_new_and_legacy_query_names(client, db
     assert '甲村纳凉点' not in legacy_body
     assert 'name="community"' in legacy_body
     assert 'value="乙村"' in legacy_body
+
+
+def test_forecast_7day_shows_actions_without_air_or_unverified_clinic_claims(client, db_session, monkeypatch):
+    from week_inputs import week, use_week
+    user = _create_user(db_session, username='forecast_cold_no_aqi_user')
+    _login_as(client, user.id)
+    rows, meta = week()
+    use_week(monkeypatch, rows, meta)
+    response = client.get('/forecast-7day')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    for label in ('七日预报不带未来空气质量', '核对逐时气温和风速', '约好回家时间',
+                  '先确认当天值班、取药和交通安排', '确认休息点开放时间', '不用于个人患病判断'):
+        assert label in body
+    for key in ('doctor', 'resident', 'caregiver', 'community'):
+        assert f'data-role="{key}"' in body
+    for unsupported in ('全县汇总门诊时间序列回测校准', '校准状态：已核验', 'NB2 精确分布',
+                        '补水 1.5L+', '05:00–09:00', '机构负荷复核'):
+        assert unsupported not in body
+
+
+def test_family_member_form_renders_and_persists_optional_closed_medication_codes(
+    client,
+    db_session,
+):
+    from core.constants import MEDICATION_CLASS_ORDER
+    from core.db_models import FamilyMember, FamilyMemberProfile
+
+    user = _create_user(db_session, username='family_closed_med_user')
+    _login_as(client, user.id)
+
+    get_resp = client.get('/family-members/new')
+    assert get_resp.status_code == 200
+    get_body = get_resp.get_data(as_text=True)
+    assert '切勿自行停药或调整剂量' in get_body
+    for code in MEDICATION_CLASS_ORDER:
+        assert f'value="{code}"' in get_body
+    assert 'name="med_storage_env_code"' in get_body
+    assert 'name="med_supply_buffer_code"' in get_body
+    assert 'name="med_climate_review_code"' in get_body
+    assert 'name="indoor_cooling_code"' in get_body
+    assert 'name="indoor_heating_code"' in get_body
+
+    with client.session_transaction() as sess:
+        sess['_csrf_token'] = 'member-closed-med-csrf'
+
+    post_resp = client.post(
+        '/family-members/new',
+        data={
+            'csrf_token': 'member-closed-med-csrf',
+            'name': '李奶奶',
+            'relation': '祖母',
+            'age': '79',
+            'gender': '女性',
+            'medication_class_codes': ['MED_RAAS', 'MED_DIURETIC'],
+            'med_storage_env_code': 'ac_room',
+            'med_supply_buffer_code': 'ge_14d',
+            'med_climate_review_code': 'reviewed_within_90d',
+            'indoor_cooling_code': 'ac_available',
+            'indoor_heating_code': 'electric_heater',
+        },
+        follow_redirects=False,
+    )
+    assert post_resp.status_code == 302
+    member = FamilyMember.query.filter_by(user_id=user.id, name='李奶奶').one()
+    profile = FamilyMemberProfile.query.filter_by(member_id=member.id).one()
+    assert 'MED_RAAS' in profile.medication_class_codes
+    assert 'MED_DIURETIC' in profile.medication_class_codes
+    assert profile.med_storage_env_code == 'ac_room'
+    assert profile.med_supply_buffer_code == 'ge_14d'
+    assert profile.med_climate_review_code == 'reviewed_within_90d'
+    assert profile.indoor_cooling_code == 'ac_available'
+    assert profile.indoor_heating_code == 'electric_heater'

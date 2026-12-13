@@ -52,54 +52,91 @@
         </div>
     {% else %}
         <div class="row g-4">
-            <div class="col-lg-8">
+            <div class="col-lg-8"{% if action_window %} data-family-clock data-server-ms="{{ action_window.now }}" data-deadline-ms="{{ action_window.until }}"{% endif %}>
+                {% set ready_score = heat_result and risk_label and heat_result.risk_score is number %}
+                {% set heat_signal = (heat_result.heat_notice if heat_result else none) or heat_notice|default(none) %}
+                {% set outdoor = (heat_result.outdoor_notices if heat_result else none) or outdoor_notices|default({}) or {} %}
+                {% set has_weather = county_reference is not sameas false and (ready_score or heat_signal or outdoor.cold or outdoor.wind) %}
+                {% if action_window %}
+                <p hidden data-family-expired role="status" tabindex="-1" class="alert alert-warning">
+                    {% if has_weather %}本页的天气已到期，请重新查询。{% endif %}请重新打开行动页再记录今天的行动。仍可求助。
+                </p>
+                {% if has_weather %}
+                <p data-family-current>天气请在都昌时间 {{ action_window.label }} 前复核。</p>
+                {% endif %}
+                {% endif %}
+                {% if county_reference is sameas true and has_weather %}
+                <p data-family-current>以下天气来自都昌县参考点。出门前请另查所在地的天气与预警。</p>
+                {% elif county_reference is sameas true %}
+                <p>已选都昌县参考点。本页暂无可核实的天气，请另查所在地的天气与预警。</p>
+                {% endif %}
+                {% if county_reference is not sameas false and (heat_signal or outdoor.cold or outdoor.wind) %}
+                <div data-family-current class="alert alert-warning mb-3" role="status">
+                    <strong>出门前先核对</strong>
+                    {% if heat_signal %}<p class="mb-1">{{ heat_signal }}</p>{% endif %}
+                    {% if outdoor.cold %}<p class="mb-1">{{ outdoor.cold }}</p>{% endif %}
+                    {% if outdoor.wind %}<p class="mb-1">{{ outdoor.wind }}</p>{% endif %}
+                </div>
+                {% endif %}
+                {% set streak = heat_result.consecutive_hot_days if heat_result and heat_result.consecutive_hot_days is number else none %}
+                {% set streak_label = '记录不足' if streak is none else ('至少' ~ streak ~ '天' if streak else '今日未达线') %}
                 {% set heat_color = 'dark' if risk_label == '极高' else 'danger' if risk_label == '高风险' else 'warning' if risk_label == '中风险' else 'success' if risk_label == '低风险' else 'secondary' %}
-                <div class="card shadow-sm mb-4">
-                    <div class="card-header bg-{{ heat_color }} text-white">
+                <div{% if has_weather %} data-family-current{% endif %} class="card shadow-sm mb-4">
+                    <div class="card-header bg-{{ heat_color }} {{ 'text-dark' if heat_color == 'warning' else 'text-white' }}">
                         {% set heat_context = {
                             '综合分': heat_result.risk_score if heat_result and heat_result.risk_score is not none else '--',
                             '体感热': ((heat_result.heat_index|string) ~ '°C') if heat_result and heat_result.heat_index is not none else '--',
-                            '夜间最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
-                            '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '0天'
+                            '预报日最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
+                            '连续高温': streak_label
                         } %}
                         <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
                             <h5 class="mb-0">
-                                {% if heat_result and risk_label %}
-                                    <i class="bi bi-thermometer-sun"></i> 今日热风险 {{ metric_info('heat_risk_score', heat_context, 'is-light') }}
+                                {% if ready_score %}
+                                    <i class="bi bi-thermometer-sun"></i> 今日天气行动参考 {{ metric_info('heat_risk_score', heat_context, 'is-light') }}
                                 {% else %}
-                                    <i class="bi bi-cloud-slash"></i> 天气更新中
+                                    <i class="bi bi-cloud-slash"></i> {{ '请核对所在地天气' if county_reference is sameas false else '天气更新中' }}
                                 {% endif %}
                             </h5>
-                            {% if heat_result %}
+                            {% if ready_score %}
                                 <div class="d-flex flex-wrap gap-2">
                                     <span class="badge bg-light text-dark">综合评分 {{ heat_result.risk_score if heat_result.risk_score is not none else '--' }} {{ metric_info('heat_risk_score', heat_context) }}</span>
-                                    <span class="badge bg-light text-dark">体感热 {{ heat_result.heat_index if heat_result.heat_index is not none else '--' }} {{ metric_info('heat_index', {
+                                    <span class="badge bg-light text-dark">{{ '格点模型' if weather and weather.data_source == 'Open-Meteo' else '实况' }}热指数 {{ (heat_result.heat_index|string) ~ '°C' if heat_result.heat_index is number else '暂无' }} {{ metric_info('heat_index', {
                                         '当前气温': ((weather.temperature|string) ~ '°C') if weather and weather.temperature is not none else '--',
                                         '当前湿度': ((weather.humidity|string) ~ '%') if weather and weather.humidity is not none else '--',
                                         '计算体感热': ((heat_result.heat_index|string) ~ '°C') if heat_result.heat_index is not none else '--'
                                     }) }}</span>
-                                    <span class="badge bg-light text-dark">夜间最低 {{ heat_result.night_min if heat_result.night_min is not none else '--' }}°C</span>
-                                    <span class="badge bg-light text-dark">连续高温 {{ heat_result.consecutive_hot_days if heat_result.consecutive_hot_days is not none else 0 }}天</span>
+                                    <span class="badge bg-light text-dark">预报日最低 {{ heat_result.night_min if heat_result.night_min is not none else '--' }}°C</span>
+                                    <span class="badge bg-light text-dark">连续高温 {{ streak_label }}</span>
                                 </div>
                             {% endif %}
                         </div>
                     </div>
                     <div class="card-body">
-                        {% if heat_result and risk_label %}
+                        {% if ready_score %}
                         <div class="row g-3 align-items-center">
                             <div class="col-md-7">
-                                <div class="text-muted small">风险等级</div>
+                                <div class="text-muted small">站内行动参考等级</div>
                                 <div class="display-4 fw-bold text-{{ heat_color }}">{{ risk_label }}</div>
                                 <div class="text-muted small">
                                     {% if weather %}
-                                        气温 {{ weather.temperature|round(1) }}°C · 最高 {{ weather.temperature_max|round(1) }}°C · 湿度 {{ weather.humidity|round(0) }}%
+                                        {{ '格点模型' if weather.data_source == 'Open-Meteo' else '实况' }} {{ weather.temperature|float|round(1) }}°C · 湿度 {{ weather.humidity|float|round(0) }}%{% if heat_result.forecast_high is number %} · 今日预报最高 {{ heat_result.forecast_high|round(1) }}°C{% endif %}
                                     {% else %}
                                         今日天气数据暂缺
                                     {% endif %}
                                 </div>
-                                <div class="mt-2" id="heatRiskAdjust" data-heat-risk-score="{{ heat_result.risk_score if heat_result and heat_result.risk_score is not none else 0 }}">
+                                {% if heat_result.air_quality_mode != 'observed' %}
+                                <p class="text-muted small mb-2">空气质量暂未核实，本次评分未计入空气。</p>
+                                {% endif %}
+                                {% if heat_result.heat_index_reason == 'outside_display_range' %}
+                                <p class="text-muted small mb-2">温湿度组合超出热指数显示范围，请核对高温提示。</p>
+                                {% endif %}
+                                {% if heat_result.fan_safety and heat_result.fan_safety.relevant_for_heat %}
+                                <p class="mb-2">{{ heat_result.fan_safety.guidance_zh }}</p>
+                                {% endif %}
+                                <div class="mt-2" id="heatRiskAdjust" data-heat-preview='{{ heat_result.preview_levels|default({})|tojson }}'>
+                                    {% if heat_result.rounding_note %}<p class="small mb-1">{{ heat_result.rounding_note }}</p>{% endif %}
                                     <div class="d-flex flex-wrap align-items-center gap-2">
-                                        <span class="text-muted small">个人阈值 {{ metric_info('personal_threshold') }}</span>
+                                        <span class="text-muted small">本机分档预览 {{ metric_info('personal_threshold') }}</span>
                                         <div class="btn-group btn-group-sm" role="group" aria-label="Heat threshold adjust">
                                             <input type="radio" class="btn-check" name="heatAdjust" id="heatAdjustLow" value="-0.1" data-heat-adjust>
                                             <label class="btn btn-outline-secondary" for="heatAdjustLow">-0.1</label>
@@ -108,18 +145,18 @@
                                             <input type="radio" class="btn-check" name="heatAdjust" id="heatAdjustHigh" value="0.1" data-heat-adjust>
                                             <label class="btn btn-outline-secondary" for="heatAdjustHigh">+0.1</label>
                                         </div>
-                                        <span class="badge bg-secondary" id="heatAdjustedBadge">--</span>
-                                        <span class="text-muted small">仅保存在本机</span>
+                                        <span class="badge bg-secondary" id="heatAdjustedBadge">预览 {{ risk_label }}</span>
+                                        <span class="text-muted small">仅本机预览，站内提示不变</span>
                                     </div>
                                 </div>
                                 <div class="mt-3">
-                                    <h6 class="mb-2">为什么危险 {{ metric_info('heat_risk_score', heat_context) }}</h6>
+                                    <h6 class="mb-2">哪些因素影响评分 {{ metric_info('heat_risk_score', heat_context) }}</h6>
                                     {% if risk_reasons and risk_reasons|length > 0 %}
                                         {% for reason in risk_reasons %}
                                             <div class="mb-2">
                                                 <div class="d-flex justify-content-between small">
                                                     <span>{{ reason.label }}</span>
-                                                    <span class="text-muted">{{ reason.value }}</span>
+                                                    <span class="text-muted">{{ reason.value }} · {{ reason.weight }}%</span>
                                                 </div>
                                                 <div class="progress" style="height: 8px;">
                                                     <div class="progress-bar bg-{{ heat_color }}" style="width: {{ reason.weight }}%"></div>
@@ -127,7 +164,7 @@
                                             </div>
                                         {% endfor %}
                                     {% else %}
-                                        <div class="text-muted small">暂无足够数据解释风险来源。</div>
+                                        <div class="text-muted small">本次没有正分量。仍请核对当地预警和最新天气。</div>
                                     {% endif %}
                                 </div>
                             </div>
@@ -139,13 +176,13 @@
                                     <a class="btn btn-outline-secondary" href="#debrief-section">
                                         <i class="bi bi-chat-square-text"></i> 复盘入口
                                     </a>
-                                    <div class="text-muted small">仅提供通用热健康行动建议。</div>
+                                    <div class="text-muted small">天气分数只用于安排照护，不能判断个人病情。</div>
                                 </div>
                             </div>
                         </div>
                         {% else %}
                         <div class="alert alert-warning mb-3" role="status">
-                            <strong>天气正在更新。</strong>
+                            <strong>{{ '未使用都昌县参考点，请另查当地天气与预警。' if county_reference is sameas false else ('仅供核对上方天气提示。' if has_weather else '天气资料不足。') }}</strong>
                             风险等级暂不显示。你仍可记录行动、发出求助或查看避暑资源。
                         </div>
                         <div class="d-flex flex-wrap gap-2">
@@ -157,7 +194,10 @@
                             </a>
                         </div>
                         {% endif %}
-                        <hr>
+                    </div>
+                </div>
+                <div class="card shadow-sm mb-4">
+                    <div class="card-body">
                         {% include "partials/elder_three_buttons.html" %}
                         <p class="mt-3 mb-0">
                             <a class="text-muted small" href="#debrief-section">可选：填写今日复盘</a>
@@ -167,14 +207,14 @@
 
                 <div class="card shadow-sm mb-4">
                     <div class="card-header bg-light">
-                        <h5 class="mb-0"><i class="bi bi-graph-up"></i> 近7天风险与确认</h5>
+                        <h5 class="mb-0"><i class="bi bi-graph-up"></i> 近7天分级与本人自报</h5>
                     </div>
                     <div class="card-body">
                         <div id="recentRiskEmpty" class="text-muted small mb-2">
-                            暂无近7天数据，完成今日确认后将显示趋势。
+                            近7天暂无可显示的分级或本人自报。
                         </div>
                         <canvas id="recentRiskChart" height="170"></canvas>
-                        <div class="text-muted small mt-2">数据来源：行动确认记录；空数据仅显示提示。</div>
+                        <div class="text-muted small mt-2">折线表示当天保存的天气分级，重算后可能更新，空缺处不计分。柱形表示本人已自报，家属是否收到求助请看求助状态。</div>
                     </div>
                 </div>
 
@@ -217,8 +257,16 @@
                                 </div>
                             </div>
                             <div class="mt-3">
-                                <label class="form-label">今天遇到的困难（可选）</label>
-                                <textarea class="form-control" name="difficulty" rows="3" placeholder="例如：天气太热、路程不便、缺少降温物品"></textarea>
+                                <label class="form-label" for="difficulty">今天遇到的困难（可选）</label>
+                                <select class="form-select" name="difficulty" id="difficulty">
+                                    <option value="">不填写</option>
+                                    {% if debrief_options %}
+                                    {% for item in debrief_options.difficulty %}
+                                    <option value="{{ item }}">{{ item }}</option>
+                                    {% endfor %}
+                                    {% endif %}
+                                </select>
+                                <p class="form-text">复盘只记录反馈，不会通知家属。现在需要帮忙，请点上方“做不到，需要帮助”并直接联系家人。</p>
                             </div>
                             <div class="form-check mt-3">
                                 <input class="form-check-input" type="checkbox" value="1" id="debriefOptin" name="debrief_optin">
@@ -246,7 +294,7 @@
                         </div>
                         <div class="mb-2">
                             <label class="form-label small">联系方式</label>
-                            <input class="form-control" id="localContactPhone" placeholder="仅保存在本机">
+                            <input class="form-control" id="localContactPhone" placeholder="仅本机预览，站内提示不变">
                         </div>
                         <button class="btn btn-outline-secondary btn-sm w-100" type="button" id="saveLocalContact">
                             <i class="bi bi-device-ssd"></i> 保存到本机
@@ -291,6 +339,8 @@
     {% endif %}
 </div>
 
+<script defer src="{{ url_for('static', filename='js/heat_preview.js') }}"></script>
+<script defer src="{{ url_for('static', filename='js/forecast_expiry.js') }}"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     const nameInput = document.getElementById('localContactName');
@@ -331,59 +381,12 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    const adjustContainer = document.getElementById('heatRiskAdjust');
-    if (adjustContainer) {
-        const storageKey = 'heat_threshold_adjust';
-        const score = parseFloat(adjustContainer.dataset.heatRiskScore || '0');
-        const badge = document.getElementById('heatAdjustedBadge');
-        const inputs = adjustContainer.querySelectorAll('[data-heat-adjust]');
-        const badgeClass = {
-            '低风险': 'bg-success',
-            '中风险': 'bg-warning text-dark',
-            '高风险': 'bg-danger',
-            '极高': 'bg-dark'
-        };
-        const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-        const computeLevel = (scoreValue, adjust) => {
-            const norm = scoreValue / 100;
-            const t1 = clamp(0.35 + adjust, 0.05, 0.9);
-            const t2 = clamp(0.55 + adjust, t1 + 0.05, 0.95);
-            const t3 = clamp(0.75 + adjust, t2 + 0.05, 0.98);
-            if (norm >= t3) return '极高';
-            if (norm >= t2) return '高风险';
-            if (norm >= t1) return '中风险';
-            return '低风险';
-        };
-        const applyAdjust = (adjust) => {
-            const level = computeLevel(score, adjust);
-            if (badge) {
-                badge.textContent = level;
-                badge.className = `badge ${badgeClass[level] || 'bg-secondary'}`;
-            }
-        };
-        let storedAdjust = parseFloat(localStorage.getItem(storageKey) || '0');
-        if (![-0.1, 0, 0.1].includes(storedAdjust)) {
-            storedAdjust = 0;
-        }
-        inputs.forEach(input => {
-            if (parseFloat(input.value) === storedAdjust) {
-                input.checked = true;
-            }
-            input.addEventListener('change', () => {
-                const value = parseFloat(input.value);
-                localStorage.setItem(storageKey, value);
-                applyAdjust(value);
-            });
-        });
-        applyAdjust(storedAdjust);
-    }
-
     const recentSeries = {{ recent_series|default([])|tojson }};
     const chartCanvas = document.getElementById('recentRiskChart');
     const emptyState = document.getElementById('recentRiskEmpty');
     if (chartCanvas && Array.isArray(recentSeries)) {
         const labels = recentSeries.map(item => item.date);
-        const riskValues = recentSeries.map(item => item.risk_value || 0);
+        const riskValues = recentSeries.map(item => [1, 2, 3, 4].includes(item.risk_value) ? item.risk_value : null);
         const confirmedValues = recentSeries.map(item => item.confirmed || 0);
         const hasData = riskValues.some(v => v > 0) || confirmedValues.some(v => v > 0);
         if (!hasData) {
@@ -398,16 +401,16 @@ document.addEventListener('DOMContentLoaded', function () {
                     datasets: [
                         {
                             type: 'line',
-                            label: '风险等级',
+                            label: '当天记录分级',
                             data: riskValues,
                             borderColor: '#dc2626',
                             backgroundColor: 'rgba(220, 38, 38, 0.15)',
-                            tension: 0.3,
+                            tension: 0,
                             yAxisID: 'y'
                         },
                         {
                             type: 'bar',
-                            label: '确认',
+                            label: '本人自报',
                             data: confirmedValues,
                             backgroundColor: 'rgba(14, 159, 110, 0.6)',
                             yAxisID: 'y1'
@@ -435,7 +438,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             grid: { drawOnChartArea: false },
                             ticks: {
                                 stepSize: 1,
-                                callback: value => (value === 1 ? '已确认' : '')
+                                callback: value => (value === 1 ? '已自报' : '')
                             }
                         }
                     }

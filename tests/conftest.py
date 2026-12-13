@@ -56,7 +56,7 @@ def setup_test_environment():
 
 
 @pytest.fixture(scope='function')
-def app():
+def app(tmp_path_factory):
     """
     提供 Flask app 实例（每个测试函数独立）
 
@@ -66,6 +66,8 @@ def app():
     from core.app import create_app
 
     app = create_app()
+    # 每个 pytest 会话有独立 SQLite 数据库。发送锁也按会话隔离，同会话内仍然互斥。
+    app.instance_path = str(tmp_path_factory.getbasetemp() / 'weather-app')
     app.config['TESTING'] = True
 
     # 确保使用内存存储（避免速率限制干扰测试）

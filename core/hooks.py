@@ -167,14 +167,16 @@ def register_hooks(app):
     @app.context_processor
     def inject_now():
         """注入当前时间到模板"""
-        current_location = normalize_location_name(get_user_location_value())
+        # 公共行程页只识别乡镇代码，渲染导航时也不提取账号位置。
+        public_trip = request.blueprint == 'trip_reference'
+        current_location = '' if public_trip else normalize_location_name(get_user_location_value())
         allowed_ai_models = app.config.get('AI_ALLOWED_MODELS', []) or []
         ai_api_key = (app.config.get('SILICONFLOW_API_KEY') or '').strip()
         payload = {
             'now': lambda: datetime.now(tz=__import__('zoneinfo').ZoneInfo('Asia/Shanghai')),
             'csrf_token': generate_csrf_token,
             'current_location': current_location,
-            'location_options': get_location_options(),
+            'location_options': [] if public_trip else get_location_options(),
             'ai_models': allowed_ai_models,
             'ai_available': bool(ai_api_key and allowed_ai_models),
             'metric_explanations': get_metric_explanations(),

@@ -1,297 +1,269 @@
 {% extends "base.html" %}
-{% from "partials/metric_info.html" import metric_info with context %}
 {% block title %}健康评估 · 宜老天气通{% endblock %}
 
+{% block extra_css %}
+<style>
+    .self-assessment { max-width: 880px; --assess-accent: #934110; }
+    .self-assessment :is(#assessment-result, #assessForm, .help-now) { scroll-margin-top: 6.5rem; }
+    .self-assessment .assess-choice {
+        min-height: 48px; display: inline-flex; justify-content: center; align-items: center;
+        font-size: 1rem; line-height: 1.45; border-radius: 1rem; padding: .7rem 1.1rem;
+        color: #34383d; background: #fff; border: 1px solid #a1a6ac; position: relative;
+    }
+    .self-assessment .assess-choice:is(.active, :has(:checked)) {
+        background: #fff3e6; border-color: var(--assess-accent); color: #78320b;
+        box-shadow: inset 0 0 0 1px var(--assess-accent); font-weight: 700;
+    }
+    .self-assessment .assess-choice:is(.active, :has(:checked))::before { content: "✓"; margin-right: .35rem; }
+    .self-assessment .assess-choice:focus-within { outline: 3px solid #155aa0; outline-offset: 3px; }
+    .self-assessment fieldset { padding-block: 1.3rem; }
+    .self-assessment fieldset + fieldset { border-top: 1px solid #e6e1db; }
+    .self-assessment legend { font-weight: 650; margin-bottom: .8rem; font-size: 1.1rem; }
+    .self-assessment legend span { color: var(--assess-accent); margin-right: .5rem; }
+    .self-assessment .yl-section { padding: clamp(16px, 3vw, 28px); }
+    .self-assessment summary { cursor: pointer; padding: .85rem 0; font-weight: 650; min-height: 48px; }
+    .self-assessment :is(.form-select, .btn) { min-height: 48px; }
+    .self-assessment .action-list li { padding: .75rem 0; font-size: 1rem; line-height: 1.65; }
+    .self-assessment .help-now p { font-size: 1rem; color: #572626; }
+    .self-assessment .help-now h2 { color: #952b28; }
+    .self-assessment .help-now .btn-danger { color: white; background: #9e2c2c; border-color: #9e2c2c; }
+    .self-assessment #assessment-result:focus { outline: 0; }
+    .self-assessment #assessment-result:focus-visible { box-shadow: 0 0 0 2px #b65e16; }
+    .self-assessment .action-list li + li { border-top: 1px solid #eee9e1; }
+    .self-assessment .action-list strong { color: var(--assess-accent); }
+    .self-assessment .help-now { border: 2px solid #a6302c; line-height: 1.65; padding: 1.1rem; }
+    .self-assessment [hidden] { display: none !important; }
+    @media (max-width: 576px) {
+        .self-assessment { padding-inline: 0; }
+        .self-assessment .assess-choice { flex: 1 1 42%; padding: .65rem .45rem; }
+        .self-assessment .form-select { white-space: nowrap; text-overflow: ellipsis; }
+    }
+</style>
+{% endblock %}
+
+{% macro urgent(info, dynamic=false) %}
+<div class="alert alert-danger help-now mt-3 mb-0" role="alert"
+    {% if dynamic %}id="inline-help" hidden data-moderate="{{ help_options.moderate.title }}" data-severe="{{ help_options.severe.title }}"
+    {% else %}id="safety-result"{% endif %}>
+    <h2 class="h4">{{ info.title }}</h2>
+    <p class="mb-2">{{ info.actions[0] }}</p>
+    <a class="btn btn-danger d-inline-flex align-items-center" href="tel:120">紧急时拨打 120</a>
+    <p class="mt-2 mb-0">{{ info.actions[1] }}</p>
+</div>
+{% endmacro %}
+
 {% block content %}
-<div class="container" style="max-width:900px;">
-    <section class="section-heading yl-fade-up">
-        <span class="section-kicker"><i class="bi bi-clipboard-pulse"></i> 健康评估</span>
-        <h2>健康风险评估</h2>
-        <p>5 项快速筛查,大约需要 2 分钟,帮你建立一份当天风险画像。</p>
-    </section>
-
-    {# 进度条 #}
-    <div class="yl-section yl-fade-up yl-fade-up-d1 mb-3" style="padding:16px 22px;">
-        <div class="d-flex justify-content-between mb-2" style="font-size:.85rem;">
-            <span class="text-muted">进度</span>
-            <span class="fw-semibold" id="progressTxt">0 / 5</span>
-        </div>
-        <div class="progress"><div class="progress-bar" id="progressBar" style="width:0%"></div></div>
-    </div>
-
-    <form method="POST" action="{{ url_for('user.health_assessment') }}" id="assessForm" class="yl-fade-up yl-fade-up-d2">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-
-        <div class="alert alert-light border small" role="note">
-            <i class="bi bi-cloud-check me-1" aria-hidden="true"></i>
-            提交后会结合当前天气生成行动参考。天气更新期间，请稍后再试。
-        </div>
-
-        <style>
-            .assess-choice {
-                border-radius: 999px;
-            }
-            .assess-choice.active {
-                background: var(--yl-orange-500);
-                border-color: var(--yl-orange-500);
-                color: #fff;
-            }
-        </style>
-
-        <div class="section-heading mb-3">
-            <span class="section-kicker"><i class="bi bi-clipboard2-pulse"></i> 即时状态筛查 {{ metric_info('screening_score') }}</span>
-            <p>根据你今天的状态与近几天感受,快速完成这份筛查。</p>
-        </div>
-
-        {% set questions = questions or [
-            {'id':'outdoor_exposure','text':'今日户外暴露情况','options':[('low','低,主要在室内'),('medium','中,约 1 到 3 小时'),('high','高,超过 3 小时')]},
-            {'id':'symptom_level','text':'当前不适症状','options':[('none','无明显不适'),('mild','轻微'),('moderate','中等'),('severe','明显或严重')]},
-            {'id':'hydration','text':'今天的饮水情况','options':[('good','充足'),('normal','一般'),('poor','不足')]},
-            {'id':'medication_adherence','text':'近期服药规律性','options':[('good','规律'),('partial','偶尔漏服'),('poor','经常漏服')]},
-            {'id':'sleep_quality','text':'最近睡眠质量','options':[('good','较好'),('fair','一般'),('poor','较差')]}
-        ] %}
-
-        {% for q in questions %}
-        <div class="card mb-3">
-            <div class="card-body">
-                <div class="d-flex gap-3">
-                    <div class="fw-bold" style="color:var(--yl-orange-500); font-size:1.1rem;">{{ loop.index }}.</div>
-                    <div class="flex-grow-1">
-                        <div class="fw-semibold mb-3">{{ q.text }}</div>
-                        <div class="d-flex flex-wrap gap-2">
-                            {% for val, label in q.options %}
-                            <label class="btn btn-outline-secondary assess-choice">
-                                <input type="radio" name="{{ q.id }}" value="{{ val }}" class="visually-hidden assess-opt" required>
-                                {{ label }}
-                            </label>
-                            {% endfor %}
-                        </div>
-                    </div>
+<div class="self-assessment container">
+    {% if gate %}
+        {{ urgent(gate) }}
+        <p class="my-3">不需要继续填写。此次没有生成天气评分。</p>
+        <a href="{{ url_for('user.health_assessment') }}" class="btn btn-outline-secondary">返回本人评估</a>
+    {% else %}
+        {% set selections = selections or {} %}
+        {% if submitted or hold or form_error %}
+        <section class="yl-section mb-4" id="assessment-result" aria-labelledby="result-title" tabindex="-1">
+            {% if submitted %}
+                <div class="section-kicker mb-2">本次评估 · 本人</div>
+                <h1 id="result-title" class="h3">今天出门前，先核对这些事</h1>
+                <p class="text-muted mb-2">提交于 {{ stamp }}，北京时间</p>
+                <p class="mb-1">
+                    {{ academic.location_label }} · {{ academic.weather.temperature|round(1) }} °C
+                    {% if academic.weather.humidity is not none %} · 湿度 {{ academic.weather.humidity|round|int }}%{% endif %}
+                    {% if academic.weather.air_quality_available %} · 空气质量指数 {{ academic.weather.aqi|round|int }}{% endif %}
+                </p>
+                <p class="small text-muted">{{ academic.weather.data_source }} 实况 · {{ academic.observed_local }}，北京时间</p>
+            {% elif hold %}
+                <h1 class="h3" id="result-title">这次暂不评分</h1>
+                <div class="alert alert-warning" role="status">
+                    {% if guest %}游客模式下可先核对出行和取药安排。登录并完善年龄后可评估本人情况。
+                    {% elif missing_location %}请在个人设置中核对查询地点。
+                    {% else %}{{ hold.score_disclaimer }}{% endif %}
+                    {% if not guest and (missing_location or hold.reason in ('age_unknown', 'invalid_profile')) %}
+                        <a href="{{ url_for('user.profile') }}">前往个人设置</a>
+                    {% endif %}
                 </div>
-            </div>
-        </div>
-        {% endfor %}
-
-        <div class="d-flex gap-2 justify-content-end mt-4">
-            <a href="{{ url_for('user.user_dashboard') }}" class="btn btn-outline-secondary">取消</a>
-            <button type="submit" class="btn btn-primary"><i class="bi bi-check2-circle me-1"></i>提交评估</button>
-        </div>
-    </form>
-
-    <section class="yl-section yl-fade-up yl-fade-up-d3 mt-4">
-        <div class="section-heading mb-3">
-            <span class="section-kicker"><i class="bi bi-bar-chart-line"></i> 评估记录</span>
-            <h2>最新评估结果</h2>
-            <p>提交后会在这里显示最新一次风险判断与建议。</p>
-        </div>
-
-        {% if assessment %}
-        {% set explain = assessment_explain if assessment_explain else {} %}
-        {% set recommendations = assessment.recommendations|from_json if assessment.recommendations else [] %}
-        {% set weather_ref = explain.get('academic_profile', {}).get('weather', {}) if explain else {} %}
-        {% set model_paths = assessment_academic.get('model_paths', []) if assessment_academic else [] %}
-        {% set fusion_breakdown = assessment_academic.get('fusion_breakdown', {}) if assessment_academic else {} %}
-        {% set risk_interval = assessment_academic.get('risk_interval', {}) if assessment_academic else {} %}
-        {% set matrix = assessment_academic.get('impact_likelihood', {}) if assessment_academic else {} %}
-        {% set community_context = assessment_academic.get('community_context', {}) if assessment_academic else {} %}
-        {% set health_context = {
-            '最终分': assessment.risk_score|round(1) if assessment.risk_score is not none else '--',
-            'A/B/C融合分': fusion_breakdown.get('path_fused_score', '--'),
-            '慢病专项分': fusion_breakdown.get('chronic_overall_score', '--'),
-            '区间下界': risk_interval.get('low', '--'),
-            '区间上界': risk_interval.get('high', '--'),
-            '不确定性': risk_interval.get('label', '--')
-        } %}
-        <div class="row g-3">
-            <div class="col-md-4">
-                <div class="card h-100 border-0 shadow-sm">
-                    <div class="card-body">
-                        <div class="text-muted small mb-2">风险等级 {{ metric_info('personal_health_score', health_context) }}</div>
-                        <div class="display-6 fw-bold mb-2">{{ assessment.risk_level or '待评估' }}</div>
-                        <div class="text-muted small">
-                            风险得分 {{ assessment.risk_score|round(1) if assessment.risk_score is not none else '--' }}
-                        </div>
+                <h2 class="h5">仍可先做的准备</h2>
+            {% else %}
+                <h1 class="h4" id="result-title">请核对这次填写的内容</h1>
+                <div class="alert alert-warning mb-0" role="alert">{{ form_error }}</div>
+            {% endif %}
+            {% if recommendations %}
+            <ul class="action-list list-unstyled mb-3">
+                {% for item in recommendations %}
+                <li><strong>{{ item.category }}</strong><div>{{ item.advice }}</div></li>
+                {% endfor %}
+            </ul>
+            {% endif %}
+            {% if submitted %}
+            <details class="border-top" id="assessment-evidence">
+                <summary>评估依据和资料缺口</summary>
+                <p><strong>{{ academic.score_label }} {{ submitted.risk_score|round(1) }} / 100</strong></p>
+                <p>{{ academic.score_disclaimer }} 身体不适时请及时就医。</p>
+                <div class="row g-2 mb-3">
+                    {% for path in academic.model_paths %}
+                    <div class="col-sm-4">
+                        <div class="text-muted">{{ path.name }}</div>
+                        <strong>{{ path.score }}</strong>
                     </div>
-                </div>
-            </div>
-            <div class="col-md-4">
-                <div class="card h-100 border-0 shadow-sm">
-                    <div class="card-body">
-                        <div class="text-muted small mb-2">天气参考</div>
-                        <div class="fw-semibold mb-2">{{ weather_ref.get('condition', '以最近一次可用天气为准') }}</div>
-                        <div class="text-muted small">
-                            温度 {{ weather_ref.get('temperature', '--') }}°C / 湿度 {{ weather_ref.get('humidity', '--') }}%
-                        </div>
-                    </div>
-                </div>
-            </div>
-            <div class="col-md-4">
-                <div class="card h-100 border-0 shadow-sm">
-                    <div class="card-body">
-                        <div class="text-muted small mb-2">更新时间</div>
-                        <div class="fw-semibold mb-2">
-                            {% if assessment.assessment_date %}
-                                {{ assessment.assessment_date.strftime('%Y-%m-%d %H:%M') }}
-                            {% else %}
-                                刚刚
-                            {% endif %}
-                        </div>
-                        <div class="text-muted small">如需更新,可重新提交评估。</div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <div class="card mt-3 border-0 shadow-sm">
-            <div class="card-body">
-                <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-3">
-                    <div>
-                        <div class="fw-semibold">所在社区的参考情况</div>
-                        <div class="text-muted small">帮助判断高温期间是否需要更多社区支持。</div>
-                    </div>
-                    <span class="badge text-bg-light border">{% if community_context.get('source') == 'community_table' %}社区资料{% elif community_context.get('source') == 'bundled_profile' %}社区参考资料{% else %}一般参考{% endif %}</span>
-                </div>
-                <div class="row g-3 small">
-                    <div class="col-6 col-lg-3">
-                        <div class="text-muted">社区</div>
-                        <div class="fw-semibold">{{ community_context.get('community', '未设置') }}</div>
-                    </div>
-                    <div class="col-6 col-lg-3">
-                        <div class="text-muted">社区脆弱性</div>
-                        <div class="fw-semibold">
-                            {{ community_context.get('vulnerability_index', '--') }}
-                            <span class="text-muted fw-normal">{{ community_context.get('vulnerability_level', '') }}</span>
-                        </div>
-                        <div class="text-muted">{% if community_context.get('vulnerability_source') == 'community_table' %}社区资料{% else %}估算参考{% endif %}</div>
-                    </div>
-                    <div class="col-6 col-lg-3">
-                        <div class="text-muted">近 30 日就诊记录</div>
-                        <div class="fw-semibold">
-                            {% if community_context.get('cases_30d') is not none %}
-                                {{ community_context.get('cases_30d') }} 条
-                            {% else %}
-                                --
-                            {% endif %}
-                        </div>
-                    </div>
-                    <div class="col-6 col-lg-3">
-                        <div class="text-muted">近 30 日就诊情况</div>
-                        <div class="fw-semibold">
-                            {% if community_context.get('burden_available') or (community_context.get('burden_available') is none and community_context.get('burden_per_1000') is not none) %}
-                                {{ community_context.get('burden_per_1000') }} 条 / 千人
-                            {% else %}
-                                资料不足
-                            {% endif %}
-                        </div>
-                    </div>
-                </div>
-                {% if community_context.get('warnings') %}
-                <div class="alert alert-warning small mt-3 mb-0" role="note">
-                    <div class="fw-semibold mb-1"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>数据说明</div>
-                    <p class="mb-0">部分社区资料尚未完善，相关结果采用一般参考，请结合实际情况使用。</p>
-                </div>
-                {% endif %}
-            </div>
-        </div>
-
-        <div class="card mt-3 border-0 shadow-sm">
-            <div class="card-body">
-                <div class="fw-semibold mb-3">建议行动</div>
-                {% if recommendations %}
-                <ul class="mb-0 ps-3">
-                    {% for item in recommendations[:4] %}
-                    <li class="mb-2">{% if item is mapping %}{{ item.get('advice') or item.get('description') or item.get('category') or '请关注今日健康状态' }}{% else %}{{ item }}{% endif %}</li>
                     {% endfor %}
+                </div>
+                <ul class="ps-4">
+                    {% for item in academic.methodology %}<li>{{ item }}</li>{% endfor %}
+                    {% for item in academic.input_limitations %}<li>{{ item }}</li>{% endfor %}
                 </ul>
-                {% else %}
-                <p class="text-muted mb-0">本次评估暂无额外建议,请继续保持日常观察。</p>
+                {% if academic.weather.temperature_max is not none %}
+                    <p>当日预报范围 {{ academic.weather.temperature_min }} 至 {{ academic.weather.temperature_max }} °C</p>
                 {% endif %}
-            </div>
-        </div>
-
-        <div class="row g-3 mt-1">
-            <div class="col-md-6">
-                <div class="card h-100 border-0 shadow-sm">
-                    <div class="card-body">
-                        <div class="fw-semibold mb-3">评估依据 {{ metric_info('personal_health_score', health_context) }}</div>
-                        {% if model_paths %}
-                        <div class="d-grid gap-2">
-                            {% for path in model_paths %}
-                            <div class="d-flex justify-content-between small">
-                                <span>{{ path.get('name', '未命名路径') }}</span>
-                                <span class="text-muted">分值 {{ path.get('score', '-') }} × 最终权重 {{ ((path.get('weight', 0) * 100)|round(1)) }}% = 贡献 {{ path.get('contribution', '-') }}</span>
-                            </div>
-                            {% endfor %}
-                            {% if fusion_breakdown %}
-                            <div class="border-top pt-2 d-flex justify-content-between small fw-semibold">
-                                <span>贡献合计</span>
-                                <span>{{ fusion_breakdown.get('contribution_total', '--') }} → 最终 {{ fusion_breakdown.get('final_score', '--') }}</span>
-                            </div>
-                            {% endif %}
-                        </div>
-                        {% else %}
-                        <p class="text-muted mb-0">暂时没有更多评估依据。</p>
-                        {% endif %}
-                    </div>
-                </div>
-            </div>
-            <div class="col-md-6">
-                <div class="card h-100 border-0 shadow-sm">
-                    <div class="card-body">
-                        <div class="fw-semibold mb-3">风险分布 {{ metric_info('personal_impact_likelihood', {
-                            'Impact连续分': matrix.get('impact_score', '--'),
-                            'Likelihood原始分': matrix.get('likelihood_raw_score', '--'),
-                            '确定性修正': matrix.get('certainty_adjustment', '--'),
-                            'Likelihood修正后': matrix.get('likelihood_score', '--'),
-                            '矩阵得分': matrix.get('matrix_score', '--')
-                        }) }}</div>
-                        {% if matrix and matrix.get('matrix_score') is not none %}
-                            <div class="small mb-2">影响程度：<strong>{{ matrix.get('impact_bucket', '--') }}</strong>（{{ matrix.get('impact_score', '--') }}）</div>
-                            <div class="small mb-2">发生可能性：<strong>{{ matrix.get('likelihood_bucket', '--') }}</strong>（{{ matrix.get('likelihood_score', '--') }}）</div>
-                            <div class="small text-muted">综合位置 {{ matrix.get('matrix_score') }} / 16</div>
-                        {% else %}
-                            <div class="small mb-2">影响程度：<strong>--</strong>（--）</div>
-                            <div class="small mb-2">发生可能性：<strong>--</strong>（--）</div>
-                            <div class="small text-muted">综合位置 -- / 16</div>
-                            <div class="alert alert-light border small mt-3 mb-0" role="note">这条历史记录没有完整的评估依据，详细分布暂不显示。</div>
-                        {% endif %}
-                    </div>
-                </div>
-            </div>
-        </div>
-        {% else %}
-        <div class="card border-0 shadow-sm">
-            <div class="card-body">
-                <p class="text-muted mb-0">还没有历史评估记录。完成上面的问卷后,这里会显示最新评估结果。</p>
-            </div>
-        </div>
+                {% if academic.hourly_update_local %}
+                    <p>逐时资料 · {{ '预报更新于' if academic.hourly_update_time_kind == 'provider' else '网站取回于' }}
+                        {{ academic.hourly_update_local }}，北京时间</p>
+                {% endif %}
+                <p class="small text-muted">算法版本 {{ academic.model_version }}</p>
+            </details>
+            {% set community = academic.community_context %}
+            <details class="border-top">
+                <summary>社区资料与近 30 日就诊汇总</summary>
+                <p>所在社区的参考情况独立显示，不参与本人评分。</p>
+                <p>{{ community.community }} · 社区脆弱性
+                    {{ community.vulnerability_index if community.vulnerability_index is not none else '资料不足' }}</p>
+                {% if community.population_available %}
+                    <p>常住人口统计日期 {{ community.population_as_of }}，共 {{ community.population }} 人。</p>
+                {% endif %}
+                {% if community.vulnerability_index is not none %}
+                    <p>此为旧版加权参考，老年人占比、慢性病占比、医疗可及性不足和环境质量不足依次占 30%、35%、20%、15%。</p>
+                {% endif %}
+                {% if community.burden_available %}
+                    <p>截至昨天的 30 个完整自然日共 {{ community.cases_30d }} 条就诊记录，折合 {{ community.burden_per_1000 }} 条 / 千人。</p>
+                {% else %}
+                    <p>完整就诊汇总待核实，暂无可比数值。</p>
+                {% endif %}
+            </details>
+            <a class="btn btn-outline-secondary d-inline-flex align-items-center mt-3"
+                href="{{ url_for('user.health_assessment') }}">重新填写</a>
+            {% endif %}
+        </section>
         {% endif %}
-    </section>
+
+        {% if not submitted %}
+        <header class="section-heading mb-3">
+            <h1 class="h2">健康风险评估</h1>
+            <p class="mb-1">请按本人情况填写。{% if may_view_family %}<a class="d-inline-block" href="{{ url_for('health.family_members') }}">去家人档案核对取药安排</a>{% endif %}</p>
+            {% if guest %}<p class="mb-0">游客可查看准备清单，本次选择不会保存。</p>{% endif %}
+        </header>
+        <form method="POST" action="{{ url_for('user.health_assessment') }}" id="assessForm" class="yl-section" autocomplete="off">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+                <h2 class="h5 mb-0">即时状态筛查</h2>
+                <span class="fw-semibold" id="progressTxt" aria-live="polite">0 / 5</span>
+            </div>
+            <div class="progress" aria-hidden="true"><div class="progress-bar" id="progressBar"></div></div>
+            <noscript>
+                <div class="alert alert-danger mt-3">{{ help_options.severe.actions[0] }}
+                    <a href="tel:120">紧急时拨打 120</a>。中等或明显不适时请尽快就医，无需答完其他题。</div>
+            </noscript>
+            {% set questions = [
+                {'id':'symptom_level','text':'现在身体有没有不舒服？','options':[('none','无明显不适'),('mild','轻微不适'),('moderate','中等不适'),('severe','明显或严重')]},
+                {'id':'outdoor_exposure','text':'今天一共在户外待多久？','options':[('low','不到 1 小时'),('medium','1 至 3 小时'),('high','超过 3 小时')]},
+                {'id':'hydration','text':'今天喝水够吗？','options':[('good','充足'),('normal','一般'),('poor','不足')]},
+                {'id':'medication_adherence','text':'最近有漏服药物吗？','options':[('good','按时服药'),('partial','偶尔漏服'),('poor','经常漏服'),('not_applicable','无需规律用药')]},
+                {'id':'sleep_quality','text':'最近几天睡得怎么样？','options':[('good','较好'),('fair','一般'),('poor','较差')]}
+            ] %}
+            {% for q in questions %}
+            <fieldset {% if not loop.first %}data-followup{% endif %}>
+                <legend><span>{{ loop.index }}</span>{{ q.text }}</legend>
+                <div class="d-flex flex-wrap gap-2">
+                    {% for value, label in q.options %}
+                    <label class="btn btn-outline-secondary assess-choice">
+                        <input type="radio" name="{{ q.id }}" value="{{ value }}" class="visually-hidden assess-opt" required
+                            {% if selections.get(q.id) == value %}checked{% endif %}>{{ label }}
+                    </label>
+                    {% endfor %}
+                </div>
+                {% if loop.first %}{{ urgent(help_options.severe, true) }}{% endif %}
+            </fieldset>
+            {% endfor %}
+            <div data-followup>
+                <details class="border-top" {% if selections.get('med_storage_env_code') or selections.get('med_supply_buffer_code') or selections.get('med_climate_review_code') %}open{% endif %}>
+                    <summary>取药与保管（选填）</summary>
+                    <p>即使天气暂时查不到，也可以核对这三项。它们不会改变分数。</p>
+                    {% for field, title, options in prep_fields %}
+                    <label for="self_{{ field }}" class="form-label">{{ title }}</label>
+                    <select class="form-select mb-3" name="{{ field }}" id="self_{{ field }}">
+                        <option value="">暂不填写</option>
+                        {% for value, label in options.items() %}
+                        <option value="{{ value }}" {% if selections.get(field) == value %}selected{% endif %}>{{ label }}</option>
+                        {% endfor %}
+                    </select>
+                    {% endfor %}
+                </details>
+                {% if not guest %}
+                <p class="text-muted small mt-2">本次评估完成后，账号会保存筛查选项、天气摘要、分数和准备建议。</p>
+                {% endif %}
+                <button type="submit" formnovalidate class="btn btn-primary w-100 mt-2" id="assess-submit">
+                    {% if guest %}查看准备清单{% else %}查看今天的安排{% endif %}
+                </button>
+            </div>
+        </form>
+        {% if history %}
+        <details class="yl-section mt-3" id="assessment-history">
+            <summary>本人上次评估 · {{ stamp or '时间待核实' }}</summary>
+            <p>此处仅回顾本人记录，时间按北京时间显示。请根据当前情况重新填写。</p>
+            {% if legacy %}<p class="mb-0">这条历史记录没有完整的评估依据，旧版分数和建议不再展示。</p>{% endif %}
+        </details>
+        {% endif %}
+        {% endif %}
+    {% endif %}
 </div>
 
+{% if not gate and not submitted %}
 <script>
-(function(){
-    const total = {{ questions|length }};
+(function () {
+    const form = document.getElementById('assessForm');
+    const panel = document.getElementById('inline-help');
+    const options = form.querySelectorAll('.assess-opt');
+    const total = new Set(Array.from(options, input => input.name)).size;
+    const submit = document.getElementById('assess-submit');
+    const history = document.getElementById('assessment-history');
+    const lastResult = document.getElementById('assessment-result');
+    submit.formNoValidate = false;
     function syncGroup(name) {
-        document.querySelectorAll(`.assess-opt[name="${name}"]`).forEach(input => {
-            const label = input.closest('label');
-            label.classList.toggle('active', input.checked);
+        options.forEach(input => {
+            if (input.name === name) input.closest('label').classList.toggle('active', input.checked);
         });
     }
-    function update() {
-        const done = new Set();
-        document.querySelectorAll('.assess-opt:checked').forEach(i => done.add(i.name));
-        const n = done.size;
-        document.getElementById('progressTxt').textContent = n + ' / ' + total;
-        document.getElementById('progressBar').style.width = (n / total * 100) + '%';
-    }
-    document.querySelectorAll('.assess-opt').forEach(input => {
-        input.addEventListener('change', () => {
-            syncGroup(input.name);
-            update();
+    function update(isChange) {
+        const symptom = form.elements.symptom_level.value;
+        const urgent = symptom === 'moderate' || symptom === 'severe';
+        if (urgent) panel.querySelector('h2').textContent = panel.dataset[symptom];
+        panel.hidden = !urgent;
+        form.querySelectorAll('[data-followup]').forEach(item => {
+            item.hidden = urgent;
+            item.querySelectorAll('input, select, button').forEach(field => { field.disabled = urgent; });
         });
+        if (history) history.hidden = urgent;
+        if (lastResult && isChange) lastResult.hidden = true;
+        const done = form.querySelectorAll('.assess-opt:enabled:checked').length;
+        document.getElementById('progressTxt').textContent = urgent ? '先处理不适' : done + ' / ' + total;
+        document.getElementById('progressBar').style.width = urgent ? '0' : (done / total * 100) + '%';
+        if (urgent && isChange) panel.scrollIntoView({block: 'nearest'});
+    }
+    options.forEach(input => {
         syncGroup(input.name);
+        input.addEventListener('change', () => { syncGroup(input.name); update(true); });
+    });
+    form.querySelectorAll('select').forEach(input => input.addEventListener('change', () => update(true)));
+    form.addEventListener('submit', event => {
+        if (!panel.hidden) {
+            event.preventDefault();
+            panel.scrollIntoView({block: 'nearest'});
+        }
+    });
+    update(false);
+    window.addEventListener('pageshow', () => {
+        options.forEach(input => syncGroup(input.name));
+        update(false);
     });
 })();
 </script>
+{% endif %}
 {% endblock %}

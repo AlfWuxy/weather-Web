@@ -2,12 +2,12 @@
 """Weather data sync pipeline (CSV backfill + daily API update)."""
 import argparse
 import json
-import math
 from datetime import date, datetime
 from pathlib import Path
 import sys
 
 import pandas as pd
+from sqlalchemy.orm import Load
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 if str(ROOT_DIR) not in sys.path:
@@ -16,7 +16,9 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.app import create_app  # noqa: E402
 from core.constants import DEFAULT_CITY_LABEL  # noqa: E402
-from core.db_models import CommunityDaily, DailyStatus, Pair, WeatherData  # noqa: E402
+from core.db_models import CommunityDaily, DailyStatus, FamilyMember, Pair, User, WeatherData  # noqa: E402
+from core.heat_inputs import LOCAL, measurement, parse_stamp  # noqa: E402
+from core.weather_evidence import point_hash, point_identity  # noqa: E402
 from core.extensions import db  # noqa: E402
 from core.weather import (  # noqa: E402
     canonical_weather_location,
@@ -24,12 +26,12 @@ from core.weather import (  # noqa: E402
     is_air_quality_available,
     is_qweather_production_ready,
     is_weather_observation_fresh,
-    normalize_weather_observed_at,
 )
-from core.time_utils import today_local  # noqa: E402
-from services.action_events import fill_community_daily_action_columns
+from core.time_utils import ensure_utc_aware, today_local, utcnow  # noqa: E402
+from services.action_events import fill_community_daily_action_columns, is_test_pair  # noqa: E402
 from services.heat_action_service import HeatActionService  # noqa: E402
-from services.weather_service import WeatherService  # noqa: E402
+from services.warning_service import family_weather_location, reference_location  # noqa: E402
+from services.weather_service import WeatherService, _short_weather_text  # noqa: E402
 
 app = create_app(register_blueprints=False)
 
@@ -43,80 +45,71 @@ CSV_RENAME_MAP = {
 }
 
 DEFAULT_CSV_PATH = ROOT_DIR / 'data' / 'raw' / '逐日数据.csv'
-REQUIRED_ACTION_WEATHER_FIELDS = (
-    'temperature',
-    'temperature_max',
-    'temperature_min',
-    'humidity',
-)
+REQUIRED_ACTION_WEATHER_FIELDS = {
+    'temperature': (-90, 60),
+    'temperature_max': (-90, 60),
+    'temperature_min': (-90, 60),
+    'humidity': (0, 100),
+}
 ESCALATED_RELAY_STAGES = {'backup', 'community', 'emergency'}
 
 
-def _validate_action_weather(weather_data):
-    """仅允许字段完整的真实和风天气写入风险与行动状态。"""
+def _validate_action_weather(weather_data, target_date):
+    """校验实况、日预报和本站参考点。只返回固定来源标签，不回显上游原文。"""
+    source = 'unknown'
+
+    def result(reason=None, missing=()):
+        return {
+            'valid': reason is None, 'reason': reason,
+            'weather_source': source, 'missing_fields': list(missing),
+        }
+
     if not isinstance(weather_data, dict) or not weather_data:
-        return {
-            'valid': False,
-            'reason': 'weather_unavailable',
-            'weather_source': 'unknown',
-            'missing_fields': list(REQUIRED_ACTION_WEATHER_FIELDS),
-        }
-
-    source = str(
-        weather_data.get('data_source') or weather_data.get('source') or 'unknown'
-    ).strip()
+        return result('weather_unavailable', REQUIRED_ACTION_WEATHER_FIELDS)
+    raw = weather_data.get('data_source') or weather_data.get('source')
+    if raw in ('QWeather', 'Open-Meteo', 'Mock', 'Demo'):
+        source = raw
     if weather_data.get('is_mock') or weather_data.get('is_demo'):
-        return {
-            'valid': False,
-            'reason': 'mock_weather',
-            'weather_source': source,
-            'missing_fields': [],
-        }
+        return result('mock_weather')
     if source != 'QWeather':
-        return {
-            'valid': False,
-            'reason': 'untrusted_weather_source',
-            'weather_source': source,
-            'missing_fields': [],
-        }
+        return result('untrusted_weather_source')
+    if today_local() != target_date:
+        return result('target_date_not_today')
+    missing = [
+        field for field, bounds in REQUIRED_ACTION_WEATHER_FIELDS.items()
+        if measurement(weather_data.get(field), *bounds) is None
+    ]
+    if missing:
+        return result('incomplete_weather', missing)
 
-    missing_fields = []
-    for field in REQUIRED_ACTION_WEATHER_FIELDS:
-        try:
-            value = float(weather_data.get(field))
-        except (TypeError, ValueError):
-            missing_fields.append(field)
-            continue
-        if not math.isfinite(value):
-            missing_fields.append(field)
-
-    if missing_fields:
-        return {
-            'valid': False,
-            'reason': 'incomplete_weather',
-            'weather_source': source,
-            'missing_fields': missing_fields,
-        }
-    if not is_weather_observation_fresh(weather_data):
-        return {
-            'valid': False,
-            'reason': 'stale_or_missing_observation',
-            'weather_source': source,
-            'missing_fields': ['observed_at'],
-        }
-    if not is_qweather_production_ready(weather_data):
-        return {
-            'valid': False,
-            'reason': 'incomplete_weather',
-            'weather_source': source,
-            'missing_fields': [],
-        }
-    return {
-        'valid': True,
-        'reason': None,
-        'weather_source': source,
-        'missing_fields': [],
-    }
+    point = app.config.get('QWEATHER_CANONICAL_LOCATION') or app.config.get('DEFAULT_LOCATION')
+    digest = point_hash(point)
+    if (not digest or weather_data.get('weather_point_hash') != digest
+            or weather_data.get('forecast_point_hash', digest) != digest
+            or not point_identity(weather_data, point)):
+        return result('unverified_weather_point')
+    now = utcnow()
+    observed = parse_stamp(weather_data.get('observed_at'))
+    if (not observed or not is_weather_observation_fresh(weather_data, now=now, future_tolerance_minutes=0)
+            or observed.astimezone(LOCAL).date() != target_date):
+        return result('stale_or_missing_observation', ['observed_at'])
+    issued = parse_stamp(weather_data.get('temperature_range_updated_at'))
+    if (not issued or weather_data.get('temperature_range_date') != target_date.isoformat()
+            or weather_data.get('temperature_estimated') is not False
+            or weather_data.get('temperature_range_time_kind', 'provider') != 'provider'):
+        return result('unverified_daily_range')
+    if 'fetched_at' in weather_data:
+        fetched = parse_stamp(weather_data['fetched_at'])
+        if not fetched or not max(observed, issued) <= fetched <= now:
+            return result('invalid_weather_fetch_time')
+    if 'expires_at' in weather_data:
+        expiry = parse_stamp(weather_data['expires_at'])
+        if not expiry or now >= expiry:
+            return result('expired_weather')
+    if (not is_qweather_production_ready(weather_data)
+            or not _short_weather_text(weather_data.get('weather_condition'))):
+        return result('incomplete_weather')
+    return result()
 
 
 def _normalize_location(location):
@@ -126,10 +119,7 @@ def _normalize_location(location):
 
 def _apply_trusted_weather(record, weather_data):
     """把通过 production gate 的当前和风实况写成 quality v1。"""
-    observed_at = normalize_weather_observed_at(weather_data.get('observed_at'))
-    if observed_at is None:
-        raise ValueError('invalid observed_at after production gate')
-    air_observed_at = normalize_weather_observed_at(weather_data.get('air_observed_at'))
+    air_valid = is_air_quality_available(weather_data)
     record.temperature = weather_data.get('temperature')
     record.temperature_max = weather_data.get('temperature_max')
     record.temperature_min = weather_data.get('temperature_min')
@@ -137,30 +127,39 @@ def _apply_trusted_weather(record, weather_data):
     record.pressure = weather_data.get('pressure')
     record.weather_condition = weather_data.get('weather_condition')
     record.wind_speed = weather_data.get('wind_speed')
-    record.pm25 = weather_data.get('pm25')
-    record.aqi = weather_data.get('aqi')
+    record.pm25 = weather_data.get('pm25') if air_valid else None
+    record.aqi = weather_data.get('aqi') if air_valid else None
     record.data_source = 'QWeather'
-    record.observed_at = datetime.fromisoformat(observed_at)
-    record.air_observed_at = (
-        datetime.fromisoformat(air_observed_at)
-        if air_observed_at is not None
-        else None
-    )
+    record.observed_at = parse_stamp(weather_data['observed_at'])
+    record.air_observed_at = parse_stamp(weather_data.get('air_observed_at')) if air_valid else None
     record.quality_version = 1
-    record.air_quality_available = is_air_quality_available(weather_data)
+    record.air_quality_available = air_valid
 
 
 def _parse_date(value):
+    if isinstance(value, datetime):
+        try:
+            return value.astimezone(LOCAL).date() if value.tzinfo else value.date()
+        except (ValueError, OverflowError):
+            return None
     if isinstance(value, date):
         return value
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, str) and value:
+    if isinstance(value, str):
         try:
-            return datetime.strptime(value, '%Y-%m-%d').date()
-        except (TypeError, ValueError):
+            parsed = date.fromisoformat(value)
+            return parsed if parsed.isoformat() == value else None
+        except ValueError:
             return None
     return None
+
+
+def _sync_day(value):
+    """只有未传参数才使用今天，实况接口不支持历史回填或未来日期。"""
+    today = today_local()
+    day = today if value is None else _parse_date(value)
+    if day is None:
+        return None, 'invalid_target_date'
+    return day, None if day == today else 'target_date_not_today'
 
 
 def backfill_weather_from_csv(csv_path=None, location=None, overwrite=False, start_date=None, end_date=None):
@@ -204,54 +203,53 @@ def backfill_weather_from_csv(csv_path=None, location=None, overwrite=False, sta
         }
 
 
+def _stage_weather(weather_service, day, weather_data, *, overwrite):
+    """两种同步共用同一县点。旧响应不能覆盖已入库的较新观测。"""
+    record = WeatherData.query.filter_by(date=day, location=DEFAULT_CITY_LABEL).with_for_update().first()
+    if record is not None:
+        if not overwrite:
+            return 'existing_record'
+        if (record.data_source == 'QWeather' and record.quality_version >= 1 and record.observed_at
+                and ensure_utc_aware(record.observed_at) > parse_stamp(weather_data['observed_at'])):
+            return 'newer_observation_exists'
+    else:
+        record = WeatherData(date=day, location=DEFAULT_CITY_LABEL)
+        db.session.add(record)
+    extreme = weather_service.identify_extreme_weather(weather_data)
+    _apply_trusted_weather(record, weather_data)
+    record.is_extreme = bool(extreme.get('is_extreme'))
+    record.extreme_type = '、'.join(c['type'] for c in extreme['conditions']) if record.is_extreme else None
+    return None
+
+
 def sync_daily_weather(target_date=None, location=None, overwrite=True):
-    target_date = _parse_date(target_date) or today_local()
     with app.app_context():
-        location = _normalize_location(location)
+        day, reason = _sync_day(target_date)
+        result = {
+            'location': DEFAULT_CITY_LABEL, 'date': day, 'updated': False,
+            'skipped': True, 'reason': reason, 'weather_source': 'unknown', 'missing_fields': [],
+        }
+        if reason:
+            return result
+        if location is not None and not reference_location(location):
+            return dict(result, location=None, reason='unsupported_weather_location')
+
         weather_service = WeatherService()
-        weather_data = weather_service.get_current_weather(location)
-        validation = _validate_action_weather(weather_data)
+        weather_data = weather_service.get_current_weather(DEFAULT_CITY_LABEL)
+        validation = _validate_action_weather(weather_data, day)
+        if validation['valid']:
+            reason = _stage_weather(weather_service, day, weather_data, overwrite=overwrite)
+            if reason:
+                return dict(result, reason=reason, weather_source=validation['weather_source'])
+            db.session.flush()
+            validation = _validate_action_weather(weather_data, day)
         if not validation['valid']:
-            return {
-                'location': location,
-                'date': target_date,
-                'updated': False,
-                'skipped': True,
-                'reason': validation['reason'],
-                'weather_source': validation['weather_source'],
-                'missing_fields': validation['missing_fields'],
-            }
-
-        extreme = weather_service.identify_extreme_weather(weather_data)
-        record = WeatherData.query.filter_by(date=target_date, location=location).first()
-        if record and not overwrite:
-            return {
-                'location': location,
-                'date': target_date,
-                'updated': False,
-                'skipped': True,
-                'reason': 'existing_record',
-                'weather_source': validation['weather_source'],
-                'missing_fields': [],
-            }
-        if record is None:
-            record = WeatherData(date=target_date, location=location)
-            db.session.add(record)
-
-        _apply_trusted_weather(record, weather_data)
-        record.is_extreme = bool(extreme.get('is_extreme'))
-        record.extreme_type = '、'.join([c['type'] for c in extreme.get('conditions', [])]) if extreme.get('is_extreme') else None
+            db.session.rollback()
+            return dict(result, reason=validation['reason'], weather_source=validation['weather_source'],
+                        missing_fields=validation['missing_fields'])
 
         db.session.commit()
-        return {
-            'location': location,
-            'date': target_date,
-            'updated': True,
-            'skipped': False,
-            'reason': None,
-            'weather_source': validation['weather_source'],
-            'missing_fields': [],
-        }
+        return dict(result, updated=True, skipped=False, weather_source=validation['weather_source'])
 
 
 def _map_heat_level(level):
@@ -260,7 +258,7 @@ def _map_heat_level(level):
         'medium': '中风险',
         'high': '高风险',
         'extreme': '极高'
-    }.get(level, '低风险')
+    }.get(level) if isinstance(level, str) else None
 
 
 def _outreach_summary(total_people, confirmed_count, help_count, escalation_count):
@@ -276,154 +274,157 @@ def _outreach_summary(total_people, confirmed_count, help_count, escalation_coun
     return '全部家庭已完成确认，继续关注高温变化。'
 
 
+def _eligible_families(day, community_code, *, lock=False):
+    """只读同步需要的字段。可不绑定成员，已绑定成员须存在且属于同一照护者。"""
+    query = (
+        db.session.query(Pair, User)
+        .join(User, User.id == Pair.caregiver_id)
+        .outerjoin(FamilyMember, FamilyMember.id == Pair.member_id)
+        .outerjoin(DailyStatus, (DailyStatus.pair_id == Pair.id) & (DailyStatus.status_date == day))
+        .filter(
+            Pair.status == 'active', Pair.is_test.is_(False),
+            Pair.member_id.is_(None) | (FamilyMember.user_id == Pair.caregiver_id),
+            # 已有另一社区的当日确认或求助不能随地点变更转移。
+            DailyStatus.id.is_(None) | (DailyStatus.community_code == Pair.community_code),
+        )
+        .options(
+            Load(Pair).load_only(Pair.status, Pair.is_test, Pair.elder_code, Pair.community_code,
+                                 Pair.location_query, Pair.caregiver_id, Pair.member_id),
+            Load(User).load_only(User.username),
+        )
+        .order_by(Pair.id).populate_existing()
+    )
+    if community_code is not None:
+        query = query.filter(Pair.community_code == community_code)
+    if lock:
+        query = query.with_for_update(of=(Pair, User))
+    # 复制字段，避免 ORM 对象刷新后同时改掉取数前的快照。地点备注仅在内存比对。
+    return {
+        pair.id: (pair.community_code, pair.caregiver_id, pair.member_id, pair.location_query)
+        for pair, owner in query
+        if pair.community_code.strip() and not is_test_pair(pair, owner)
+        and family_weather_location(pair) == DEFAULT_CITY_LABEL
+    }
+
+
+def _stage_community(day, code, pair_ids, risk_level, overwrite):
+    """按同一批授权家庭写风险与汇总，不重置确认、求助或升级状态。"""
+    statuses = {
+        status.pair_id: status for status in DailyStatus.query.filter(
+            DailyStatus.status_date == day, DailyStatus.pair_id.in_(pair_ids),
+        ).with_for_update().all()
+    }
+    if any(status.community_code != code for status in statuses.values()):
+        return None
+    updated = 0
+    for pair_id in pair_ids:
+        status = statuses.get(pair_id)
+        if status is None:
+            status = DailyStatus(pair_id=pair_id, status_date=day, community_code=code)
+            db.session.add(status)
+            statuses[pair_id] = status
+        if overwrite or not status.risk_level:
+            status.risk_level = risk_level
+            updated += 1
+
+    total_people = len(pair_ids)
+    rows = list(statuses.values())
+    confirmed = sum(1 for row in rows if row.confirmed_at)
+    help_count = sum(1 for row in rows if row.help_flag)
+    escalations = sum(1 for row in rows if row.relay_stage in ESCALATED_RELAY_STAGES)
+    risk_dist = {'低风险': 0, '中风险': 0, '高风险': 0, '极高': 0}
+    for row in rows:
+        if row.risk_level in risk_dist:
+            risk_dist[row.risk_level] += 1
+
+    record = CommunityDaily.query.filter_by(community_code=code, date=day).with_for_update().first()
+    if record is None:
+        record = CommunityDaily(community_code=code, date=day)
+        db.session.add(record)
+    record.total_people = total_people
+    record.escalation_rate = round(escalations / total_people, 4)
+    record.risk_distribution = json.dumps(risk_dist, ensure_ascii=False)
+    record.outreach_summary = _outreach_summary(total_people, confirmed, help_count, escalations)
+    fill_community_daily_action_columns(record, pair_ids, day, rows)
+    return updated
+
+
 def sync_action_daily(target_date=None, community_code=None, overwrite=False):
-    """Sync daily heat action status for all active pairs."""
-    target_date = _parse_date(target_date) or today_local()
+    """仅为同日在同一家庭绑定中持续使用县级参考的家庭同步。"""
     with app.app_context():
-        query = Pair.query.filter_by(status='active')
-        if community_code:
-            query = query.filter_by(community_code=community_code)
-        pairs = query.all()
-        if not pairs:
-            return {
-                'date': target_date,
-                'updated': 0,
-                'communities': 0,
-                'processed_communities': 0,
-                'skipped': True,
-                'reason': 'no_active_pairs',
-                'skipped_communities': {},
-            }
-
-        heat_service = HeatActionService()
-        weather_service = WeatherService()
-
-        communities = {}
-        for pair in pairs:
-            communities.setdefault(pair.community_code, []).append(pair)
-
-        updated = 0
-        processed_communities = []
-        skipped_communities = {}
-        canonical_weather_results = {}
-        for code, members in communities.items():
-            weather_location = _normalize_location(code)
-            if weather_location not in canonical_weather_results:
-                canonical_weather_results[weather_location] = weather_service.get_current_weather(
-                    weather_location
-                )
-            weather_data = canonical_weather_results[weather_location]
-            validation = _validate_action_weather(weather_data)
-            if not validation['valid']:
-                skipped_communities[code] = {
-                    'reason': validation['reason'],
-                    'weather_source': validation['weather_source'],
-                    'missing_fields': validation['missing_fields'],
-                }
-                continue
-
-            consecutive_hot_days = get_consecutive_hot_days(
-                code,
-                target_date=target_date,
-                today_max=weather_data.get('temperature_max'),
-                weather_data=weather_data,
-            )
-            heat_result = heat_service.calculate_heat_risk(
-                weather_data,
-                consecutive_hot_days=consecutive_hot_days
-            )
-            risk_level = _map_heat_level(heat_result['risk_level'])
-
-            weather_record = WeatherData.query.filter_by(
-                date=target_date,
-                location=weather_location,
-            ).first()
-            if weather_record is None:
-                weather_record = WeatherData(date=target_date, location=weather_location)
-                db.session.add(weather_record)
-            _apply_trusted_weather(weather_record, weather_data)
-            weather_record.is_extreme = bool(weather_data.get('is_extreme'))
-            weather_record.extreme_type = weather_data.get('extreme_type')
-
-            for pair in members:
-                status = DailyStatus.query.filter_by(
-                    pair_id=pair.id,
-                    status_date=target_date
-                ).first()
-                if status and not overwrite:
-                    if status.risk_level:
-                        continue
-                if status is None:
-                    status = DailyStatus(
-                        pair_id=pair.id,
-                        status_date=target_date,
-                        community_code=pair.community_code
-                    )
-                    db.session.add(status)
-                status.risk_level = risk_level
-                updated += 1
-            processed_communities.append(code)
-
-        db.session.commit()
-
-        for code in processed_communities:
-            active_pair_ids = {pair.id for pair in communities[code]}
-            total_people = len(active_pair_ids)
-            statuses = []
-            if active_pair_ids:
-                statuses = DailyStatus.query.filter(
-                    DailyStatus.community_code == code,
-                    DailyStatus.status_date == target_date,
-                    DailyStatus.pair_id.in_(active_pair_ids),
-                ).all()
-            confirmed_count = sum(1 for s in statuses if s.confirmed_at)
-            help_count = sum(1 for s in statuses if s.help_flag)
-            escalation_count = sum(
-                1 for s in statuses if s.relay_stage in ESCALATED_RELAY_STAGES
-            )
-            risk_dist = {'低风险': 0, '中风险': 0, '高风险': 0, '极高': 0}
-            for status in statuses:
-                if status.risk_level in risk_dist:
-                    risk_dist[status.risk_level] += 1
-
-            summary = _outreach_summary(total_people, confirmed_count, help_count, escalation_count)
-            confirm_rate = (confirmed_count / total_people) if total_people else 0
-            escalation_rate = (escalation_count / total_people) if total_people else 0
-
-            record = CommunityDaily.query.filter_by(
-                community_code=code,
-                date=target_date
-            ).first()
-            if record is None:
-                record = CommunityDaily(
-                    community_code=code,
-                    date=target_date
-                )
-                db.session.add(record)
-            record.total_people = total_people
-            record.confirm_rate = round(confirm_rate, 4)
-            record.escalation_rate = round(escalation_rate, 4)
-            record.risk_distribution = json.dumps(risk_dist, ensure_ascii=False)
-            record.outreach_summary = summary
-            fill_community_daily_action_columns(record, active_pair_ids, target_date, statuses)
-
-        db.session.commit()
-        skipped = bool(skipped_communities)
-        if skipped and not processed_communities:
-            reason = 'weather_unavailable_for_all_communities'
-        elif skipped:
-            reason = 'some_communities_skipped'
-        else:
-            reason = None
-        return {
-            'date': target_date,
-            'updated': updated,
-            'communities': len(communities),
-            'processed_communities': len(processed_communities),
-            'skipped': skipped,
-            'reason': reason,
-            'skipped_communities': skipped_communities,
+        day, reason = _sync_day(target_date)
+        result = {
+            'date': day, 'updated': 0, 'communities': 0, 'processed_communities': 0,
+            'skipped': True, 'reason': reason, 'skipped_communities': {},
         }
+        if reason:
+            return result
+        initial = _eligible_families(day, community_code)
+        if not initial:
+            return dict(result, reason='no_active_pairs')
+        # 不在等待上游时占用数据库事务。
+        db.session.rollback()
+        codes = {value[0] for value in initial.values()}
+        result['communities'] = len(codes)
+
+        def weather_skipped(validation):
+            failure = {k: validation[k] for k in ('reason', 'weather_source', 'missing_fields')}
+            return dict(result, reason='weather_unavailable_for_all_communities',
+                        skipped_communities={code: failure for code in codes})
+
+        weather_service = WeatherService()
+        weather_data = weather_service.get_current_weather(DEFAULT_CITY_LABEL)
+        validation = _validate_action_weather(weather_data, day)
+        if not validation['valid']:
+            return weather_skipped(validation)
+
+        consecutive = get_consecutive_hot_days(
+            DEFAULT_CITY_LABEL, target_date=day, today_max=weather_data['temperature_max'],
+            weather_data=weather_data,
+        )
+        heat = HeatActionService().calculate_heat_risk(weather_data, consecutive_hot_days=consecutive)
+        risk_level = _map_heat_level(heat.get('risk_level')) if isinstance(heat, dict) else None
+        if not risk_level or heat.get('status') not in ('ok', 'degraded'):
+            return dict(result, reason='heat_risk_unavailable')
+
+        current = _eligible_families(day, community_code, lock=True)
+        communities = {}
+        for pair_id, scope in initial.items():
+            if current.get(pair_id) == scope:
+                communities.setdefault(scope[0], set()).add(pair_id)
+        if not communities:
+            return dict(result, reason='family_scope_changed')
+
+        reason = _stage_weather(weather_service, day, weather_data, overwrite=True)
+        if reason:
+            return dict(result, reason=reason)
+        updated = 0
+        for code, pair_ids in communities.items():
+            count = _stage_community(day, code, pair_ids, risk_level, overwrite)
+            if count is None:
+                db.session.rollback()
+                return dict(result, reason='family_scope_changed')
+            updated += count
+
+        # 与汇总一次提交。等待锁、计算或写入期间跨日、过期、解绑时整批撤销。
+        db.session.flush()
+        final = _eligible_families(day, community_code, lock=True)
+        if any(final.get(pid) != initial[pid] for ids in communities.values() for pid in ids):
+            db.session.rollback()
+            return dict(result, reason='family_scope_changed')
+        validation = _validate_action_weather(weather_data, day)
+        if not validation['valid']:
+            db.session.rollback()
+            return weather_skipped(validation)
+        db.session.commit()
+        skipped = {code: {'reason': 'family_scope_changed'} for code in codes - communities.keys()}
+        reason = None
+        if skipped:
+            reason = 'some_communities_skipped'
+        elif sum(map(len, communities.values())) < len(initial):
+            reason = 'some_families_skipped'
+        return dict(result, updated=updated, processed_communities=len(communities),
+                    skipped=bool(reason), reason=reason, skipped_communities=skipped)
 
 
 def main():
@@ -432,7 +433,7 @@ def main():
     parser.add_argument('--backfill', action='store_true', help='Import historical CSV data')
     parser.add_argument('--daily', action='store_true', help='Sync daily weather from API')
     parser.add_argument('--action-daily', action='store_true', help='Sync daily heat action status')
-    parser.add_argument('--date', dest='date_value', help='Target date (YYYY-MM-DD) for daily sync')
+    parser.add_argument('--date', dest='date_value', help='仅接受都昌当地今天的日期（YYYY-MM-DD）')
     parser.add_argument('--location', dest='location', help='Location label override')
     parser.add_argument('--community', dest='community', help='Community code override')
     parser.add_argument('--overwrite', action='store_true', help='Overwrite existing rows')

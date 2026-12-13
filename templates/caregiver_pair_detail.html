@@ -4,13 +4,23 @@
 
 {% block title %}照护详情 · 宜老天气通{% endblock %}
 
+{% macro record(stage, day, ref, label, color) %}
+    <form method="POST" action="{{ url_for('user.caregiver_action_log', pair_id=pair.id) }}" class="mt-2">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="event" value="{{ stage }}">
+        <input type="hidden" name="business_day" value="{{ day }}">
+        <input type="hidden" name="help_ref" value="{{ ref }}">
+        <button class="btn {{ color }} w-100" type="submit">{{ label }}</button>
+    </form>
+{% endmacro %}
+
 {% block content %}
 <div class="container my-4">
     <div class="row mb-3">
         <div class="col-12 d-flex flex-wrap justify-content-between align-items-center">
             <div>
                 <h2><i class="bi bi-people"></i> 照护详情</h2>
-                <p class="text-muted mb-0">仅记录短码与行动状态，不含个人身份信息。</p>
+                <p class="text-muted mb-0">以下均为都昌时间（北京时间）。求助归入发起当天，家属回应显示实际时间。</p>
             </div>
             <div class="d-flex gap-2">
                 <a class="btn btn-outline-secondary" href="{{ url_for('user.pair_management') }}">
@@ -35,22 +45,62 @@
                     <div class="mb-2"><span class="text-muted">短码：</span><strong>{{ pair.short_code }}</strong></div>
                     <div class="mb-2"><span class="text-muted">社区：</span>{{ pair.community_code }}</div>
                     <div class="mb-2"><span class="text-muted">状态：</span>{{ pair.status }}</div>
-                    <div class="mb-2"><span class="text-muted">创建时间：</span>{{ pair.created_at.strftime('%Y-%m-%d %H:%M') if pair.created_at else '-' }}</div>
-                    <div class="mb-0"><span class="text-muted">最近活跃：</span>{{ pair.last_active_at.strftime('%Y-%m-%d %H:%M') if pair.last_active_at else '-' }}</div>
+                    <div class="mb-2"><span class="text-muted">创建时间：</span>{{ care_time(pair.created_at) or '-' }}</div>
+                    <div class="mb-0"><span class="text-muted">最近活跃：</span>{{ care_time(pair.last_active_at) or '-' }}</div>
                 </div>
             </div>
 
+            {% if unverified_help_days %}
+            <section class="alert alert-warning" role="status">
+                <strong>求助记录待核实</strong>
+                <p class="mb-1">{{ unverified_help_days|join('、') }}</p>
+                <p class="mb-0">只有日报标记，暂时无法核对原始求助。请直接联系当事人。</p>
+            </section>
+            {% endif %}
+            {% if pending_help %}
+            <section class="card shadow-sm mb-3 border-warning" aria-labelledby="pendingHelpTitle">
+                <div class="card-header">
+                    <h5 id="pendingHelpTitle" class="mb-0">待处理的求助 · {{ pending_help|length }} 条</h5>
+                </div>
+                <div class="card-body">
+                    <p>请先确认是哪一天的求助，再联系本人。确认收到后，处理完再结案。</p>
+                    {% for item in pending_help %}
+                    <section class="py-2 {% if not loop.first %}border-top mt-3{% endif %}">
+                        <strong>{{ item.date }} · {{ '今日求助' if item.date == status_date.isoformat() else '以前未结的求助' }}</strong>
+                        {% if item.community_review %}
+                            <p class="mb-1 text-danger">社区归属待核对。请直接联系本人确认地点和接手人，别等社区回复。</p>
+                        {% endif %}
+                        {% if not item.help_acknowledged %}
+                            <div>等待确认收到</div>
+                            {{ record('help_acknowledged', item.date, item.ref, '已收到 ' ~ item.date ~ ' 的求助', 'btn-warning') }}
+                        {% else %}
+                            <div>已确认收到，等待处理</div>
+                            {% if item.date == status_date.isoformat() and action_state.get('self_reported') and not item.caregiver_verified %}
+                                {{ record('caregiver_verified', item.date, item.ref, '核验老人已做到', 'btn-outline-success') }}
+                            {% endif %}
+                            {{ record('closed', item.date, item.ref, '已处理 ' ~ item.date ~ ' 的求助，结案', 'btn-dark') }}
+                        {% endif %}
+                    </section>
+                    {% endfor %}
+                </div>
+            </section>
+            {% endif %}
+
             <div class="card shadow-sm mb-3">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0">今日状态</h5>
+                    <h5 class="mb-0">今日状态 · {{ status_date.isoformat() }}</h5>
                 </div>
                 <div class="card-body">
                     {% if status_today %}
-                        <div class="mb-2"><span class="text-muted">风险等级：</span>{{ status_today.risk_level or '-' }}</div>
-                        <div class="mb-2"><span class="text-muted">确认时间：</span>{{ status_today.confirmed_at.strftime('%H:%M') if status_today.confirmed_at else '未确认' }}</div>
-                        <div class="mb-2"><span class="text-muted">求助：</span>{{ '是' if status_today.help_flag else '否' }}</div>
+                        <div class="mb-2"><span class="text-muted">本人自报：</span>{{ care_time(status_today.confirmed_at) or '尚未自报' }}</div>
+                        {% if action_state.get('help_requested') %}
+                        <div class="mb-2"><span class="text-muted">本轮求助：</span>{{ '已结案' if action_state.get('closed') else '家属已收到，待处理' if action_state.get('help_acknowledged') else '待确认收到' }}</div>
+                        {% if received.get(status_date) %}
+                        <div class="mb-2"><span class="text-muted">家属确认收到：</span>{{ received[status_date] }}</div>
+                        {% endif %}
+                        {% endif %}
                         <div class="mb-2"><span class="text-muted">完成项数：</span>{{ status_today.actions_done_count or 0 }}</div>
-                        <div class="mb-2"><span class="text-muted">升级链：</span>{{ status_today.relay_stage or 'none' }}</div>
+                        <div class="mb-2"><span class="text-muted">今日升级记录：</span>{{ status_today.relay_stage or 'none' }}</div>
                         <div class="mb-0"><span class="text-muted">复盘关联：</span>{{ '是' if status_today.debrief_optin else '否' }}</div>
                     {% else %}
                         <div class="text-muted">今日暂无记录。</div>
@@ -58,13 +108,14 @@
                     {% set strip_state = action_state if action_state is defined else {} %}
                     <div class="d-flex flex-wrap gap-1 mt-3" aria-label="当日行动链">
                         {% for cell in [
-                            ('delivered', 'delivered'),
-                            ('seen', 'seen'),
-                            ('understood', 'understood'),
-                            ('self_reported', 'self_reported'),
-                            ('verified', 'caregiver_verified'),
-                            ('help', 'help_requested'),
-                            ('closed', 'closed')
+                            ('已转告', 'delivered'),
+                            ('已查看', 'seen'),
+                            ('已看懂', 'understood'),
+                            ('本人反馈', 'self_reported'),
+                            ('家属核验', 'caregiver_verified'),
+                            ('曾求助', 'help_requested'),
+                            ('家属已收到', 'help_acknowledged'),
+                            ('结案', 'closed')
                         ] %}
                             {% set reached = strip_state.get(cell[1]) %}
                             <span class="badge {{ 'bg-success' if reached else 'bg-secondary' }}" style="min-width: 4.5rem;">
@@ -75,6 +126,7 @@
                     <form method="POST" action="{{ url_for('user.caregiver_action_log', pair_id=pair.id) }}" class="mt-3">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="event" value="delivered">
+                        <input type="hidden" name="business_day" value="{{ status_date.isoformat() }}">
                         <div class="row g-2 mb-2">
                             <div class="col-6">
                                 <label class="form-label small">转告人</label>
@@ -95,24 +147,12 @@
                         </div>
                         <button class="btn btn-outline-primary w-100" type="submit">已转告老人</button>
                     </form>
-                    {% if strip_state.get('help_requested') %}
-                    <form method="POST" action="{{ url_for('user.caregiver_action_log', pair_id=pair.id) }}" class="mt-2">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <input type="hidden" name="event" value="help_acknowledged">
-                        <button class="btn btn-outline-warning w-100" type="submit">已收到求助</button>
-                    </form>
-                    {% endif %}
-                    <form method="POST" action="{{ url_for('user.caregiver_action_log', pair_id=pair.id) }}" class="mt-2">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <input type="hidden" name="event" value="caregiver_verified">
-                        <button class="btn btn-outline-success w-100" type="submit">核验：老人已做到</button>
-                    </form>
-                    {% if strip_state.get('caregiver_verified') or strip_state.get('help_acknowledged') %}
-                    <form method="POST" action="{{ url_for('user.caregiver_action_log', pair_id=pair.id) }}" class="mt-2">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <input type="hidden" name="event" value="closed">
-                        <button class="btn btn-dark w-100" type="submit">结案</button>
-                    </form>
+                    {% if status_date not in unverified_help_days and not strip_state.get('help_requested') and not strip_state.get('closed') %}
+                        {% if strip_state.get('caregiver_verified') %}
+                            {{ record('closed', status_date.isoformat(), '', '今日照护已完成，结案', 'btn-dark') }}
+                        {% else %}
+                            {{ record('caregiver_verified', status_date.isoformat(), '', '核验老人已做到', 'btn-outline-success') }}
+                        {% endif %}
                     {% endif %}
                     <form method="POST" action="{{ url_for('user.caregiver_relay_escalate') }}" class="mt-3">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -141,13 +181,14 @@
                             </div>
                         {% endif %}
                         {% if caregiver_note %}
-                            <div class="mb-2"><span class="text-muted">备注：</span>{{ caregiver_note }}</div>
+                            <div class="mb-2"><span class="text-muted">联系情况</span> {{ caregiver_note }}</div>
                         {% endif %}
                     {% else %}
                         <div class="text-muted">今日暂无记录。</div>
                     {% endif %}
                     <form method="POST" action="{{ url_for('user.caregiver_action_log', pair_id=pair.id) }}" class="mt-3">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="business_day" value="{{ status_date.isoformat() }}">
                         <div class="mb-2 text-muted small">勾选已执行的行动（不包含个人身份信息）。</div>
                         {% for opt in action_options %}
                             <div class="form-check">
@@ -160,13 +201,18 @@
                             </div>
                         {% endfor %}
                         <div class="mt-3">
-                            <label class="form-label">备注（可选）</label>
-                            <textarea class="form-control" name="caregiver_note" rows="2" placeholder="请勿填写姓名/电话等个人信息">{{ caregiver_note or '' }}</textarea>
+                            <label class="form-label" for="careCheck">联系情况（可选）</label>
+                            <select class="form-select" name="caregiver_note" id="careCheck">
+                                <option value="">未填写</option>
+                                {% for check in care_checks %}
+                                <option value="{{ check }}" {% if check == caregiver_note %}selected{% endif %}>{{ check }}</option>
+                                {% endfor %}
+                            </select>
                         </div>
                         <button class="btn btn-outline-primary w-100 mt-3" type="submit">
                             <i class="bi bi-journal-check"></i> 保存行动记录
                         </button>
-                        <div class="text-muted small mt-2">仅记录行动类型与备注，不包含电话/姓名等个人信息。</div>
+                        <div class="text-muted small mt-2">仅保存勾选的行动和联系情况。收到求助后请在求助栏单独确认。</div>
                     </form>
                 </div>
             </div>
@@ -195,6 +241,11 @@
                     <h5 class="mb-0">近7日行动记录</h5>
                 </div>
                 <div class="card-body">
+                    {% if risk_community %}
+                        <p class="text-muted small">历史分级仅为当日记录，最新天气请<a href="{{ url_for('user.pair_management') }}">返回列表核对</a>。</p>
+                    {% else %}
+                        <p class="text-muted small">未使用都昌县参考点。请另查家人所在地的天气和预警。</p>
+                    {% endif %}
                     <div class="mb-3">
                         <div id="recentChartEmpty" class="text-muted small mb-2">暂无近7天数据，完成确认后将显示趋势。</div>
                         <canvas id="caregiverRecentChart" height="160"></canvas>
@@ -205,19 +256,21 @@
                                 <thead>
                                     <tr>
                                         <th>日期</th>
-                                        <th>风险</th>
-                                        <th>确认</th>
-                                        <th>求助</th>
-                                        <th>升级链</th>
+                                        {% if risk_community %}<th>历史分级</th>{% endif %}
+                                        <th>本人自报</th>
+                                        <th>曾求助</th>
+                                        <th>家属确认收到</th>
+                                        <th>升级记录</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {% for item in recent_statuses %}
                                         <tr>
                                             <td>{{ item.status_date.strftime('%Y-%m-%d') }}</td>
-                                            <td>{{ item.risk_level or '-' }}</td>
-                                            <td>{{ '是' if item.confirmed_at else '否' }}</td>
+                                            {% if risk_community %}<td>{{ item.risk_level if item.community_code == risk_community and item.risk_level in risk_labels else '-' }}</td>{% endif %}
+                                            <td>{{ care_time(item.confirmed_at) or '-' }}</td>
                                             <td>{{ '是' if item.help_flag else '否' }}</td>
+                                            <td>{{ received.get(item.status_date) or '-' }}</td>
                                             <td>{{ item.relay_stage or 'none' }}</td>
                                         </tr>
                                     {% endfor %}
@@ -256,9 +309,10 @@ document.addEventListener('DOMContentLoaded', function () {
     const emptyState = document.getElementById('recentChartEmpty');
     if (chartCanvas && Array.isArray(series)) {
         const labels = series.map(item => item.date);
-        const riskValues = series.map(item => item.risk_value || 0);
+        const riskValues = series.map(item => item.risk_value);
+        const hasRisk = riskValues.some(v => v > 0);
         const confirmedValues = series.map(item => item.confirmed || 0);
-        const hasData = riskValues.some(v => v > 0) || confirmedValues.some(v => v > 0);
+        const hasData = hasRisk || confirmedValues.some(v => v > 0);
         if (!hasData) {
             chartCanvas.style.display = 'none';
         } else {
@@ -269,18 +323,18 @@ document.addEventListener('DOMContentLoaded', function () {
                 data: {
                     labels: labels,
                     datasets: [
-                        {
+                        ...(hasRisk ? [{
                             type: 'line',
-                            label: '风险等级',
+                            label: '历史分级',
                             data: riskValues,
                             borderColor: '#dc2626',
                             backgroundColor: 'rgba(220, 38, 38, 0.15)',
                             tension: 0.3,
                             yAxisID: 'y'
-                        },
+                        }] : []),
                         {
                             type: 'bar',
-                            label: '确认',
+                            label: '本人自报',
                             data: confirmedValues,
                             backgroundColor: 'rgba(14, 159, 110, 0.6)',
                             yAxisID: 'y1'
@@ -294,6 +348,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     },
                     scales: {
                         y: {
+                            display: hasRisk,
                             min: 0,
                             max: 4,
                             ticks: {
@@ -308,7 +363,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             grid: { drawOnChartArea: false },
                             ticks: {
                                 stepSize: 1,
-                                callback: value => (value === 1 ? '已确认' : '')
+                                callback: value => (value === 1 ? '已自报' : '')
                             }
                         }
                     }

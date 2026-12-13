@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-from core.time_utils import utcnow
+from core.time_utils import today_local, utcnow
 
 
 def _fresh_qweather(**overrides):
@@ -10,7 +10,14 @@ def _fresh_qweather(**overrides):
         'temperature_min': 25.0,
         'humidity': 70.0,
         'pressure': 1005.0,
+        'temperature_range_date': today_local().isoformat(),
+        'temperature_range_source': 'daily',
+        'temperature_range_updated_at': utcnow().isoformat(),
+        'temperature_estimated': False,
         'wind_speed': 1.8,
+        'wind_speed_unit': 'm/s',
+        'aqi_standard': 'cn-mee',
+        'pm25_unit': 'μg/m³',
         'weather_condition': '晴',
         'aqi': 60.0,
         'pm25': 22.0,

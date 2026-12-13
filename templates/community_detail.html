@@ -1,11 +1,23 @@
 {% extends "base.html" %}
 {% from "partials/metric_info.html" import metric_info with context %}
 {% set needs_chartjs = true %}
+{% macro show_count(value) -%}
+    {{ value if value is integer and value >= 0 else '未核验' }}
+{%- endmacro %}
+{% macro show_rate(value, total) -%}
+    {% if total is integer and total > 0 and value is number and value is not boolean and 0 <= value <= 1 -%}
+        {{ (value * 100)|round(1) }}%
+    {%- else -%}
+        --
+    {%- endif %}
+{%- endmacro %}
 
 {% block title %}社区详情 · 宜老天气通{% endblock %}
 
+{% from "partials/community_clock.html" import clock_attrs, clock_notice, dated %}
 {% block content %}
-<div class="container my-4">
+<div class="container my-4" {{ clock_attrs(weather_window, neutral_message) }}>
+    {{ clock_notice(weather_window) }}
     <div class="row mb-3">
         <div class="col-12 d-flex flex-wrap justify-content-between align-items-center">
             <div>
@@ -23,7 +35,12 @@
         </div>
     </div>
 
-    {% if not weather_available %}
+    {% if weather_available %}
+    <div data-family-current class="alert alert-info" role="status">
+        县域天气行动参考：{{ risk_label }} · 天气来源：{{ weather_source_label }}<br>{{ reference_line }}
+        {% if not public_share_ready %}当前数据只供本页查看，暂缓生成群发内容。{% endif %}
+    </div>
+    {% else %}
     <div class="alert alert-warning" role="status">
         <strong>天气更新中</strong>：风险等级和转发内容暂缓更新。仍可查看今日确认、求助和外展情况。
     </div>
@@ -42,17 +59,18 @@
                         '当天已升级': escalation_count,
                         '当天已求助': help_count
                     } %}
-                    <div class="mb-2"><span class="text-muted">覆盖：</span>{{ snapshot.total_people }}</div>
-                    <div class="mb-2"><span class="text-muted">确认率 {{ metric_info('action_confirmation_rate', action_context) }}：</span>{% if snapshot.total_people %}{{ (snapshot.confirm_rate * 100)|round(1) }}%{% else %}--{% endif %}</div>
-                    <div class="mb-2"><span class="text-muted">升级触发率 {{ metric_info('action_escalation_rate', action_context) }}：</span>{% if snapshot.total_people %}{{ (snapshot.escalation_rate * 100)|round(1) }}%{% else %}--{% endif %}</div>
-                    <div class="mb-2"><span class="text-muted">求助率 {{ metric_info('action_help_rate', action_context) }}：</span>{% if snapshot.total_people %}{{ (snapshot.help_rate * 100)|round(1) }}%{% else %}--{% endif %}</div>
+                    <div class="mb-2"><span class="text-muted">覆盖：</span>{{ show_count(snapshot.total_people) }}</div>
+                    <div class="mb-2"><span class="text-muted">确认率 {{ metric_info('action_confirmation_rate', action_context) }}：</span>{{ show_rate(snapshot.confirm_rate, snapshot.total_people) }}</div>
+                    <div class="mb-2"><span class="text-muted">升级触发率 {{ metric_info('action_escalation_rate', action_context) }}：</span>{{ show_rate(snapshot.escalation_rate, snapshot.total_people) }}</div>
+                    <div class="mb-2"><span class="text-muted">求助率 {{ metric_info('action_help_rate', action_context) }}：</span>{{ show_rate(snapshot.help_rate, snapshot.total_people) }}</div>
+                    <div class="mb-2"><span class="text-muted">未结案求助（含跨夜）：</span><strong>{{ show_count(snapshot.open_help_count) }}</strong>{% if snapshot.overnight_help_count %} <span class="badge bg-danger ms-1">跨夜 {{ snapshot.overnight_help_count }}</span>{% endif %}</div>
                     <div class="mb-2">
-                        <span class="badge bg-success">低 {{ snapshot.risk_distribution['低风险'] }}</span>
-                        <span class="badge bg-warning text-dark">中 {{ snapshot.risk_distribution['中风险'] }}</span>
-                        <span class="badge bg-danger">高 {{ snapshot.risk_distribution['高风险'] }}</span>
-                        <span class="badge bg-dark">极 {{ snapshot.risk_distribution['极高'] }}</span>
+                        <span class="badge bg-success">低 {{ show_count((snapshot.risk_distribution or {}).get('低风险')) }}</span>
+                        <span class="badge bg-warning text-dark">中 {{ show_count((snapshot.risk_distribution or {}).get('中风险')) }}</span>
+                        <span class="badge bg-danger">高 {{ show_count((snapshot.risk_distribution or {}).get('高风险')) }}</span>
+                        <span class="badge bg-dark">极 {{ show_count((snapshot.risk_distribution or {}).get('极高')) }}</span>
                     </div>
-                    <div class="text-muted small">{{ snapshot.outreach_summary }}</div>
+                    <div class="text-muted small">{{ snapshot.outreach_summary or '暂无行动摘要。' }}</div>
                 </div>
             </div>
 
@@ -74,13 +92,45 @@
                     <h5 class="mb-0">复盘统计</h5>
                 </div>
                 <div class="card-body">
-                    <div class="mb-2"><span class="text-muted">提交数量：</span>{{ debrief_total }}</div>
-                    <div class="mb-0"><span class="text-muted">关联数量：</span>{{ debrief_optin }}</div>
+                    <div class="mb-2"><span class="text-muted">提交数量：</span>{{ show_count(debrief_total) }}</div>
+                    <div class="mb-0"><span class="text-muted">关联数量：</span>{{ show_count(debrief_optin) }}</div>
                 </div>
             </div>
         </div>
 
         <div class="col-lg-7">
+            {% if overnight_help_items %}
+                <div class="card border-danger shadow-sm mb-3">
+                    <div class="card-header bg-danger bg-opacity-10 text-danger">
+                        <h5 class="mb-0">跨夜未闭环求助（{{ overnight_help_count or overnight_help_items|length }}）</h5>
+                    </div>
+                    <div class="card-body">
+                        <div class="table-responsive">
+                            <table class="table table-sm align-middle mb-0">
+                                <thead>
+                                    <tr>
+                                        <th>{% if current_user.role == 'admin' %}短码 / {% endif %}配对编号</th>
+                                        <th>发起日期</th>
+                                        <th>风险</th>
+                                        <th>升级阶段</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for item in overnight_help_items %}
+                                        <tr>
+                                            <td>{% if current_user.role == 'admin' and item.short_code %}{{ item.short_code }} / {% endif %}<code>{{ item.pair_hash }}</code></td>
+                                            <td>{{ item.status_date }}</td>
+                                            <td>{{ item.risk_level or '-' }}</td>
+                                            <td><span class="badge bg-warning text-dark">{{ item.relay_stage or '未核验' }}</span></td>
+                                        </tr>
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            {% endif %}
+
             {% if current_user.role == 'admin' %}
                 <div class="card shadow-sm mb-3">
                     <div class="card-header bg-light">
@@ -104,12 +154,12 @@
                                         {% for item in statuses %}
                                             {% set pair = pair_map.get(item.pair_id) %}
                                             <tr>
-                                                <td>{{ pair.short_code if pair else '-' }}</td>
+                                                <td>{{ pair.short_code if pair and pair.short_code else '-' }}</td>
                                                 <td>{{ item.risk_level or '-' }}</td>
                                                 <td>{{ '是' if item.confirmed_at else '否' }}</td>
                                                 <td>{{ '是' if item.help_flag else '否' }}</td>
-                                                <td>{{ item.actions_done_count or 0 }}</td>
-                                                <td>{{ item.relay_stage or 'none' }}</td>
+                                                <td>{{ show_count(item.actions_done_count) }}</td>
+                                                <td>{{ item.relay_stage or '未核验' }}</td>
                                             </tr>
                                         {% endfor %}
                                     </tbody>
@@ -138,13 +188,13 @@
                         <div class="text-muted small">暂无建议。</div>
                     {% endif %}
                     <h6 class="mt-3 mb-2">群发模板复制</h6>
-                    {% if weather_available %}
-                    <textarea class="form-control mb-2" rows="5" id="detailGroupMessage" readonly>{{ group_message }}</textarea>
-                    <button class="btn btn-outline-primary btn-sm" id="copyDetailMessage">
+                    {% if public_share_ready and group_message %}
+                    <textarea class="form-control mb-2" rows="5" id="detailGroupMessage" readonly data-family-message>{{ dated(weather_window, group_message) }}</textarea>
+                    <button class="btn btn-outline-primary btn-sm" id="copyDetailMessage" data-family-copy disabled data-target="detailGroupMessage">
                         <i class="bi bi-clipboard"></i> 复制群发模板
                     </button>
                     {% else %}
-                    <div class="text-muted small">真实天气恢复后才会生成可复制的风险文案。</div>
+                    <div class="text-muted small">取得新鲜、完整的和风天气实况后才会生成可复制的风险文案。</div>
                     {% endif %}
                 </div>
             </div>
@@ -158,7 +208,23 @@
                         <ul class="list-group list-group-flush">
                             {% for item in resources %}
                                 <li class="list-group-item px-0">
-                                    <strong>{{ item.name }}</strong>
+                                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-1">
+                                        <strong>{{ item.name }}</strong>
+                                        <span>
+                                            {% if item.verify_status == 'verified' %}
+                                                <span class="badge bg-success">已核验</span>
+                                            {% elif item.verify_status == 'stale' %}
+                                                <span class="badge bg-warning text-dark">核验过期</span>
+                                            {% else %}
+                                                <span class="badge bg-secondary">待核验</span>
+                                            {% endif %}
+                                            {% if item.open_during_alert == 'yes' %}
+                                                <span class="badge bg-info text-dark">预警期间开放</span>
+                                            {% elif item.open_during_alert == 'conditional' %}
+                                                <span class="badge bg-light text-dark border">有条件开放</span>
+                                            {% endif %}
+                                        </span>
+                                    </div>
                                     {% if item.address_hint %}
                                         <div class="text-muted small">{{ item.address_hint }}</div>
                                     {% endif %}
@@ -169,7 +235,7 @@
                             {% endfor %}
                         </ul>
                     {% else %}
-                        <div class="text-muted">暂无避暑点数据。</div>
+                        <div class="text-muted">暂无可用避暑点数据。</div>
                     {% endif %}
                 </div>
             </div>
@@ -185,10 +251,14 @@ document.addEventListener('DOMContentLoaded', function () {
         const risk = JSON.parse(canvas.dataset.risk || '{}');
         const confirmed = JSON.parse(canvas.dataset.confirmed || '{}');
         const labels = ['低风险', '中风险', '高风险', '极高'];
-        const totals = labels.map(label => risk[label] || 0);
-        const confirmedValues = labels.map(label => confirmed[label] || 0);
-        const unconfirmedValues = totals.map((total, idx) => Math.max(total - confirmedValues[idx], 0));
-        const hasData = totals.some(v => v > 0);
+        const totals = labels.map(label => risk?.[label]);
+        const confirmedValues = labels.map(label => confirmed?.[label]);
+        const complete = totals.every((total, idx) =>
+            Number.isInteger(total) && total >= 0 && Number.isInteger(confirmedValues[idx])
+            && confirmedValues[idx] >= 0 && confirmedValues[idx] <= total);
+        const unconfirmedValues = complete ? totals.map((total, idx) => total - confirmedValues[idx]) : [];
+        const hasData = complete && totals.some(v => v > 0);
+        if (!complete && emptyState) emptyState.textContent = '统计未核验，暂不显示。';
         if (!hasData) {
             canvas.style.display = 'none';
         } else {
@@ -225,29 +295,7 @@ document.addEventListener('DOMContentLoaded', function () {
             });
         }
     }
-
-    const copyBtn = document.getElementById('copyDetailMessage');
-    const messageEl = document.getElementById('detailGroupMessage');
-    if (copyBtn && messageEl) {
-        copyBtn.addEventListener('click', async () => {
-            try {
-                const ok = window.CWClipboard && typeof window.CWClipboard.copyText === 'function'
-                    ? await window.CWClipboard.copyText(messageEl.value)
-                    : false;
-                if (!ok) {
-                    throw new Error('copy_failed');
-                }
-                copyBtn.classList.add('btn-success');
-                copyBtn.textContent = '已复制';
-                setTimeout(() => {
-                    copyBtn.classList.remove('btn-success');
-                    copyBtn.innerHTML = '<i class="bi bi-clipboard"></i> 复制群发模板';
-                }, 1200);
-            } catch (err) {
-                alert('复制失败，请手动选择文本');
-            }
-        });
-    }
 });
 </script>
+<script defer src="{{ url_for('static', filename='js/forecast_expiry.js') }}"></script>
 {% endblock %}

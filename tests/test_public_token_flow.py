@@ -3,10 +3,15 @@
 
 from datetime import timedelta
 
+import pytest
+
 from core.db_models import CommunityDaily, DailyStatus, Pair, PairActionToken, PairLink, User
 from core.security import hash_pair_token, hash_short_code
 from core.time_utils import ensure_utc_aware, today_local, utcnow
 from core.extensions import db
+
+# 各例会提交虚构的照护确认记录。结束时清理会话和临时表，避免依赖测试顺序。
+pytestmark = pytest.mark.usefixtures('db_session')
 
 
 def _login(client, username, password):
@@ -547,7 +552,7 @@ def test_action_confirm_counts_only_unique_whitelisted_actions(app, client, monk
         user = _create_user("action_whitelist_user", "action_whitelist_pass")
         pair = Pair(
             caregiver_id=user.id,
-            community_code="行动白名单社区",
+            community_code="都昌县",
             location_query="都昌",
             elder_code="elder-action-whitelist",
             short_code="31415926",
@@ -731,6 +736,10 @@ def test_session_after_lookup_allows_confirm(app, client):
     with client.session_transaction() as sess:
         assert sess.get("pair_session_id") == pair_id
         assert sess.get("pair_session_code") == short_code
+
+    for path in ('confirm', 'help', 'debrief', 'select', 'understood'):
+        assert f'action="/action/{path}"' in lookup_resp.text
+    assert 'action="None"' not in lookup_resp.text and 'data-state-url="/action/state"' in lookup_resp.text
 
     confirm_resp = client.post(
         "/action/confirm",

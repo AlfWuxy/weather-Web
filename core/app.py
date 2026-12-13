@@ -12,7 +12,7 @@ from flask import Flask, current_app
 from sqlalchemy import inspect
 
 from core.auth import register_user_loader
-from core.config import configure_app
+from core.config import configure_app, resolve_engine_options
 from core.constants import CHRONIC_OPTIONS, DEFAULT_CITY_LABEL, GUEST_ID_PREFIX, RISK_TAG_OPTIONS
 from core.extensions import db, init_extensions, login_manager
 from core.hooks import register_hooks
@@ -62,7 +62,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _DB_BOOTSTRAPPED = False
 
 
-def create_app(register_blueprints=True):
+def create_app(register_blueprints=True, *, config_overrides=None):
     """Application factory."""
     app = Flask(
         __name__,
@@ -70,6 +70,11 @@ def create_app(register_blueprints=True):
         static_folder=str(PROJECT_ROOT / 'static')
     )
     configure_app(app, logger)
+    # 显式运行配置须在扩展和蓝图初始化之前生效。
+    if config_overrides is not None:
+        app.config.update(config_overrides)
+        if 'SQLALCHEMY_DATABASE_URI' in config_overrides and 'SQLALCHEMY_ENGINE_OPTIONS' not in config_overrides:
+            app.config['SQLALCHEMY_ENGINE_OPTIONS'] = resolve_engine_options(app.config['SQLALCHEMY_DATABASE_URI'])
     init_extensions(app)
     register_user_loader(login_manager)
     register_hooks(app)
@@ -91,6 +96,7 @@ def register_blueprints(app):
     from blueprints.api import bp as api_bp
     from blueprints.mp_api import bp as mp_api_bp
     from blueprints.status import bp as status_bp
+    from blueprints.trip_reference import bp as trip_reference_bp
 
     app.register_blueprint(public_bp)
     app.register_blueprint(user_bp)
@@ -101,6 +107,9 @@ def register_blueprints(app):
     app.register_blueprint(api_bp)
     app.register_blueprint(mp_api_bp)
     app.register_blueprint(status_bp)
+    app.register_blueprint(trip_reference_bp)
+    from services.agriculture_workbench import register_agriculture_workbench
+    register_agriculture_workbench(app, embed_template="agriculture.html")
 
 
 _register_blueprints = register_blueprints
@@ -114,6 +123,23 @@ def register_cli(app):
         run_migrations(app)
         init_db(app)
         click.echo('Database initialized.')
+
+    @app.cli.command('archive-forecast')
+    @click.option('--save', is_flag=True, help='确认把已核验的县点预报温度版本写入当前数据库。')
+    def archive_forecast_command(save):
+        """核对当前县点的七天预报缓存。默认只读，不触发外部查询。"""
+        from services.forecast_batches import archive_cached_week
+        from sqlalchemy.exc import SQLAlchemyError
+        try:
+            n = archive_cached_week(save=save)
+            if save:
+                db.session.commit()
+                click.echo(f'核验七天，新增 {n} 条温度版本。')
+            else:
+                click.echo(f'核验 {n} 天通过。只读检查，未写入。')
+        except (ValueError, TypeError, LookupError, SQLAlchemyError, ArithmeticError, RecursionError):
+            db.session.rollback()
+            raise click.ClickException('未能核验或保存完整批次，请核对来源、时钟与表版本。') from None
 
 
 # ======================== 初始化 ========================
@@ -129,22 +155,21 @@ def run_migrations(app):
         raise
     config_path = PROJECT_ROOT / 'alembic.ini'
     alembic_config = Config(str(config_path))
-    db_url = app.config.get('SQLALCHEMY_DATABASE_URI')
-    if db_url:
-        alembic_config.set_main_option('sqlalchemy.url', db_url)
     alembic_config.set_main_option('script_location', str(PROJECT_ROOT / 'migrations'))
 
-    # 历史首个迁移依赖早期业务表，无法直接作用于完全空白的数据库。
-    # 空库使用当前模型创建完整结构后标记到最新版本；已有数据库仍走标准升级链。
-    with app.app_context():
-        table_names = set(inspect(db.engine).get_table_names())
-        is_empty_database = not (table_names - {'alembic_version'})
-        if is_empty_database:
-            db.create_all()
+    # 初始化、升级与标记版本必须共用调用方的连接。先检查应用实际使用的库，不能在迁移时改读环境变量。
+    with app.app_context(), db.engine.begin() as conn:
+        if conn.dialect.name == 'sqlite' and not conn.connection.driver_connection.in_transaction:
+            # SQLite 旧事务模式下 DDL 不会自动开始事务。版本标记失败时也应回滚本次建表。
+            conn.exec_driver_sql('BEGIN IMMEDIATE')
+        alembic_config.attributes['connection'] = conn
+        tables = set(inspect(conn).get_table_names())
+        if not (tables - {'alembic_version'}):
+            # 最早迁移依赖历史业务表，空库直接按当前模型建表。
+            db.metadata.create_all(bind=conn)
             command.stamp(alembic_config, 'head', purge=True)
-            return
-
-    command.upgrade(alembic_config, 'head')
+        else:
+            command.upgrade(alembic_config, 'head')
 
 
 def init_db(app=None):

@@ -1,0 +1,15 @@
+{% macro clock_attrs(window, alternate) -%}
+{% if window %}data-family-clock data-server-ms="{{ window.now }}" data-deadline-ms="{{ window.until }}" data-neutral-message="{{ alternate|e }}" data-expired-label="复制通用提示"{% endif %}
+{%- endmacro %}
+
+{% macro clock_notice(window) -%}
+{% if window %}
+<p data-family-current class="text-muted small mb-2">请在都昌时间 {{ window.label }} 前重新核对，转发时保留日期。</p>
+<p data-family-expired tabindex="-1" hidden role="status" class="alert alert-warning">本页天气已经到期，原天气内容已撤下。需要转发天气时请重新查询。</p>
+{% endif %}
+{%- endmacro %}
+
+{% macro dated(window, text) -%}
+{% if window %}都昌时间 {{ window.day }}，请在 {{ window.label }} 前复核。
+{% endif %}{{ text }}
+{%- endmacro %}

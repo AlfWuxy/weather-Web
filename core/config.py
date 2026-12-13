@@ -117,14 +117,25 @@ def resolve_sqlite_db_path(database_uri, repo_root=None, instance_dir=None):
 
 
 def resolve_engine_options(database_uri):
+    if not isinstance(database_uri, str):
+        database_uri = str(database_uri)
     if database_uri.startswith('sqlite'):
         return {}
-    return {
+    options = {
         'pool_pre_ping': True,
         'pool_size': 10,
         'max_overflow': 20,
         'pool_recycle': 3600
     }
+    # 现有无时区列按 UTC 解读。只约束本应用的 libpq 会话，避免服务器时区改变写入值。
+    if database_uri.partition(':')[0] in {'postgresql', 'postgresql+psycopg', 'postgresql+psycopg2'}:
+        from sqlalchemy.engine import make_url
+
+        prior = make_url(database_uri).query.get('options', os.getenv('PGOPTIONS', ''))
+        if not isinstance(prior, str):
+            raise ValueError('请合并重复的 PostgreSQL 连接选项')
+        options['connect_args'] = {'options': (prior + ' ' if prior else '') + '-c timezone=UTC'}
+    return options
 
 
 def validate_production_config():
@@ -273,6 +284,9 @@ def configure_app(app, logger):
     app.config['QWEATHER_JWT_PROJECT_ID'] = qweather_jwt_project_id
     app.config['QWEATHER_JWT_PRIVATE_KEY_PATH'] = qweather_jwt_private_key_path
     app.config['QWEATHER_CANONICAL_LOCATION'] = qweather_canonical_location
+    app.config.setdefault('CLINIC_PROJECTION_ENABLED', False)
+    # 仅审阅环境主动打开公开点历史对照，常规请求不会增加外部取数。
+    app.config.setdefault('HEAT_HISTORY_ENABLED', parse_bool(os.getenv('HEAT_HISTORY_ENABLED'), default=False))
     app.config['AMAP_KEY'] = amap_key
     app.config['AMAP_SECURITY_JS_CODE'] = amap_security_js_code
     app.config['SILICONFLOW_API_KEY'] = siliconflow_key
@@ -298,6 +312,11 @@ def configure_app(app, logger):
     app.config.setdefault('AI_MAX_TOKENS', parse_int(os.getenv('AI_MAX_TOKENS', '800'), default=800))
     app.config.setdefault('DEMO_MODE', parse_bool(demo_mode, default=False))
     app.config.setdefault('FEATURE_API_V1', parse_bool(os.getenv('FEATURE_API_V1', '1'), default=True))
+    # 农业沿用本站账户；独立私有库须显式初始化，未启用时不加载农业源码。
+    app.config.setdefault('YILAO_AGRICULTURE_WORKBENCH_ENABLED', parse_bool(os.getenv('YILAO_AGRICULTURE_WORKBENCH_ENABLED', '0'), default=False))
+    app.config.setdefault('YILAO_AGRICULTURE_SOURCE_ROOT', os.getenv('YILAO_AGRICULTURE_SOURCE_ROOT') or str(Path(__file__).resolve().parents[1] / 'vendor' / 'yilao_agriculture'))
+    for key in ('YILAO_AGRICULTURE_ACCOUNT_DB', 'YILAO_AGRICULTURE_ARCHIVE_ROOT', 'YILAO_AGRICULTURE_SITE_ORIGIN'):
+        app.config.setdefault(key, os.getenv(key))
     app.config.setdefault('FEATURE_EXPLAIN_OUTPUT', parse_bool(os.getenv('FEATURE_EXPLAIN_OUTPUT', '0'), default=False))
     app.config.setdefault('FEATURE_EMERGENCY_TRIAGE', parse_bool(os.getenv('FEATURE_EMERGENCY_TRIAGE', '0'), default=False))
     app.config.setdefault('FEATURE_ELDER_MODE', parse_bool(os.getenv('FEATURE_ELDER_MODE', '1'), default=True))

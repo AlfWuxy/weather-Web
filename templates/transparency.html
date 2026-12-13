@@ -4,31 +4,33 @@
 
 {% block content %}
 <div class="container my-4" style="max-width:1180px;">
-    <section class="yl-transparency-hero mb-4">
+    <section class="yl-transparency-hero mb-4" id="methods-index">
         <div class="row g-4 align-items-center">
             <div class="col-lg-8">
                 <span class="section-kicker"><i class="bi bi-calculator"></i> 计算方法与透明度</span>
                 <h1 class="h2 mt-2">每一个风险数字都应该能被解释</h1>
                 <p class="text-muted mb-3">
-                    本页公开网站当前实际执行的公式、变量、权重、阈值、时间窗口、缺失值处理和局限。
-                    页面数字旁的 <i class="bi bi-info-circle" aria-hidden="true"></i> 可以先看短解释，再回到这里核对完整方法。
+                    想知道今天要不要改行程，先核对地点、时间和当地预警，再看去程与回程。
+                    点开数字旁的 <i class="bi bi-info-circle" aria-hidden="true"></i> 说明，可以在这里查到计算依据和缺少的资料。
                 </p>
-                <div class="yl-transparency-nav" aria-label="计算方法目录">
+                <nav class="yl-transparency-nav" aria-label="计算方法目录">
                     {% for group in metric_explanation_groups %}
                     <a href="#{{ group.id }}">{{ group.title }}</a>
                     {% endfor %}
                     <a href="#data-provenance">数据与版本</a>
                     <a href="#known-limits">已知局限</a>
-                </div>
+                    <a href="#privacy">隐私与反馈</a>
+                </nav>
             </div>
             <div class="col-lg-4">
                 <div class="card border-0 shadow-sm">
                     <div class="card-body">
-                        <div class="fw-semibold mb-2"><i class="bi bi-question-circle text-warning me-1"></i>为什么同样 10°C 会有不同结果？</div>
-                        <p class="small text-muted mb-0">
-                            温度只是一个输入。湿度、夜间最低温、前几天温度、年龄、慢病、社区脆弱性、历史病例窗口和数据完整度都可能改变结果。
-                            主要风险与行动结果页会同时展示本次使用的关键输入，便于逐项核对。
-                        </p>
+                        <h2 class="h5 mb-3">今天怎么用</h2>
+                        <ol class="mb-0 ps-3">
+                            <li class="mb-2"><a href="#official-alerts">先看预警是否生效</a>，读清适用区域和原文指引。</li>
+                            <li class="mb-2"><a href="#trip-reference">分开看去程和回程</a>，再和家人约好接送时间。</li>
+                            <li><a href="#gis-round-trip">核实能否往返</a>，出门前确认道路和接诊安排。</li>
+                        </ol>
                     </div>
                 </div>
             </div>
@@ -36,7 +38,8 @@
     </section>
 
     <div class="alert alert-warning" role="note">
-        <strong>适用范围：</strong>所有分数用于公共健康行动提醒、家庭照护或社区资源排序。它们不提供医疗诊断、处方或治疗建议；出现明显不适时应及时寻求专业帮助。
+        <strong>没出分数时，仍可查看单项提醒。</strong>
+        先核对哪些资料缺失。本次未查到预警或资料暂不可用，都不能说明出门一定安全。出现明显不适时请及时寻求专业帮助，无需等待评分。网站不能代为呼救。
     </div>
 
     {% for group in metric_explanation_groups %}
@@ -45,6 +48,7 @@
             <span class="section-kicker">方法 {{ loop.index }}</span>
             <h2 class="h3" id="{{ group.id }}-title">{{ group.title }}</h2>
             <p>{{ group.description }}</p>
+            <a class="small" href="#methods-index">返回方法目录</a>
         </div>
         <div class="row g-3">
             {% for key in group['keys'] %}
@@ -55,44 +59,50 @@
                         <div class="card-body p-4">
                             <div class="d-flex flex-wrap justify-content-between gap-2 align-items-start mb-2">
                                 <h3 class="h5 mb-0">{{ metric.title }}</h3>
-                                <span class="badge text-bg-light">{{ metric.method }}</span>
+                                <span class="small text-muted">{{ metric.method }}</span>
                             </div>
                             <p class="text-muted">{{ metric.summary }}</p>
 
                             <div class="yl-method-formula mb-3">
-                                <div class="small text-muted fw-semibold mb-1">当前公式</div>
+                                <div class="small text-muted fw-semibold mb-1">怎么算</div>
                                 <code>{{ metric.formula }}</code>
                             </div>
 
-                            {% if metric.variables %}
-                            <div class="mb-3">
-                                <div class="small text-muted fw-semibold mb-1">变量与权重</div>
-                                <ul class="small mb-0">
-                                    {% for item in metric.variables %}<li>{{ item }}</li>{% endfor %}
-                                </ul>
-                            </div>
-                            {% endif %}
-
-                            {% if metric.thresholds %}
-                            <div class="mb-3">
-                                <div class="small text-muted fw-semibold mb-1">分级与阈值</div>
-                                <div class="d-flex flex-wrap gap-1">
-                                    {% for item in metric.thresholds %}<span class="badge rounded-pill text-bg-light">{{ item }}</span>{% endfor %}
+                            <details>
+                                <summary class="mb-2 fw-semibold">查看输入、分级和局限</summary>
+                                {% if metric.variables %}
+                                <div class="mb-3">
+                                    <div class="small text-muted fw-semibold mb-1">用了哪些资料</div>
+                                    <ul class="small mb-0">
+                                        {% for item in metric.variables %}<li>{{ item }}</li>{% endfor %}
+                                    </ul>
                                 </div>
-                            </div>
-                            {% endif %}
+                                {% endif %}
 
-                            <div class="yl-method-meta small mb-3">
-                                <div><span class="text-muted d-block">时间窗口</span>{{ metric.window }}</div>
-                                <div><span class="text-muted d-block">缺失值处理</span>{{ metric.missing }}</div>
-                            </div>
+                                {% if metric.thresholds %}
+                                <div class="mb-3">
+                                    <div class="small text-muted fw-semibold mb-1">分级与参考线</div>
+                                    <ul class="small mb-0">
+                                        {% for item in metric.thresholds %}<li>{{ item }}</li>{% endfor %}
+                                    </ul>
+                                </div>
+                                {% endif %}
 
-                            {% if metric.limitations %}
-                            <div class="small">
-                                <span class="text-muted fw-semibold">局限：</span>{{ metric.limitations|join('；') }}
-                            </div>
-                            {% endif %}
-                            <div class="small text-muted mt-2">实现位置：<code>{{ metric.source_file }}</code></div>
+                                <div class="yl-method-meta small mb-3">
+                                    <div><span class="text-muted d-block">时间窗口</span>{{ metric.window }}</div>
+                                    <div><span class="text-muted d-block">缺失值处理</span>{{ metric.missing }}</div>
+                                </div>
+
+                                {% if metric.limitations %}
+                                <div class="small">
+                                    <span class="text-muted d-block fw-semibold">解读时注意</span>
+                                    <ul class="mb-0">
+                                        {% for item in metric.limitations %}<li>{{ item }}</li>{% endfor %}
+                                    </ul>
+                                </div>
+                                {% endif %}
+                                <div class="small text-muted mt-2 text-break">实现位置 <code>{{ metric.source_file }}</code></div>
+                            </details>
                         </div>
                     </article>
                 </div>
@@ -105,81 +115,74 @@
     <section class="my-5 yl-method-group" id="data-provenance">
         <div class="section-heading mb-3">
             <span class="section-kicker"><i class="bi bi-database-check"></i> 数据与模型版本</span>
-            <h2 class="h3">输入从哪里来，在线到底算什么</h2>
+            <h2 class="h3">同一个地点，为什么几页数字会不同</h2>
         </div>
         <div class="row g-3">
             <div class="col-lg-6">
-                <div class="card shadow-sm h-100">
+                <article class="card shadow-sm h-100">
                     <div class="card-body p-4">
-                        <h3 class="h5"><i class="bi bi-cloud-sun me-1"></i>天气与空气质量</h3>
-                        <ul class="small text-muted mb-0">
-                            <li>实时天气和 7 天预报以和风天气（QWeather）为主要来源。</li>
-                            <li>部分非核心天气读取允许 Open-Meteo 兜底；页面会标记来源、缓存和更新时间。</li>
-                            <li>公开风险、行动、照护、社区、个人评估、慢病和 ML 等生产风险链在天气不可用时停止输出结论，不用演示天气代替。</li>
-                            <li>和风 7 日预报逐日最高温、最低温、平均温或湿度缺失、NaN、无穷时，整组预报会被拒绝，不缓存也不计算风险。</li>
-                            <li>PM2.5 依次使用未来日直接值、当前实况 PM2.5、未来日 AQI 代理、当前实况 AQI 代理；这些都缺失时才使用“默认 AQI 50 代理”，浮层会显示具体分支。</li>
-                        </ul>
+                        <h3 class="h5">实况、预报和预警各有时间</h3>
+                        <p>实况温度和空气质量分开核对。今天的行动分还需要当天高低温和湿度，不能拿明天的预报填空。官方消息按发布、生效、撤销和到期时间单独处理。</p>
+                        <p>县参考点先查和风天气（QWeather），整周资料不合格时再查 Open-Meteo。选定乡镇后只看该驻地的 Open-Meteo 预报，查不到时不换成县点。<strong>七日预报不含未来空气质量。</strong></p>
+                        <a href="#forecast-predictability">查看预报资料的核验方法</a>
                     </div>
-                </div>
+                </article>
             </div>
             <div class="col-lg-6">
-                <div class="card shadow-sm h-100">
+                <article class="card shadow-sm h-100">
                     <div class="card-body p-4">
-                        <h3 class="h5"><i class="bi bi-activity me-1"></i>DLNM 在线链路</h3>
-                        <ul class="small text-muted mb-0">
-                            <li>离线模型属于 quasi-Poisson 广义线性回归，DLNM cross-basis 表达温度的非线性和滞后效应。</li>
-                            <li>网站在线请求不会重新拟合回归；它读取 <code>final_single_model_ar1_profile.json</code> 中导出的温度–RR 曲线并插值。</li>
-                            <li>当前 profile 版本为 2026-02-11，参考温度 MMT 为 23.8°C；profile 元数据记录冷效应最长 14 天，网站当前在线滞后循环实际使用 0–7 天。</li>
-                            <li>当前 production profile 的单日 RR 上限为 2.6，profile 未加载时文献先验单日上限为 2.2；累计上限均为 3.5。</li>
-                            <li>模型未训练时使用 RR=1+0.015×|T−20| 的简化分支，并跳过病种与年龄修正；结果明细会标记该分支。</li>
-                        </ul>
+                        <h3 class="h5">家庭照护和机构排班分开判断</h3>
+                        <p>家庭行动卡根据高温、低温和降水日期提醒家人。个人行动分还会考虑本人作息和已核实的档案。遇到需要求助的回答，先显示求助提示。</p>
+                        <p>另有单一机构日到诊人次的开发模型。只有管理员开启功能、私有汇总档案通过核验后才可复核排班参考。公开的计算约定不含病历，也不能证明预测准确。</p>
+                        <a href="#forecast-validation">查看漏报、误报与缺测如何统计</a>
                     </div>
-                </div>
+                </article>
             </div>
             <div class="col-lg-6">
-                <div class="card shadow-sm h-100">
+                <article class="card shadow-sm h-100">
                     <div class="card-body p-4">
-                        <h3 class="h5"><i class="bi bi-hospital me-1"></i>健康与社区数据</h3>
-                        <ul class="small text-muted mb-0">
-                            <li>历史模型数据覆盖 2023-12-13 至 2025-01-30，共 2,258 条门诊记录；60 岁以上 1,213 条。</li>
-                            <li>社区风险使用社区人口、老龄率、慢病率、绿地、热岛、医疗可达性和历史病例。</li>
-                            <li>Community 表为空或查询失败时，社区地图返回空结果并显示数据不可用，不加载内置 8 村演示档案。</li>
-                            <li>已有社区缺少实测绿地、热岛和医疗可达性时，系统使用稳定的中性代理值，并在页面标明局限。</li>
-                            <li>病例覆盖率只表示社区字段成功匹配比例，不代表诊断编码已完全验证。</li>
-                        </ul>
+                        <h3 class="h5">地图上颜色深，先看选了哪一层</h3>
+                        <p>两张人口图使用相同的昼夜地表温度、建成和树木覆盖。一张看老年人口占比，一张看估计量分档。小聚落也可能占比很高，安排走访前还应核对实际人数。</p>
+                        <p>历史地表温度保留原值。水面温差只作试算。公共道路往返里程单独展示，不能把格心或聚落点当作老人家门口。</p>
+                        <a href="#gis-dual-axis-scores">两张图怎样归一化</a> · <a href="#community-static-screening">社区三项筛查如何排名</a>
                     </div>
-                </div>
+                </article>
             </div>
             <div class="col-lg-6">
-                <div class="card shadow-sm h-100">
+                <article class="card shadow-sm h-100">
                     <div class="card-body p-4">
-                        <h3 class="h5"><i class="bi bi-cpu me-1"></i>RandomForest 分类器</h3>
-                        <ul class="small text-muted mb-0">
-                            <li>模型为 13 类疾病多分类器，输入包括年龄、性别、时间和天气特征。</li>
-                            <li>现有模型元数据记录准确率约 65.3%，F1 约 64.2%。</li>
-                            <li>原始 RandomForest 输出是类别概率；天气规则调整后没有再次归一化，页面因此显示“关注分”，不会把它解释为未来发病概率。</li>
-                            <li>没有真实推理结果时，页面不会再展示虚构的示例贡献条。</li>
-                        </ul>
+                        <h3 class="h5">历史就诊类别只比较已就诊记录</h3>
+                        <p>分类模型需要通过核验的版本、已结束的日期、完整天气汇总和就诊时段。天气已作为输入，分类结果不再乘天气系数。</p>
+                        <p>模型没有未就诊居民的分母。某类在记录中的占比再高，也不能换算成某位长者以后患病的概率。条件不全时不展示分类结果。</p>
+                        <a href="#ml-attention-score">查看历史分类的比较范围</a>
                     </div>
-                </div>
+                </article>
             </div>
         </div>
+        <p class="text-muted small mt-3">
+            可核对
+            <a href="https://dev.qweather.com/en/docs/api/warning/weather-alert/" rel="noreferrer">和风天气预警接口</a>、
+            <a href="https://open-meteo.com/en/docs#hourly_parameter_definition" rel="noreferrer">Open-Meteo 逐时字段</a>、
+            <a href="https://doi.org/10.5067/MODIS/MYD11A1.061" rel="noreferrer">NASA Aqua 地表温度</a>、
+            <a href="https://esa-worldcover.org/en/data-access" rel="noreferrer">ESA WorldCover 地表覆盖</a>、
+            <a href="https://www.openstreetmap.org/copyright/en" rel="noreferrer">OpenStreetMap 贡献者与授权</a>
+            和 <a href="https://www.geonames.org/" rel="noreferrer">GeoNames 地名资料</a>。
+            本站的换算范围、权重和提示线由项目设定。
+        </p>
     </section>
 
     <section class="my-5 yl-method-group" id="known-limits">
         <div class="section-heading mb-3">
             <span class="section-kicker"><i class="bi bi-exclamation-triangle"></i> 已知局限</span>
-            <h2 class="h3">当前仍需要继续验证的地方</h2>
+            <h2 class="h3">做决定前，还要确认什么</h2>
         </div>
         <div class="card shadow-sm">
             <div class="card-body p-4">
-                <ul class="mb-0 text-muted">
-                    <li>当前 production RR profile 的残差仍存在自相关，应该继续做按时间切分的回测与校准。</li>
-                    <li>仓库内可复现的 v1 DLNM 报告把 MMT 标记为搜索边界值，不应直接替换线上 profile。</li>
-                    <li>社区原始脆弱性字段存在 0–1 与 0–100 单位混用警告，绿地、热岛、慢病率和医疗可达性仍需更可靠的实测数据。</li>
-                    <li>个人、慢病和 7 天评分包含人工设定的可审计权重；这些权重用于行动筛查，尚未完成临床校准。</li>
-                    <li>慢病评分当前叠乘 DLNM 年龄修正与慢病层年龄修正，页面会逐层显示，真实试点前仍需校准这一双层放大。</li>
-                    <li>数据缺失、代理值、模型回退或天气 API 不可用时，页面必须显示状态，不能把默认值包装成真实观测。</li>
+                <ul class="mb-0">
+                    <li>出门前再读当地最新发布。参考点可能离家较远，逐时预报也可能漏掉短时变化。</li>
+                    <li>用药选项只帮助核对储运、余量和需要咨询的问题。不要根据分数自行停药或调量。</li>
+                    <li>未排名、没有路程、未出分数都有可能是资料不足。请确认实际的道路、接送和接诊情况。</li>
+                    <li>文件摘要能核对版本，不能验证真实效果。历史回放、个人随访和家庭是否实际改变安排，需要分别核实。</li>
                 </ul>
             </div>
         </div>
@@ -195,16 +198,16 @@
                 <ul class="mb-0 text-muted">
                     <li>注册与照护功能会在账号权限范围内保存用户名、家庭成员档案、健康字段、评估记录和行动记录。</li>
                     <li>短码和行动令牌使用哈希与有效期保护；公开页面不应暴露原始健康档案。</li>
-                    <li>个人阈值拨片只保存在当前浏览器，不上传服务器。</li>
-                    <li>历史建模输出应使用去标识或聚合数据；原始病历字段不进入公开页面和公开报告。</li>
-                    <li>“分享给医生/社区”的字段不等同于完整授权体系，真实医生试点前仍需补充角色、授权、审计和数据最小化。</li>
+                    <li>风险页的分档预览只保存在当前浏览器。个人档案中另行填写的天气阈值会随档案保存。</li>
+                    <li>出行查询只使用所选乡镇的公开参考点。行程时间在当前页处理，服务器仍可能记录查询的乡镇。</li>
+                    <li>行动漏斗报告默认排除测试绑定。确认看懂、自报完成和家属核验分别记录，不能据此判断老人此刻是否安全。</li>
                 </ul>
             </div>
         </div>
     </section>
 
     <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center border-top pt-4">
-        <p class="text-muted small mb-0">发现公式、数值或页面解释不一致时，请附上页面、指标名、时间和截图。</p>
+        <p class="text-muted small mb-0">反馈时请只写页面、指标名和时间，不要发送姓名、联系方式、住址、病历或含个人资料的截图。</p>
         <a class="btn btn-outline-primary btn-sm" href="mailto:wuxy.alf2024@gdhfi.com">
             <i class="bi bi-envelope me-1"></i>反馈数据问题
         </a>

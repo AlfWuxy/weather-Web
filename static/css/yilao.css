@@ -2274,3 +2274,43 @@ body.elder-focus-page main.page-shell {
         grid-template-columns: minmax(0, 1fr);
     }
 }
+
+/* 低屏高或窄屏时，旁置浮层可能被屏幕裁去。给公式、长文本和关闭按钮留出操作空间。 */
+.yl-metric-popover {
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+}
+.yl-metric-popover .popover-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+}
+.yl-metric-close {
+    flex-shrink: 0;
+    margin-left: auto;
+    min-height: 36px;
+    padding: .25rem .5rem;
+    background: #fff;
+    border: 1px solid currentColor;
+    border-radius: .5rem;
+    font: inherit;
+    font-size: .85rem;
+    color: inherit;
+}
+@media (max-width: 450px), (max-height: 430px) {
+    .yl-metric-popover {
+        position: fixed !important;
+        inset: 12px !important;
+        transform: none !important;
+        width: calc(100vw - 24px);
+        height: fit-content;
+        margin: auto !important;
+    }
+    .yl-metric-popover .popover-arrow { display: none; }
+}

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% set needs_chartjs = true %}
+{% set needs_chartjs = not community_data_redacted %}
 {% from "partials/metric_info.html" import metric_info with context %}
 
 {% block title %}社区风险与行动地图 · 宜老天气通{% endblock %}
@@ -195,6 +195,24 @@
 {% endblock %}
 
 {% block content %}
+{% if community_data_redacted %}
+<div class="container-fluid community-risk-page" id="communityRiskPage" aria-busy="false">
+    <h2 class="mb-3"><i class="bi bi-map" aria-hidden="true"></i> 社区公共参考点</h2>
+    <p>游客可查看公共参考点。社区人口、老龄和慢病比例均已隐藏。参考点不代表居民住址。</p>
+    {% if feature_flags.heat_exposure_gis %}
+    <a class="btn btn-primary mb-3" href="{{ url_for('user.heat_exposure_gis') }}#dcScenario">查看热暴露地图与同院往返路程</a>
+    {% endif %}
+    <ul class="list-group">
+        {% for name, point in community_coords|dictsort %}
+        <li class="list-group-item">
+            <strong>{{ name }}</strong> · 东经 {{ point[0] }}°，北纬 {{ point[1] }}°（GCJ-02）
+        </li>
+        {% else %}
+        <li class="list-group-item">暂无已核对的公共参考点。</li>
+        {% endfor %}
+    </ul>
+</div>
+{% else %}
 <div class="container-fluid community-risk-page" id="communityRiskPage" data-ranking-mode="pending" aria-busy="true">
     <div class="row mb-3">
         <div class="col-12 d-flex flex-wrap justify-content-between gap-2 align-items-start">
@@ -208,18 +226,24 @@
                 <span class="cr-chip"><i class="bi bi-clock-history"></i> 历史健康负担 {{ metric_info('sir') }}</span>
             </div>
             <div class="d-flex flex-wrap gap-2 d-none" data-screening-only hidden>
-                <span class="cr-chip"><i class="bi bi-people"></i> ASPECT 65+ 占比</span>
-                <span class="cr-chip"><i class="bi bi-thermometer-sun"></i> NASA 历史夏季 LST</span>
-                <span class="cr-chip"><i class="bi bi-tree"></i> ESA 树木覆盖</span>
+                <span class="cr-chip"><i class="bi bi-people"></i> 65 岁及以上模型占比与估计量档 {{ metric_info('gis_dual_axis_scores') }}</span>
+                <span class="cr-chip"><i class="bi bi-thermometer-sun"></i> 夏季昼夜地表温度</span>
+                <span class="cr-chip"><i class="bi bi-tree"></i> 树木与建成覆盖</span>
             </div>
         </div>
     </div>
 
-    {% if community_data_redacted %}
-    <div class="alert alert-info" role="status">
-        游客预览仅显示社区名称、位置和粗粒度风险等级；人口、老龄、慢病比例与精确脆弱性数据已隐藏。
+    <div class="alert alert-warning border-warning d-none mb-3" id="screeningBoundaryBanner" data-screening-only hidden role="note">
+        <i class="bi bi-shield-exclamation me-1" aria-hidden="true"></i>
+        <strong>看历史分布</strong>
+        <span>约 1 km 网格只供历史筛查，不能判断个人健康或实际路程。</span>
+        <span class="d-block mt-1">同格社区共用分值。切换两张图，看看侧重老年人口占比或估计量时，哪些地方的排名会变。</span>
+        {% if feature_flags.heat_exposure_gis %}
+        <span class="d-block mt-1">邻格供需只看周边参考点。
+            <a href="{{ url_for('user.heat_exposure_gis') }}#dcScenario">在热暴露地图上比较从网格中心和公开聚落出发的同院往返路程</a>
+        </span>
+        {% endif %}
     </div>
-    {% endif %}
 
     <div class="card cr-card mb-3">
         <div class="card-body">
@@ -238,22 +262,27 @@
                     </select>
                 </div>
                 <div class="col-xl-3 col-md-4 d-none" data-clinical-only hidden>
-                    <label class="form-label">健康类别</label>
-                    <select class="form-select" id="diseaseFilter">
-                        <option value="">全部疾病</option>
-                        {% for disease in disease_options %}
-                            <option value="{{ disease }}">{{ disease }}</option>
-                        {% endfor %}
+                    <label class="form-label" for="diseaseFilter">健康类别</label>
+                    <select class="form-select" id="diseaseFilter" disabled>
+                        <option value="">暂无核验过的分类汇总</option>
                     </select>
                 </div>
                 <div class="col-xl-3 col-md-6">
                     <label class="form-label">地图显示</label>
                     <select class="form-select" id="layerSelect">
                         <option value="risk_index" id="riskIndexLayerOption">载入后显示可用图层</option>
+                        <option value="hvi_intensity" data-screening-layer hidden disabled>65岁及以上占比图</option>
+                        <option value="risk_burden" data-screening-layer hidden disabled>65岁及以上估计量图</option>
+                        <option value="e2sfca_score" data-screening-layer hidden disabled>供需试算（七个参考点）</option>
+                        <option value="lst_water_adjusted_c" data-screening-layer hidden disabled>水面温差试算（未验证）</option>
                         <option value="vulnerability" data-clinical-layer hidden disabled>脆弱性分位（SVI-like）</option>
                         <option value="uncertainty" data-clinical-layer hidden disabled>不确定性指数（CI宽度）</option>
                         <option value="hotspot" data-clinical-layer hidden disabled>热点显著性（Gi*）</option>
                     </select>
+                    <div class="form-check form-switch mt-2 d-none" data-screening-only hidden>
+                        <input class="form-check-input" type="checkbox" id="togglePublicFacilitiesLayer">
+                        <label class="form-check-label" for="togglePublicFacilitiesLayer">显示公共参考点</label>
+                    </div>
                 </div>
                 <div class="col-xl-2 col-md-6 d-grid">
                     <button class="btn btn-primary" id="refreshRiskMap" type="submit" disabled>
@@ -348,7 +377,7 @@
                             <div class="sub">相对脆弱性 0–100</div>
                         </div>
                         <div class="cr-kpi">
-                            <div class="name">GIS 单元</div>
+                            <div class="name">独立网格数</div>
                             <div class="value" id="kpiScreeningCells">--</div>
                             <div class="sub">已匹配的独立空间单元</div>
                         </div>
@@ -356,6 +385,16 @@
                             <div class="name">Q3 观测覆盖</div>
                             <div class="value" id="kpiScreeningCoverage">--</div>
                             <div class="sub">社区中位数，仅表示证据质量</div>
+                        </div>
+                        <div class="cr-kpi">
+                            <div class="name">两图排名相关性</div>
+                            <div class="value" id="kpiScreeningDualRho">--</div>
+                            <div class="sub">全县可比网格的秩相关</div>
+                        </div>
+                        <div class="cr-kpi">
+                            <div class="name">排名敏感性</div>
+                            <div class="value" id="kpiScreeningLooMin">--</div>
+                            <div class="sub">两图逐项移除后的最低秩相关</div>
                         </div>
                     </div>
                 </div>
@@ -510,10 +549,35 @@
         </div>
     </div>
 
+    <div class="row g-3 mb-3 d-none" data-screening-only hidden>
+        <div class="col-lg-6">
+            <div class="card cr-card h-100">
+                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <h6 class="mb-0"><i class="bi bi-arrows-expand"></i> 换一个人口指标，排名有何变化？</h6>
+                    <span class="badge bg-light text-dark border">同格合并</span>
+                </div>
+                <div class="card-body" id="dualAxisComparisonBody">
+                    <p class="text-muted small mb-0">正在比较两张图…</p>
+                </div>
+            </div>
+        </div>
+        <div class="col-lg-6">
+            <div class="card cr-card h-100">
+                <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <h6 class="mb-0"><i class="bi bi-water"></i> 辅助试算怎样看？</h6>
+                    <span class="text-muted">不计入两图得分 {{ metric_info('gis_water_lst_adjusted') }} {{ metric_info('gis_e2sfca_accessibility') }}</span>
+                </div>
+                <div class="card-body" id="poyangAndAccessSummary">
+                    <p class="text-muted small mb-0">正在载入辅助试算…</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div class="card cr-card mb-3 d-none" data-screening-only hidden>
         <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
             <h6 class="mb-0"><i class="bi bi-table"></i> 探索性筛查证据明细</h6>
-            <span class="text-muted small">同分使用并列名次；点击行可定位地图</span>
+            <span class="text-muted small">同分并列。点选一行可查看地图。</span>
         </div>
         <div class="card-body">
             <div class="cr-table-wrap">
@@ -523,21 +587,26 @@
                             <th>筛查名次</th>
                             <th>社区</th>
                             <th>相对脆弱性筛查得分</th>
-                            <th>GIS 单元</th>
-                            <th>ASPECT 65+ 占比</th>
-                            <th>NASA 历史夏季 LST</th>
+                            <th>占比图得分</th>
+                            <th>估计量图得分</th>
+                            <th>网格编号</th>
+                            <th>65 岁及以上模型占比</th>
+                            <th>65 岁及以上估计量档</th>
+                            <th>昼 / 夜地表温度</th>
+                            <th>建成覆盖</th>
                             <th>ESA 树木覆盖</th>
                             <th>Q3 观测覆盖</th>
+                            <th>两图比较</th>
                             <th>状态 / 原因</th>
                         </tr>
                     </thead>
                     <tbody id="screeningDetailTableBody">
-                        <tr><td colspan="9" class="text-muted">等待载入...</td></tr>
+                        <tr><td colspan="14" class="text-muted">等待载入...</td></tr>
                     </tbody>
                 </table>
             </div>
             <p class="text-muted small mt-2 mb-0" id="screeningEvidenceNote">
-                筛查得分由老龄人口、历史地表热暴露与低树木覆盖三个主题等权合成。Q3 覆盖率仅作证据质量展示，不进入评分。省略的临床字段不进入评分。
+                社区筛查取老年人口占比、白天地表温度、低树木覆盖的相对排名等权平均。两张网格图用固定刻度，括号内为当前样本中的名次。估计量为 0 至 20 档，0 档也可能有少量估计值。
             </p>
         </div>
     </div>
@@ -553,22 +622,24 @@
         </div>
     </div>
 </div>
+{% endif %}
 {% endblock %}
 
 {% block extra_js %}
-{% if amap_security_js_code %}
+{% if not community_data_redacted and amap_security_js_code %}
 <script type="text/javascript">
     window._AMapSecurityConfig = {
         securityJsCode: {{ amap_security_js_code|tojson }}
     };
 </script>
 {% endif %}
-{% if amap_key %}
+{% if not community_data_redacted and amap_key %}
 <script src="https://webapi.amap.com/maps?v=2.0&key={{ amap_key|urlencode }}&plugin=AMap.Scale,AMap.ToolBar"></script>
 {% endif %}
 <script>
 const communities = {{ communities|tojson|safe }};
 const communityCoords = {{ community_coords|tojson|safe }};
+{% if not community_data_redacted %}
 
 let map = null;
 let mapReady = false;
@@ -593,6 +664,7 @@ if (typeof AMap !== 'undefined') {
 }
 
 let riskOverlays = [];
+let facilityOverlays = [];
 let riskRows = [];
 let riskCoords = {};
 let riskLevelChart = null;
@@ -627,6 +699,9 @@ function safeText(value, fallback = '--') {
 
 function toNumber(value, fallback = null) {
     if (value === undefined || value === null || value === '') {
+        return fallback;
+    }
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) {
         return fallback;
     }
     const num = Number(value);
@@ -709,13 +784,14 @@ function screeningRankLabel(row, index = 0) {
     if (supplied) {
         return supplied;
     }
-    const rank = toNumber(row && row.rank, index + 1) || (index + 1);
+    const rank = toNumber(row && row.rank, null);
+    if (!Number.isInteger(rank) || rank < 1) return '未核验';
     return row && row.is_tied === true ? `并列第 ${rank}` : `第 ${rank}`;
 }
 
 function rowIsRanked(row) {
     if (isScreeningMode()) {
-        if (row && row.ranking_eligible === false) return false;
+        if (!row || row.ranking_eligible !== true || row.comparison_status !== 'eligible') return false;
         return screeningScore(row) !== null;
     }
     return row && row.ranking_eligible === true;
@@ -751,6 +827,10 @@ function applyPendingMode() {
     setModeVisibility('[data-screening-only]', false);
     setModeVisibility('[data-clinical-only]', false);
     document.querySelectorAll('[data-clinical-layer]').forEach(option => {
+        option.hidden = true;
+        option.disabled = true;
+    });
+    document.querySelectorAll('[data-screening-layer]').forEach(option => {
         option.hidden = true;
         option.disabled = true;
     });
@@ -798,6 +878,10 @@ function applyRankingMode(mode) {
         option.hidden = screening;
         option.disabled = screening;
     });
+    document.querySelectorAll('[data-screening-layer]').forEach(option => {
+        option.hidden = !screening;
+        option.disabled = !screening;
+    });
 
     const layerSelectElement = document.getElementById('layerSelect');
     const riskIndexOption = document.getElementById('riskIndexLayerOption');
@@ -811,7 +895,7 @@ function applyRankingMode(mode) {
     if (refreshButton) refreshButton.disabled = false;
     if (riskIndexOption) {
         riskIndexOption.textContent = screening
-            ? '相对脆弱性筛查得分（0–100）'
+            ? '社区三项筛查（0–100）'
             : '综合风险（0-100）';
     }
     if (screening && layerSelectElement) {
@@ -826,9 +910,9 @@ function applyRankingMode(mode) {
         setIconHeading('communityMapHeading', 'bi bi-geo-alt', '探索性相对脆弱性地图');
         setIconHeading('communityRankingHeading', 'bi bi-list-ol', '探索性筛查优先序');
         if (subtitle) {
-            subtitle.textContent = '基于开放地理证据比较社区的相对脆弱性，用于后续核查与数据收集排序。';
+            subtitle.textContent = '切换地图查看各社区的历史环境和老年人口分布。';
         }
-        if (refreshLabel) refreshLabel.textContent = '刷新探索性筛查';
+        if (refreshLabel) refreshLabel.textContent = '刷新地图';
         if (methodologySummary) {
             setIconHeading('methodologySummary', 'bi bi-journal-text', '查看筛查方法与边界');
         }
@@ -1028,18 +1112,67 @@ function getCoordForCommunity(name, row) {
     return null;
 }
 
+// 与县图使用同一份分位断点。数值相等的格子始终采用相同颜色。
+const screeningLayerFields = {
+    hvi_intensity: 'hvi_intensity_score',
+    risk_burden: 'risk_burden_score',
+    e2sfca_score: 'e2sfca_score',
+    lst_water_adjusted_c: 'lst_water_adjusted_c'
+};
+
+function screeningLayerScale(layerKey) {
+    const field = screeningLayerFields[layerKey];
+    const spec = activeRankingMetadata?.spatial_fusion?.layer_scales?.[field];
+    if (!spec || !Array.isArray(spec.palette) || !Array.isArray(spec.breaks)
+        || !spec.palette.length || spec.palette.length + 1 !== spec.breaks.length
+        || !spec.palette.every(color => /^#[0-9A-Fa-f]{6}$/.test(color))
+        || !spec.breaks.every((v, n, a) => Number.isFinite(v) && (!n || v >= a[n - 1]))) {
+        return null;
+    }
+    return spec;
+}
+
+function amountBandText(row) {
+    const band = row && row.age65_amount_band;
+    if (!Number.isInteger(band) || band < 0 || band > 20) return '未核验';
+    return band === 0 ? '0 档（含极小值）' : `第 ${band} 档`;
+}
+
+function temperatureText(value) {
+    return toNumber(value) === null ? '未核验' : `${formatNumber(value, 1)} °C`;
+}
+
+function contrastInk(background) {
+    const [r, g, b] = [1, 3, 5].map(offset => {
+        const v = parseInt(background.slice(offset, offset + 2), 16) / 255;
+        return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) > 0.179 ? '#000' : '#fff';
+}
+
 function getLayerStyle(row, layerKey) {
     if (isScreeningMode()) {
         const score = screeningScore(row);
         if (!rowIsRanked(row)) {
             return { color: '#94a3b8', label: '未进入筛查', valueText: '--' };
         }
+        const field = screeningLayerFields[layerKey];
+        if (field) {
+            const spec = screeningLayerScale(layerKey);
+            const value = row[field];
+            if (!spec || !Number.isFinite(value)) {
+                return { color: '#94a3b8', label: '未核验', valueText: '--' };
+            }
+            const index = spec.breaks.findIndex((end, n) => n > 0 && value <= end);
+            const color = spec.palette[index < 0 ? spec.palette.length - 1 : index - 1];
+            return { color, label: spec.short_label, valueText: formatNumber(value, 1) + spec.unit };
+        }
         const level = safeText(row && row.screening_level, '');
         const colors = {
             Q1: '#16a34a',
-            Q2: '#84cc16',
-            Q3: '#f59e0b',
-            Q4: '#dc2626'
+            Q2: '#f59e0b',
+            Q3: '#dc2626',
+            Q4: '#7f1d1d'
         };
         const fallbackColor = colors[level] || '#2563eb';
         return {
@@ -1130,13 +1263,39 @@ function renderLayerLegend(layerKey) {
 
     let items = [];
     if (isScreeningMode()) {
-        items = [
-            { color: '#dc2626', text: 'Q4：相对脆弱性较高' },
-            { color: '#f59e0b', text: 'Q3：相对脆弱性偏高' },
-            { color: '#84cc16', text: 'Q2：相对脆弱性偏低' },
-            { color: '#16a34a', text: 'Q1：相对脆弱性较低' },
-            { color: '#94a3b8', text: '灰色：筛查证据不足' }
-        ];
+        if (activeRankingStatus === 'unavailable') {
+            legend.textContent = '地图数据未核验';
+            return;
+        }
+        if (screeningLayerFields[layerKey]) {
+            const spec = screeningLayerScale(layerKey);
+            if (!spec) {
+                legend.textContent = '图例未核验';
+                return;
+            }
+            const intro = document.createElement('p');
+            intro.className = 'mb-2';
+            intro.textContent = `${spec.short_label}（${spec.unit}）按全县有效网格分组。颜色深浅只表示相对位置。`;
+            legend.appendChild(intro);
+            spec.palette.forEach((color, index) => {
+                const lower = spec.breaks[index];
+                const upper = spec.breaks[index + 1];
+                if (index > 0 && lower === upper) return;
+                const text = index === 0 ? `≤ ${upper}` : `> ${lower} 至 ${upper}`;
+                items.push({color, text});
+            });
+        } else {
+            items = [
+                { color: '#7f1d1d', text: '75 分及以上' },
+                { color: '#dc2626', text: '50 至不足 75 分' },
+                { color: '#f59e0b', text: '25 至不足 50 分' },
+                { color: '#16a34a', text: '不足 25 分' }
+            ];
+        }
+        items.push({ color: '#94a3b8', text: '未核验或暂缓比较' });
+        if (document.getElementById('togglePublicFacilitiesLayer')?.checked) {
+            items.push({ color: '#0f766e', text: '公共参考点' });
+        }
     } else if (layerKey === 'vulnerability') {
         items = [
             { color: '#1e3a8a', text: '>=80：脆弱性极高' },
@@ -1204,17 +1363,31 @@ function buildInfoWindowHtml(row, style) {
         const coverageCount = q3Dates !== null && localDates !== null
             ? ` (${safeText(q3Dates)}/${safeText(localDates)} 日)`
             : '';
+        const gridText = safeText(row.cell_id);
+        const day = temperatureText(screeningRawValue(row, 'q3_lst_c_mean'));
+        const night = temperatureText(row.night_lst_c);
+        const ageShare = formatPercent(screeningRawValue(row, 'age65_share_pct'), 1);
+        const activeKey = document.getElementById('layerSelect')?.value;
+        let comparison = '';
+        if (activeKey === 'e2sfca_score') {
+            const score = toNumber(row.e2sfca_score);
+            comparison = score === null ? '供需试算未核验'
+                : `七点供需试算 ${formatNumber(score, 1)} 分，无法判断实际路程。`;
+        } else if (activeKey === 'lst_water_adjusted_c') {
+            comparison = `水面温差试算 ${temperatureText(row.lst_water_adjusted_c)}，尚未验证。`;
+        }
         return [
-            '<div class="cr-info-window" style="width:min(320px,calc(100vw - 72px));max-width:320px;padding:10px;">',
-            `<div style="font-weight:700;color:${style.color};margin-bottom:8px;">${escapeHtml(row.community || '--')}</div>`,
-            `<div style="font-size:12px;margin-bottom:4px;">筛查名次：<strong>${escapeHtml(screeningRankLabel(row))}</strong></div>`,
-            `<div style="font-size:12px;margin-bottom:4px;">相对脆弱性筛查得分：<strong>${escapeHtml(formatNumber(screeningScore(row), 1))}</strong></div>`,
-            `<div style="font-size:12px;margin-bottom:4px;">GIS 单元：<strong>${escapeHtml(row.cell_id || '--')}</strong></div>`,
-            `<div style="font-size:12px;margin-bottom:4px;">ASPECT 65+ 占比：<strong>${escapeHtml(formatPercent(screeningRawValue(row, 'age65_share_pct'), 1))}</strong></div>`,
-            `<div style="font-size:12px;margin-bottom:4px;">NASA 历史夏季 LST：<strong>${escapeHtml(formatNumber(screeningRawValue(row, 'q3_lst_c_mean'), 1))} °C</strong></div>`,
-            `<div style="font-size:12px;margin-bottom:4px;">ESA 树木覆盖：<strong>${escapeHtml(formatPercent(screeningRawValue(row, 'tree_cover_pct'), 1))}</strong></div>`,
-            `<div style="font-size:12px;margin-bottom:6px;">Q3 观测覆盖：<strong>${escapeHtml(formatPercent(coverage, 1))}${escapeHtml(coverageCount)}</strong></div>`,
-            '<div style="font-size:12px;color:#475569;border-top:1px solid #e5e7eb;padding-top:6px;">Q3 覆盖仅表示证据质量。省略的临床字段不进入评分。</div>',
+            '<div class="cr-info-window" style="width:min(330px,calc(100vw - 72px));max-width:330px;padding:10px;font-size:15px;">',
+            `<div class="fw-bold mb-1">${escapeHtml(row.community || '--')}</div>`,
+            `<div>社区筛查 ${escapeHtml(screeningRankLabel(row))}（${formatNumber(screeningScore(row), 1)} 分）</div>`,
+            `<div>占比图 ${formatNumber(row.hvi_intensity_score, 1)} 分 · ${escapeHtml(safeText(row.hvi_intensity_rank_label))}</div>`,
+            `<div>估计量图 ${formatNumber(row.risk_burden_score, 1)} 分 · ${escapeHtml(safeText(row.risk_burden_rank_label))}</div>`,
+            `<div class="mt-2">65 岁及以上模型占比 ${ageShare}，估计量 ${amountBandText(row)}</div>`,
+            `<div>白天地表 ${day}，夜间 ${night}</div>`,
+            `<div>树木 ${formatPercent(screeningRawValue(row, 'tree_cover_pct'), 1)}，建成 ${formatPercent(row.built_up_pct, 1)}</div>`,
+            `<div>白天观测覆盖 ${formatPercent(coverage, 1)}${escapeHtml(coverageCount)}</div>`,
+            comparison ? `<div class="mt-2">${comparison}</div>` : '',
+            `<div class="mt-2 text-muted">网格 ${escapeHtml(gridText)} · 同格同分</div>`,
             '</div>'
         ].join('');
     }
@@ -1256,9 +1429,11 @@ function buildInfoWindowHtml(row, style) {
 function clearRiskOverlays() {
     if (!map) {
         riskOverlays = [];
+        facilityOverlays = [];
         riskCoords = {};
         return;
     }
+    if (typeof map.clearInfoWindow === 'function') map.clearInfoWindow();
     riskOverlays.forEach(item => {
         if (item.circle) {
             map.remove(item.circle);
@@ -1267,7 +1442,11 @@ function clearRiskOverlays() {
             map.remove(item.marker);
         }
     });
+    facilityOverlays.forEach(marker => {
+        map.remove(marker);
+    });
     riskOverlays = [];
+    facilityOverlays = [];
     riskCoords = {};
 }
 
@@ -1313,7 +1492,7 @@ function addRiskOverlays(rankings, layerKey) {
 
         const shortName = safeText(row.community, '').slice(0, 4);
         const markerHtml = [
-            `<div style="background:${style.color};color:#fff;border:2px solid #fff;border-radius:16px;`,
+            `<div style="background:${style.color};color:${contrastInk(style.color)};border:2px solid #fff;border-radius:16px;`,
             'padding:4px 8px;font-size:11px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,0.3);',
             'text-align:center;min-width:58px;">',
             `<div>${escapeHtml(shortName)}</div>`,
@@ -1342,6 +1521,51 @@ function addRiskOverlays(rankings, layerKey) {
         riskCoords[row.community] = coords;
         points.push(coords);
     });
+
+    if (isScreeningMode()) {
+        const facToggle = document.getElementById('togglePublicFacilitiesLayer');
+        const showFacilities = facToggle && facToggle.checked;
+        const facilities = (activeRankingMetadata && activeRankingMetadata.public_facilities && Array.isArray(activeRankingMetadata.public_facilities.facilities))
+            ? activeRankingMetadata.public_facilities.facilities
+            : [];
+        if (showFacilities && facilities.length) {
+            facilities.forEach(fac => {
+                if (fac.coordinate_verified !== true) return;
+                const lng = fac.lon_gcj02;
+                const lat = fac.lat_gcj02;
+                if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
+                const pinColor = '#0f766e';
+                const facMarkerHtml = [
+                    `<div style="background:${pinColor};color:#fff;border:2px solid #fff;border-radius:50%;`,
+                    'width:24px;height:24px;line-height:20px;font-size:13px;font-weight:700;',
+                    'text-align:center;box-shadow:0 2px 6px rgba(0,0,0,0.35);">点</div>'
+                ].join('');
+                const facMarker = new AMap.Marker({
+                    position: [lng, lat],
+                    offset: new AMap.Pixel(-12, -12),
+                    content: facMarkerHtml,
+                    zIndex: 150
+                });
+                const facInfoHtml = [
+                    '<div class="cr-info-window" style="width:min(300px,calc(100vw - 72px));max-width:300px;padding:10px;">',
+                    `<div style="font-weight:700;color:${pinColor};margin-bottom:4px;">${escapeHtml(fac.name || '--')}</div>`,
+                    '<div class="mb-1">公共参考点，只核对了位置，不代表服务能力。</div>',
+                    `<div>所属乡镇 <strong>${escapeHtml(fac.township || '--')}</strong></div>`,
+                    `<div class="text-muted">来源 ${escapeHtml(fac.source || '--')}</div>`,
+                    '</div>'
+                ].join('');
+                const facInfo = new AMap.InfoWindow({
+                    isCustom: false,
+                    offset: new AMap.Pixel(0, -16),
+                    content: facInfoHtml
+                });
+                facMarker.on('click', () => facInfo.open(map, [lng, lat]));
+                map.add(facMarker);
+                facilityOverlays.push(facMarker);
+                points.push([lng, lat]);
+            });
+        }
+    }
 
     if (points.length > 0) {
         map.setFitView();
@@ -1379,7 +1603,15 @@ function renderRanking(rankings, layerKey) {
         return;
     }
 
-    rankings.forEach((row, index) => {
+    const axis = isScreeningMode() && ['hvi_intensity', 'risk_burden'].includes(layerKey)
+        ? layerKey : null;
+    const ordered = axis ? [...rankings].sort((a, b) =>
+        (toNumber(a[axis + '_rank'], Infinity) - toNumber(b[axis + '_rank'], Infinity))) : rankings;
+    if (isScreeningMode()) {
+        const title = axis === 'hvi_intensity' ? '占比图排名' : axis ? '估计量图排名' : '社区三项筛查排名';
+        setIconHeading('communityRankingHeading', 'bi bi-list-ol', title);
+    }
+    ordered.forEach((row, index) => {
         const rankingEligible = rowIsRanked(row);
         const coordinateAvailable = rowHasMapCoordinate(row);
         const style = getLayerStyle(row, layerKey);
@@ -1403,6 +1635,7 @@ function renderRanking(rankings, layerKey) {
         badge.textContent = isScreeningMode()
             ? (rankingEligible ? screeningRankLabel(row, index) : '未进入筛查')
             : (rankingEligible && row.rank ? `#${row.rank}` : '未排名');
+        if (axis && rankingEligible) badge.textContent = safeText(row[axis + '_rank_label'], '未核验');
         const strong = document.createElement('strong');
         strong.textContent = row.community || '--';
         left.appendChild(badge);
@@ -1411,7 +1644,9 @@ function renderRanking(rankings, layerKey) {
         const level = document.createElement('span');
         level.className = 'badge';
         level.style.backgroundColor = style.color;
-        level.textContent = style.label;
+        if (isScreeningMode()) level.style.color = contrastInk(style.color);
+        level.textContent = isScreeningMode() && rankingEligible && screeningLayerFields[layerKey]
+            ? style.valueText : style.label;
 
         title.appendChild(left);
         title.appendChild(level);
@@ -1423,9 +1658,9 @@ function renderRanking(rankings, layerKey) {
         } else if (isScreeningMode()) {
             const coordinateText = coordinateAvailable ? '' : ' | 无可用地图坐标';
             info.textContent = [
-                `筛查得分 ${formatNumber(screeningScore(row), 1)}`,
-                `GIS 单元 ${safeText(row.cell_id, '--')}`,
-                `ASPECT 65+ ${formatPercent(screeningRawValue(row, 'age65_share_pct'), 1)}`
+                `占比图 ${formatNumber(row.hvi_intensity_score, 1)} 分`,
+                `估计量图 ${formatNumber(row.risk_burden_score, 1)} 分`,
+                `65 岁及以上 ${formatPercent(screeningRawValue(row, 'age65_share_pct'), 1)} · ${amountBandText(row)}`
             ].join(' | ') + coordinateText;
         } else if (!rankingEligible) {
             const coordinateText = row.coordinate_available === true ? '' : ' | 无坐标';
@@ -1493,22 +1728,31 @@ function renderProfileDataStatus(summary) {
         ), '探索性空间证据未通过可用性检查。');
         // 整体证据不可用时优先解释失败原因，避免把“0 个社区”误读成有效结果。
         const parts = activeRankingStatus === 'unavailable'
-            ? [`探索性筛查证据不可用：${unavailableReason}`]
-            : [`当前为探索性空间筛查：${screenedCount} 个社区按开放地理证据计算相对脆弱性筛查得分。`];
-        parts.push(
-            '省略的临床字段不进入评分。',
-            '本模式不提供预计额外就诊、SIR、热点显著性、Impact × Likelihood 或医疗资源建议。',
-            'Q3 覆盖率只展示证据质量，不参与评分。'
-        );
+            ? [`地图资料未核验。${unavailableReason}`]
+            : [`本次比较 ${screenedCount} 个社区的历史资料。`];
+        if (activeRankingStatus === 'unavailable') {
+            alert.className = 'alert alert-warning mt-3 mb-0';
+            alert.textContent = parts.join(' ');
+            return;
+        }
         if (excluded > 0) {
             parts.push(`${excluded} 个社区因空间证据不完整未进入筛查。`);
         }
-        if (activeRankingMetadata.weather_context_available === false) {
-            parts.push('实时天气上下文不可用，但未参与本筛查，排名仍可使用。');
+        const reference = activeRankingMetadata.current_reference;
+        const stamp = Date.parse(reference?.observed_at);
+        const observed = reference?.data_source === 'QWeather' && reference.observed_at_kind === 'observation';
+        const modeled = reference?.data_source === 'Open-Meteo' && reference.observed_at_kind === 'model_valid_time';
+        if (activeRankingMetadata.weather_context_available !== true ||
+                (!observed && !modeled) || reference?.temperature_unit !== '°C' ||
+                !Number.isFinite(reference?.temperature) || !Number.isFinite(stamp)) {
+            parts.push('暂时没有可核验的县域气温。历史排名仍可使用，不受当前天气影响。');
+        } else {
+            // 当次气象时刻以北京时间显示，沿用全页的 ISO 日期格式。
+            const localTime = new Date(stamp + 8 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+            const source = modeled ? 'Open-Meteo 模型估计' : '和风实况';
+            parts.push(`都昌县公共参考点 ${localTime}（北京时间）${source} ${reference.temperature}°C。气温只供参考，不参与历史排名。`);
         }
-        alert.className = activeRankingStatus === 'unavailable'
-            ? 'alert alert-warning mt-3 mb-0'
-            : 'alert alert-info mt-3 mb-0';
+        alert.className = 'alert alert-info mt-3 mb-0';
         alert.textContent = parts.join(' ');
         return;
     }
@@ -1573,6 +1817,23 @@ function renderSummary(summary) {
             uniqueCells.size
         ), '--');
         document.getElementById('kpiScreeningCoverage').textContent = formatPercent(coverageMedian, 1);
+        const dualRho = firstAvailable(
+            summary.dual_axis_spearman_rho,
+            activeRankingMetadata.dual_axis_summary && activeRankingMetadata.dual_axis_summary.dual_axis_spearman_rho
+        );
+        const looHviMin = firstAvailable(
+            summary.leave_one_out_min_hvi_rho,
+            activeRankingMetadata.leave_one_out_rank_stability && activeRankingMetadata.leave_one_out_rank_stability.min_hvi_intensity_spearman_rho
+        );
+        const looBurdenMin = firstAvailable(
+            summary.leave_one_out_min_burden_rho,
+            activeRankingMetadata.leave_one_out_rank_stability?.min_risk_burden_spearman_rho
+        );
+        const dualRhoEl = document.getElementById('kpiScreeningDualRho');
+        const looMinEl = document.getElementById('kpiScreeningLooMin');
+        if (dualRhoEl) dualRhoEl.textContent = dualRho !== null ? formatNumber(dualRho, 3) : '--';
+        if (looMinEl) looMinEl.textContent = [looHviMin, looBurdenMin].every(Number.isFinite)
+            ? formatNumber(Math.min(looHviMin, looBurdenMin), 3) : '--';
 
         const metaParts = ['探索性空间筛查'];
         const bundle = activeRankingMetadata.bundle;
@@ -1622,8 +1883,9 @@ function renderSummary(summary) {
     if (summary.window_days) {
         metaParts.push(`窗口 ${summary.window_days} 天`);
     }
-    if (summary.matched_records !== undefined && summary.total_records !== undefined) {
-        metaParts.push(`病例 ${summary.matched_records}/${summary.total_records}`);
+    if (summary.historical_window_queried === true &&
+            Number.isInteger(summary.matched_records) && Number.isInteger(summary.total_records)) {
+        metaParts.push(`匹配就诊记录 ${summary.matched_records}/${summary.total_records}`);
     }
     document.getElementById('analysisMeta').textContent = metaParts.length ? metaParts.join(' | ') : '分析完成';
     renderProfileDataStatus(summary);
@@ -1807,7 +2069,7 @@ function renderScreeningDetailTable(rankings) {
     if (!rankings || rankings.length === 0) {
         appendTablePlaceholder(
             'screeningDetailTableBody',
-            9,
+            14,
             '暂无可用的探索性筛查证据。'
         );
         return;
@@ -1837,16 +2099,25 @@ function renderScreeningDetailTable(rankings) {
         const dateCount = q3Dates !== null && localDates !== null
             ? ` (${safeText(q3Dates)}/${safeText(localDates)} 日)`
             : '';
-        const lst = screeningRawValue(row, 'q3_lst_c_mean');
+        const hviVal = toNumber(row.hvi_intensity_score, null);
+        const burdenVal = toNumber(row.risk_burden_score, null);
+        const day = temperatureText(screeningRawValue(row, 'q3_lst_c_mean'));
+        const night = temperatureText(row.night_lst_c);
+
         const cells = [
             rankingEligible ? screeningRankLabel(row, index) : '未进入筛查',
             safeText(row.community, '--'),
             rankingEligible ? formatNumber(screeningScore(row), 1) : '--',
+            hviVal === null ? '--' : `${formatNumber(hviVal, 1)} (${safeText(row.hvi_intensity_rank_label, '--')})`,
+            burdenVal === null ? '--' : `${formatNumber(burdenVal, 1)} (${safeText(row.risk_burden_rank_label, '--')})`,
             safeText(row.cell_id, '--'),
             formatPercent(screeningRawValue(row, 'age65_share_pct'), 1),
-            lst === null ? '--' : `${formatNumber(lst, 1)} °C`,
+            rankingEligible ? amountBandText(row) : '--',
+            rankingEligible ? `${day} / ${night}` : '--',
+            formatPercent(row.built_up_pct, 1),
             formatPercent(screeningRawValue(row, 'tree_cover_pct'), 1),
             `${formatPercent(screeningRawValue(row, 'q3_coverage_pct'), 1)}${dateCount}`,
+            rankingEligible ? safeText(row.dual_axis_profile, '--') : '--',
             rankingEligible ? '已进入筛查' : screeningExclusionReason(row)
         ];
         cells.forEach(value => {
@@ -1867,8 +2138,8 @@ function renderMethodology(lines) {
         : ['暂无方法说明'];
     if (isScreeningMode()) {
         const requiredNotes = [
-            '筛查定位：结果是社区间的探索性相对脆弱性与筛查优先序，不是临床风险、真实个人暴露或资源配置结论。',
-            '评分结构：ASPECT 65+ 占比、NASA 历史夏季地表温度与 ESA 低树木覆盖三个主题等权合成。',
+            '社区筛查按三项相对排名等权比较。两张网格图另用固定刻度。',
+            '网格图的昼夜热环境占 40%，65 岁及以上模型占比或估计量档占 40%，地表覆盖占 20%。',
             'Q3 观测覆盖率只用于证据质量展示，不进入评分。',
             '省略的临床字段不进入评分；本模式不产生预计额外就诊、SIR、Gi* 热点、Impact × Likelihood 或医疗资源建议。'
         ];
@@ -1935,12 +2206,16 @@ function appendBlockPlaceholder(elementId, message) {
 
 function clearRiskResults(errorCode) {
     const weatherUnavailable = errorCode === 'weather_unavailable';
-    const unavailableText = weatherUnavailable ? '天气更新中，暂不显示。' : '暂时无法加载。';
+    const unavailableText = weatherUnavailable ? '天气更新中，暂不显示。'
+        : (errorCode === 'unverified' ? '地图资料未核验，暂不显示。' : '暂时无法加载。');
 
     riskRows = [];
+    activeRankingStatus = 'unavailable';
+    activeRankingMetadata = {};
     clearRiskOverlays();
-    if (map && typeof map.clearInfoWindow === 'function') {
-        map.clearInfoWindow();
+    if (isScreeningMode()) {
+        document.getElementById('layerSelect').disabled = true;
+        renderLayerLegend('risk_index');
     }
 
     document.getElementById('analysisMeta').textContent = weatherUnavailable ? '数据更新中' : '加载失败';
@@ -1951,7 +2226,7 @@ function clearRiskResults(errorCode) {
     if (refreshButton) refreshButton.disabled = false;
     if (refreshLabel) {
         refreshLabel.textContent = isScreeningMode()
-            ? '重新加载探索性筛查'
+            ? '重新加载地图'
             : '重新加载社区分析';
     }
     const profileAlert = document.getElementById('profileDataAlert');
@@ -1978,7 +2253,9 @@ function clearRiskResults(errorCode) {
         'kpiScreeningCommunities',
         'kpiScreeningMaxScore',
         'kpiScreeningCells',
-        'kpiScreeningCoverage'
+        'kpiScreeningCoverage',
+        'kpiScreeningDualRho',
+        'kpiScreeningLooMin'
     ].forEach(elementId => {
         const element = document.getElementById(elementId);
         if (element) element.textContent = '--';
@@ -2000,7 +2277,9 @@ function clearRiskResults(errorCode) {
     appendTablePlaceholder('equityQuartileBody', 5, unavailableText);
     appendBlockPlaceholder('equityPriorityList', unavailableText);
     appendTablePlaceholder('detailTableBody', 13, unavailableText);
-    appendTablePlaceholder('screeningDetailTableBody', 9, unavailableText);
+    appendTablePlaceholder('screeningDetailTableBody', 14, unavailableText);
+    appendBlockPlaceholder('dualAxisComparisonBody', unavailableText);
+    appendBlockPlaceholder('poyangAndAccessSummary', unavailableText);
 
     const methodology = document.getElementById('methodologyList');
     clearElement(methodology);
@@ -2024,6 +2303,8 @@ function redrawCurrentRiskMap() {
     renderLayerLegend(activeLayerKey);
     if (mapReady && riskRows && riskRows.length > 0) {
         addRiskOverlays(riskRows, activeLayerKey);
+    } else {
+        clearRiskOverlays();
     }
 }
 
@@ -2126,6 +2407,101 @@ function renderCharts(rankings, summary) {
     });
 }
 
+function screeningPayloadVerified(metadata, rows) {
+    if (!['available', 'partial'].includes(activeRankingStatus)
+        || metadata?.status !== activeRankingStatus
+        || metadata?.spatial_fusion?.status !== 'available'
+        || metadata?.water_lst_correction?.used_for_primary !== false
+        || metadata?.network_accessibility_summary?.reference_only !== true
+        || metadata?.clinical_outputs_enabled !== false
+        || !Object.keys(screeningLayerFields).every(key => screeningLayerScale(key))
+        || !Array.isArray(rows)) return false;
+
+    const cells = new Map();
+    let eligible = 0;
+    for (const row of rows) {
+        if (row?.ranking_eligible === false) {
+            if (row.screening_score != null || row.hvi_intensity_score != null || row.risk_burden_score != null) return false;
+            continue;
+        }
+        if (!rowIsRanked(row) || !row.cell_id || !Number.isFinite(row.night_lst_c)
+            || amountBandText(row) === '未核验'
+            || row.age65_amount_band / 20 !== row.amount01
+            || ![row.hvi_intensity_score, row.risk_burden_score, row.screening_score]
+                .every(v => Number.isFinite(v) && v >= 0 && v <= 100)) return false;
+        const signature = [row.hvi_intensity_score, row.risk_burden_score, row.amount01,
+            row.night_lst_c, row.screening_score, row.hvi_intensity_rank, row.risk_burden_rank].join('|');
+        if (cells.has(row.cell_id) && cells.get(row.cell_id) !== signature) return false;
+        cells.set(row.cell_id, signature);
+        eligible += 1;
+    }
+    return eligible > 0 && eligible === metadata.eligible_community_count
+        && cells.size === metadata.unique_cell_count;
+}
+
+function renderDualAxisAndFusionPanels(metadata, rows) {
+    const dualContainer = document.getElementById('dualAxisComparisonBody');
+    const comparisonContainer = document.getElementById('poyangAndAccessSummary');
+    const grouped = new Map();
+    for (const row of rows.filter(rowIsRanked)) {
+        if (!grouped.has(row.cell_id)) grouped.set(row.cell_id, {row, names: []});
+        grouped.get(row.cell_id).names.push(row.community);
+    }
+    function appendLine(parent, text, className = 'mb-2') {
+        const line = document.createElement('p');
+        line.className = className;
+        line.textContent = text;
+        parent.appendChild(line);
+    }
+    const dual = metadata.dual_axis_summary || {};
+    if (dualContainer) {
+        clearElement(dualContainer);
+        appendLine(dualContainer, '两图各用 40% 的昼夜热环境与 20% 的地表覆盖，另外 40% 分别用老年人口占比或估计量档。');
+        const common = dual.overlap?.['100'];
+        if (Number.isInteger(common) && Number.isInteger(dual.scored)) {
+            appendLine(dualContainer, `全县 ${dual.scored} 格参与比较。两图各取前 100 格，只有 ${common} 格重合。`);
+        }
+        appendLine(dualContainer, `本次覆盖 ${grouped.size} 个网格。同格社区只列一次，各看前五格。`, 'mb-2 fw-semibold');
+        const columns = document.createElement('div');
+        columns.className = 'row g-3';
+        for (const [label, axis] of [['占比图', 'hvi_intensity'], ['估计量图', 'risk_burden']]) {
+            const column = document.createElement('div');
+            column.className = 'col-12 col-md-6';
+            appendLine(column, label, 'mb-1 fw-bold');
+            const ranked = [...grouped.values()].sort((a, b) => b.row[axis + '_score'] - a.row[axis + '_score']);
+            for (const {row, names} of ranked.slice(0, 5)) {
+                const value = formatNumber(row[axis + '_score'], 1);
+                appendLine(column, `第 ${row[axis + '_rank']} · ${value} 分 · ${names.join('、')}`);
+            }
+            const first = dual['top10_' + axis + '_cells']?.[0];
+            if (first?.cell_id && Number.isFinite(first.score)) {
+                appendLine(column, `全县首格 ${first.cell_id}，${formatNumber(first.score, 1)} 分`, 'text-muted mb-1');
+            }
+            columns.appendChild(column);
+        }
+        dualContainer.appendChild(columns);
+    }
+    if (comparisonContainer) {
+        clearElement(comparisonContainer);
+        const water = metadata.water_lst_correction || {};
+        const facilities = (metadata.public_facilities?.facilities || []).filter(f => f.coordinate_verified === true);
+        appendLine(comparisonContainer, '水面温差试算尚未验证，不能代表岸上实测温度。水面占比达到 50% 的格子暂缓比较。');
+        if ([water.shoreline_cell_count, water.shoreline_raw_lst_mean_c, water.shoreline_adjusted_lst_mean_c].every(Number.isFinite)) {
+            appendLine(comparisonContainer, `水面占比 20% 至不足 50% 的 ${water.shoreline_cell_count} 格里，白天地表温度均值为 ${temperatureText(water.shoreline_raw_lst_mean_c)}，试算均值为 ${temperatureText(water.shoreline_adjusted_lst_mean_c)}。`);
+        }
+        appendLine(comparisonContainer, '七个公共参考点仅用于供需试算。连接相邻网格中心的线不能用来导航，人口密度代理仅在这项试算里使用。');
+        if (facilities.length) {
+            const details = document.createElement('details');
+            const summary = document.createElement('summary');
+            summary.textContent = `查看 ${facilities.length} 个公共参考点`;
+            details.appendChild(summary);
+            appendLine(details, '公共参考点，只核对了位置，不代表服务能力。', 'mt-2');
+            facilities.forEach(fac => appendLine(details, safeText(fac.name), 'mb-1'));
+            comparisonContainer.appendChild(details);
+        }
+    }
+}
+
 function loadRiskMap() {
     const analysisDate = document.getElementById('analysisDate').value;
     const windowDays = document.getElementById('windowDays').value;
@@ -2211,12 +2587,22 @@ function loadRiskMap() {
         riskRows = Array.isArray(rankingPayload.rankings)
             ? rankingPayload.rankings
             : (Array.isArray(data.rankings) ? data.rankings : []);
+        // 接口返回成功仍可能代表证据缺失。清除上次图层和榜单，保留明确的未核验状态。
+        if (isScreeningMode() && !screeningPayloadVerified(activeRankingMetadata, riskRows)) {
+            const reason = activeRankingMetadata.reason || '地图证据不完整，暂不显示。';
+            clearRiskResults('unverified');
+            activeRankingMetadata = {reason};
+            document.getElementById('analysisMeta').textContent = '未核验';
+            renderProfileDataStatus({});
+            return;
+        }
         const activeLayerKey = document.getElementById('layerSelect').value;
         redrawCurrentRiskMap();
         renderRanking(riskRows, activeLayerKey);
         renderSummary(summary);
         if (isScreeningMode()) {
             renderScreeningDetailTable(riskRows);
+            renderDualAxisAndFusionPanels(activeRankingMetadata, riskRows);
             renderMethodology(screeningMethodologyFromMetadata(activeRankingMetadata));
         } else {
             renderImpactLikelihoodMatrix(data.impact_likelihood_matrix || {});
@@ -2265,6 +2651,13 @@ if (layerSelect) {
     });
 }
 
+const togglePublicFacilitiesLayer = document.getElementById('togglePublicFacilitiesLayer');
+if (togglePublicFacilitiesLayer) {
+    togglePublicFacilitiesLayer.addEventListener('change', function() {
+        redrawCurrentRiskMap();
+    });
+}
+
 if (map) {
     map.on('complete', function() {
         mapReady = true;
@@ -2286,5 +2679,6 @@ if (document.readyState === 'loading') {
 } else {
     initializeCommunityRiskPage();
 }
+{% endif %}
 </script>
 {% endblock %}

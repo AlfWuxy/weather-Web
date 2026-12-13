@@ -195,7 +195,7 @@ def action_select():
     return _handle_action_select()
 
 
-@bp.route('/action/state', methods=['GET'], endpoint='action_state')
+@bp.route('/action/state', methods=['GET', 'POST'], endpoint='action_state')
 @limiter.limit(lambda: current_app.config.get('RATE_LIMIT_CONFIRM', '30 per hour'), key_func=rate_limit_key)
 def action_state():
     """当日行动链状态（按钮变色/轮询）"""
@@ -260,7 +260,7 @@ def elder_token_select(token):
     return _handle_action_select(token=token)
 
 
-@bp.route('/e/<token>/state', methods=['GET'], endpoint='elder_token_state')
+@bp.route('/e/<token>/state', methods=['GET', 'POST'], endpoint='elder_token_state')
 @limiter.limit(lambda: current_app.config.get('RATE_LIMIT_CONFIRM', '30 per hour'), key_func=rate_limit_key)
 def elder_token_state(token):
     token = sanitize_input(token, max_length=200)
@@ -348,7 +348,7 @@ def cooling_feedback(resource_id):
             return jsonify({'error': 'unauthorized'}), 401
         return redirect(url_for('public.login'))
 
-    resource = CoolingResource.query.get_or_404(resource_id)
+    resource = db.get_or_404(CoolingResource, resource_id)
     payload = request.get_json(silent=True) if request.is_json else None
     if isinstance(payload, dict):
         code = payload.get('code')

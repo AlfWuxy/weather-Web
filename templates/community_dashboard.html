@@ -4,6 +4,7 @@
 
 {% block title %}社区工作台 · 宜老天气通{% endblock %}
 
+{% from "partials/community_clock.html" import clock_attrs, clock_notice, dated %}
 {% block content %}
 <div class="container my-4">
     <div class="row mb-3">
@@ -16,7 +17,7 @@
     {% if snapshots %}
         <div class="row g-4">
             {% for item in snapshots %}
-                <div class="col-12">
+                <div class="col-12" {{ clock_attrs(item.weather_window, item.neutral_message) }}>
                     <div class="card shadow-sm">
                         <div class="card-header bg-light d-flex align-items-center justify-content-between flex-wrap gap-2">
                             <div>
@@ -36,9 +37,11 @@
                             </div>
                         </div>
                         <div class="card-body">
+                            {{ clock_notice(item.weather_window) }}
                             {% if item.weather_available %}
-                            <div class="alert alert-light border py-2 px-3" role="status">
-                                <strong>本地基础热风险：{{ item.risk_label }}</strong> · 天气来源：{{ item.weather_source_label }}
+                            <div data-family-current class="alert alert-light border py-2 px-3" role="status">
+                                <strong>县域天气行动参考：{{ item.risk_label }}</strong> · 天气来源：{{ item.weather_source_label }}
+                                <br>{{ item.reference_line }}
                                 {% if not item.public_share_ready %}
                                 <br>当前数据只供本页查看；微信群与公共传播内容待新鲜、完整的和风天气实况恢复后生成。
                                 {% endif %}
@@ -118,8 +121,8 @@
                                     {% endif %}
                                     <h6 class="mb-2">群发模板复制</h6>
                                     {% if item.public_share_ready %}
-                                    <textarea class="form-control mb-2" rows="5" id="groupMessage-{{ loop.index }}" readonly>{{ item.group_message }}</textarea>
-                                    <button class="btn btn-outline-primary btn-sm copy-community" data-target="groupMessage-{{ loop.index }}">
+                                    <textarea class="form-control mb-2" rows="5" id="groupMessage-{{ loop.index }}" readonly data-family-message>{{ dated(item.weather_window, item.group_message) }}</textarea>
+                                    <button class="btn btn-outline-primary btn-sm copy-community" data-target="groupMessage-{{ loop.index }}" data-family-copy disabled>
                                         <i class="bi bi-clipboard"></i> 复制群发模板
                                     </button>
                                     {% else %}
@@ -184,30 +187,7 @@ document.addEventListener('DOMContentLoaded', function () {
             }
         });
     });
-
-    document.querySelectorAll('.copy-community').forEach(btn => {
-        btn.addEventListener('click', async () => {
-            const targetId = btn.dataset.target;
-            const textarea = document.getElementById(targetId);
-            if (!textarea) return;
-            try {
-                const ok = window.CWClipboard && typeof window.CWClipboard.copyText === 'function'
-                    ? await window.CWClipboard.copyText(textarea.value)
-                    : false;
-                if (!ok) {
-                    throw new Error('copy_failed');
-                }
-                btn.classList.add('btn-success');
-                btn.textContent = '已复制';
-                setTimeout(() => {
-                    btn.classList.remove('btn-success');
-                    btn.innerHTML = '<i class="bi bi-clipboard"></i> 复制群发模板';
-                }, 1200);
-            } catch (err) {
-                alert('复制失败，请手动选择文本');
-            }
-        });
-    });
 });
 </script>
+<script defer src="{{ url_for('static', filename='js/forecast_expiry.js') }}"></script>
 {% endblock %}

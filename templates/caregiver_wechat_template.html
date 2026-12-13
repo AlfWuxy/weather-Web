@@ -8,7 +8,7 @@
         <div class="col-12 d-flex flex-wrap justify-content-between align-items-center">
             <div>
                 <h2><i class="bi bi-wechat"></i> 照护人微信模板</h2>
-                <p class="text-muted mb-0">仅包含短码与行动链接，不含个人身份信息。</p>
+                <p class="text-muted mb-0">只转给对应家人。短码与行动链接用于打开这份记录，请勿公开。</p>
             </div>
             <a class="btn btn-outline-secondary" href="{{ url_for('user.caregiver_dashboard') }}">
                 <i class="bi bi-arrow-left"></i> 返回工作台
@@ -16,19 +16,23 @@
         </div>
     </div>
 
-    <div class="card shadow-sm">
+    <div class="card shadow-sm"{% if weather_window %} data-family-clock data-server-ms="{{ weather_window.now }}" data-deadline-ms="{{ weather_window.until }}" data-neutral-message="{{ neutral_message | e }}"{% endif %}>
         <div class="card-header bg-light">
             <h5 class="mb-0">可直接转发的文本</h5>
         </div>
         <div class="card-body">
+            {% if weather_window %}
+            <p hidden data-family-expired role="status" tabindex="-1" class="alert alert-warning">天气已到期。下方只保留行动入口和短码。</p>
+            <p data-family-current>转发前请核对时间。都昌时间 {{ weather_window.label }} 后要重新查天气。</p>
+            {% endif %}
             {% if not weather_available %}
             <div class="alert alert-warning" role="status">
-                <strong>天气更新中</strong><br>
+                <strong>{{ '天气更新中' if county_reference else '请另查家人所在地的天气与预警' }}</strong><br>
                 风险等级暂不显示。你仍可复制行动链接和短码，提醒对方完成安全确认或求助。
             </div>
             {% endif %}
-            <textarea class="form-control" rows="10" id="wechatMessage" readonly>{{ message }}</textarea>
-            <button class="btn btn-primary mt-3" type="button" id="copyMessage">
+            <textarea class="form-control" rows="10" id="wechatMessage" data-family-message readonly>{{ message }}</textarea>
+            <button class="btn btn-primary mt-3" type="button" id="copyMessage"{% if weather_window %} disabled data-family-copy{% endif %}>
                 <i class="bi bi-clipboard"></i> {% if weather_available %}复制文本{% else %}复制行动链接说明{% endif %}
             </button>
             <div class="text-muted small mt-2">建议提醒对方进入链接并输入短码完成确认。</div>
@@ -36,20 +40,42 @@
     </div>
 </div>
 
+<script defer src="{{ url_for('static', filename='js/forecast_expiry.js') }}"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     const btn = document.getElementById('copyMessage');
-    const textarea = document.getElementById('wechatMessage');
-    if (!btn || !textarea) return;
-    btn.addEventListener('click', function () {
-        textarea.select();
-        document.execCommand('copy');
-        btn.classList.add('btn-success');
-        btn.textContent = '已复制';
-        setTimeout(() => {
-            btn.classList.remove('btn-success');
-            btn.innerHTML = '<i class="bi bi-clipboard"></i> 复制文本';
-        }, 1200);
+    const box = document.getElementById('wechatMessage');
+    if (!btn || !box) return;
+    const root = btn.closest('[data-family-clock]');
+    let pending = false;
+    const reset = function () {
+        btn.classList.remove('btn-success');
+        btn.textContent = root && root.dataset.retired !== 'true' ? '复制文本' : '复制行动链接说明';
+        pending = false;
+    };
+    btn.addEventListener('click', async function () {
+        if (pending) return;
+        pending = true;
+        const original = box.value;
+        let ok = false;
+        try {
+            if (window.CWClipboard?.copyText) {
+                ok = await window.CWClipboard.copyText(original);
+            } else {
+                box.select();
+                ok = document.execCommand('copy');
+            }
+        } catch (_) { ok = false; }
+        if (original !== box.value) {
+            btn.textContent = '原天气已到期，请重新复制';
+        } else if (ok) {
+            btn.classList.add('btn-success');
+            btn.textContent = '已复制';
+        } else {
+            box.select();
+            btn.textContent = '未能确认复制，请手动复制';
+        }
+        setTimeout(reset, 2400);
     });
 });
 </script>

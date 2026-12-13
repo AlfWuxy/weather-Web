@@ -54,10 +54,11 @@ function request({ method, path, token, data }) {
   });
 }
 
-async function api({ method, path, token, data }) {
+async function api({ method, path, token, data, includeMeta = false }) {
   const res = await request({ method, path, token, data });
   if (res.statusCode === 401) {
-    clearTokenAndRebind();
+    // 旧请求返回 401 时，不能清掉重新绑定后的新令牌。
+    if (token && token === (wx.getStorageSync('api_token') || '').trim()) clearTokenAndRebind();
     throw createApiError('unauthorized', 'token', 401);
   }
   const body = res.data && typeof res.data === 'object' && !Array.isArray(res.data)
@@ -69,11 +70,11 @@ async function api({ method, path, token, data }) {
     const code = body.error || body.message || 'service_request_failed';
     throw createApiError(code, 'service', res.statusCode);
   }
-  if (!body.success) {
+  if (body.success !== true) {
     const code = body.error || body.message || 'invalid_service_response';
     throw createApiError(code, 'service', res.statusCode);
   }
-  return body.data;
+  return includeMeta ? body : body.data;
 }
 
 function isUnauthorizedError(error) {

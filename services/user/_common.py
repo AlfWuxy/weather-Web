@@ -6,11 +6,14 @@ from urllib.parse import urlsplit, urlunsplit
 
 from flask import current_app, flash, has_app_context, url_for
 from flask_login import current_user
+from sqlalchemy import or_
 
 from core.extensions import db
-from core.db_models import Pair, PairActionToken, PairLink
+from core.heat_inputs import heat_notice, outdoor_notices
+from core.db_models import CoolingResource, Pair, PairActionToken, PairLink
 from core.security import hash_pair_token, hash_short_code
 from core.time_utils import utcnow
+from services.cooling_service import compute_verify_status
 from utils.validators import sanitize_input
 
 
@@ -73,30 +76,170 @@ def _relay_stage_rank(stage):
         return 0
 
 
-def _action_plan(risk_label):
+def _is_cold_action_context(risk_label, weather_data=None, heat_result=None):
+    """只依据当前可核实的低温信号。单独的旧等级或无日期极值不推出低温。"""
+    if isinstance(heat_result, dict):
+        if heat_result.get('mode') == 'cold' or 'cold' in (heat_result.get('active_hazards') or []):
+            return True
+    return bool(outdoor_notices(weather_data).get('cold'))
+
+
+def _cold_action_plan(risk_label):
+    """18°C 是 WHO 寒冷季节的一般室内参考，老人所需温度可能更高。
+
+    https://www.ncbi.nlm.nih.gov/books/NBK535281/table/fm-ch1.tab1/
+    """
+    return [
+        {
+            'id': 'cold_morning_peak',
+            'title': '核对往返时段的低温和风力',
+            'detail': '准备保暖衣物，先查路况，再和家人确认接送或改期安排。',
+        },
+        {
+            'id': 'cold_indoor_warmth',
+            'title': '测一测室温，冷季一般可参考 18°C',
+            'detail': '老人可能需要更暖的环境。核对家中保暖条件和取暖设备。',
+        },
+        {
+            'id': 'cold_bp_meds',
+            'title': '按医嘱用药，切勿自行停药',
+            'detail': '核对余药和复诊安排。如需调整，请联系医生或药师。',
+        },
+    ]
+
+
+def _heat_action_plan(risk_label):
+    """沿用既有行动码。不能由户外温度推断室内风扇条件或避暑点已开放。"""
     if risk_label == '极高':
         return [
-            {'id': 'stay_cool', 'title': '留在有降温条件的室内', 'detail': '尽量避免外出，保持室内通风降温。'},
-            {'id': 'contact_now', 'title': '立即联系照护人/邻里', 'detail': '提前告知今日风险与行动安排。'},
-            {'id': 'cooling_center', 'title': '条件不足时优先去避暑点', 'detail': '优先选择就近、开放的避暑场所。'}
+            {'id': 'stay_cool', 'title': '优先留在凉爽的室内', 'detail': '核对室温和降温设备，暂缓非必要的户外活动。'},
+            {'id': 'contact_now', 'title': '联系家人或邻里', 'detail': '确认对方能否帮忙，约好下一次联系时间。'},
+            {'id': 'cooling_center', 'title': '提前确认能去哪里避暑', 'detail': '先核实场所是否开放，再安排往返和陪同。'},
         ]
     if risk_label == '高风险':
         return [
-            {'id': 'stay_indoor', 'title': '尽量待在阴凉通风处', 'detail': '避开正午高温时段外出。'},
-            {'id': 'hydrate', 'title': '少量多次补水', 'detail': '身边备好水或淡盐饮品。'},
-            {'id': 'check_in', 'title': '安排每日确认', 'detail': '与家人/邻里保持联系。'}
+            {'id': 'stay_indoor', 'title': '避开最热的时段', 'detail': '出门前核对往返的气温和沿途可休息的地方。'},
+            {'id': 'hydrate', 'title': '提前备好饮用水', 'detail': '如有饮水限制，按医生的安排执行。'},
+            {'id': 'check_in', 'title': '约好今天的联系时间', 'detail': '和家人商量，若临时需要帮助可以联系谁。'},
         ]
     if risk_label == '中风险':
         return [
-            {'id': 'avoid_sun', 'title': '减少连续暴晒', 'detail': '户外活动分段进行。'},
-            {'id': 'cooling', 'title': '准备降温物品', 'detail': '风扇、湿毛巾或遮阳物品。'},
-            {'id': 'watch_signs', 'title': '关注体感变化', 'detail': '感到不适及时休息。'}
+            {'id': 'avoid_sun', 'title': '减少连续暴晒', 'detail': '核对往返时段的气温，安排途中休息。'},
+            {'id': 'cooling', 'title': '准备遮阳降温物品', 'detail': '核对室温和降温条件，天气炎热时不要只靠电风扇。'},
+            {'id': 'watch_signs', 'title': '留意身体感受', 'detail': '不舒服时及时停下休息，必要时寻求帮助。'},
         ]
     return [
-        {'id': 'water', 'title': '规律补水', 'detail': '保持日常饮水习惯。'},
-        {'id': 'ventilate', 'title': '室内通风', 'detail': '早晚开窗换气。'},
-        {'id': 'shade', 'title': '适度遮阳', 'detail': '外出注意遮阳防晒。'}
+        {'id': 'water', 'title': '核对出行所需物品', 'detail': '按平时安排备水，如有饮水限制请遵医嘱。'},
+        {'id': 'ventilate', 'title': '先核对室外空气', 'detail': '结合当地空气质量提示和室内外温度决定是否开窗。'},
+        {'id': 'shade', 'title': '根据往返天气安排出行', 'detail': '出发前再查看当地预警和天气变化。'},
     ]
+
+
+def _action_plan(risk_label, *, weather_data=None, heat_result=None):
+    """依据本次计算的驱动项给建议，空气或风单独突出时不能套用防暑模板。"""
+    if risk_label not in HEAT_RISK_LABELS.values():
+        return []
+    result = heat_result if isinstance(heat_result, dict) else {}
+    if result.get('risk_level') == 'unavailable':
+        return []
+    active = set(result.get('active_hazards') or [])
+    if _is_cold_action_context(risk_label, weather_data, result):
+        active.add('cold')
+    if 'heat' in active or not active:
+        actions = _heat_action_plan(risk_label)
+    else:
+        actions = []
+    if 'cold' in active:
+        cold = _cold_action_plan(risk_label)
+        actions = [cold[0], actions[0], cold[1]] if actions else cold
+    if 'air' in active:
+        actions.insert(0, {
+            'id': 'air_check',
+            'title': '查看当地空气质量提示',
+            'detail': '核对空气实况，考虑调整户外活动和开窗时间。',
+        })
+    if 'wind' in active:
+        actions.insert(0, {
+            'id': 'wind_check',
+            'title': '核对大风提示与沿途路况',
+            'detail': '先和家人确认往返是否方便，再决定是否改期。',
+        })
+    if not active.intersection({'heat', 'cold'}) and active:
+        actions.append({'id': 'check_in', 'title': '约好联系时间', 'detail': '临时改期时告诉家人，确认是否需要接送。'})
+    return actions
+
+
+def build_staggered_outdoor_window(
+    weather_data=None,
+    *,
+    sunrise=None,
+    sunset=None,
+    mode='auto',
+):
+    """日高低温和日出日落不能确定最适宜的小时，出行前仍要同时核对返程。"""
+    cold = bool(outdoor_notices(weather_data).get('cold'))
+    hot = bool(heat_notice(weather_data))
+    if mode == 'auto':
+        mode = 'mixed' if cold and hot else 'cold' if cold else 'warm' if hot else 'unknown'
+    need = {
+        'cold': '低温和风力',
+        'warm': '高温和日晒',
+        'mixed': '早晚低温与白天高温',
+    }.get(mode, '气温、风力和当地预警')
+    return {
+        'season': mode,
+        'recommended_window': '出门前核对去程和返程的逐小时预报',
+        'avoid_window': f'重点查看{need}',
+        'sunrise': sunrise or None,
+        'sunset': sunset or None,
+        'routine_tip': '和家人确认接送时间。缺少逐小时资料时，无法判断哪段时间更适合外出。',
+    }
+
+
+def _cooling_resource_sort_key(resource, now=None):
+    status = compute_verify_status(resource, now=now)
+    priority = 0 if status == 'verified' else (1 if status == 'stale' else 2)
+    verified_at = getattr(resource, 'last_verified_at', None)
+    return (
+        priority,
+        -(verified_at.timestamp() if verified_at else 0.0),
+        getattr(resource, 'id', 0) or 0,
+    )
+
+
+def active_cooling_resources_query(*, community_code=None, community_codes=None):
+    """构建过滤已核验关闭/预警不开放避暑点的 SQLAlchemy 查询（保留 NULL 未核验行）。"""
+    query = CoolingResource.query.filter(
+        CoolingResource.is_active.is_(True),
+        or_(CoolingResource.verify_status.is_(None), CoolingResource.verify_status != 'closed_reported'),
+        or_(CoolingResource.open_during_alert.is_(None), CoolingResource.open_during_alert != 'no'),
+    )
+    if community_code is not None:
+        query = query.filter(CoolingResource.community_code == community_code)
+    if community_codes is not None:
+        codes = list(community_codes)
+        if not codes:
+            return query.filter(CoolingResource.id == -1)
+        query = query.filter(CoolingResource.community_code.in_(codes))
+    return query
+
+
+def filter_and_sort_cooling_resources(resources, now=None):
+    """二级兜底过滤 closed_reported / open_during_alert=='no'，并将 verified 排在最前。"""
+    now = now or utcnow()
+    eligible = []
+    for res in resources or []:
+        if getattr(res, 'is_active', True) is False:
+            continue
+        if (getattr(res, 'verify_status', None) or '') == 'closed_reported':
+            continue
+        if (getattr(res, 'open_during_alert', None) or '') == 'no':
+            continue
+        if compute_verify_status(res, now=now) == 'closed_reported':
+            continue
+        eligible.append(res)
+    eligible.sort(key=lambda item: _cooling_resource_sort_key(item, now=now))
+    return eligible
 
 
 def _generate_short_code():
