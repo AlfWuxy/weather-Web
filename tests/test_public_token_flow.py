@@ -737,6 +737,10 @@ def test_session_after_lookup_allows_confirm(app, client):
         assert sess.get("pair_session_id") == pair_id
         assert sess.get("pair_session_code") == short_code
 
+    for path in ('confirm', 'help', 'debrief', 'select', 'understood'):
+        assert f'action="/action/{path}"' in lookup_resp.text
+    assert 'action="None"' not in lookup_resp.text and 'data-state-url="/action/state"' in lookup_resp.text
+
     confirm_resp = client.post(
         "/action/confirm",
         data={"short_code": short_code, "csrf_token": "session-lookup-csrf"},

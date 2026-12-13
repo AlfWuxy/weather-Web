@@ -219,3 +219,48 @@ def test_hourly_notice_cannot_outlive_hourly_issue():
     notice = dashboard._dashboard_notices(raw, {}, now)
     assert "小时预报" in notice[0]["text"]
     assert datetime.fromisoformat(dashboard._dashboard_expiry(raw, {}, now)) == issue + timedelta(hours=2)
+
+
+def test_elder_mode_tabs_cannot_move_a_help_request_between_two_pairs(client, local, db_session, monkeypatch):
+    import re
+    from core.db_models import Pair, ActionEvent
+    other = Pair(caregiver_id=local.user.id, community_code='都昌县', status='active',
+                 short_code='47388331', elder_code='synthetic-extra', is_test=True)
+    db_session.add(other)
+    db_session.commit()
+    monkeypatch.setattr('services.public_service._notify_help_requested', lambda _: None)
+    headers = {'X-CSRF-Token': 'offline', 'Accept': 'application/json'}
+
+    def press(ref=None, path='help', **extra):
+        return client.post('/elder-mode/' + path, json=({'care_ref': ref, **extra} if ref else extra),
+                           headers=headers)
+
+    initial = client.get('/elder-mode').text
+    options = re.findall(r'<option value="([a-f0-9]{32})"', initial)
+    assert len(options) == 2 and 'elder-help-form' not in initial
+    assert press().status_code == 400
+    a = client.get('/elder-mode?care=' + options[0]).text
+    assert 'elder-help-form' in a and local.pair.short_code not in a
+    b = client.get('/elder-mode?care=' + options[1]).text
+    assert 'data-care-ref="' + options[1] + '"' in b and other.short_code not in b
+    assert press(options[0]).status_code == 400
+    assert press(options[0], 'state').status_code == 400
+    assert press().status_code == 400
+    assert press(options[1], 'confirm', actions_done=['任意文字']).status_code == 400
+    assert press(options[1], 'select', action_id='非选项').status_code == 400
+    assert press(options[1]).get_json()['state']['help_requested'] is True
+    assert ActionEvent.query.filter_by(stage='help_requested').one().pair_id == other.id
+    other.status = 'inactive'
+    db_session.commit()
+    assert press(options[1]).status_code == 400
+    assert press().status_code == 400
+    assert ActionEvent.query.filter_by(stage='help_requested').count() == 1
+
+
+def test_elder_mode_unbound_direct_call_and_lookup_only(client, local, db_session):
+    local.pair.status = 'inactive'
+    db_session.commit()
+    page = client.get('/elder-mode').text
+    assert 'class="elder-help-form"' not in page
+    assert '用短码进入行动页' in page and 'tel:120' in page
+    assert client.post('/elder-mode/help', json={}, headers={'X-CSRF-Token': 'offline'}).status_code == 400

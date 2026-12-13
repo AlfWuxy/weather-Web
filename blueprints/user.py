@@ -62,7 +62,7 @@ def elder_mode_help():
     return user_service.handle_elder_mode_event('help_requested')
 
 
-@bp.route('/elder-mode/state', methods=['GET'], endpoint='elder_mode_state')
+@bp.route('/elder-mode/state', methods=['GET', 'POST'], endpoint='elder_mode_state')
 @login_required
 def elder_mode_state():
     """读取极简老人模式当日行动链状态。"""

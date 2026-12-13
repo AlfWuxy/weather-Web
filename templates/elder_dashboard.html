@@ -110,13 +110,33 @@
     </section>
 
     <section class="yl-elder-actions yl-fade-up yl-fade-up-d1" aria-label="今日行动确认">
+        {% if elder_choices|length > 1 %}
+        <form method="get" action="{{ url_for('user.elder_dashboard') }}">
+            <label for="careTarget" class="fs-5">今天为谁记录行动或求助</label>
+            <select id="careTarget" class="form-select form-select-lg mt-2" name="care" required>
+                <option value="">请选一位家人</option>
+                {% for key, label in elder_choices %}
+                <option value="{{ key }}"{% if key == elder_ref %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+            <button class="btn btn-primary btn-lg mt-2 mb-3" type="submit">确认使用这位家人的行动页</button>
+        </form>
+        {% endif %}
+        {% if elder_pair and elder_ref %}
+        <p class="fs-5">正在为 <strong>{{ elder_label }}</strong> 记录。下方按钮只用于这位家人。</p>
         {% include "partials/elder_three_buttons.html" %}
+        {% elif elder_choices %}
+        <p role="status">选好家人并确认后，才可在这里记录或求助。急需帮助请直接打电话。</p>
+        {% else %}
+        <p>还没有可用的行动绑定。可用家人给的短码打开行动页。急需帮助请直接打电话。</p>
+        <a id="btnHelp" class="btn btn-primary btn-lg" href="{{ url_for('public.action_check') }}">用短码进入行动页</a>
+        {% endif %}
     </section>
 
     <section class="yl-elder-help-grid yl-fade-up yl-fade-up-d2">
         <div class="yl-elder-help-card">
             <h2>什么时候要找人</h2>
-            <p>明显头晕、胸闷、心慌、站不稳，先坐下休息，马上联系家人或社区。</p>
+            <p>如有胸部压迫感、呼吸困难等紧急情况，立即拨打 <a href="tel:120">120</a>，别等家人或网页回复。</p>
         </div>
 
         <div class="yl-elder-call-card">

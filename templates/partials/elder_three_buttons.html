@@ -1,4 +1,4 @@
-{% set pair_obj = pair if pair is defined else elder_pair %}
+{% set pair_obj = pair if pair is defined else none %}
 {% set action_list = actions if actions is defined and actions else (checkin_actions if checkin_actions is defined else []) %}
 {% set state = today_state if today_state is defined and today_state else {} %}
 {% set understood_url = understood_action if understood_action is defined else url_for('user.elder_mode_understood') %}
@@ -7,7 +7,7 @@
 {% set help_url = help_action if help_action is defined else url_for('user.elder_mode_help') %}
 {% set state_url = state_action if state_action is defined else url_for('user.elder_mode_state') %}
 {% set short_code_value = pair_obj.short_code if pair_obj else '' %}
-{% set token_value = token if token is defined else '' %}
+{% set token_value = token if token is defined and token else '' %}
 
 <style>
 .elder-three-btn {
@@ -29,9 +29,14 @@
 <div id="elderThreeButtons" class="elder-three-stack"
      data-state-url="{{ state_url }}"
      data-short-code="{{ short_code_value }}"
-     data-token="{{ token_value }}">
+     data-token="{{ token_value }}"
+     data-care-ref="{{ elder_ref or '' }}"
+     data-help-day="{{ help_day or '' }}"
+     data-help-ref="{{ help_ref or '' }}">
+    <div id="elderWriteStatus" class="alert alert-info d-none" role="status" aria-live="polite"></div>
     <form method="POST" action="{{ understood_url }}" class="elder-understood-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if elder_ref %}<input type="hidden" name="care_ref" value="{{ elder_ref }}">{% endif %}
         {% if short_code_value %}
         <input type="hidden" name="short_code" value="{{ short_code_value }}">
         {% endif %}
@@ -47,6 +52,7 @@
     <div data-weather-current id="teachbackPanel" class="{% if not state.get('understood') %}d-none{% endif %}">
         <form method="POST" action="{{ select_url }}" class="elder-select-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if elder_ref %}<input type="hidden" name="care_ref" value="{{ elder_ref }}">{% endif %}
             {% if short_code_value %}
             <input type="hidden" name="short_code" value="{{ short_code_value }}">
             {% endif %}
@@ -75,6 +81,7 @@
     <button data-weather-current class="btn btn-success elder-three-btn" type="button" id="btnShowChecklist">我做到一项</button>
     <form data-weather-current method="POST" action="{{ confirm_url }}" id="selfReportForm" class="{% if not state.get('self_reported') %}d-none{% endif %} elder-confirm-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if elder_ref %}<input type="hidden" name="care_ref" value="{{ elder_ref }}">{% endif %}
         {% if short_code_value %}
         <input type="hidden" name="short_code" value="{{ short_code_value }}">
         {% endif %}
@@ -101,8 +108,10 @@
         <button class="btn btn-success elder-three-btn" type="submit">提交做到的项目</button>
     </form>
 
+    <p class="mb-1">求助记录不会自动叫救护车。需要马上帮助时，请直接打电话。</p>
     <form method="POST" action="{{ help_url }}" class="elder-help-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if elder_ref %}<input type="hidden" name="care_ref" value="{{ elder_ref }}">{% endif %}
         {% if short_code_value %}
         <input type="hidden" name="short_code" value="{{ short_code_value }}">
         {% endif %}
@@ -115,121 +124,11 @@
     </form>
     <div id="helpWaitNote" class="alert {% if state.get('help_acknowledged') %}alert-success elder-help-wait is-acked{% else %}alert-warning elder-help-wait{% endif %} {% if not state.get('help_requested') %}d-none{% endif %}" role="status">
         {% if state.get('help_acknowledged') %}
-            家属已确认收到
+            照护人已确认收到，请再核实谁能来帮忙。
         {% else %}
-            已记录求助，等待家属确认。如需立即帮助，请直接打电话联系。
+            已记录求助，尚未收到确认。需要马上帮助时，请直接打电话。
         {% endif %}
     </div>
 </div>
-
-<script>
-document.addEventListener('DOMContentLoaded', function () {
-    const root = document.getElementById('elderThreeButtons');
-    if (!root) return;
-    const csrfInput = root.querySelector('input[name="csrf_token"]');
-    const csrf = csrfInput ? csrfInput.value : '';
-    const stateUrl = root.getAttribute('data-state-url') || '';
-    const shortCode = root.getAttribute('data-short-code') || '';
-    const token = root.getAttribute('data-token') || '';
-    const teachback = document.getElementById('teachbackPanel');
-    const checklistForm = document.getElementById('selfReportForm');
-    const showChecklist = document.getElementById('btnShowChecklist');
-    const helpNote = document.getElementById('helpWaitNote');
-
-    const postJson = function (url, body) {
-        const payload = Object.assign({ csrf_token: csrf, short_code: shortCode, token: token }, body || {});
-        return fetch(url, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json',
-                'X-Requested-With': 'fetch',
-                'X-CSRF-Token': csrf
-            },
-            body: JSON.stringify(payload)
-        }).then(function (response) { return response.json().then(function (data) {
-            return { ok: response.ok, status: response.status, data: data };
-        }).catch(function () { return { ok: response.ok, status: response.status, data: {} }; }); });
-    };
-
-    const applyHelpState = function (state) {
-        if (!helpNote || !state) return;
-        if (state.help_requested) {
-            helpNote.classList.remove('d-none');
-            if (state.help_acknowledged) {
-                helpNote.classList.add('alert-success', 'is-acked');
-                helpNote.classList.remove('alert-warning');
-                helpNote.textContent = '家属已确认收到';
-            } else {
-                helpNote.classList.remove('alert-success', 'is-acked');
-                helpNote.classList.add('alert-warning');
-                helpNote.textContent = '已记录求助，等待家属确认。如需立即帮助，请直接打电话联系。';
-            }
-        }
-    };
-
-    const pollState = function () {
-        if (!stateUrl) return;
-        const query = [];
-        if (shortCode) query.push('short_code=' + encodeURIComponent(shortCode));
-        if (token) query.push('token=' + encodeURIComponent(token));
-        const url = stateUrl + (stateUrl.indexOf('?') >= 0 ? '&' : '?') + query.join('&');
-        fetch(url, { headers: { 'Accept': 'application/json' } })
-            .then(function (response) { return response.json(); })
-            .then(function (data) { applyHelpState(data.state || {}); })
-            .catch(function () {});
-    };
-
-    const understoodForm = root.querySelector('.elder-understood-form');
-    if (understoodForm) {
-        understoodForm.addEventListener('submit', function (event) {
-            event.preventDefault();
-            postJson(understoodForm.getAttribute('action'), {}).then(function (result) {
-                if (result.ok && teachback) teachback.classList.remove('d-none');
-            });
-        });
-    }
-
-    const selectForm = root.querySelector('.elder-select-form');
-    if (selectForm) {
-        selectForm.addEventListener('submit', function (event) {
-            event.preventDefault();
-            const selected = selectForm.querySelector('input[name="action_id"]:checked');
-            postJson(selectForm.getAttribute('action'), { action_id: selected ? selected.value : 'undecided' });
-        });
-    }
-
-    if (showChecklist && checklistForm) {
-        showChecklist.addEventListener('click', function () {
-            checklistForm.classList.remove('d-none');
-        });
-    }
-
-    const confirmForm = root.querySelector('.elder-confirm-form');
-    if (confirmForm) {
-        confirmForm.addEventListener('submit', function (event) {
-            event.preventDefault();
-            const checked = Array.prototype.map.call(
-                confirmForm.querySelectorAll('input[name="actions_done"]:checked'),
-                function (input) { return input.value; }
-            );
-            postJson(confirmForm.getAttribute('action'), { actions_done: checked });
-        });
-    }
-
-    const helpForm = root.querySelector('.elder-help-form');
-    if (helpForm) {
-        helpForm.addEventListener('submit', function (event) {
-            event.preventDefault();
-            postJson(helpForm.getAttribute('action'), {}).then(function (result) {
-                if (result.ok) {
-                    applyHelpState((result.data && result.data.state) || { help_requested: true });
-                    if (typeof setInterval === 'function') {
-                        setInterval(pollState, 30000);
-                    }
-                }
-            });
-        });
-    }
-});
-</script>
+<p class="mt-3">如有胸部压迫感、呼吸困难等紧急情况，立即拨打 <a href="tel:120" class="fw-bold">120</a>，别等网页回复。</p>
+<script defer src="{{ url_for('static', filename='js/elder_actions.js') }}"></script>
