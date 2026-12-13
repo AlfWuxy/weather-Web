@@ -117,14 +117,25 @@ def resolve_sqlite_db_path(database_uri, repo_root=None, instance_dir=None):
 
 
 def resolve_engine_options(database_uri):
+    if not isinstance(database_uri, str):
+        database_uri = str(database_uri)
     if database_uri.startswith('sqlite'):
         return {}
-    return {
+    options = {
         'pool_pre_ping': True,
         'pool_size': 10,
         'max_overflow': 20,
         'pool_recycle': 3600
     }
+    # 现有无时区列按 UTC 解读。只约束本应用的 libpq 会话，避免服务器时区改变写入值。
+    if database_uri.partition(':')[0] in {'postgresql', 'postgresql+psycopg', 'postgresql+psycopg2'}:
+        from sqlalchemy.engine import make_url
+
+        prior = make_url(database_uri).query.get('options', os.getenv('PGOPTIONS', ''))
+        if not isinstance(prior, str):
+            raise ValueError('请合并重复的 PostgreSQL 连接选项')
+        options['connect_args'] = {'options': (prior + ' ' if prior else '') + '-c timezone=UTC'}
+    return options
 
 
 def validate_production_config():
