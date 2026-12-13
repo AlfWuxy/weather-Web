@@ -25,12 +25,14 @@ from core.audit import _get_client_ip
 from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
 from core.db_models import FamilyMember, FamilyMemberProfile, Pair, User, WeatherCache
 from core.extensions import db, limiter
+from core.heat_inputs import parse_stamp
 from core.security import hash_identifier
 from core.time_utils import ensure_utc_aware, utcnow
 from core.usage import log_usage_event, verify_api_token
 from core.weather import get_weather_with_cache
 from services.action_events import InvalidTransition, record_event, today_state
 from services.alert_temperature import validated_point, verified_daily
+from services.family_revision import DailyReview, cached_week
 from services.warning_service import get_warning_snapshot, reference_pair, unavailable_snapshot
 from services.weather_alerts import parse_alert_time, recheck_snapshot
 from services.user._common import _create_pair_record
@@ -99,7 +101,13 @@ def _daily_weather(point, *, cache_only=False):
         ttl = current_app.config.get("WEATHER_CACHE_TTL_MINUTES", WEATHER_CACHE_TTL_MINUTES)
         if (row and row.is_mock is False and row.fetched_at
                 and timedelta(0) <= utcnow() - ensure_utc_aware(row.fetched_at) < timedelta(minutes=ttl)):
-            return safe_json_loads(row.payload)
+            data = safe_json_loads(row.payload)
+            if isinstance(data, dict):
+                # 缓存本身的到期时刻也必须传给客户端。报文自带的更短期限仍然有效。
+                end = ensure_utc_aware(row.fetched_at) + timedelta(minutes=ttl)
+                if 'expires_at' not in data or (parse_stamp(data['expires_at']) and parse_stamp(data['expires_at']) > end):
+                    data['expires_at'] = end.isoformat()
+                return data
     except Exception:
         db.session.rollback()
         # 不记录地址、供应商响应或异常文本。不让补充信息失败覆盖预警。
@@ -107,10 +115,26 @@ def _daily_weather(point, *, cache_only=False):
     return {}
 
 
+def _read_daily(point, *, cache_only=False):
+    """先取县点现有资料，查询官方预警后再次验期。未知地点不读任何天气。"""
+    if not point:
+        return None
+    raw = _daily_weather(point, cache_only=cache_only)
+    now = utcnow()
+    return DailyReview(raw, cached_week(point, now), point, now)
+
+
 def _daily_summary(data, point, now):
     """温度只作站内参考。旧缓存没有参考点、预报日或更新时间时不补值。"""
-    data = data if isinstance(data, dict) else {}
-    evidence = verified_daily(data, point, now)
+    if isinstance(data, DailyReview) and data.point == point:
+        decision = data.at(now)
+        evidence = decision.daily
+        deadline = data.expiry(decision)
+        data = data.raw
+    else:
+        data = data if isinstance(data, dict) else {}
+        evidence = verified_daily(data, point, now)
+        deadline = parse_stamp(data.get('expires_at'))
     if evidence is None:
         return dict(weather_available=False, is_mock=data.get("is_mock") is True,
                     temperature_min=None, temperature_max=None, trigger=None, triggers=[],
@@ -120,6 +144,8 @@ def _daily_summary(data, point, now):
     today = local.date().isoformat()
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     expires = min(midnight.astimezone(timezone.utc), stamp + timedelta(hours=12))
+    if deadline:
+        expires = min(expires, deadline)
     # 站内当日参考线固定为 35°C 和 5°C，独立于连续高温日配置。单值只表达一项。
     triggers = [code for code, reached in (("heat", high >= 35), ("cold", low <= 5)) if reached]
     return dict(weather_available=True, is_mock=False, temperature_min=low, temperature_max=high,
@@ -400,7 +426,7 @@ def elders_list():
 
     point = _reference_point()
     in_scope = {pair.id for pair, _member in pairs if reference_pair(pair)}
-    data = _daily_weather(point) if in_scope else {}
+    data = _read_daily(point) if in_scope else {}
     now = utcnow()
     summary = _daily_summary(data, point, now)
     result = []
@@ -592,7 +618,7 @@ def alerts_list():
 
     in_scope = reference_pair(pair)
     point = _reference_point() if in_scope else None
-    weather = _daily_weather(point, cache_only=True)
+    weather = _read_daily(point, cache_only=True)
     try:
         snapshot = get_warning_snapshot(point) if in_scope else unavailable_snapshot()
         now = utcnow()
@@ -688,28 +714,54 @@ def events():
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_MP_READ", "120 per minute"), key_func=_mp_rate_limit_key)
 @require_api_token
 def pending():
-    pairs = _owned_pairs().add_entity(FamilyMember).order_by(Pair.created_at.desc()).all()
+    from core.time_utils import today_local
+    from services.action_events import pending_help, unverified_help_days
+    from services.user._common import CARE_ROLES
+
+    owner = db.session.get(User, g.api_user_id)
+    if not owner or owner.role not in CARE_ROLES:
+        return jsonify({"success": False, "error": "forbidden"}), 403
+    day = today_local()
+    pairs = _owned_pairs().add_entity(FamilyMember).order_by(Pair.created_at.desc(), Pair.id.desc()).all()
+    # 只带关系称谓。早期关系字段允许自由填写，不能当作受控标签直接带到求助卡。
+    labels = {
+        "爸", "妈", "爸爸", "妈妈", "父亲", "母亲", "爷爷", "奶奶", "祖父", "祖母", "外公", "外婆",
+        "外祖父", "外祖母", "姥姥", "姥爷", "岳父", "岳母", "公公", "婆婆", "丈夫", "妻子", "爱人",
+        "配偶", "叔叔", "阿姨", "伯父", "伯母", "家人", "亲属", "长辈", "邻居", "朋友", "本人",
+    }
     items = []
     for pair, member in pairs:
+        label = _elder_label(member)
         items.append(
             {
                 "pair_id": pair.id,
-                "elder_label": _elder_label(member),
-                "today": _pending_today(today_state(pair)),
+                "elder_label": label if label in labels else "",
+                "today": _pending_today(today_state(pair, day)),
+                "pending_help": pending_help(pair),
+                "unverified_help_days": [d.isoformat() for d in unverified_help_days(pair)],
             }
         )
 
-    payload = {"pairs": items}
-    return jsonify({"success": True, "data": payload, "pairs": items})
+    if today_local() != day:
+        return jsonify({"success": False, "error": "day_changed"}), 409
+    # 保留旧版的 pairs 和 today。跨日待办独立列出，不覆盖当日状态。
+    payload = {"business_day": day.isoformat(), "pairs": items}
+    response = jsonify({"success": True, "data": payload, "pairs": items})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @bp.route("/pairs/<int:pair_id>/events", methods=["POST"], endpoint="pair_events")
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_MP_WRITE", "30 per minute"), key_func=_mp_rate_limit_key)
 @require_api_token
 def pair_events(pair_id: int):
-    payload = request.get_json(silent=True)
-    if payload is None:
-        payload = {}
+    from services.user._common import CARE_ROLES
+    from services.user.caregiver_service import care_event_json, care_event_scope, refresh_care_counts
+
+    owner = db.session.get(User, g.api_user_id)
+    if not owner or owner.role not in CARE_ROLES:
+        return jsonify({"success": False, "error": "forbidden"}), 403
+    payload = care_event_json()
     if not isinstance(payload, dict):
         return jsonify({"success": False, "error": "invalid_payload"}), 400
 
@@ -717,13 +769,14 @@ def pair_events(pair_id: int):
     if not pair:
         return jsonify({"success": False, "error": "not_found"}), 404
 
-    stage = sanitize_input(payload.get("stage"), max_length=32) or ""
-    if stage not in MP_CAREGIVER_STAGES:
+    stage = payload.get("stage")
+    if not isinstance(stage, str) or stage not in MP_CAREGIVER_STAGES:
         return jsonify({"success": False, "error": "forbidden"}), 403
 
-    messenger_role = sanitize_input(payload.get("messenger_role"), max_length=20)
-    messenger_channel = sanitize_input(payload.get("channel"), max_length=24)
-    script_version = sanitize_input(payload.get("script_version"), max_length=16)
+    try:
+        scope = care_event_scope(payload, stage, mini=True)
+    except ValueError:
+        return jsonify({"success": False, "error": "invalid_payload"}), 400
 
     try:
         event = record_event(
@@ -731,13 +784,14 @@ def pair_events(pair_id: int):
             stage,
             "caregiver",
             "miniprogram",
-            script_version=script_version,
+            script_version=payload.get("script_version"),
+            **scope,
         )
     except InvalidTransition as exc:
         db.session.rollback()
         return exc.to_response()
 
-    if stage == "delivered":
+    if stage == "delivered" and getattr(event, "was_created", True):
         log_usage_event(
             "caregiver_delivered",
             user_id=g.api_user_id,
@@ -745,16 +799,21 @@ def pair_events(pair_id: int):
             member_id=getattr(pair, "member_id", None),
             source="miniprogram",
             meta={
-                "messenger_role": messenger_role,
-                "channel": messenger_channel,
+                "messenger_role": payload.get("messenger_role"),
+                "channel": payload.get("channel"),
                 "event": "delivered",
             },
         )
 
-    state = _pending_today(today_state(pair))
+    day = event.local_date
+    refreshed = refresh_care_counts(pair, day)
+    state = _pending_today(today_state(pair, day))
     return jsonify(
         {
             "success": True,
-            "data": {"event_id": event.id, "state": state},
+            "data": {
+                "event_id": event.id, "state": state, "business_day": day.isoformat(),
+                "summary_updated": refreshed,
+            },
         }
     )

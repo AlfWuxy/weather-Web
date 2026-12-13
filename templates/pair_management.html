@@ -163,7 +163,7 @@
                             {% for item in pair_cards %}
                                 {% set status = item.status %}
                                 {% set alert_badge = 'danger' if item.alert_kind == 'heat' else 'primary' if item.alert_kind == 'cold' else 'secondary' %}
-                                <div class="col-md-6">
+                                <div class="col-md-6"{% if item.weather_window %} data-family-clock data-server-ms="{{ item.weather_window.now }}" data-deadline-ms="{{ item.weather_window.until }}" data-neutral-message="{{ item.neutral_message | e }}"{% endif %}>
                                     <div class="card border-0 shadow-sm h-100">
                                         <div class="card-body">
                                             <div class="d-flex justify-content-between align-items-start">
@@ -171,9 +171,16 @@
                                                     <div class="text-muted small">短码 {{ item.pair.short_code }}</div>
                                                     <div class="fs-5 fw-bold">{{ item.elder_name or '老人' }}</div>
                                                     <div class="text-muted small">{{ item.location_display or '请核对所在地天气' }}</div>
+                                                    {% if item.weather_window %}
+                                                    <p data-family-expired tabindex="-1" hidden class="alert alert-warning mt-2" role="status">原天气已到期，请重新查询。仍可复制行动链接。</p>
+                                                    {% endif %}
+                                                    <div data-family-current>
+                                                    {% if item.weather_window %}
+                                                    <p class="text-muted small my-1">请在都昌时间 {{ item.weather_window.label }} 前复核。</p>
+                                                    {% endif %}
                                                     {% if item.weather_available %}
                                                     <div class="mt-2">
-                                                        <span class="badge bg-{{ alert_badge }}">{{ item.alert_label }}</span>
+                                                        <span class="badge text-wrap text-start bg-{{ alert_badge }}">{{ item.alert_label }}</span>
                                                         <span class="text-muted small ms-2">
                                                             Tmax {{ item.temperature_max if item.temperature_max is not none else '-' }} ·
                                                             Tmin {{ item.temperature_min if item.temperature_min is not none else '-' }}
@@ -191,10 +198,14 @@
                                                     </div>
                                                     {% else %}
                                                     <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small" role="status">
+                                                        {% if item.heat_notice or item.cold_notice or item.wind_notice %}
+                                                        <p class="mb-1">{{ item.alert_label }}</p>
+                                                        {% endif %}
                                                         <strong>{{ '天气更新中' if item.county_reference else '请另查家人所在地的天气与预警' }}</strong><br>
                                                         风险等级暂不显示。仍可发送行动链接并记录确认结果。
                                                     </div>
                                                     {% endif %}
+                                                    </div>
                                                 </div>
                                                 <div class="text-end">
                                                     {% if status and status.confirmed_at %}
@@ -222,7 +233,7 @@
                                                 </div>
                                             {% endif %}
                                             <div class="d-flex flex-wrap gap-2 mt-3">
-                                                <button class="btn btn-outline-primary btn-sm copy-reminder"
+                                                <button class="btn btn-outline-primary btn-sm copy-reminder"{% if item.weather_share_available %} data-family-copy disabled{% endif %}
                                                         type="button"
                                                         data-pair-id="{{ item.pair.id }}"
                                                         data-member-id="{{ item.pair.member_id or '' }}"
@@ -289,6 +300,7 @@
     </div>
 </div>
 
+<script defer src="{{ url_for('static', filename='js/forecast_expiry.js') }}"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     const listEl = document.getElementById('altContactList');
@@ -417,12 +429,14 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (!ok) {
                     throw new Error('copy_failed');
                 }
+                const owner = btn.closest('[data-family-clock]');
                 const originalHtml = btn.innerHTML;
                 btn.classList.add('btn-success');
                 btn.textContent = '已复制';
                 setTimeout(() => {
                     btn.classList.remove('btn-success');
-                    btn.innerHTML = originalHtml;
+                    if (owner?.dataset.retired === 'true') btn.textContent = '复制行动链接说明';
+                    else btn.innerHTML = originalHtml;
                 }, 1200);
 
                 // 复制已成功时即刻反馈，埋点失败不影响复制结果。
