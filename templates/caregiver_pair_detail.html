@@ -20,7 +20,7 @@
         <div class="col-12 d-flex flex-wrap justify-content-between align-items-center">
             <div>
                 <h2><i class="bi bi-people"></i> 照护详情</h2>
-                <p class="text-muted mb-0">仅记录短码与行动状态，不含个人身份信息。</p>
+                <p class="text-muted mb-0">以下均为都昌时间（北京时间）。求助归入发起当天，家属回应显示实际时间。</p>
             </div>
             <div class="d-flex gap-2">
                 <a class="btn btn-outline-secondary" href="{{ url_for('user.pair_management') }}">
@@ -45,8 +45,8 @@
                     <div class="mb-2"><span class="text-muted">短码：</span><strong>{{ pair.short_code }}</strong></div>
                     <div class="mb-2"><span class="text-muted">社区：</span>{{ pair.community_code }}</div>
                     <div class="mb-2"><span class="text-muted">状态：</span>{{ pair.status }}</div>
-                    <div class="mb-2"><span class="text-muted">创建时间：</span>{{ pair.created_at.strftime('%Y-%m-%d %H:%M') if pair.created_at else '-' }}</div>
-                    <div class="mb-0"><span class="text-muted">最近活跃：</span>{{ pair.last_active_at.strftime('%Y-%m-%d %H:%M') if pair.last_active_at else '-' }}</div>
+                    <div class="mb-2"><span class="text-muted">创建时间：</span>{{ care_time(pair.created_at) or '-' }}</div>
+                    <div class="mb-0"><span class="text-muted">最近活跃：</span>{{ care_time(pair.last_active_at) or '-' }}</div>
                 </div>
             </div>
 
@@ -88,15 +88,19 @@
 
             <div class="card shadow-sm mb-3">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0">今日状态</h5>
+                    <h5 class="mb-0">今日状态 · {{ status_date.isoformat() }}</h5>
                 </div>
                 <div class="card-body">
                     {% if status_today %}
-                        <div class="mb-2"><span class="text-muted">风险等级：</span>{{ status_today.risk_level or '-' }}</div>
-                        <div class="mb-2"><span class="text-muted">确认时间：</span>{{ status_today.confirmed_at.strftime('%H:%M') if status_today.confirmed_at else '未确认' }}</div>
-                        <div class="mb-2"><span class="text-muted">求助：</span>{{ '是' if status_today.help_flag else '否' }}</div>
+                        <div class="mb-2"><span class="text-muted">本人自报：</span>{{ care_time(status_today.confirmed_at) or '尚未自报' }}</div>
+                        {% if action_state.get('help_requested') %}
+                        <div class="mb-2"><span class="text-muted">本轮求助：</span>{{ '已结案' if action_state.get('closed') else '家属已收到，待处理' if action_state.get('help_acknowledged') else '待确认收到' }}</div>
+                        {% if received.get(status_date) %}
+                        <div class="mb-2"><span class="text-muted">家属确认收到：</span>{{ received[status_date] }}</div>
+                        {% endif %}
+                        {% endif %}
                         <div class="mb-2"><span class="text-muted">完成项数：</span>{{ status_today.actions_done_count or 0 }}</div>
-                        <div class="mb-2"><span class="text-muted">升级链：</span>{{ status_today.relay_stage or 'none' }}</div>
+                        <div class="mb-2"><span class="text-muted">今日升级记录：</span>{{ status_today.relay_stage or 'none' }}</div>
                         <div class="mb-0"><span class="text-muted">复盘关联：</span>{{ '是' if status_today.debrief_optin else '否' }}</div>
                     {% else %}
                         <div class="text-muted">今日暂无记录。</div>
@@ -110,6 +114,7 @@
                             ('本人反馈', 'self_reported'),
                             ('家属核验', 'caregiver_verified'),
                             ('曾求助', 'help_requested'),
+                            ('家属已收到', 'help_acknowledged'),
                             ('结案', 'closed')
                         ] %}
                             {% set reached = strip_state.get(cell[1]) %}
@@ -236,6 +241,11 @@
                     <h5 class="mb-0">近7日行动记录</h5>
                 </div>
                 <div class="card-body">
+                    {% if risk_community %}
+                        <p class="text-muted small">历史分级仅为当日记录，最新天气请<a href="{{ url_for('user.pair_management') }}">返回列表核对</a>。</p>
+                    {% else %}
+                        <p class="text-muted small">未使用都昌县参考点。请另查家人所在地的天气和预警。</p>
+                    {% endif %}
                     <div class="mb-3">
                         <div id="recentChartEmpty" class="text-muted small mb-2">暂无近7天数据，完成确认后将显示趋势。</div>
                         <canvas id="caregiverRecentChart" height="160"></canvas>
@@ -246,19 +256,21 @@
                                 <thead>
                                     <tr>
                                         <th>日期</th>
-                                        <th>风险</th>
-                                        <th>确认</th>
-                                        <th>求助</th>
-                                        <th>升级链</th>
+                                        {% if risk_community %}<th>历史分级</th>{% endif %}
+                                        <th>本人自报</th>
+                                        <th>曾求助</th>
+                                        <th>家属确认收到</th>
+                                        <th>升级记录</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {% for item in recent_statuses %}
                                         <tr>
                                             <td>{{ item.status_date.strftime('%Y-%m-%d') }}</td>
-                                            <td>{{ item.risk_level or '-' }}</td>
-                                            <td>{{ '是' if item.confirmed_at else '否' }}</td>
+                                            {% if risk_community %}<td>{{ item.risk_level if item.community_code == risk_community and item.risk_level in risk_labels else '-' }}</td>{% endif %}
+                                            <td>{{ care_time(item.confirmed_at) or '-' }}</td>
                                             <td>{{ '是' if item.help_flag else '否' }}</td>
+                                            <td>{{ received.get(item.status_date) or '-' }}</td>
                                             <td>{{ item.relay_stage or 'none' }}</td>
                                         </tr>
                                     {% endfor %}
@@ -297,9 +309,10 @@ document.addEventListener('DOMContentLoaded', function () {
     const emptyState = document.getElementById('recentChartEmpty');
     if (chartCanvas && Array.isArray(series)) {
         const labels = series.map(item => item.date);
-        const riskValues = series.map(item => item.risk_value || 0);
+        const riskValues = series.map(item => item.risk_value);
+        const hasRisk = riskValues.some(v => v > 0);
         const confirmedValues = series.map(item => item.confirmed || 0);
-        const hasData = riskValues.some(v => v > 0) || confirmedValues.some(v => v > 0);
+        const hasData = hasRisk || confirmedValues.some(v => v > 0);
         if (!hasData) {
             chartCanvas.style.display = 'none';
         } else {
@@ -310,18 +323,18 @@ document.addEventListener('DOMContentLoaded', function () {
                 data: {
                     labels: labels,
                     datasets: [
-                        {
+                        ...(hasRisk ? [{
                             type: 'line',
-                            label: '风险等级',
+                            label: '历史分级',
                             data: riskValues,
                             borderColor: '#dc2626',
                             backgroundColor: 'rgba(220, 38, 38, 0.15)',
                             tension: 0.3,
                             yAxisID: 'y'
-                        },
+                        }] : []),
                         {
                             type: 'bar',
-                            label: '确认',
+                            label: '本人自报',
                             data: confirmedValues,
                             backgroundColor: 'rgba(14, 159, 110, 0.6)',
                             yAxisID: 'y1'
@@ -335,6 +348,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     },
                     scales: {
                         y: {
+                            display: hasRisk,
                             min: 0,
                             max: 4,
                             ticks: {
@@ -349,7 +363,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             grid: { drawOnChartArea: false },
                             ticks: {
                                 stepSize: 1,
-                                callback: value => (value === 1 ? '已确认' : '')
+                                callback: value => (value === 1 ? '已自报' : '')
                             }
                         }
                     }

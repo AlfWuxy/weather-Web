@@ -4,13 +4,13 @@ import logging
 from datetime import datetime, timedelta
 from math import ceil
 
-from flask import current_app, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import current_app, flash, jsonify, make_response, redirect, render_template, request, session, url_for
 from flask_login import current_user
 
 from core.db_models import Community, DailyStatus, Debrief, FamilyMember, Pair, PairLink
 from core.extensions import db
 from core.guest import is_guest_user
-from core.time_utils import today_local, utcnow, local_datetime_to_utc
+from core.time_utils import ensure_utc_aware, today_local, utcnow
 from core.weather import (
     get_consecutive_hot_days,
     get_weather_with_cache,
@@ -20,6 +20,7 @@ from core.weather import (
 )
 from core.usage import log_usage_event
 from core.heat_inputs import LOCAL, heat_notice, measurement, outdoor_notices
+from services.action_events import help_status_index, pending_help, unverified_help_days
 from services.family_revision import family_weather, weather_expiry, weather_window
 from services.heat_action_service import HeatActionService
 from services.warning_service import FAMILY_NO_REFERENCE, FAMILY_REFERENCES, REFERENCE_LABEL, family_weather_location
@@ -43,10 +44,12 @@ from ._common import (
     _require_roles
 )
 from ._helpers import (
+    _active_care_pairs,
     _auto_escalate_overdue_statuses,
     _build_caregiver_message,
     _build_community_snapshot,
     _build_recent_series,
+    _open_help_statuses,
     _refresh_community_daily
 )
 
@@ -199,19 +202,39 @@ def _create_pair(location_query, member_id=None):
     return pair
 
 
-def _load_created_pair():
-    created_pair = None
+def _load_created_pair(pairs):
     created_id = request.args.get('created', type=int)
     if created_id and session.get('created_pair_id') == created_id:
-        created_pair = Pair.query.filter_by(id=created_id, caregiver_id=current_user.id).first()
         session.pop('created_pair_id', None)
-    return created_pair
+        return next((p for p in pairs if p.id == created_id), None)
+    return None
+
+
+def _care_time(stamp):
+    """数据库的无时区时间按 UTC 解读。跨日回应保留实际当地日期。"""
+    return ensure_utc_aware(stamp).astimezone(LOCAL).strftime('%Y-%m-%d %H:%M') if stamp else None
+
+
+def _weather_card_labels(result, heat_text, cold_text, wind_text):
+    """综合分还会受到预报日最低温、连续高温及空气质量影响。没有单项提示不代表低分。"""
+    active = set(result.get('active_hazards') or [])
+    title = ('热风险' if active == {'heat'} else '低温风险' if active == {'cold'} else '今日天气行动参考')
+    kind = 'heat' if heat_text or 'heat' in active else 'cold' if cold_text or 'cold' in active else None
+    parts = [text for text in (heat_text, cold_text, wind_text) if text]
+    if 'heat' in active and not heat_text:
+        if any(f.get('key') == 'night' for f in result.get('factor_scores', [])):
+            parts.append('今日预报最低温偏高，请核对室温和休息条件。')
+        else:
+            parts.append('请核对往返时段的气温、体感和休息条件。')
+    if 'air' in active:
+        parts.append('请核对当地空气质量。')
+    return title, kind, ' '.join(parts) or ('出发前再查当地预警和往返天气。' if result else '天气待更新')
 
 
 def _build_pair_management_context(caregiver_mode=False):
-    created_pair = _load_created_pair()
     status_date = today_local()
-    pairs = Pair.query.filter_by(caregiver_id=current_user.id).order_by(Pair.created_at.desc()).all()
+    owned = _active_care_pairs().filter_by(caregiver_id=current_user.id).order_by(Pair.created_at.desc())
+    pairs = owned.all()
     communities = Community.query.order_by(Community.name).all()
     family_members = []
     try:
@@ -222,26 +245,21 @@ def _build_pair_management_context(caregiver_mode=False):
         db.session.rollback()
         logger.warning("加载家庭成员失败，已降级为空列表", exc_info=True)
     pair_ids = [pair.id for pair in pairs]
-    status_map = {}
     if pair_ids:
         statuses = DailyStatus.query.filter(
             DailyStatus.pair_id.in_(pair_ids),
             DailyStatus.status_date == status_date
         ).all()
-        _auto_escalate_overdue_statuses(statuses, status_date)
-        status_map = {status.pair_id: status for status in statuses}
-    created_action_link = None
-    if created_pair:
-        created_action_link = _build_pair_action_link(created_pair)
-
+        overnight = _open_help_statuses(
+            {pair.community_code for pair in pairs}, pair_ids, status_date - timedelta(days=1),
+        )
+        _auto_escalate_overdue_statuses(statuses + overnight, status_date, caregiver_id=current_user.id)
     # 每次只取一份已选的县级天气。即使有许多家庭，也不调用地址解析服务。
-    locations = {pair.id: family_weather_location(pair) for pair in pairs}
-    county = next((code for code in locations.values() if code), None)
+    county = next((code for pair in pairs if (code := family_weather_location(pair))), None)
 
     pair_cards = []
-    # 计算本地时间晚上8点的 UTC 时间
-    local_deadline = datetime.combine(status_date, datetime.min.time()).replace(hour=20)
-    deadline = local_datetime_to_utc(local_deadline)
+    # 浏览器无论位于哪个时区，都以都昌当天 20 点为准。
+    deadline = datetime.combine(status_date, datetime.min.time(), tzinfo=LOCAL).replace(hour=20)
     member_map = {}
     member_ids = [p.member_id for p in pairs if getattr(p, 'member_id', None)]
     if member_ids:
@@ -286,10 +304,23 @@ def _build_pair_management_context(caregiver_mode=False):
             text = text.replace('实况', '格点模型')
         return f'{source} · {text}'
 
+    # 等待升级锁或天气期间可能已解绑、换家庭或改地点。签发行动链接前重新核对。
+    if pair_ids:
+        pairs = owned.filter(Pair.id.in_(pair_ids)).populate_existing().all()
+    status_map = {row.pair_id: row for row in DailyStatus.query.filter(
+        DailyStatus.pair_id.in_([p.id for p in pairs]), DailyStatus.status_date == status_date,
+    ).populate_existing()} if pairs else {}
+    created_pair = _load_created_pair(pairs)
+    created_action_link = None
     for pair in pairs:
         status = status_map.get(pair.id)
+        # 待办来自实际求助轮次，不能把曾经求助或跨日后刚刚自报当作当前处理结果。
+        pending = pending_help(pair)
+        awaiting = [item['date'] for item in pending if not item['help_acknowledged']]
+        in_progress = [item['date'] for item in pending if item['help_acknowledged']]
+        today_pending = any(item['date'] == status_date.isoformat() for item in pending)
 
-        code = locations[pair.id]
+        code = family_weather_location(pair)
         display_name = REFERENCE_LABEL if code else '未使用都昌县参考点'
         weather_data = county_weather if code else {}
 
@@ -302,19 +333,20 @@ def _build_pair_management_context(caregiver_mode=False):
         heat_text = with_source(notice) if code else None
         cold_text = with_source(outdoor.get('cold')) if code else None
         wind_text = with_source(outdoor.get('wind')) if code else None
-        alert_kind = 'heat' if heat_text else 'cold' if cold_text else None
-        alert_label = ' '.join(s for s in (heat_text, cold_text, wind_text) if s)
-        if not alert_label:
-            alert_label = '温度未触发行动阈值' if weather_available else '天气待更新'
+        risk_title, alert_kind, alert_label = _weather_card_labels(heat_result, heat_text, cold_text, wind_text)
 
         confirmed = bool(status and status.confirmed_at)
         is_overdue = bool(now >= deadline and not confirmed)
-        relay_stage = status.relay_stage if status else None
+        relay_stage = status.relay_stage if status and (today_pending or (
+            not status.help_flag and not status.closed_at
+        )) else None
         relay_stage_label = None
         if relay_stage and relay_stage != 'none':
             relay_stage_label = RELAY_STAGE_LABELS.get(relay_stage, relay_stage)
         member = member_map.get(pair.member_id) if getattr(pair, 'member_id', None) else None
         action_link = _build_pair_action_link(pair)
+        if created_pair is pair:
+            created_action_link = action_link
         reminder_message = (
             f'天气来自{REFERENCE_LABEL}，请另查家人所在地。\n' + _build_caregiver_message(
                 pair,
@@ -330,6 +362,7 @@ def _build_pair_management_context(caregiver_mode=False):
         pair_cards.append({
             'pair': pair,
             'status': status,
+            'risk_title': risk_title,
             'risk_label': risk_label,
             'heat_result': heat_result,
             'weather_available': weather_available,
@@ -350,7 +383,10 @@ def _build_pair_management_context(caregiver_mode=False):
             'reminder_message': (f"都昌时间 {window['day']}，请在 {window['label']} 前核对。\n" + reminder_message
                                  if window and weather_share_available else reminder_message),
             'neutral_message': _build_weather_waiting_message(pair, action_link, expired=weather_share_available),
-            'help_flag': bool(status and status.help_flag),
+            'reported_at': _care_time(status.confirmed_at) if confirmed else None,
+            'awaiting_ack': awaiting,
+            'in_progress': in_progress,
+            'unverified_days': unverified_help_days(pair),
             'is_overdue': is_overdue,
             'relay_stage': relay_stage,
             'relay_stage_label': relay_stage_label
@@ -369,6 +405,8 @@ def _build_pair_management_context(caregiver_mode=False):
         'communities': communities,
         'family_members': family_members,
         'status_date': status_date,
+        'deadline_ms': int(deadline.timestamp() * 1000),
+        'pair_detail_endpoint': 'user.caregiver_pair_detail',
         'push_channel_ready': push_channel_ready,
         'push_notice_state': _push_notice_state(pairs, push_channel_ready),
         'location_suggestions': _configured_location_suggestions(),
@@ -382,7 +420,6 @@ def _build_pair_management_context(caregiver_mode=False):
             'pair_escalate_requires_id': True,
             'pair_backup_action': url_for('user.caregiver_relay_backup'),
             'pair_backup_requires_id': True,
-            'pair_detail_endpoint': 'user.caregiver_pair_detail'
         })
 
     # 生成行动链接和提交可能跨越天气期限。只撤下天气与复制话术，保留求助和确认入口。
@@ -396,7 +433,7 @@ def _build_pair_management_context(caregiver_mode=False):
                         weather_available=False, weather_share_available=False, weather_source_label='',
                         weather_window=None, heat_notice=None, cold_notice=None, wind_notice=None,
                         alert_label='天气待更新', alert_kind=None, temperature_max=None, temperature_min=None,
-                        heat_result={}, risk_label=_WEATHER_WAITING_LABEL,
+                        heat_result={}, risk_title=None, risk_label=_WEATHER_WAITING_LABEL,
                         reminder_message=item['neutral_message'],
                     )
     return context
@@ -439,7 +476,9 @@ def pair_management():
         return redirect(url_for('user.pair_management', created=pair.id))
 
     context = _build_pair_management_context()
-    return render_template('pair_management.html', **context)
+    response = make_response(render_template('pair_management.html', **context))
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 def caregiver_dashboard():
@@ -498,10 +537,7 @@ _CARE_EVENTS = frozenset({'delivered', 'help_acknowledged', 'caregiver_verified'
 
 def _active_care_pair(pair_id):
     """网页与小程序都排除已经解绑的关系和错连到其他家庭的档案。"""
-    query = Pair.query.outerjoin(FamilyMember, FamilyMember.id == Pair.member_id).filter(
-        Pair.id == pair_id, Pair.status == 'active',
-        Pair.member_id.is_(None) | (FamilyMember.user_id == Pair.caregiver_id),
-    )
+    query = _active_care_pairs().filter(Pair.id == pair_id)
     if current_user.role != 'admin':
         query = query.filter(Pair.caregiver_id == current_user.id)
     return query.first_or_404()
@@ -584,15 +620,15 @@ def caregiver_pair_detail(pair_id):
         return redirect(url_for('user.user_dashboard'))
 
     from core.action_codes import DEBRIEF_OPTIONS
-    from services.action_events import pending_help, today_state as load_today_state, unverified_help_days
+    from services.action_events import today_state as load_today_state
 
     pair = _active_care_pair(pair_id)
     status_date = today_local()
     status_today = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
-    recent_statuses = DailyStatus.query.filter_by(pair_id=pair.id).order_by(
-        DailyStatus.status_date.desc()
-    ).limit(7).all()
-    recent_series = _build_recent_series(pair.id, days=7)
+    recent_statuses = DailyStatus.query.filter(
+        DailyStatus.pair_id == pair.id,
+        DailyStatus.status_date.between(status_date - timedelta(days=6), status_date),
+    ).order_by(DailyStatus.status_date.desc()).all()
     debrief_today = None
     if status_today and status_today.debrief_optin:
         entry = Debrief.query.filter_by(pair_id=pair.id, date=status_date).order_by(Debrief.id.desc()).first()
@@ -616,14 +652,25 @@ def caregiver_pair_detail(pair_id):
     caregiver_note = status_today.caregiver_note if status_today and status_today.caregiver_note in _CARE_CHECKS else None
     action_state = load_today_state(pair, status_date)
     open_requests = pending_help(pair)
-
-    from flask import make_response
+    risk_community = pair.community_code if family_weather_location(pair) else None
+    recent_series = _build_recent_series(pair.id, days=7, end_date=status_date, risk_community=risk_community)
+    # 事件时间以本轮为准，不显示旧版本日报遗留的上一轮确认时间。
+    rounds = help_status_index(recent_statuses)
+    received = {}
+    for (_, day), history in rounds.items():
+        reply = history.responses.get('help_acknowledged')
+        if reply:
+            received[day] = _care_time(reply.created_at)
     response = make_response(render_template(
         'caregiver_pair_detail.html',
         pair=pair,
         status_today=status_today,
         recent_statuses=recent_statuses,
         recent_series=recent_series,
+        risk_community=risk_community,
+        risk_labels=HEAT_RISK_LABELS.values(),
+        care_time=_care_time,
+        received=received,
         debrief_today=debrief_today,
         community_snapshot=community_snapshot,
         status_date=status_date,

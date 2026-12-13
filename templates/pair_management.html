@@ -154,14 +154,14 @@
                 <div class="card-header bg-light">
                     <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
                         <h5 class="mb-0"><i class="bi bi-list-check"></i> 照护对象（{{ status_date.strftime('%Y-%m-%d') }}）</h5>
-                        <span class="text-muted small">倒计时默认至每日 20:00</span>
+                        <span class="text-muted small">都昌时间（北京时间）· 自报提醒至每日 20:00</span>
                     </div>
                 </div>
                 <div class="card-body">
                     {% if has_pair_cards %}
                         <div class="row g-3">
                             {% for item in pair_cards %}
-                                {% set status = item.status %}
+                                {% set has_pending = item.awaiting_ack or item.in_progress %}
                                 {% set alert_badge = 'danger' if item.alert_kind == 'heat' else 'primary' if item.alert_kind == 'cold' else 'secondary' %}
                                 <div class="col-md-6"{% if item.weather_window %} data-family-clock data-server-ms="{{ item.weather_window.now }}" data-deadline-ms="{{ item.weather_window.until }}" data-neutral-message="{{ item.neutral_message | e }}"{% endif %}>
                                     <div class="card border-0 shadow-sm h-100">
@@ -182,19 +182,18 @@
                                                     <div class="mt-2">
                                                         <span class="badge text-wrap text-start bg-{{ alert_badge }}">{{ item.alert_label }}</span>
                                                         <span class="text-muted small ms-2">
-                                                            Tmax {{ item.temperature_max if item.temperature_max is not none else '-' }} ·
-                                                            Tmin {{ item.temperature_min if item.temperature_min is not none else '-' }}
+                                                            今日预报最高 {{ item.temperature_max }}°C · 最低 {{ item.temperature_min }}°C
                                                         </span>
                                                     </div>
                                                     {% set pair_heat_context = {
                                                         '综合分': item.heat_result.risk_score if item.heat_result and item.heat_result.risk_score is not none else '--',
-                                                        '体感热': ((item.heat_result.heat_index|string) ~ '°C') if item.heat_result and item.heat_result.heat_index is not none else '--',
-                                                        '夜间最低温': ((item.heat_result.night_min|string) ~ '°C') if item.heat_result and item.heat_result.night_min is not none else '--',
-                                                        '连续高温': ((item.heat_result.consecutive_hot_days|string) ~ '天') if item.heat_result and item.heat_result.consecutive_hot_days is not none else '--'
+                                                        '阴凉轻风下热指数': ((item.heat_result.heat_index|string) ~ '°C') if item.heat_result.heat_index_domain_valid else '--',
+                                                        '预报日最低温': (item.temperature_min|string) ~ '°C',
+                                                        '连续高温': ('至少' ~ (item.heat_result.consecutive_hot_days|string) ~ '天') if item.heat_result.consecutive_hot_days else '0天' if item.heat_result.consecutive_hot_days == 0 else '--'
                                                     } %}
-                                                    <div class="text-muted small mt-1">热风险：{{ item.risk_label }} {{ metric_info('heat_risk_score', pair_heat_context) }}</div>
+                                                    <div class="fw-semibold mt-1">{{ item.risk_title }}：{{ item.risk_label }} {{ metric_info('heat_risk_score', pair_heat_context) }}</div>
                                                     <div class="text-muted small mt-1">
-                                                        数据来源：{{ item.weather_source_label or '未知' }}。基于气温和湿度的行动参考，不代表官方预警。
+                                                        数据来源：{{ item.weather_source_label or '未知' }}。分级用于核对照护安排，不代表官方预警。
                                                     </div>
                                                     {% else %}
                                                     <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small" role="status">
@@ -208,31 +207,48 @@
                                                     </div>
                                                 </div>
                                                 <div class="text-end">
-                                                    {% if status and status.confirmed_at %}
-                                                        <span class="badge bg-success">已确认</span>
-                                                        <div class="text-muted small">{{ status.confirmed_at.strftime('%H:%M') }}</div>
+                                                    {% if item.reported_at %}
+                                                        <span class="badge bg-success">本人已反馈</span>
+                                                        <div class="text-muted small">{{ item.reported_at }}</div>
                                                     {% else %}
-                                                        <span class="badge bg-secondary">未确认</span>
+                                                        <span class="badge bg-secondary">今日未自报</span>
                                                     {% endif %}
                                                 </div>
                                             </div>
+                                            {% if not item.reported_at %}
                                             <div class="text-muted small mt-2">
-                                                倒计时 <span class="countdown" data-deadline-hour="20"></span>
+                                                自报倒计时 <span class="countdown" data-deadline-ms="{{ deadline_ms }}"></span>
                                             </div>
-                                            {% if item.help_flag or item.relay_stage_label or item.is_overdue %}
+                                            {% endif %}
+                                            {% if has_pending %}
+                                            <div class="mt-2" role="status">
+                                                {% if item.awaiting_ack %}
+                                                <div class="mb-1"><span class="badge bg-danger">求助待确认收到</span> {{ item.awaiting_ack|join('、') }}</div>
+                                                {% endif %}
+                                                {% if item.in_progress %}
+                                                <div><span class="badge bg-warning text-dark">家属已收到，待处理</span> {{ item.in_progress|join('、') }}</div>
+                                                {% endif %}
+                                            </div>
+                                            {% endif %}
+                                            {% if item.unverified_days %}
+                                            <p class="small mt-2 mb-0">求助记录待核实（{{ item.unverified_days|join('、') }}），请直接联系本人。</p>
+                                            {% endif %}
+                                            {% if item.relay_stage_label or item.is_overdue %}
                                                 <div class="d-flex flex-wrap gap-2 mt-2">
-                                                    {% if item.help_flag %}
-                                                        <span class="badge bg-danger">求助</span>
-                                                    {% endif %}
                                                     {% if item.relay_stage_label %}
-                                                        <span class="badge bg-warning text-dark">升级链 {{ item.relay_stage_label }}</span>
+                                                        <span class="badge bg-warning text-dark">今日升级链 {{ item.relay_stage_label }}</span>
                                                     {% endif %}
                                                     {% if item.is_overdue %}
-                                                        <span class="badge bg-secondary">超时未响应</span>
+                                                        <span class="badge bg-secondary">已过自报提醒时间</span>
                                                     {% endif %}
                                                 </div>
                                             {% endif %}
                                             <div class="d-flex flex-wrap gap-2 mt-3">
+                                                {% if pair_detail_endpoint %}
+                                                    <a class="btn {{ 'btn-primary' if has_pending else 'btn-outline-secondary' }} btn-sm" href="{{ url_for(pair_detail_endpoint, pair_id=item.pair.id) }}">
+                                                        <i class="bi bi-eye"></i> {{ '查看详情并处理求助' if has_pending else '照护详情' }}
+                                                    </a>
+                                                {% endif %}
                                                 <button class="btn btn-outline-primary btn-sm copy-reminder"{% if item.weather_share_available %} data-family-copy disabled{% endif %}
                                                         type="button"
                                                         data-pair-id="{{ item.pair.id }}"
@@ -273,11 +289,6 @@
                                                         <i class="bi bi-arrow-up-right"></i> 升级链按钮
                                                     </button>
                                                 </form>
-                                                {% if pair_detail_endpoint %}
-                                                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for(pair_detail_endpoint, pair_id=item.pair.id) }}">
-                                                        <i class="bi bi-eye"></i> 详情
-                                                    </a>
-                                                {% endif %}
                                             </div>
                                             <div class="text-muted small mt-2">
                                                 行动入口：<a href="{{ item.action_link }}" target="_blank">打开短码页</a>
@@ -381,11 +392,11 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     const updateCountdowns = () => {
-        const now = new Date();
+        const now = Date.now();
         document.querySelectorAll('.countdown').forEach(el => {
-            const hour = parseInt(el.dataset.deadlineHour || '20', 10);
-            const deadline = new Date();
-            deadline.setHours(hour, 0, 0, 0);
+            // 业务日的都昌时间由服务端给出，不套用浏览器所在时区。
+            const deadline = Number(el.dataset.deadlineMs);
+            if (!Number.isFinite(deadline)) return;
             const diff = Math.max(0, deadline - now);
             const hours = Math.floor(diff / (1000 * 60 * 60));
             const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));

@@ -5,14 +5,15 @@ from datetime import timedelta
 
 from flask import current_app, has_app_context, url_for
 from flask_login import current_user
+from sqlalchemy.exc import IntegrityError
 
 from core.extensions import db
-from core.heat_inputs import heat_notice, outdoor_notices
+from core.heat_inputs import LOCAL, heat_notice, outdoor_notices
 from core.notifications import create_notification
 from core.security import hash_short_code
 from core.time_utils import now_local, today_local, utcnow, ensure_utc_aware
 from core.weather import is_demo_mode
-from core.db_models import CommunityDaily, DailyStatus, Notification, Pair, User
+from core.db_models import CommunityDaily, DailyStatus, FamilyMember, Notification, Pair, User
 from services.action_events import (
     active_analysis_pair_ids, fill_community_daily_action_columns,
     help_notification_hash, help_status_index, is_open_help, pair_hash,
@@ -36,90 +37,140 @@ from ._common import (
 _MISSING = object()
 
 
+def _active_care_pairs():
+    """列表、详情和升级共同要求照护关系有效，关联档案仍归本家庭。"""
+    owned_member = db.session.query(FamilyMember.id).filter(
+        FamilyMember.id == Pair.member_id, FamilyMember.user_id == Pair.caregiver_id,
+    ).exists()
+    return Pair.query.filter(Pair.status == 'active', Pair.member_id.is_(None) | owned_member)
+
+
+def _community_pair_ids(community_codes):
+    ids = active_analysis_pair_ids(community_codes=community_codes)
+    return {row.id for row in _active_care_pairs().filter(Pair.id.in_(ids)).with_entities(Pair.id)} if ids else set()
+
+
+def _relay_key(status):
+    return status.id, status.pair_id, status.community_code, status.status_date
+
+
+def _begin_relay_write():
+    """SQLite 不支持行锁，先取得写入权再读取要更新的状态。"""
+    connection = db.session.connection()
+    if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql('BEGIN IMMEDIATE')
+
+
+def _locked_relay_statuses(keys, *, caregiver_id=None):
+    """与求助、回执共用照护关系锁。排队后重查归属和日报，不能沿用页面查询的旧对象。"""
+    _begin_relay_write()
+    pairs = _active_care_pairs().filter(Pair.id.in_({key[1] for key in keys}))
+    if caregiver_id is not None:
+        pairs = pairs.filter(Pair.caregiver_id == caregiver_id)
+    owners = {row.id: row.community_code for row in pairs.with_entities(
+        Pair.id, Pair.community_code,
+    ).order_by(Pair.id).with_for_update()}
+    eligible = set(owners) & active_analysis_pair_ids(community_codes=set(owners.values()))
+    statuses = DailyStatus.query.filter(
+        DailyStatus.id.in_({key[0] for key in keys}), DailyStatus.pair_id.in_(eligible),
+    ).order_by(DailyStatus.id).populate_existing().with_for_update()
+    return [s for s in statuses if _relay_key(s) in keys and s.community_code
+            and owners.get(s.pair_id) == s.community_code]
+
+
+def _community_notification_keys(user_id):
+    seen, legacy = set(), set()
+    rows = db.session.query(Notification.meta).filter_by(user_id=user_id, category='community_escalation')
+    for row in rows:
+        meta = safe_json_loads(row.meta, {})
+        if isinstance(meta, dict):
+            key = (meta.get('pair_hash'), meta.get('relay_stage'), meta.get('status_date'))
+            seen.add((*key, meta.get('round_hash')))
+            if meta.get('help_flag') is True and 'round_hash' not in meta:
+                legacy.add(key)
+    return seen, legacy
+
+
+def _open_request(status, index):
+    """仅在原日有本轮事件依据时用于自动升级和站内提醒。"""
+    day = index.get((status.pair_id, status.status_date))
+    if day and day.open and day.request.created_at:
+        stamp = ensure_utc_aware(day.request.created_at)
+        if stamp.astimezone(LOCAL).date() == status.status_date:
+            return day
+    return None
+
+
+def _notice_key(status, through, index):
+    if status.status_date > through or _relay_stage_rank(status.relay_stage) < _relay_stage_rank('backup'):
+        return None
+    if status.help_flag:
+        if not _open_request(status, index):
+            return None
+        round_hash = help_notification_hash(status, index)
+        if not round_hash:
+            return None
+    elif status.closed_at or status.status_date != through:
+        return None
+    else:
+        round_hash = None
+    return pair_hash(status.pair_id), status.relay_stage, status.status_date.isoformat(), round_hash
+
+
 def _notify_community_escalation(statuses, status_date):
-    """求助或行动链升级至 backup/community 时向对应社区账号写入去重站内 Notification。"""
+    """只给仍有管辖权限的社区账号写去重站内提醒，绝不转发外部消息。"""
     if not statuses or not (has_app_context() and current_app.config.get('FEATURE_NOTIFICATIONS')):
         return 0
-    backup_rank = _relay_stage_rank('backup')
+    candidates = [s for s in statuses if s and _relay_stage_rank(s.relay_stage) >= _relay_stage_rank('backup')]
+    index = help_status_index(candidates)
     by_community = {}
-    candidates = [s for s in statuses if s and _relay_stage_rank(s.relay_stage) >= backup_rank]
-    if not candidates:
-        return 0
-    help_index = help_status_index(candidates)
     for status in candidates:
-        if status.help_flag:
-            if not is_open_help(status, help_index):
-                continue
-        elif status.closed_at:
-            continue
-        comm = getattr(status, 'community_code', None)
-        if not comm:
-            continue
-        by_community.setdefault(comm, []).append(status)
-    if not by_community:
-        return 0
+        key = _notice_key(status, status_date, index)
+        if key and status.community_code:
+            day = index.get((status.pair_id, status.status_date))
+            first = bool(day and day.attempts == 1)
+            by_community.setdefault(status.community_code, {})[_relay_key(status)] = (key, first)
 
     sent_count = 0
-    for comm_code, comm_statuses in by_community.items():
-        eligible = active_analysis_pair_ids(community_codes=[comm_code])
-        comm_statuses = [s for s in comm_statuses if s.pair_id in eligible]
-        if not comm_statuses:
+    for code, requests in by_community.items():
+        recipients = db.session.query(User.id).filter_by(role='community', authorized_community=code).all()
+        if not recipients:
             continue
-        community_users = User.query.filter(
-            User.role == 'community',
-            User.authorized_community == comm_code,
-        ).all()
-        if not community_users:
-            continue
-        action_url = f'/community/{comm_code}'
         try:
-            action_url = url_for('user.community_detail', community_code=comm_code)
-        except Exception:
-            pass
-        for cu in community_users:
-            existing = Notification.query.filter_by(
-                user_id=cu.id,
-                category='community_escalation',
-            ).all()
-            seen_keys = set()
-            old_help = set()
-            for item in existing:
-                meta = safe_json_loads(getattr(item, 'meta', None), {})
-                if isinstance(meta, dict):
-                    key = (meta.get('pair_hash'), meta.get('relay_stage'), meta.get('status_date'))
-                    seen_keys.add((*key, meta.get('round_hash')))
-                    if meta.get('help_flag') is True and 'round_hash' not in meta:
-                        old_help.add(key)
-            for status in comm_statuses:
-                p_hash = pair_hash(status.pair_id)
-                stage = getattr(status, 'relay_stage', None) or 'backup'
-                date_str = (getattr(status, 'status_date', None) or status_date).isoformat()
-                round_hash = help_notification_hash(status, help_index)
-                dedupe_key = (p_hash, stage, date_str, round_hash)
-                if dedupe_key in seen_keys:
+            action_url = url_for('user.community_detail', community_code=code)
+        except RuntimeError:
+            action_url = f'/community/{code}'
+        for user in recipients:
+            seen, legacy = _community_notification_keys(user.id)
+            for identity, (key, first) in requests.items():
+                # 旧版提醒没有轮次标记，只有首轮沿用原去重记录。
+                if key in seen or (first and key[:3] in legacy):
                     continue
-                # 旧版站内提醒没有轮次标记。首轮沿用原去重记录，二次求助独立判断。
-                day = help_index.get((status.pair_id, status.status_date))
-                if day and day.attempts == 1 and dedupe_key[:3] in old_help:
+                # 每条站内提醒单独提交。按家庭、接收人的顺序锁定后重查授权、轮次和去重键。
+                locked = _locked_relay_statuses({identity})
+                recipient = db.session.query(User.id).filter_by(
+                    id=user.id, role='community', authorized_community=code,
+                ).with_for_update().first()
+                latest = _notice_key(locked[0], status_date, help_status_index(locked)) if locked else None
+                seen, legacy = _community_notification_keys(user.id)
+                if not recipient or latest != key or key in seen or (first and key[:3] in legacy):
+                    db.session.commit()
                     continue
-                stage_label = RELAY_STAGE_LABELS.get(stage, stage)
-                is_help = bool(getattr(status, 'help_flag', False))
-                title = '社区求助升级提醒' if is_help else '行动升级跟进提醒'
-                message = (
-                    f'{comm_code} 有配对（编号 {p_hash}）'
-                    f'{"发起求助并" if is_help else ""}升级至「{stage_label}」，请及时查看处理。'
-                )
+                p_hash, stage, date_str, round_hash = key
+                is_help = bool(round_hash)
+                stage_label = RELAY_STAGE_LABELS[stage]
                 created = create_notification(
-                    cu.id,
-                    title=title,
-                    message=message,
+                    user.id,
+                    title='社区求助升级提醒' if is_help else '行动升级跟进提醒',
+                    message=(f'{code} 配对（编号 {p_hash}）在 {date_str} 的'
+                             f'{"求助" if is_help else "行动记录"}已升级至「{stage_label}」，请及时查看处理。'),
                     level=('danger' if (is_help or stage == 'emergency') else 'warning'),
                     category='community_escalation',
                     member_id=None,
                     action_url=action_url,
                     meta={
                         'type': 'community_escalation',
-                        'community_code': comm_code,
+                        'community_code': code,
                         'pair_hash': p_hash,
                         'relay_stage': stage,
                         'status_date': date_str,
@@ -128,48 +179,56 @@ def _notify_community_escalation(statuses, status_date):
                     },
                 )
                 if created is not None:
-                    seen_keys.add(dedupe_key)
+                    seen.add(key)
                     sent_count += 1
+                else:
+                    # 配额用尽时通知模块不提交，及时释放复核持有的锁。
+                    db.session.commit()
     return sent_count
 
 
-def _auto_escalate_overdue_statuses(statuses, status_date, target_stage=AUTO_ESCALATE_STAGE):
-    if not statuses:
-        return 0
-    now = utcnow()
-    target_rank = _relay_stage_rank(target_stage)
-    updated_communities = set()
-    escalated_statuses = []
-    updated_count = 0
-    help_index = help_status_index(statuses)
-    for status in statuses:
+def _overdue(statuses, status_date, target_rank, now):
+    candidates = [s for s in statuses if s.status_date <= status_date
+                  and _relay_stage_rank(s.relay_stage) < target_rank]
+    index = help_status_index(candidates)
+    for status in candidates:
         if status.help_flag:
-            if not is_open_help(status, help_index):
+            # 旧日报只有标记时无法确定求助时刻，保留人工复核，不代用打开页面的时间。
+            day = _open_request(status, index)
+            if not day:
                 continue
-            # 报平安与求助是不同动作。求助超时从本轮发起开始计，不能从当天打开页面开始。
-            day = help_index.get((status.pair_id, status.status_date))
-            created_at = day.request.created_at if day and day.request else status.created_at
+            created_at = day.request.created_at
         else:
-            if status.closed_at or status.confirmed_at:
+            if status.status_date != status_date or status.closed_at or status.confirmed_at:
                 continue
             created_at = status.created_at
-        if not created_at or now - ensure_utc_aware(created_at) <= AUTO_ESCALATE_AFTER:
-            continue
-        if _relay_stage_rank(status.relay_stage) >= target_rank:
-            continue
-        status.relay_stage = target_stage
-        updated_communities.add(status.community_code)
-        escalated_statuses.append(status)
-        updated_count += 1
-    if updated_communities:
-        db.session.commit()
-        for code in updated_communities:
-            _refresh_community_daily(code, status_date)
-        _notify_community_escalation(escalated_statuses, status_date)
-    return updated_count
+        if created_at and now - ensure_utc_aware(created_at) > AUTO_ESCALATE_AFTER:
+            yield status
 
-def _build_recent_series(pair_id, days=7):
-    end_date = today_local()
+
+def _auto_escalate_overdue_statuses(statuses, status_date, target_stage=AUTO_ESCALATE_STAGE, *,
+                                     caregiver_id=None, notify=True):
+    """普通未自报仅看当日。跨夜求助使用原业务日、最新一轮事件和现有时限。"""
+    target_rank = _relay_stage_rank(target_stage)
+    keys = {_relay_key(s) for s in _overdue(statuses, status_date, target_rank, utcnow())}
+    if not keys:
+        return 0
+    locked = _locked_relay_statuses(keys, caregiver_id=caregiver_id)
+    escalated = {}
+    for status in _overdue(locked, status_date, target_rank, utcnow()):
+        status.relay_stage = target_stage
+        escalated.setdefault((status.community_code, status.status_date), []).append(status)
+    db.session.commit()
+    for (code, day), changed in escalated.items():
+        # 重算日报不能顺带给同村其他家庭补发提醒。社区页已有按权限扫描的入口。
+        _refresh_community_daily(code, day, notify=False)
+        if notify:
+            _notify_community_escalation(changed, day)
+    return sum(map(len, escalated.values()))
+
+
+def _build_recent_series(pair_id, days=7, *, end_date=None, risk_community=None):
+    end_date = end_date or today_local()
     start_date = end_date - timedelta(days=days - 1)
     statuses = DailyStatus.query.filter(
         DailyStatus.pair_id == pair_id,
@@ -181,11 +240,13 @@ def _build_recent_series(pair_id, days=7):
     for offset in range(days):
         day = start_date + timedelta(days=offset)
         status = status_map.get(day)
-        risk_label = status.risk_level if status else None
+        # 历史天气没有独立时效，不能拿来表示当前天气。地点已变更时，图表也不输出原分级。
+        risk_label = (status.risk_level if status and risk_community and status.community_code == risk_community
+                      and _risk_level_value(status.risk_level) else None)
         series.append({
             'date': day.strftime('%m-%d'),
             'risk_label': risk_label,
-            'risk_value': _risk_level_value(risk_label),
+            'risk_value': _risk_level_value(risk_label) or None,
             'confirmed': 1 if status and status.confirmed_at else 0
         })
     return series
@@ -402,7 +463,7 @@ def _open_help_statuses(community_codes, pair_ids, through):
 
 
 def _daily_inputs(community_code, status_date, statuses):
-    pair_ids = active_analysis_pair_ids(community_codes=[community_code])
+    pair_ids = _community_pair_ids([community_code])
     if statuses is _MISSING:
         statuses = DailyStatus.query.filter(
             DailyStatus.community_code == community_code,
@@ -485,11 +546,22 @@ def _build_community_snapshot(community_code, status_date, record=_MISSING, stat
 
 
 def _refresh_community_daily(community_code, status_date, *, notify=True):
-    pair_ids, statuses = _daily_inputs(community_code, status_date, _MISSING)
-    record = CommunityDaily.query.filter_by(community_code=community_code, date=status_date).first()
+    # 不同家庭可同时升级至同一社区、同一日。先锁日报，再统计，以免旧统计覆盖新进度。
+    _begin_relay_write()
+    query = CommunityDaily.query.filter_by(
+        community_code=community_code, date=status_date,
+    ).populate_existing().with_for_update()
+    record = query.first()
     if not record:
-        record = CommunityDaily(community_code=community_code, date=status_date)
-        db.session.add(record)
+        try:
+            with db.session.begin_nested():
+                record = CommunityDaily(community_code=community_code, date=status_date)
+                db.session.add(record)
+                db.session.flush()
+        except IntegrityError:
+            # 没有可锁行时，另一个请求可能抢先新建日报。只接受同一唯一键的记录。
+            record = query.one()
+    pair_ids, statuses = _daily_inputs(community_code, status_date, _MISSING)
     _daily_totals(pair_ids, status_date, statuses, record)
     db.session.commit()
     if notify:

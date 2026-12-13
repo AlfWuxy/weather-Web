@@ -16,7 +16,7 @@ from core.weather import (
     is_qweather_production_ready,
     weather_source_label,
 )
-from services.action_events import active_analysis_pair_ids, pair_hash
+from services.action_events import help_status_index, is_open_help, pair_hash
 from services.heat_action_service import HeatActionService
 from utils.validators import sanitize_input
 
@@ -38,6 +38,7 @@ from ._helpers import (
     _build_outreach_suggestions,
     _build_risk_counts,
     _community_access_allowed,
+    _community_pair_ids,
     _notify_community_escalation,
     _open_help_statuses,
 )
@@ -154,6 +155,32 @@ def _build_public_community_message(community_code, risk_label, resources, sourc
     return f'{message}\n{reference_line}\n天气来源：{source_label}实况。'
 
 
+def _community_care_statuses(codes, day):
+    """工作台和详情共用原日升级。写入或等锁后，重新确认社区归属和本轮是否已结案。"""
+    def current_rows(ids, overnight_ids=()):
+        return DailyStatus.query.join(Pair, Pair.id == DailyStatus.pair_id).filter(
+            Pair.id.in_(ids), Pair.community_code.in_(codes), Pair.community_code == DailyStatus.community_code,
+            (DailyStatus.status_date == day) | DailyStatus.id.in_(overnight_ids),
+        ).order_by(DailyStatus.updated_at.desc()).populate_existing().all()
+
+    active_ids = _community_pair_ids(codes)
+    if not active_ids:
+        return [], [], []
+    today = current_rows(active_ids)
+    overnight = _open_help_statuses(codes, active_ids, day - timedelta(days=1))
+    if not today and not overnight:
+        return [], [], []
+    prior_ids = [item.id for item in overnight]
+    _auto_escalate_overdue_statuses(today + overnight, day, notify=False)
+    _notify_community_escalation(today + overnight, day)
+
+    rows = current_rows(_community_pair_ids(codes), prior_ids)
+    index = help_status_index(rows)
+    opened = [s for s in rows if s.status_date <= day and is_open_help(s, index)]
+    opened.sort(key=lambda item: item.status_date, reverse=True)
+    return [s for s in rows if s.status_date == day], opened, [s for s in opened if s.status_date < day]
+
+
 def community_dashboard():
     """社区工作台"""
     if not _require_roles('community', 'admin'):
@@ -177,26 +204,11 @@ def community_dashboard():
     resources_by_comm = {code: [] for code in community_codes}
     now = utcnow()
     if community_codes:
-        active_ids = active_analysis_pair_ids(community_codes=community_codes)
-        statuses = DailyStatus.query.join(
-            Pair,
-            Pair.id == DailyStatus.pair_id,
-        ).filter(
-            DailyStatus.community_code.in_(community_codes),
-            DailyStatus.status_date == status_date,
-            Pair.id.in_(active_ids),
-            Pair.community_code == DailyStatus.community_code,
-        ).all()
-        _auto_escalate_overdue_statuses(statuses, status_date)
+        statuses, _, overnight_helps = _community_care_statuses(community_codes, status_date)
         for status in statuses:
             statuses_by_comm.setdefault(status.community_code, []).append(status)
-
-        overnight_helps = _open_help_statuses(
-            community_codes, active_ids, status_date - timedelta(days=1)
-        )
         for status in overnight_helps:
             overnight_helps_by_comm.setdefault(status.community_code, []).append(status)
-        _notify_community_escalation(statuses + overnight_helps, status_date)
 
         resources = active_cooling_resources_query(community_codes=community_codes).all()
         for resource in filter_and_sort_cooling_resources(resources, now=now):
@@ -286,22 +298,7 @@ def community_detail(community_code):
     status_date = today_local()
     now = utcnow()
     is_admin = getattr(current_user, 'role', None) == 'admin'
-    active_ids = active_analysis_pair_ids(community_codes=[community_code])
-    statuses = DailyStatus.query.join(
-        Pair,
-        Pair.id == DailyStatus.pair_id,
-    ).filter(
-        DailyStatus.community_code == community_code,
-        DailyStatus.status_date == status_date,
-        Pair.id.in_(active_ids),
-        Pair.community_code == DailyStatus.community_code,
-    ).order_by(DailyStatus.updated_at.desc()).all()
-    open_help_statuses = _open_help_statuses([community_code], active_ids, status_date)
-    overnight_help_statuses = [
-        item for item in open_help_statuses if item.status_date < status_date
-    ]
-    _auto_escalate_overdue_statuses(statuses, status_date)
-    _notify_community_escalation(statuses + overnight_help_statuses, status_date)
+    statuses, open_help_statuses, overnight_help_statuses = _community_care_statuses([community_code], status_date)
     snapshot = _build_community_snapshot(
         community_code, status_date, statuses=statuses, overnight_helps=overnight_help_statuses,
     )
