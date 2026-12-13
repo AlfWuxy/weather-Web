@@ -207,7 +207,7 @@ def test_display_and_scenario_requests_never_write_archive(app, db_session, auth
     from week_inputs import week, use_week
 
     rows, meta = week(at=utcnow())
-    # 把未知列留在站内，显式归档只写白名单天气字段。
+    # 未知附注不能进入归档，显示请求不能触发归档。
     rows[0]['note'] = '不可归档的附加字段'
     use_week(monkeypatch, rows, meta)
     assert authenticated_client.get('/forecast-7day').status_code == 200
@@ -215,6 +215,8 @@ def test_display_and_scenario_requests_never_write_archive(app, db_session, auth
         ForecastService().generate_7day_forecast([12] * 7)
         assert ForecastVintage.query.count() == 0
         assert persist_forecast_vintages(rows) == 0
+        assert persist_forecast_vintages(rows, meta=meta) == 0
+        rows[0].pop('note')
         assert persist_forecast_vintages(rows, meta=meta) == 7
         assert persist_forecast_vintages(rows, meta=meta) == 0
         values = ForecastVintage.query.order_by(ForecastVintage.target_date).all()

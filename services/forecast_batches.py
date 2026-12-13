@@ -5,9 +5,9 @@ from datetime import date
 import hashlib
 import json
 import logging
+import re
 
-from flask import current_app, has_app_context
-from sqlalchemy.exc import IntegrityError
+from flask import current_app, has_app_context, has_request_context
 
 from core.constants import DEFAULT_CITY_LABEL
 from core.heat_inputs import LOCAL, parse_stamp
@@ -71,23 +71,70 @@ def heat_comparison(rows, meta, start):
         return []
 
 
-def persist_forecast_vintages(rows, *, meta=None):
-    """仅供显式后台归档调用。用上游实际更新时间和内容核对修订版，零提前期不会变成一天。
+_META = frozenset({
+    'source', 'location', 'location_code', 'update_time', 'update_time_kind', 'forecast_point_hash',
+    'fx_link', 'fetched_at', 'expires_at',
+})
+_DAILY = frozenset({
+    'date', 'forecast_date', 'temperature_max', 'temperature_min', 'temperature_mean',
+    'temperature_mean_kind', 'temperature_unit', 'humidity', 'condition', 'condition_night',
+    'wind_dir', 'wind_speed', 'wind_speed_unit', 'uv_index', 'sunrise', 'sunset',
+    'precipitation_mm', 'precipitation_unit', 'precip_probability', 'precip_probability_kind',
+    'precip_probability_unit', 'data_source', 'is_mock', 'forecast_point_hash', 'update_time',
+    'update_time_kind',
+})
 
-    Open-Meteo 常规预报只有抓取时间，不能在此冒充起报版本。只存白名单天气字段，
-    不保存就诊预测、会话或用户地点。由调用方提交事务。
-    """
-    if not checked_batch(rows, meta) or meta.get('source') != 'QWeather':
-        return 0
-    from core.db_models import ForecastVintage
-    from core.extensions import db
+
+def _cache_contract(rows, meta):
+    """服务端格式之外的字段、自由文本附注及个人位置不进入归档。"""
+    from services.weather_alerts import safe_public_text
+    if (not checked_batch(rows, meta) or meta['source'] != 'QWeather'
+            or meta.keys() - _META or meta.get('location') != DEFAULT_CITY_LABEL):
+        return False
+    if 'fx_link' in meta:
+        link = meta['fx_link']
+        if (not isinstance(link, str) or len(link) > 220 or not safe_public_text(link)
+                or not re.fullmatch(r'https://www\.qweather\.com/(?:[a-z]{2}/)?weather/[\w.-]+\.html', link)):
+            return False
+    for row in rows:
+        if row.keys() - _DAILY:
+            return False
+        for key in ('temperature_max', 'temperature_min', 'temperature_mean'):
+            if type(row.get(key)) not in (int, float):
+                return False
+        for key, limit in (('humidity', 100), ('wind_speed', 150), ('uv_index', 30), ('precipitation_mm', 2000)):
+            value = row.get(key)
+            if value is not None and (type(value) not in (int, float) or not 0 <= value <= limit):
+                return False
+        for key in ('condition', 'condition_night', 'wind_dir'):
+            value = row.get(key, '')
+            if value != '' and (not isinstance(value, str) or len(value) > 32 or not safe_public_text(value)):
+                return False
+        for key in ('sunrise', 'sunset'):
+            value = row.get(key)
+            if value not in (None, '') and (not isinstance(value, str) or not re.fullmatch(
+                r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', value,
+            )):
+                return False
+        if (row.get('temperature_mean_kind') != 'midpoint'
+                or row.get('wind_speed_unit', 'km/h') != 'km/h'
+                or row.get('precipitation_unit', 'mm') != 'mm'
+                or any(row.get(k) is not None for k in (
+                    'precip_probability', 'precip_probability_kind', 'precip_probability_unit'))):
+            return False
+    return True
+
+
+def _records(rows, meta):
+    if not _cache_contract(rows, meta):
+        return []
     issued = parse_stamp(meta['update_time']).astimezone(LOCAL)
-    total = 0
+    result = []
     for row in rows:
         target = date.fromisoformat(row['date'])
         lead = (target - issued.date()).days
         if not 0 <= lead <= 7:
-            continue
+            return []
         payload = {
             'version': 3, 'source': 'QWeather', 'origin_kind': 'provider_update',
             'updated_at': issued.isoformat(), 'forecast_point_hash': meta['forecast_point_hash'],
@@ -96,16 +143,70 @@ def persist_forecast_vintages(rows, *, meta=None):
             'temperature_min': float(row['temperature_min']),
         }
         encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), allow_nan=False)
-        key = dict(location=DEFAULT_CITY_LABEL, issue_date=issued.date(), target_date=target,
-                   source='QWeather', vintage_sha256=hashlib.sha256(encoded.encode()).hexdigest())
-        if ForecastVintage.query.filter_by(**key).first() is not None:
-            continue
-        try:
-            with db.session.begin_nested():
-                db.session.add(ForecastVintage(**key, lead_day=lead, payload_json=encoded))
-                db.session.flush()
-            total += 1
-        except IntegrityError:
-            if ForecastVintage.query.filter_by(**key).first() is None:
-                raise
-    return total
+        result.append(dict(location=DEFAULT_CITY_LABEL, issue_date=issued.date(), target_date=target,
+                           source='QWeather', vintage_sha256=hashlib.sha256(encoded.encode()).hexdigest(),
+                           lead_day=lead, payload_json=encoded))
+    return result
+
+
+def _save(records):
+    """单语句去重。失败时不留下前几天的部分结果，原有版本只读。"""
+    from core.db_models import ForecastVintage
+    from core.extensions import db
+    if len(records) != 7:
+        raise ValueError('archive_incomplete')
+    if db.engine.dialect.name == 'sqlite':
+        from sqlalchemy.dialects.sqlite import insert
+    elif db.engine.dialect.name == 'postgresql':
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        raise ValueError('archive_engine')
+    stmt = insert(ForecastVintage.__table__).values(records).on_conflict_do_nothing(
+        index_elements=['location', 'issue_date', 'target_date', 'source', 'vintage_sha256'],
+    )
+    result = db.session.execute(stmt)
+    if not 0 <= result.rowcount <= len(records):
+        raise ValueError('archive_rowcount')
+    return result.rowcount
+
+
+def persist_forecast_vintages(rows, *, meta=None):
+    """仅供后台调用。只存气温版本，不存就诊预测、会话、家庭地点或文字。由调用方提交事务。"""
+    if has_request_context():
+        return 0
+    records = _records(rows, meta)
+    return _save(records) if records else 0
+
+
+def _object(pairs):
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError('duplicate_cache_key')
+    return values
+
+
+def archive_cached_week(*, save=False):
+    """只查公共县点的最新数据库缓存，不读历史次选，不联网，不根据网页访问写入。"""
+    from core.db_models import ForecastCache
+    from core.time_utils import ensure_utc_aware
+    from core.weather import is_demo_mode
+
+    if type(save) is not bool or has_request_context() or is_demo_mode():
+        raise ValueError('archive_context')
+    cache = ForecastCache.query.filter_by(location=f'qweather-only:{DEFAULT_CITY_LABEL}', days=7).order_by(
+        ForecastCache.fetched_at.desc(), ForecastCache.id.desc(),
+    ).first()
+    if (not cache or cache.is_mock is not False or not cache.fetched_at or not isinstance(cache.payload, str)
+            or not 0 < len(cache.payload) <= 100000):
+        raise ValueError('archive_cache')
+    obj = json.loads(cache.payload, object_pairs_hook=_object)
+    if not isinstance(obj, dict) or obj.keys() != {'daily', 'meta'} or not isinstance(obj['meta'], dict):
+        raise ValueError('archive_object')
+    meta = obj['meta']
+    fetched = parse_stamp(meta.get('fetched_at'))
+    if fetched is None or ensure_utc_aware(cache.fetched_at) != fetched:
+        raise ValueError('cache_clock')
+    records = _records(obj['daily'], meta)
+    if len(records) != 7:
+        raise ValueError('archive_unverified')
+    return _save(records) if save else len(records)

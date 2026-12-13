@@ -560,3 +560,36 @@ def test_open_window_rule_does_not_round_across_a_threshold(site, monkeypatch):
     assert below['allow_open_window'] and 'AQI 99.99999' in below['guidance_zh']
     at = site.evaluate_window_ventilation_gate({'aqi': 100})
     assert not at['allow_open_window'] and 'AQI 100' in at['guidance_zh']
+
+
+def test_seven_day_provider_to_cache_then_explicit_archive(app, db_session, site, monkeypatch):
+    """只封闭 HTTP 传输，从供应商格式穿过正式解析、缓存和归档路径。"""
+    from core import weather
+    from core.constants import DEFAULT_CITY_LABEL
+    from core.db_models import ForecastCache, ForecastVintage
+    from services import forecast_batches
+
+    stamp = NOW.astimezone(timezone.utc)
+    app.config.update(DEMO_MODE=False, QWEATHER_CANONICAL_LOCATION=POINT)
+    monkeypatch.setattr(weather, 'utcnow', lambda: stamp)
+    monkeypatch.setattr(weather, 'today_local', lambda: NOW.date())
+    monkeypatch.setattr(weather, '_get_redis_client', lambda: None)
+    monkeypatch.setattr(weather, 'get_weather_fetcher', lambda: site)
+    monkeypatch.setattr(forecast_batches, 'utcnow', lambda: stamp + timedelta(minutes=1))
+    upstream = q_daily()
+    upstream['fxLink'] = 'https://www.qweather.com/en/weather/duchang.html'
+    upstream['daily'][2].update(tempMin='-5', tempMax='8')
+    calls = serve(monkeypatch, Response(upstream))
+    rows, cached, meta = weather.get_qweather_forecast_with_cache(DEFAULT_CITY_LABEL)
+    assert not cached and len(rows) == 7 and ForecastCache.query.count() == 1
+    assert meta['fx_link'] == upstream['fxLink']
+    assert ForecastVintage.query.count() == 0
+    run = app.test_cli_runner()
+    for expected in (7, 0):
+        result = run.invoke(args=['archive-forecast', '--save'])
+        assert result.exit_code == 0 and f'新增 {expected} 条' in result.output
+    assert len(calls) == 1
+    assert ForecastVintage.query.count() == 7
+    payload = json.loads(ForecastVintage.query.filter_by(lead_day=2).one().payload_json)
+    assert (payload['temperature_min'], payload['temperature_max']) == (-5, 8)
+    assert 'fx_link' not in payload and 'location' not in payload

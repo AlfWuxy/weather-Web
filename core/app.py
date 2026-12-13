@@ -122,6 +122,23 @@ def register_cli(app):
         init_db(app)
         click.echo('Database initialized.')
 
+    @app.cli.command('archive-forecast')
+    @click.option('--save', is_flag=True, help='确认把已核验的县点预报温度版本写入当前数据库。')
+    def archive_forecast_command(save):
+        """核对当前县点的七天预报缓存。默认只读，不触发外部查询。"""
+        from services.forecast_batches import archive_cached_week
+        from sqlalchemy.exc import SQLAlchemyError
+        try:
+            n = archive_cached_week(save=save)
+            if save:
+                db.session.commit()
+                click.echo(f'核验七天，新增 {n} 条温度版本。')
+            else:
+                click.echo(f'核验 {n} 天通过。只读检查，未写入。')
+        except (ValueError, TypeError, LookupError, SQLAlchemyError, ArithmeticError, RecursionError):
+            db.session.rollback()
+            raise click.ClickException('未能核验或保存完整批次，请核对来源、时钟与表版本。') from None
+
 
 # ======================== 初始化 ========================
 
