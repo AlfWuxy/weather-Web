@@ -330,3 +330,26 @@ def test_trip_routes_closed_inputs_partial_and_expired_responses(app, client, mo
     response = client.get(URL + '?point=duchang')
     assert response.status_code == 503
     assert response.json == {'success': False, 'error': 'reference_unavailable'}
+
+
+@pytest.mark.parametrize('guest', [False, True])
+def test_work_period_reference_does_not_require_plans_or_collect_hours(app, client, monkeypatch, guest):
+    from core import hooks
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('展示空页面不应读取私人地点或查询天气')
+
+    _session(app, client, monkeypatch, guest=guest)
+    monkeypatch.setattr(service, '_fetch', forbidden)
+    monkeypatch.setattr(hooks, 'get_user_location_value', forbidden)
+    monkeypatch.setattr(hooks, 'get_location_options', forbidden)
+    page = client.get('/trip-reference?point=cailing&view=farm')
+    assert page.status_code == 200 and 'no-store' in page.headers['Cache-Control']
+    assert 'data-mode="farm"' in page.text and 'data-trip="back"' not in page.text
+    assert 'value="cailing" selected' in page.text
+    assert '原定开工' in page.text and '备选开工' in page.text
+    assert ('data-trip-root' in page.text) == (not guest)
+    assert page.text.count('<option value="duchang">') == 1
+    two = client.get('/trip-reference?point=duchang&point=cailing&view=farm')
+    assert 'value="duchang" selected' not in two.text and 'value="cailing" selected' not in two.text
+    assert client.get(URL + '?point=duchang&view=farm').status_code == (403 if guest else 400)

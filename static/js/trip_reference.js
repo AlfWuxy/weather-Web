@@ -125,6 +125,64 @@
             '两段的体感高低值、最高整点风速、最大小时降水量和最高小时降水概率相同。各整点仍可能有差异。';
     }
 
+    function farmPair(packet, first, next, size) {
+        // 两段是同地同批次的备选方案，不相加。可以提前、推后或部分重叠。
+        if (!packet || ![1, 2, 3].includes(size)) return null;
+        const out = segment(packet, first, size);
+        const home = segment(packet, next, size);
+        if ((first && !out) || (next && !home) || (first && first === next)) return null;
+        return {out, home};
+    }
+
+    function farmSummary(parts, goal) {
+        if (!parts) return '请设两个不同的开工时间，并确认每段都在预报范围内。';
+        if (!parts.out || !parts.home) return '请把原定和备选两个开工时间选齐。';
+        if (!['heat', 'cold'].includes(goal)) return '请先选择比较最高体感还是最低体感。';
+        const a = parts.out.stats, b = parts.home.stats;
+        const hot = goal === 'heat';
+        const pick = hot ? 'high' : 'low';
+        const title = (hot ? '最高' : '最低') + '体感';
+        const key = 'apparent_temperature';
+        const lines = [];
+        const changes = [];
+        // 逐项比较，不合成“安全时长”。湿度没有单调的优劣方向，在原始时段中显示。
+        const difference = (field, side) => Math.round(100 * (b[field][side] - a[field][side])) / 100;
+        let improved = false, mixed = false;
+        if (a[key] && b[key]) {
+            const delta = difference(key, pick);
+            improved = hot ? delta < 0 : delta > 0;
+            const value = delta ? (delta > 0 ? '高' : '低') + ' ' + Math.abs(delta) + '°C' : '基本持平';
+            lines.push('换到备选时段，' + title + value + '。');
+        }
+        for (const [field, side, label, unit] of [
+            ['temperature', pick, hot ? '最高气温' : '最低气温', '°C'],
+            ['wind_speed_ms', 'high', '最大整点风速', ' m/s'],
+            ['precipitation_mm', 'high', '单小时最大降水量', ' mm'],
+            ['precipitation_probability', 'high', '最高小时降水概率', '%']
+        ]) {
+            if (!a[field] || !b[field]) continue;
+            const delta = difference(field, side);
+            if (!delta) continue;
+            const contrary = field === 'temperature' && !hot ? delta < 0 : delta > 0;
+            mixed = mixed || contrary;
+            changes.push(label + '从 ' + a[field][side] + unit + ' 到 ' + b[field][side] + unit);
+        }
+        if (parts.out.rows.length > 1 && a.precipitation_mm && b.precipitation_mm) {
+            // 先累加每个小时各自的降水量，概率不能相加。
+            const total = part => Math.round(part.rows.reduce((s, row) => s + row.precipitation_mm, 0) * 100) / 100;
+            const initial = total(parts.out), alternative = total(parts.home);
+            if (initial !== alternative) {
+                changes.push('时段总降水量从 ' + initial + ' mm 到 ' + alternative + ' mm');
+                mixed = mixed || alternative > initial;
+            }
+        }
+        if (changes.length) lines.push(changes.join('，') + '。');
+        const missing = names.filter(k => !a[k] || !b[k]).map(k => FIELDS[k][0]);
+        if (missing.length) lines.push(missing.join('、') + '有缺项，请另查预报。');
+        if (improved && mixed) lines.push('几项变化方向不同，换时间前要一起核对。');
+        return lines.join('');
+    }
+
     function paired(part) {
         // 只在同一整点内比较，不用最高气温配另一个时刻的最高湿度。
         if (!part.stats.temperature || !part.stats.apparent_temperature) return '';
@@ -224,6 +282,9 @@
         const status = field('status'), result = field('result'), pair = field('pair');
         const difference = field('difference'), all = field('all');
         const soon = field('soon'), tomorrow = field('tomorrow');
+        const farm = root.dataset.mode === 'farm';
+        const goal = field('goal');
+        const backCode = () => farm ? from.value : (back.value || from.value);
         const points = new Map(Array.from(from.options).filter(o => o.value).map(o => [o.value, o.textContent]));
         const place = code => points.get(code);
         let packets = null, controller = null, timer = null, version = 0, choices = null;
@@ -246,7 +307,7 @@
 
         function current() {
             if (!packets) return false;
-            if (from.value !== packets.a || (back.value || from.value) !== packets.b) {
+            if (from.value !== packets.a || backCode() !== packets.b) {
                 clear('地点已改，请重新查看。');
                 return false;
             }
@@ -262,7 +323,15 @@
             if (!current()) return;
             const {go, come, a, b} = packets;
             if (remember) choices = [out.value, home.value];
-            const parts = travel(go, come, out.value, home.value, Number(span.value));
+            const size = Number(span.value);
+            if (farm) {
+                const parts = farmPair(go, out.value, home.value, size);
+                difference.textContent = farmSummary(parts, goal.value);
+                pair.replaceChildren();
+                if (parts) pair.append(leg('原定', place(a), parts.out, go), leg('备选', place(a), parts.home, go));
+                return;
+            }
+            const parts = travel(go, come, out.value, home.value, size);
             if (!go || !come) {
                 difference.textContent = (!go ? '出门' : '回家') + '这段没取到，无法比较。请另查当地预报。';
             } else {
@@ -275,7 +344,7 @@
         }
 
         function times(select, packet, preferred) {
-            select.replaceChildren(new Option(packet ? '不看这段' : '预报未核实', ''));
+            select.replaceChildren(new Option(packet ? (farm ? '请选择时间' : '不看这段') : '预报未核实', ''));
             select.disabled = !packet;
             if (!packet) return;
             let group;
@@ -318,7 +387,7 @@
                 notes.push('有时间已超出预报范围，请重选。');
             }
             status.textContent = notes.join(' ');
-            soon.disabled = !go;
+            if (!farm) soon.disabled = !go;
             tomorrow.disabled = !go || !come;
             result.hidden = false;
             update();
@@ -345,7 +414,7 @@
         }
 
         async function load() {
-            const a = from.value, b = back.value || a;
+            const a = from.value, b = backCode();
             if (controller || !points.has(a) || !points.has(b)) return;
             clear('正在核对预报…');
             const id = version;
@@ -375,8 +444,25 @@
             }
         }
 
-        for (const select of [from, back]) {
-            select.addEventListener('change', () => clear('已选地点。请查小时预报。'));
+        // 跨页只保留当前第一个乡镇。不同于返程点、开工时间等留在本页的选择。
+        function syncTownLinks() {
+            const page = root.closest('.trip-page');
+            if (!page) return;
+            for (const link of page.querySelectorAll('.trip-intro a, .trip-switch a')) {
+                const url = new URL(link.href);
+                if (points.has(from.value)) url.searchParams.set('point', from.value);
+                else url.searchParams.delete('point');
+                link.href = url.href;
+            }
+        }
+        if (farm) goal.addEventListener('change', () => update());
+        for (const select of (farm ? [from] : [from, back])) {
+            select.addEventListener('change', () => {
+                choices = null;
+                syncTownLinks();
+                clear(points.has(from.value) ? '已选地点。请查小时预报。' :
+                    (farm ? '请先选干活的乡镇。' : '请先选出发的乡镇。'));
+            });
         }
         button.addEventListener('click', load);
         for (const select of [out, home]) select.addEventListener('change', () => update(true));
@@ -390,7 +476,7 @@
                 difference.textContent = '有时间已超出预报范围，请重选。' + difference.textContent;
             }
         });
-        soon.addEventListener('click', () => {
+        if (!farm) soon.addEventListener('click', () => {
             if (!current() || !packets.go) return;
             out.value = packets.go.rows[1].time;
             home.value = '';
@@ -401,13 +487,13 @@
             if (!current() || !packets.go || !packets.come) return;
             const tomorrowAt = hour => key((Math.floor((packets.go.start + OFFSET) / (24 * HOUR)) + 1) *
                 24 * HOUR + hour * HOUR - OFFSET);
-            out.value = tomorrowAt(8);
-            home.value = tomorrowAt(16);
+            out.value = tomorrowAt(farm ? 6 : 8);
+            home.value = tomorrowAt(farm ? 9 : 16);
             update(true);
             moveTo(difference);
         });
         document.addEventListener('visibilitychange', current);
-        window.addEventListener('pageshow', current);
+        window.addEventListener('pageshow', () => { syncTownLinks(); current(); });
         window.addEventListener('pagehide', () => {
             choices = null;
             clear('请重新查看小时预报。');
@@ -416,7 +502,7 @@
     }
 
     if (typeof module !== 'undefined' && module.exports) {
-        module.exports = {read, timestamp, period, segment, travel, compare, paired, key};
+        module.exports = {read, timestamp, period, segment, travel, compare, paired, key, farmPair, farmSummary};
     } else {
         document.querySelectorAll('[data-trip-root]').forEach(attach);
     }

@@ -154,3 +154,30 @@
 }
 body.elder-mode .trip-page { font-size: 1.28rem; }
 body.elder-mode .trip-pair, body.elder-mode .trip-times, body.elder-mode .trip-places { grid-template-columns: 1fr; }
+
+.trip-switch {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: .25rem;
+    padding: .3rem;
+    border: 1px solid #c3d6ce;
+    border-radius: 1rem;
+    background: #ebf3ee;
+}
+.trip-page .trip-switch a {
+    padding: .58rem .88rem;
+    font-size: 1em;
+    font-weight: 680;
+    text-decoration: none;
+    border-radius: .75rem;
+}
+.trip-page .trip-switch a[aria-current] { color: #fff; background: var(--trip-blue); }
+.trip-page .trip-switch a:hover { text-decoration: underline; }
+.trip-goal { margin-bottom: 1rem; max-width: 28rem; }
+@media (min-width: 40rem) {
+    .trip-query[data-mode="farm"] .trip-places { grid-template-columns: minmax(12rem, 1fr) auto; }
+}
+@media (max-width: 23rem) {
+    .trip-page .trip-switch { width: 100%; display: grid; text-align: center; }
+    .trip-page .trip-goal select { padding-inline: .33em; }
+}

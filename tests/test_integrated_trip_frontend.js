@@ -2,7 +2,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {read, timestamp, period, key, travel, compare, segment, paired} = require('../static/js/trip_reference.js');
+const {read, timestamp, period, key, travel, compare, segment, paired, farmPair, farmSummary} = require('../static/js/trip_reference.js');
 
 const H = 3600000;
 const t = Date.parse('2024-12-31T22:00:00+08:00');
@@ -132,4 +132,52 @@ test('体感和气温取同一整点，湿度和风速不从其余两小时借�
     assert.doesNotMatch(view(), /风速/);
     data.timeline[1].apparent_temperature = null;
     assert.equal(view(), '');
+});
+
+test('农活两段可以重叠或提前，出门和回程不能按备选时段处理', () => {
+    const p = read(payload(), 'duchang', now);
+    for (const [x, y] of [[2, 3], [3, 2], [8, 1], [44, 45]]) {
+        assert.ok(farmPair(p, stamp(x), stamp(y), 3));
+        assert.equal(travel(p, p, stamp(x), stamp(y), 3), null);
+    }
+    for (const [x, y] of [[1, 1], [0, 4], [47, 1], [2, 46]]) {
+        assert.equal(farmPair(p, stamp(x), stamp(y), 3), null);
+    }
+    for (const span of [0, 4, true, '2', null]) assert.equal(farmPair(p, stamp(1), stamp(2), span), null);
+    assert.match(farmSummary(farmPair(p, stamp(1), '', 2), 'heat'), /选齐/);
+    assert.match(farmSummary(farmPair(p, stamp(1), stamp(4), 3), 'other'), /先选择/);
+});
+
+test('农活避热与避冷用不同的体感极值，保留风和降水的取舍', () => {
+    const data = payload();
+    const hours = [[2, 38, 1], [3, 33, 0], [4, 32, 1], [5, 36, 1]];
+    for (const [i, feels, rain] of hours) {
+        Object.assign(data.timeline[i], {apparent_temperature: feels, precipitation_mm: rain});
+    }
+    const p = read(data, 'duchang', now);
+    const pair = farmPair(p, stamp(2), stamp(4), 2);
+    const a = farmSummary(pair, 'heat'), b = farmSummary(pair, 'cold');
+    assert.match(a, /最高体感低 2°C/);
+    assert.match(b, /最低体感低 1°C/);
+    assert.match(a, /方向不同/);
+    assert.match(a, /风速从 0.03 m\/s 到 0.05 m\/s/);
+    assert.match(a, /时段总降水量从 1 mm 到 2 mm/);
+    assert.doesNotMatch(a, /单小时最大降水量从/);
+    assert.match(a, /小时降水概率从 6% 到 10%/);
+    assert.doesNotMatch(b, /适宜|安全|推荐|方向不同/);
+});
+
+test('农活某一项缺失只撤去该项比较，不用零值替代', () => {
+    for (const k of ['wind_speed_ms', 'temperature', 'relative_humidity', 'precipitation_mm',
+        'precipitation_probability', 'apparent_temperature']) {
+        const data = payload();
+        data.timeline[5][k] = null;
+        const pair = farmPair(read(data, 'duchang', now), stamp(1), stamp(4), 3);
+        const summary = farmSummary(pair, 'heat');
+        assert.match(summary, /有缺项/);
+        assert.doesNotMatch(summary, /NaN|undefined|null|适合|安全/);
+        assert.equal(pair.home.stats[k], null);
+        if (k === 'precipitation_mm') assert.doesNotMatch(summary, /总降水量从|单小时最大降水量从/);
+        if (k === 'apparent_temperature') assert.doesNotMatch(summary, /最高体感[高低]/);
+    }
 });

@@ -28,9 +28,10 @@ def _no_store(response):
 @login_required
 def index():
     """预览页面不请求天气，选好公开参考点再查。"""
-    chosen = request.args.get('point')
+    choices = request.args.getlist('point')
+    chosen = choices[0] if len(choices) == 1 else None
     return render_template('trip_reference.html', points=POINTS.values(), current_location='按乡镇查询',
-                           chosen=chosen if chosen in POINTS else None)
+                           chosen=chosen if chosen in POINTS else None, farm=request.args.getlist("view") == ["farm"])
 
 
 @bp.get('/api/v1/trip-reference')
