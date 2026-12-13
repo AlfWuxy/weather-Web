@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}出门与回家 · 都昌乡镇预报 · 宜老天气通{% endblock %}
+{% block extra_css %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/trip_reference.css') }}">
+{% endblock %}
+
+{% block content %}
+<div class="trip-page">
+    <header class="trip-intro">
+        <div>
+            <p class="trip-kicker">都昌 · 未来 48 小时</p>
+            <h1>出门和回家，天气差多少？</h1>
+            <p>选出发地和回程起点。先看下一整点，再选你要比较的时段。</p>
+        </div>
+        <a href="{{ url_for('tools.forecast_7day', point=chosen) }}">看 7 天预报</a>
+    </header>
+    {% set guest = current_user.is_guest|default(false) or current_user.role == 'guest' %}
+    <section class="trip-query" {% if not guest %}data-trip-root data-url="{{ url_for('trip_reference.hourly') }}"{% endif %} aria-label="分别查看两段天气">
+        <div class="trip-panel">
+            <div class="trip-places">
+                <label>从哪儿出发
+                    <select data-trip="from" autocomplete="off" {% if guest %}disabled{% endif %}>
+                        <option value="">请选择乡镇</option>
+                        {% for p in points %}<option value="{{ p.code }}"{% if chosen == p.code %} selected{% endif %}>{{ p.name }}</option>{% endfor %}
+                    </select>
+                </label>
+                <label>从哪儿回家
+                    <select data-trip="back" autocomplete="off" {% if guest %}disabled{% endif %}>
+                        <option value="">和出发地相同</option>
+                        {% for p in points %}<option value="{{ p.code }}">{{ p.name }}</option>{% endfor %}
+                    </select>
+                </label>
+                <button type="button" data-trip="load" class="trip-primary" disabled>查小时预报</button>
+            </div>
+            {% if guest %}
+            <p class="trip-note">游客可预览。请登录正式账号后查询。</p>
+            {% else %}
+            <p class="trip-note">用乡镇驻地附近的预报格点，不取手机定位。出行时间只留在本页。</p>
+            <p class="trip-status" role="status" data-trip="status" tabindex="-1"></p>
+            <noscript>请启用浏览器的 JavaScript，或另查当地逐小时预报。</noscript>
+            {% endif %}
+        </div>
+        <div data-trip="result" hidden>
+            <section class="trip-panel" id="trip-times">
+                <h2>选时间 · 北京时间</h2>
+                <div class="trip-times">
+                    <label>出门时间<select data-trip="out" autocomplete="off"></select></label>
+                    <label>回家时间<select data-trip="home" autocomplete="off"></select></label>
+                    <label>每段查看
+                        <select data-trip="span" autocomplete="off">
+                            <option value="1">1 小时</option>
+                            <option value="2">2 小时</option>
+                            <option value="3" selected>3 小时</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="trip-quick">
+                    <button type="button" data-trip="soon">只看下一整点出发</button>
+                    <button type="button" data-trip="tomorrow">明天 8 点出门、16 点回家</button>
+                </div>
+                <p class="trip-note">已经出门了？把出门时间选为“不看这段”，就能单看回程。</p>
+            </section>
+            <p data-trip="difference" tabindex="-1" aria-live="polite" aria-atomic="true" class="trip-difference"></p>
+            <div class="trip-pair" data-trip="pair"></div>
+            <p class="trip-return"><a href="#trip-times">回到时间选择</a></p>
+            <div data-trip="all"></div>
+        </div>
+    </section>
+    <aside class="trip-method">
+        <h2>到出门前，再确认一次</h2>
+        <p>体感偏热或偏冷、风大或有降水时，和家人商量是否换个时段或安排接送。出发前再看当地正式预警和路况。</p>
+        <details>
+            <summary>如何读这些小时数值</summary>
+            <p>气温、湿度、体感和风速取时段开始整点的预报。气温和相对湿度取自离地 2 米，风速取自 10 米。m/s 表示米每秒，mm 表示毫米。体感温度综合了风、湿度和日照，个人感受会有差异。</p>
+            <p>例如 08 至 09 时的降水，读 09 时所报的前一小时，包含雨、雪等。概率指这一小时降水超过 0.1 毫米的可能性。各小时中最高的概率不能当作整段概率，降水量与概率来自不同预报信息。</p>
+            <p>整点范围可能漏掉两次整点之间的变化。每一项都要完整才汇总。若有缺项，请展开逐小时表格或另查当地预报。</p>
+            <p>预报点可能离你实际所在的地方较远。两个乡镇也可能用到同一个格点。比较只涉及所选两处和两个时段，途中天气要另查。供应商没有提供本批的起报时间。</p>
+        </details>
+        <p class="trip-credits">天气由 <a href="https://open-meteo.com/en/docs" target="_blank" rel="noopener noreferrer">Open-Meteo</a> 提供，按小时重排汇总（<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>）。乡镇参考点 © <a href="https://www.openstreetmap.org/copyright/en" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a>（<a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener noreferrer">ODbL 1.0</a>）。</p>
+    </aside>
+</div>
+{% endblock %}
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/trip_reference.js') }}" defer></script>
+{% endblock %}
