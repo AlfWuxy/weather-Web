@@ -1,4 +1,6 @@
 """都昌乡镇天气对照页。客户端自行选择出行时段。"""
+from math import ceil
+
 from flask import Blueprint, current_app, jsonify, render_template, request
 from flask_login import current_user, login_required
 
@@ -45,6 +47,10 @@ def hourly():
     if request.method != 'GET' or code not in POINTS or request.query_string != f'point={code}'.encode('ascii'):
         return jsonify(success=False, error='invalid_reference'), 400
     data = current_app.extensions['trip_reference_store'].get(code)
-    if not validate_reference(data, code=code, now=utcnow()):
+    served_at = utcnow()
+    if not validate_reference(data, code=code, now=served_at):
         return jsonify(success=False, error='reference_unavailable'), 503
-    return jsonify(success=True, data=data)
+    response = jsonify(success=True, data=data)
+    # 复用本次核验时间，缓存命中也重新计时。毫秒向上取整，避免延长有效期。
+    response.headers['X-Trip-Served-At-Ms'] = str(ceil(served_at.timestamp() * 1000))
+    return response

@@ -62,9 +62,49 @@
         }
         if (!anyValue) return null;
         return {
-            reference, fetched, start, expires, offset: data.offset_km,
+            reference, fetched, start, expires, served: now, offset: data.offset_km,
             grid: [data.grid_lon, data.grid_lat].join(','), rows: data.timeline
         };
+    }
+
+    function received(payload, reference, header) {
+        // 服务端按本次响应重新验时。取回时间可能属于缓存，不能拿来充当送出时间。
+        if (!keysOf(payload, ['success', 'data']) || payload.success !== true ||
+            typeof header !== 'string' || !/^[1-9]\d{12}$/.test(header)) return null;
+        return read(payload.data, reference, Number(header));
+    }
+
+    function elapsedClock(host) {
+        // 从发起请求起计时。设备的绝对日期不可信，只用时差。休眠时单调时钟可能暂停，
+        // 每段保留两个时钟中经过较长的一段，调慢设备时间也不能把剩余期限拨回去。
+        let wall = host.Date.now(), tick = host.performance?.now?.(), elapsed = 0;
+        return () => {
+            const nextWall = host.Date.now(), nextTick = host.performance?.now?.();
+            if (![tick, wall, nextWall, nextTick].every(Number.isFinite) || nextTick < tick) return Infinity;
+            elapsed += Math.max(nextWall - wall, nextTick - tick);
+            wall = nextWall;
+            tick = nextTick;
+            return elapsed;
+        };
+    }
+
+    function batchWindow(data, elapsed) {
+        const packets = data.filter(Boolean);
+        if (!packets.length) return null;
+        // 两处并行，从共同的请求起点保守扣除传输和等待时间，晚来的响应不能给早到的续期。
+        const served = Math.max(...packets.map(p => p.served));
+        const estimate = () => served + Math.ceil(elapsed());
+        const now = estimate();
+        const valid = packets.filter(p => now >= p.fetched && now < p.expires);
+        if (!valid.length) return null;
+        const expires = Math.min(...valid.map(p => p.expires));
+        return {valid, expires, remaining: () => expires - estimate()};
+    }
+
+    function tomorrowPair(start, farm) {
+        // 只在当前核验小时内使用快捷时段，跨北京零点前后分别取下一自然日。
+        const nextDay = (Math.floor((start + OFFSET) / (24 * HOUR)) + 1) * 24 * HOUR - OFFSET;
+        return (farm ? [6, 9] : [8, 16]).map(h => key(nextDay + h * HOUR));
     }
 
     function segment(packet, time, size) {
@@ -311,11 +351,13 @@
                 clear('地点已改，请重新查看。');
                 return false;
             }
-            const now = Date.now();
-            if (packets.valid.some(packet => now < packet.fetched || now >= packet.expires)) {
+            const remaining = packets.remaining();
+            if (!(remaining > 0)) {
                 clear('这次预报已到复查时间，请重新获取。');
                 return false;
             }
+            window.clearTimeout(timer);
+            timer = window.setTimeout(current, Math.ceil(remaining));
             return true;
         }
 
@@ -367,7 +409,7 @@
         }
 
         function display() {
-            const {a, b, go, come, valid} = packets;
+            const {a, b, go, come, valid, expires} = packets;
             const notes = [];
             if (!go) notes.push(place(a) + '预报未核实。');
             if (!come && a !== b) notes.push(place(b) + '预报未核实。');
@@ -379,7 +421,6 @@
             }
             if (go && come && a !== b && go.grid === come.grid)
                 notes.push('两处返回同一预报格点，请留意当地差异。');
-            const expires = Math.min(...valid.map(p => p.expires));
             notes.push('北京时间 ' + at(expires) + ' 请重新查看。起报时间未知。');
             times(out, go, choices ? choices[0] : (go ? go.rows[1].time : ''));
             times(home, come, choices ? choices[1] : (!go && come ? come.rows[1].time : ''));
@@ -392,10 +433,7 @@
             result.hidden = false;
             update();
             moveTo(status);
-            const recheck = () => {
-                if (current()) timer = window.setTimeout(recheck, Math.max(50, expires - Date.now()));
-            };
-            recheck();
+            current();
         }
 
         async function query(code, signal) {
@@ -405,9 +443,7 @@
                     referrerPolicy: 'no-referrer', signal
                 });
                 if (!response.ok) return null;
-                const payload = await response.json();
-                return keysOf(payload, ['success', 'data']) && payload.success === true ?
-                    read(payload.data, code, Date.now()) : null;
+                return received(await response.json(), code, response.headers.get('X-Trip-Served-At-Ms'));
             } catch (_) {
                 return null;
             }
@@ -424,15 +460,16 @@
             const timeout = window.setTimeout(() => req.abort(), 15000);
             const codes = [...new Set([a, b])];
             try {
+                const elapsed = elapsedClock(window);
                 const data = await Promise.all(codes.map(code => query(code, req.signal)));
                 if (id !== version) return;
-                const now = Date.now();
-                const valid = data.filter(p => p && now >= p.fetched && now < p.expires);
-                if (!valid.length) {
+                const batch = batchWindow(data, elapsed);
+                if (req.signal.aborted || !batch) {
                     clear('没能核实小时预报。请稍后重试，或另查当地预报和正式预警。');
                     return;
                 }
-                packets = {a, b, valid, go: valid.find(p => p.reference === a), come: valid.find(p => p.reference === b)};
+                const atPoint = code => batch.valid.find(p => p.reference === code);
+                packets = {...batch, a, b, go: atPoint(a), come: atPoint(b)};
                 button.textContent = '重新查看';
                 display();
             } finally {
@@ -485,14 +522,12 @@
         });
         tomorrow.addEventListener('click', () => {
             if (!current() || !packets.go || !packets.come) return;
-            const tomorrowAt = hour => key((Math.floor((packets.go.start + OFFSET) / (24 * HOUR)) + 1) *
-                24 * HOUR + hour * HOUR - OFFSET);
-            out.value = tomorrowAt(farm ? 6 : 8);
-            home.value = tomorrowAt(farm ? 9 : 16);
+            [out.value, home.value] = tomorrowPair(packets.go.start, farm);
             update(true);
             moveTo(difference);
         });
         document.addEventListener('visibilitychange', current);
+        window.addEventListener('focus', current);
         window.addEventListener('pageshow', () => { syncTownLinks(); current(); });
         window.addEventListener('pagehide', () => {
             choices = null;
@@ -502,7 +537,8 @@
     }
 
     if (typeof module !== 'undefined' && module.exports) {
-        module.exports = {read, timestamp, period, segment, travel, compare, paired, key, farmPair, farmSummary};
+        module.exports = {read, timestamp, period, segment, travel, compare, paired, key, farmPair, farmSummary,
+            elapsedClock, received, batchWindow, tomorrowPair};
     } else {
         document.querySelectorAll('[data-trip-root]').forEach(attach);
     }

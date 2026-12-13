@@ -2,7 +2,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {read, timestamp, period, key, travel, compare, segment, paired, farmPair, farmSummary} = require('../static/js/trip_reference.js');
+const {read, timestamp, period, key, travel, compare, segment, paired, farmPair, farmSummary,
+    elapsedClock, received, batchWindow, tomorrowPair} = require('../static/js/trip_reference.js');
 
 const H = 3600000;
 const t = Date.parse('2024-12-31T22:00:00+08:00');
@@ -180,4 +181,100 @@ test('农活某一项缺失只撤去该项比较，不用零值替代', () => {
         if (k === 'precipitation_mm') assert.doesNotMatch(summary, /总降水量从|单小时最大降水量从/);
         if (k === 'apparent_temperature') assert.doesNotMatch(summary, /最高体感[高低]/);
     }
+});
+
+function device(wallTime) {
+    let tick = 0, wall = wallTime;
+    const elapsed = elapsedClock({Date: {now: () => wall}, performance: {now: () => tick}});
+    return {elapsed, advance(ms, wallMs = ms) { tick += ms; wall += wallMs; }};
+}
+
+function sent(code, fetched, served) {
+    const data = payload(code);
+    const start = Math.floor(fetched / H) * H;
+    data.fetched_at = key(fetched);
+    data.expires_at = key(Math.min(start + H, fetched + H / 2));
+    data.timeline.forEach((row, i) => {
+        row.time = key(start + H * i);
+        row.end = key(start + H * (i + 1));
+    });
+    return received({success: true, data}, code, String(served));
+}
+
+test('缺少送出时钟或时刻冲突不可借用设备日期、取回时刻或未知报文', () => {
+    const body = {success: true, data: payload()};
+    for (const header of [null, undefined, 0, now, 'missing', '', String(now / 1000), ' ' + now,
+        now + ',' + now, String(now - 1), String(now + H / 2), key(now)]) {
+        assert.equal(received(body, 'duchang', header), null);
+    }
+    assert.equal(received({...body, success: false}, 'duchang', String(now)), null);
+    assert.equal(received({...body, time: now}, 'duchang', String(now)), null);
+    const p = received(body, 'duchang', String(now));
+    assert.equal(p.served, now);
+    assert.equal(batchWindow([null], () => 0), null);
+    assert.equal(batchWindow([p], elapsedClock({Date: {now: () => now}})), null);
+    const host = device(now);
+    host.advance(-1);
+    assert.equal(batchWindow([p], host.elapsed), null);
+});
+
+test('设备快慢与跨年不影响北京明天。两种模式都在北京零点到期', () => {
+    const midnight = t + 2 * H;
+    const served = midnight - 5 * 60000;
+    const p = sent('duchang', midnight - 20 * 60000, served);
+    for (const offset of [-24 * H, -10 * 60000, -10000, 0, 10 * 60000, 72 * H]) {
+        const host = device(served + offset);
+        host.advance(1234);
+        const batch = batchWindow([p], host.elapsed);
+        assert.equal(batch.expires, midnight);
+        assert.equal(batch.remaining(), 300000 - 1234);
+        const times = tomorrowPair(p.start, false);
+        const work = tomorrowPair(p.start, true);
+        assert.deepEqual(times, ['2025-01-01T08:00:00+08:00', '2025-01-01T16:00:00+08:00']);
+        assert.deepEqual(work, ['2025-01-01T06:00:00+08:00', '2025-01-01T09:00:00+08:00']);
+        assert.ok(travel(p, p, ...times, 3));
+        assert.ok(farmPair(p, ...work, 2));
+        host.advance(300000 - 1235);
+        assert.equal(batch.remaining(), 1);
+        host.advance(1);
+        assert.equal(batch.remaining(), 0);
+        assert.equal(batchWindow([p], host.elapsed), null);
+    }
+    const fresh = sent('duchang', midnight, midnight);
+    assert.equal(tomorrowPair(fresh.start, true)[0], '2025-01-02T06:00:00+08:00');
+});
+
+test('休眠、调快再回拨设备时钟都不能延长期限', () => {
+    const p = sent('duchang', now, now);
+    const host = device(now - 3600000);
+    const batch = batchWindow([p], host.elapsed);
+    host.advance(0, 600000);
+    assert.equal(batch.remaining(), 1200000);
+    host.advance(600000, -600000);
+    assert.equal(batch.remaining(), 600000);
+    host.advance(50000, 600000);
+    assert.equal(batch.remaining(), 0);
+    host.advance(0, -300000);
+    assert.equal(batch.remaining(), 0);
+});
+
+test('多点并行等候也扣时，最早失效者限制整组。单查可保留仍有效的另一点', () => {
+    const a = sent('duchang', now, now + 29 * 60000);
+    const b = sent('cailing', now + 5 * 60000, now + 29 * 60000 + 800);
+    for (const pair of [[a, b], [b, a]]) {
+        const host = device(now);
+        host.advance(1200);
+        const group = batchWindow(pair, host.elapsed);
+        assert.equal(group.valid.length, 2);
+        assert.equal(group.remaining(), 58000);
+        assert.equal(group.expires, a.expires);
+        host.advance(58000);
+        assert.equal(group.remaining(), 0);
+        assert.deepEqual(batchWindow(pair, host.elapsed).valid, [b]);
+        assert.equal(batchWindow([null, b], host.elapsed).remaining(), 300000);
+        host.advance(300000);
+        assert.equal(batchWindow(pair, host.elapsed), null);
+    }
+    const after = sent('cailing', t + H, t + H);
+    assert.deepEqual(batchWindow([a, after], () => 0).valid, [after]);
 });

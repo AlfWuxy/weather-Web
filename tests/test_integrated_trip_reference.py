@@ -318,6 +318,7 @@ def test_trip_routes_closed_inputs_partial_and_expired_responses(app, client, mo
                   '?point=duchang&home=8', '?point=duchang&', '?point=116.20,29.27', '?point=%64uchang'):
         result = client.get(URL + wrong)
         assert result.status_code == 400
+        assert 'X-Trip-Served-At-Ms' not in result.headers
         assert result.json == {'success': False, 'error': 'invalid_reference'}
     client.head(URL + '?point=duchang')
     assert not log
@@ -325,11 +326,38 @@ def test_trip_routes_closed_inputs_partial_and_expired_responses(app, client, mo
         response = client.get(URL + '?point=' + code)
         assert response.status_code == 200 and response.json['data']['reference'] == code
         assert 'no-store' in response.headers['Cache-Control']
+        assert response.headers['X-Trip-Served-At-Ms'] == str(int(NOW.timestamp()) * 1000)
     assert log == ['duchang', 'cailing']
     monkeypatch.setattr(trip_reference, 'utcnow', lambda: NOW + HOUR)
     response = client.get(URL + '?point=duchang')
     assert response.status_code == 503
+    assert 'X-Trip-Served-At-Ms' not in response.headers
     assert response.json == {'success': False, 'error': 'reference_unavailable'}
+
+
+def test_cached_trip_uses_this_check_time_without_extending_past_midnight(app, client, monkeypatch):
+    from blueprints import trip_reference
+
+    _session(app, client, monkeypatch)
+    start = START + HOUR
+    fetched = start + timedelta(minutes=40)
+    frozen = _normalize(_raw(t=start), started=fetched, received=fetched)
+    assert frozen['expires_at'] == '2025-01-01T00:00:00+08:00'
+    monkeypatch.setattr(app.extensions['trip_reference_store'], 'get', lambda _: frozen)
+    for delta, advance_ms in [(timedelta(), 0), (timedelta(minutes=15, microseconds=123456), 900124)]:
+        checked = (fetched + delta).astimezone(timezone.utc)
+        monkeypatch.setattr(trip_reference, 'utcnow', lambda: checked)
+        response = client.get(URL + '?point=duchang')
+        assert response.status_code == 200
+        assert response.json == {'success': True, 'data': frozen}
+        assert response.headers.getlist('X-Trip-Served-At-Ms') == [
+            str(int(fetched.timestamp()) * 1000 + advance_ms)
+        ]
+    for invalid in (fetched - timedelta(milliseconds=1), start + HOUR, fetched.replace(tzinfo=None)):
+        monkeypatch.setattr(trip_reference, 'utcnow', lambda: invalid)
+        response = client.get(URL + '?point=duchang')
+        assert response.status_code == 503
+        assert 'X-Trip-Served-At-Ms' not in response.headers
 
 
 @pytest.mark.parametrize('guest', [False, True])
