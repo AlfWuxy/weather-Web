@@ -132,3 +132,61 @@ test('连续提交在收到回执前只送出一次',async()=>{
     assert.equal(x.sent.length,1);
     assert.equal(x.timers.size,1);
 });
+
+
+function progress(id, acknowledged, closed) {
+    const body = receipt(id, acknowledged);
+    body.state.closed = closed;
+    return body;
+}
+
+test('同一轮先确认收到，后由家属标为处理，最后停止查询', async () => {
+    for (const personal of [false, true]) {
+        const x = setup([
+            reply(progress(ref, false, false)),
+            reply(progress(ref, true, false)),
+            reply(progress(ref, true, true)),
+            reply(progress(later, false, false)),
+        ], personal);
+        await x.click();
+        await x.poll();
+        assert.match(x.help.textContent, /已确认收到/);
+        assert.doesNotMatch(x.help.textContent, /标为已处理/);
+        assert.equal(x.timers.size, 1);
+        await x.poll();
+        assert.match(x.help.textContent, /标为已处理.*直接打电话.*再次求助/);
+        assert.equal(x.timers.size, 0);
+        await x.click();
+        assert.match(x.help.textContent, /尚未收到确认/);
+        assert.doesNotMatch(x.help.textContent, /标为已处理/);
+        assert.ok(!x.classes.has('is-acked'));
+    }
+});
+
+test('日期或轮次改变、结案状态冲突均不能替当前求助报结案', async () => {
+    for (const stale of [
+        {...progress(ref, true, true), day:'2026-08-11'},
+        {...progress(ref, true, true), day:'2026-06-31'},
+        progress(later, true, true),
+        progress(ref, false, true),
+        progress(ref, true, 'false'),
+        progress(ref, true, 1),
+    ]) {
+        const x = setup([reply(progress(ref, true, false)), reply(stale)]);
+        await x.click();
+        await x.poll();
+        assert.match(x.help.textContent, /无法核实/);
+        assert.doesNotMatch(x.help.textContent, /标为已处理/);
+        assert.equal(x.timers.size, 0);
+    }
+});
+
+test('收到确认后核对次数有界，不推断实际到场或结案', async () => {
+    const x = setup(Array.from({length:7}, () => reply(progress(ref, true, false))));
+    await x.click();
+    for (let i=0; i<6; i++) await x.poll();
+    assert.equal(x.sent.length, 7);
+    assert.equal(x.timers.size, 0);
+    assert.match(x.help.textContent, /已确认收到/);
+    assert.doesNotMatch(x.help.textContent, /已到场|标为已处理/);
+});

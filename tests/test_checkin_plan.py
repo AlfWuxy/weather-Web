@@ -87,6 +87,7 @@ def _reports():
 def test_same_day_warmer_checklist_records_each_visible_item_once(client, clock, form):
     original, _ = clock.load()
     assert 'id="done-water"' in original
+    assert '以下天气来自都昌县参考点' in original and '天气请在都昌时间' in original
     clock.now += timedelta(minutes=1)
     clock.raw = _day(clock.now, 29, 32, 30)
     updated, ref = clock.load()
@@ -319,3 +320,38 @@ def test_help_page_does_not_enable_missing_checklist_receipt(clock, client):
     assert not _reports()
     assert clock.submit(plan_ref=ref, actions_done=['water']).status_code == 200
     assert _reports() == ['water']
+
+
+@pytest.mark.parametrize('case', ['withdraw', 'no_weather', 'help_only'])
+def test_no_weather_card_has_no_weather_deadline_but_self_report_keeps_business_day(clock, db_session, client, case):
+    if case == 'withdraw':
+        clock.pair.location_query = FAMILY_NO_REFERENCE
+        db_session.commit()
+    elif case == 'no_weather':
+        clock.raw = {}
+    text, _ = clock.load()
+    if case == 'help_only':
+        text = client.post('/action/help', data=clock.post_data).text
+    assert '天气请在都昌时间' not in text and '以下天气来自都昌县参考点' not in text
+    assert 'data-family-current' not in text and 'id="btnHelp"' in text
+    assert 'data-family-clock' in text and '今天没有清单项' in text
+    assert '请重新打开行动页再记录今天的行动。仍可求助。' in text
+
+
+def test_help_ack_and_marked_closed_remain_distinct_without_javascript(clock, client):
+    clock.load()
+    reply = client.post('/action/help', json=clock.post_data, headers={'X-CSRF-Token': 'clock-fixture'})
+    ref = reply.json['help_ref']
+    assert reply.json['state']['closed'] is False
+    for stage, closed in [('help_acknowledged', False), ('closed', True)]:
+        events.record_event(clock.pair, stage, 'caregiver', 'manual', help_ref=ref)
+        text, _ = clock.load()
+        assert '照护人已确认收到' in text
+        assert ('将这次求助标为已处理' in text) == closed
+        if closed:
+            assert '仍需帮助时请直接打电话，也可以再次求助' in text
+    later = client.post('/action/help', data=clock.post_data)
+    assert later.status_code == 200 and events.help_round_ref(clock.pair) != ref
+    assert not events.today_state(clock.pair)['closed']
+    text = later.text
+    assert '尚未收到确认' in text and '将这次求助标为已处理' not in text

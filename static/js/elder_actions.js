@@ -101,25 +101,39 @@
     const waits = [15000, 45000, 120000, 300000, 300000, 300000];
     const pendingText = '已记录求助，尚未收到确认。需要马上帮助时，请直接打电话。';
     const failText = '这次求助是否记下还不能确认。请马上直接打电话联系，需要急救请拨 120。';
-    function apply(data, expected, turn, poll) {
+    function validDay(day) {
+        if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+        const date = new Date(day + 'T00:00:00Z');
+        return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+    }
+    function apply(data, expected, turn, poll, day) {
         if (turn !== generation) return;
         if (!data || data.state.help_requested !== true ||
             typeof data.state.help_acknowledged !== 'boolean' ||
+            !validDay(data.day) || (expected && day !== data.day) ||
+            ('closed' in data.state && typeof data.state.closed !== 'boolean') ||
+            (data.state.closed && !data.state.help_acknowledged) ||
             typeof data.help_ref !== 'string' || !/^[a-f0-9]{32}$/.test(data.help_ref) ||
             (expected && expected !== data.help_ref)) {
             tell(help, expected ? '无法核实本次求助是否有人确认。请直接打电话，不要等网页回复。' : failText, false);
             return;
         }
-        if (data.state.help_acknowledged) {
-            tell(help, '照护人已确认收到，请再核实谁能来帮忙。', true);
+        if (data.state.closed) {
+            tell(help, '照护人已确认收到，并将这次求助标为已处理。仍需帮助时请直接打电话，也可以再次求助。', true);
             return;
         }
-        tell(help, pendingText, false);
+        if (data.state.help_acknowledged) {
+            tell(help, '照护人已确认收到，请再核实谁能来帮忙。', true);
+            // 兼容只报告确认的旧端。新版在原有次数上限内继续核对同一轮是否结案。
+            if (data.state.closed === undefined) return;
+        } else {
+            tell(help, pendingText, false);
+        }
         if (poll < waits.length && root.dataset.stateUrl) {
             timer = setTimeout(async function () {
                 if (generation !== turn) return;
                 const reply = await write(root.dataset.stateUrl, {help_ref: data.help_ref, day: data.day});
-                apply(reply, data.help_ref, turn, poll + 1);
+                apply(reply, data.help_ref, turn, poll + 1, data.day);
             }, waits[poll]);
         }
     }
@@ -133,7 +147,7 @@
     if (initial && root.dataset.stateUrl) {
         const turn = ++generation;
         write(root.dataset.stateUrl, {help_ref: initial, day: root.dataset.helpDay})
-            .then(data => apply(data, initial, turn, 0));
+            .then(data => apply(data, initial, turn, 0, root.dataset.helpDay));
     }
     window.addEventListener('pagehide', function () { generation++; clearTimeout(timer); });
     window.addEventListener('pageshow', function (event) {
