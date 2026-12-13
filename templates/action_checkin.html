@@ -93,7 +93,7 @@
                             {% if ready_score %}
                                 <div class="d-flex flex-wrap gap-2">
                                     <span class="badge bg-light text-dark">综合评分 {{ heat_result.risk_score if heat_result.risk_score is not none else '--' }} {{ metric_info('heat_risk_score', heat_context) }}</span>
-                                    <span class="badge bg-light text-dark">实况热指数 {{ (heat_result.heat_index|string) ~ '°C' if heat_result.heat_index is number else '暂无' }} {{ metric_info('heat_index', {
+                                    <span class="badge bg-light text-dark">{{ '格点模型' if weather and weather.data_source == 'Open-Meteo' else '实况' }}热指数 {{ (heat_result.heat_index|string) ~ '°C' if heat_result.heat_index is number else '暂无' }} {{ metric_info('heat_index', {
                                         '当前气温': ((weather.temperature|string) ~ '°C') if weather and weather.temperature is not none else '--',
                                         '当前湿度': ((weather.humidity|string) ~ '%') if weather and weather.humidity is not none else '--',
                                         '计算体感热': ((heat_result.heat_index|string) ~ '°C') if heat_result.heat_index is not none else '--'
@@ -126,7 +126,8 @@
                                 {% if heat_result.fan_safety and heat_result.fan_safety.relevant_for_heat %}
                                 <p class="mb-2">{{ heat_result.fan_safety.guidance_zh }}</p>
                                 {% endif %}
-                                <div class="mt-2" id="heatRiskAdjust" data-heat-risk-score="{{ heat_result.risk_score }}">
+                                <div class="mt-2" id="heatRiskAdjust" data-heat-preview='{{ heat_result.preview_levels|default({})|tojson }}'>
+                                    {% if heat_result.rounding_note %}<p class="small mb-1">{{ heat_result.rounding_note }}</p>{% endif %}
                                     <div class="d-flex flex-wrap align-items-center gap-2">
                                         <span class="text-muted small">本机分档预览 {{ metric_info('personal_threshold') }}</span>
                                         <div class="btn-group btn-group-sm" role="group" aria-label="Heat threshold adjust">
@@ -137,7 +138,7 @@
                                             <input type="radio" class="btn-check" name="heatAdjust" id="heatAdjustHigh" value="0.1" data-heat-adjust>
                                             <label class="btn btn-outline-secondary" for="heatAdjustHigh">+0.1</label>
                                         </div>
-                                        <span class="badge bg-secondary" id="heatAdjustedBadge">--</span>
+                                        <span class="badge bg-secondary" id="heatAdjustedBadge">预览 {{ risk_label }}</span>
                                         <span class="text-muted small">仅本机预览，站内提示不变</span>
                                     </div>
                                 </div>
@@ -199,14 +200,14 @@
 
                 <div class="card shadow-sm mb-4">
                     <div class="card-header bg-light">
-                        <h5 class="mb-0"><i class="bi bi-graph-up"></i> 近7天记录与确认</h5>
+                        <h5 class="mb-0"><i class="bi bi-graph-up"></i> 近7天分级与本人自报</h5>
                     </div>
                     <div class="card-body">
                         <div id="recentRiskEmpty" class="text-muted small mb-2">
-                            暂无近7天数据，完成今日确认后将显示趋势。
+                            近7天暂无可显示的分级或本人自报。
                         </div>
                         <canvas id="recentRiskChart" height="170"></canvas>
-                        <div class="text-muted small mt-2">历史等级来自当日已有记录，空缺处不计分。确认记录与本次天气分开显示。</div>
+                        <div class="text-muted small mt-2">折线表示当天保存的天气分级，重算后可能更新，空缺处不计分。柱形表示本人已自报，家属是否收到求助请看求助状态。</div>
                     </div>
                 </div>
 
@@ -331,6 +332,7 @@
     {% endif %}
 </div>
 
+<script defer src="{{ url_for('static', filename='js/heat_preview.js') }}"></script>
 <script defer src="{{ url_for('static', filename='js/forecast_expiry.js') }}"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
@@ -372,53 +374,6 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    const adjustContainer = document.getElementById('heatRiskAdjust');
-    if (adjustContainer) {
-        const storageKey = 'heat_threshold_adjust';
-        const score = Number.parseFloat(adjustContainer.dataset.heatRiskScore);
-        const badge = document.getElementById('heatAdjustedBadge');
-        const inputs = adjustContainer.querySelectorAll('[data-heat-adjust]');
-        const badgeClass = {
-            '低风险': 'bg-success',
-            '中风险': 'bg-warning text-dark',
-            '高风险': 'bg-danger',
-            '极高': 'bg-dark'
-        };
-        const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-        const computeLevel = (scoreValue, adjust) => {
-            const norm = scoreValue / 100;
-            const t1 = clamp(0.35 + adjust, 0.05, 0.9);
-            const t2 = clamp(0.55 + adjust, t1 + 0.05, 0.95);
-            const t3 = clamp(0.75 + adjust, t2 + 0.05, 0.98);
-            if (norm >= t3) return '极高';
-            if (norm >= t2) return '高风险';
-            if (norm >= t1) return '中风险';
-            return '低风险';
-        };
-        const applyAdjust = (adjust) => {
-            const level = computeLevel(score, adjust);
-            if (badge) {
-                badge.textContent = '预览 ' + level;
-                badge.className = `badge ${badgeClass[level] || 'bg-secondary'}`;
-            }
-        };
-        let storedAdjust = parseFloat(localStorage.getItem(storageKey) || '0');
-        if (![-0.1, 0, 0.1].includes(storedAdjust)) {
-            storedAdjust = 0;
-        }
-        inputs.forEach(input => {
-            if (parseFloat(input.value) === storedAdjust) {
-                input.checked = true;
-            }
-            input.addEventListener('change', () => {
-                const value = parseFloat(input.value);
-                localStorage.setItem(storageKey, value);
-                applyAdjust(value);
-            });
-        });
-        applyAdjust(storedAdjust);
-    }
-
     const recentSeries = {{ recent_series|default([])|tojson }};
     const chartCanvas = document.getElementById('recentRiskChart');
     const emptyState = document.getElementById('recentRiskEmpty');
@@ -439,16 +394,16 @@ document.addEventListener('DOMContentLoaded', function () {
                     datasets: [
                         {
                             type: 'line',
-                            label: '风险等级',
+                            label: '当天记录分级',
                             data: riskValues,
                             borderColor: '#dc2626',
                             backgroundColor: 'rgba(220, 38, 38, 0.15)',
-                            tension: 0.3,
+                            tension: 0,
                             yAxisID: 'y'
                         },
                         {
                             type: 'bar',
-                            label: '确认',
+                            label: '本人自报',
                             data: confirmedValues,
                             backgroundColor: 'rgba(14, 159, 110, 0.6)',
                             yAxisID: 'y1'
@@ -476,7 +431,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             grid: { drawOnChartArea: false },
                             ticks: {
                                 stepSize: 1,
-                                callback: value => (value === 1 ? '已确认' : '')
+                                callback: value => (value === 1 ? '已自报' : '')
                             }
                         }
                     }

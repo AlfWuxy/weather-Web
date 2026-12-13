@@ -11,6 +11,7 @@
     const checklist = document.getElementById('selfReportForm');
     const binding = root.dataset.careRef ? {care_ref: root.dataset.careRef} :
         {short_code: root.dataset.shortCode || '', token: root.dataset.token || ''};
+    const plan = root.dataset.planRef ? {plan_ref: root.dataset.planRef} : {};
     const write = async function (url, content) {
         const controller = new AbortController();
         const timer = setTimeout(function () { controller.abort(); }, 12000);
@@ -75,7 +76,7 @@
     handle(root.querySelector('.elder-select-form'), async function (url) {
         const selected = root.querySelector('input[name="action_id"]:checked');
         const id = selected ? selected.value : 'undecided';
-        confirmWrite(await write(url, {action_id: id}), 'action_selected', '已记录选择。完成后再勾选做到的项目。');
+        confirmWrite(await write(url, {...plan, action_id: id}), 'action_selected', '已记录选择。完成后再勾选做到的项目。');
     });
     if (choose && checklist) {
         choose.addEventListener('click', function () { checklist.classList.remove('d-none'); });
@@ -86,7 +87,7 @@
             tell(feedback, '请先勾选做到了哪些事。', false);
             return;
         }
-        const data = await write(url, {actions_done: checked});
+        const data = await write(url, {...plan, actions_done: checked});
         if (data && Number.isInteger(data.actions_done_count) && data.actions_done_count < checked.length) {
             tell(feedback, '清单已变化，未能确认全部项目。请重新打开行动页查看。', false);
             return;

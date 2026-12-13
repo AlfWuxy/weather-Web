@@ -31,6 +31,7 @@
      data-short-code="{{ short_code_value }}"
      data-token="{{ token_value }}"
      data-care-ref="{{ elder_ref or '' }}"
+     {% if plan_ref %}data-plan-ref="{{ plan_ref }}"{% endif %}
      data-help-day="{{ help_day or '' }}"
      data-help-ref="{{ help_ref or '' }}">
     <div id="elderWriteStatus" class="alert alert-info d-none" role="status" aria-live="polite"></div>
@@ -51,6 +52,7 @@
 
     <div data-weather-current id="teachbackPanel" class="{% if not state.get('understood') %}d-none{% endif %}">
         <form method="POST" action="{{ select_url }}" class="elder-select-form">
+            {% if plan_ref %}<input type="hidden" name="plan_ref" value="{{ plan_ref }}">{% endif %}
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         {% if elder_ref %}<input type="hidden" name="care_ref" value="{{ elder_ref }}">{% endif %}
             {% if short_code_value %}
@@ -80,6 +82,7 @@
 
     <button data-weather-current class="btn btn-success elder-three-btn" type="button" id="btnShowChecklist">我做到一项</button>
     <form data-weather-current method="POST" action="{{ confirm_url }}" id="selfReportForm" class="{% if not state.get('self_reported') %}d-none{% endif %} elder-confirm-form">
+        {% if plan_ref %}<input type="hidden" name="plan_ref" value="{{ plan_ref }}">{% endif %}
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         {% if elder_ref %}<input type="hidden" name="care_ref" value="{{ elder_ref }}">{% endif %}
         {% if short_code_value %}

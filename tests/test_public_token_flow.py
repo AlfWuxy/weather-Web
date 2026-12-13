@@ -552,7 +552,7 @@ def test_action_confirm_counts_only_unique_whitelisted_actions(app, client, monk
         user = _create_user("action_whitelist_user", "action_whitelist_pass")
         pair = Pair(
             caregiver_id=user.id,
-            community_code="行动白名单社区",
+            community_code="都昌县",
             location_query="都昌",
             elder_code="elder-action-whitelist",
             short_code="31415926",

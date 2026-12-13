@@ -418,6 +418,25 @@ def _find_idempotent(pair_id, local_date, stage, actor_role, action_id, now):
     return query.order_by(ActionEvent.created_at.desc(), ActionEvent.id.desc()).first()
 
 
+def lock_checkin_pair(pair):
+    """先等候同一绑定的写入，再读取最新地点与短码。仅用于网页行动确认。"""
+    _lock_pair(pair, 'self_reported')
+    db.session.refresh(pair)
+
+
+def record_checkin_items(pair, channel, codes, day, now):
+    """一次勾选使用同一业务日和提交。任意一项失败时，不留下半份确认。"""
+    try:
+        record_event(pair, 'seen', 'system', channel, now=now, expected_day=day, _checklist=True)
+        for code in codes or [None]:
+            record_event(pair, 'self_reported', 'elder', channel, action_id=code, now=now,
+                         expected_day=day, _checklist=True)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+
+
 def record_page_help(pair, channel, *, now=None):
     """入口校验绑定后调用。页面访问和求助共用行锁、业务时刻与一次提交。"""
     return record_event(pair, 'help_requested', 'elder', channel, now=now, _page_help=True)
@@ -438,6 +457,7 @@ def record_event(
     help_ref=None,
     expected_day=None,
     _page_help=False,
+    _checklist=False,
 ):
     """写入一条行动事件。非法转移抛出 InvalidTransition，不落库。"""
     if pair is None:
@@ -464,6 +484,8 @@ def record_event(
     if isinstance(meta, dict) and 'teachback_action_id' in meta and (
         stage != 'action_selected' or not action_id or meta['teachback_action_id'] != action_id
     ):
+        raise InvalidTransition(None, stage)
+    if _checklist and (stage not in {'self_reported', 'seen'} or channel not in {'web_token', 'web_shortcode'}):
         raise InvalidTransition(None, stage)
     if _page_help and (stage != 'help_requested' or channel not in {'elder_mode', 'web_shortcode', 'web_token'}):
         raise InvalidTransition(None, stage)
@@ -563,7 +585,8 @@ def record_event(
     if stage in _ROUND_STAGES:
         # 轮次事件只追加。分离本次回执，避免稍后的幂等重放覆盖先前回执上的 was_created。
         db.session.expunge(event)
-    db.session.commit()
+    if not _checklist:
+        db.session.commit()
     event.was_created = True
     return event
 
