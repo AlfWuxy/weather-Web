@@ -373,7 +373,12 @@ def test_only_adjacent_days_with_matching_local_observation_count(app, db_sessio
 
 
 def test_public_risk_page_separates_peak_air_and_unavailable_inputs(client, monkeypatch):
-    data = sample()
+    from core.weather_evidence import point_hash
+
+    client.application.config.update(QWEATHER_CANONICAL_LOCATION='116.20,29.27')
+    monkeypatch.setattr('services.public_service.utcnow', lambda: UTC_NOW)
+    monkeypatch.setattr('services.family_revision.cached_week', lambda *a: None)
+    data = sample(weather_point_hash=point_hash('116.20,29.27'), is_mock=False)
     monkeypatch.setattr('services.public_service.get_weather_with_cache', lambda *_: (data, False))
     monkeypatch.setattr('services.public_service.get_consecutive_hot_days', lambda *_, **kw: None)
 

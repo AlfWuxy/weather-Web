@@ -13,7 +13,14 @@
     </div>
 
     <div class="row g-4">
-        <div class="col-lg-7">
+        <div class="col-lg-7"{% if action_window %} data-family-clock data-server-ms="{{ action_window.now }}" data-deadline-ms="{{ action_window.until }}"{% endif %}>
+            {% if action_window %}
+            <div data-family-expired hidden role="status" tabindex="-1" class="alert alert-warning">
+                天气资料已到期，请重新核对。<a href="{{ url_for('public.public_risk') }}">重新打开都昌县参考点</a>
+            </div>
+            {% endif %}
+            <div data-family-current>
+            {% if action_window %}<p>都昌县参考点 · 北京时间 {{ action_window.day }}，请在 {{ action_window.label }} 前复核。不能代表家门口的天气。</p>{% endif %}
             {% set ready_score = heat_result and risk_label and heat_result.risk_score is number %}
             {% set heat_signal = (heat_result.heat_notice if heat_result else none) or heat_notice|default(none) %}
             {% set outdoor = (heat_result.outdoor_notices if heat_result else none) or outdoor_notices|default({}) or {} %}
@@ -40,16 +47,16 @@
                     <h5 class="mb-0">今日天气行动参考 · {{ risk_label }} {{ metric_info('heat_risk_score', heat_context, 'is-light') }}</h5>
                 </div>
                 <div class="card-body">
-                    <div class="mb-2 text-muted">地区：{{ location }}</div>
+                    <div class="mb-2 text-muted">{% if in_scope %}都昌县公共参考点{% else %}地点无法核实。请另查当地天气，或<a href="{{ url_for('public.public_risk') }}">手动查看都昌县参考点</a>。{% endif %}</div>
                     {% if weather_source_label %}
                     <div class="mb-3 text-muted small">
                         数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。天气分数只用于安排照护，官方预警请另行查看。
                     </div>
                     {% endif %}
-                    <p class="mb-2">实况 {{ weather.temperature }}°C · 湿度 {{ weather.humidity }}% · 今日预报最高 {{ heat_result.forecast_high }}°C</p>
+                    <p class="mb-2">{{ '格点模型' if weather.data_source == 'Open-Meteo' else '实况' }} {{ weather.temperature }}°C · 湿度 {{ weather.humidity }}% · 今日预报最高 {{ heat_result.forecast_high }}°C</p>
                     <div class="mb-3">
                         <span class="badge bg-light text-dark">综合评分 {{ heat_result.risk_score if heat_result and heat_result.risk_score is not none else '--' }} {{ metric_info('heat_risk_score', heat_context) }}</span>
-                        <span class="badge bg-light text-dark">实况热指数 {{ (heat_result.heat_index|string) ~ '°C' if heat_result and heat_result.heat_index is number else '暂无' }} {{ metric_info('heat_index', {'当前气温': (weather.temperature|string ~ '°C') if weather and weather.temperature is not none else '--', '当前湿度': (weather.humidity|string ~ '%') if weather and weather.humidity is not none else '--', '计算体感热': (heat_result.heat_index|string ~ '°C') if heat_result and heat_result.heat_index is not none else '--'}) }}</span>
+                        <span class="badge bg-light text-dark">{{ '格点模型' if weather.data_source == 'Open-Meteo' else '实况' }}热指数 {{ (heat_result.heat_index|string) ~ '°C' if heat_result and heat_result.heat_index is number else '暂无' }} {{ metric_info('heat_index', {'当前气温': (weather.temperature|string ~ '°C') if weather and weather.temperature is not none else '--', '当前湿度': (weather.humidity|string ~ '%') if weather and weather.humidity is not none else '--', '计算体感热': (heat_result.heat_index|string ~ '°C') if heat_result and heat_result.heat_index is not none else '--'}) }}</span>
                         <span class="badge bg-light text-dark">预报日最低 {{ heat_result.night_min if heat_result and heat_result.night_min is not none else '--' }}°C</span>
                         <span class="badge bg-light text-dark">连续高温 {{ streak_label }}</span>
                     </div>
@@ -62,7 +69,8 @@
                     {% if heat_result.fan_safety and heat_result.fan_safety.relevant_for_heat %}
                     <p class="mb-2">{{ heat_result.fan_safety.guidance_zh }}</p>
                     {% endif %}
-                    <div class="mb-3" id="heatRiskAdjust" data-heat-risk-score="{{ heat_result.risk_score }}">
+                    <div class="mb-3" id="heatRiskAdjust" data-heat-preview='{{ heat_result.preview_levels|default({})|tojson }}'>
+                        {% if heat_result.rounding_note %}<p class="small mb-1">{{ heat_result.rounding_note }}</p>{% endif %}
                         <div class="d-flex flex-wrap align-items-center gap-2">
                             <span class="text-muted small">本机分档预览 {{ metric_info('personal_threshold') }}</span>
                             <div class="btn-group btn-group-sm" role="group" aria-label="Heat threshold adjust">
@@ -73,7 +81,7 @@
                                 <input type="radio" class="btn-check" name="heatAdjustRisk" id="heatAdjustRiskHigh" value="0.1" data-heat-adjust>
                                 <label class="btn btn-outline-secondary" for="heatAdjustRiskHigh">+0.1</label>
                             </div>
-                            <span class="badge bg-secondary" id="heatAdjustedBadge">--</span>
+                            <span class="badge bg-secondary" id="heatAdjustedBadge">预览 {{ risk_label }}</span>
                             <span class="text-muted small">仅本机预览，站内提示不变</span>
                         </div>
                     </div>
@@ -107,7 +115,7 @@
                     <h5 class="mb-0"><i class="bi bi-cloud-slash"></i> 天气更新中</h5>
                 </div>
                 <div class="card-body">
-                    <div class="mb-2 text-muted">地区：{{ location }}</div>
+                    <div class="mb-2 text-muted">{% if in_scope %}都昌县公共参考点{% else %}地点无法核实。请另查当地天气，或<a href="{{ url_for('public.public_risk') }}">手动查看都昌县参考点</a>。{% endif %}</div>
                     {% if weather_source_label %}
                     <div class="mb-2 text-muted small">最近数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}</div>
                     {% endif %}
@@ -115,6 +123,7 @@
                 </div>
             </div>
             {% endif %}
+            </div>
         </div>
         <div class="col-lg-5">
             <div class="card shadow-sm mb-3">
@@ -147,55 +156,6 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
-document.addEventListener('DOMContentLoaded', function () {
-    const adjustContainer = document.getElementById('heatRiskAdjust');
-    if (!adjustContainer) {
-        return;
-    }
-    const storageKey = 'heat_threshold_adjust';
-    const score = Number.parseFloat(adjustContainer.dataset.heatRiskScore);
-    const badge = document.getElementById('heatAdjustedBadge');
-    const inputs = adjustContainer.querySelectorAll('[data-heat-adjust]');
-    const badgeClass = {
-        '低风险': 'bg-success',
-        '中风险': 'bg-warning text-dark',
-        '高风险': 'bg-danger',
-        '极高': 'bg-dark'
-    };
-    const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-    const computeLevel = (scoreValue, adjust) => {
-        const norm = scoreValue / 100;
-        const t1 = clamp(0.35 + adjust, 0.05, 0.9);
-        const t2 = clamp(0.55 + adjust, t1 + 0.05, 0.95);
-        const t3 = clamp(0.75 + adjust, t2 + 0.05, 0.98);
-        if (norm >= t3) return '极高';
-        if (norm >= t2) return '高风险';
-        if (norm >= t1) return '中风险';
-        return '低风险';
-    };
-    const applyAdjust = (adjust) => {
-        const level = computeLevel(score, adjust);
-        if (badge) {
-            badge.textContent = '预览 ' + level;
-            badge.className = `badge ${badgeClass[level] || 'bg-secondary'}`;
-        }
-    };
-    let storedAdjust = parseFloat(localStorage.getItem(storageKey) || '0');
-    if (![-0.1, 0, 0.1].includes(storedAdjust)) {
-        storedAdjust = 0;
-    }
-    inputs.forEach(input => {
-        if (parseFloat(input.value) === storedAdjust) {
-            input.checked = true;
-        }
-        input.addEventListener('change', () => {
-            const value = parseFloat(input.value);
-            localStorage.setItem(storageKey, value);
-            applyAdjust(value);
-        });
-    });
-    applyAdjust(storedAdjust);
-});
-</script>
+<script defer src="{{ url_for('static', filename='js/forecast_expiry.js') }}"></script>
+<script defer src="{{ url_for('static', filename='js/heat_preview.js') }}"></script>
 {% endblock %}

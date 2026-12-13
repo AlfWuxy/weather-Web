@@ -184,7 +184,12 @@ def test_replay_explanation_keeps_unknown_outcomes_and_missed_forecasts_separate
 
 
 def test_public_risk_exposes_current_inputs_in_info_button(client, monkeypatch):
+    from core.weather_evidence import point_hash
+
+    client.application.config.update(QWEATHER_CANONICAL_LOCATION='116.20,29.27')
+    monkeypatch.setattr('services.family_revision.cached_week', lambda *a: None)
     weather = {
+        'location': '都昌县', 'weather_point_hash': point_hash('116.20,29.27'),
         'temperature': 36.0,
         'temperature_max': 38.0,
         'temperature_min': 28.0,

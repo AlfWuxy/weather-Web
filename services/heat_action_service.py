@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from core.heat_inputs import (
+    current_temperature_label,
     daily_extremes,
     heat_notice,
     heat_ready,
@@ -130,11 +131,18 @@ class HeatActionService:
         if not cold_active:
             result['cold_branch']['season_mode'] = 'warm_heat' if 'heat' in active else 'mild'
 
-        score = round(hazard * 100.0, 1)
+        raw_score = hazard * 100.0
+        score = round(raw_score, 1)
+        level = self._risk_level_from_score(raw_score)
         result.update(
             status='ok' if not missing else 'degraded',
             degraded=bool(missing),
-            risk_level=self._risk_level_from_score(hazard * 100.0),
+            risk_level=level,
+            # 三档按原始分计算。页面不能用已取整的 35.0 再给 34.98 分升档。
+            preview_levels={key: self._risk_level_from_score(raw_score, offset)
+                            for key, offset in (('-0.1', -10), ('0', 0), ('0.1', 10))},
+            rounding_note=(f'原分略低于 {score:g}，按原分分档。'
+                           if self._risk_level_from_score(score) != level else None),
             risk_score=score,
             risk_score_norm=round(hazard, 3),
             thermal_mode=layer1['thermal_mode'],
@@ -152,17 +160,18 @@ class HeatActionService:
         def degrees(val):
             return f'{val:.1f}°C' if val is not None else '缺测'
 
+        current = current_temperature_label(data)
         labels = {
-            'current_temperature': ('实况气温', degrees(measurement(data['temperature']))),
-            'apparent_temperature': ('实况体感温度（无辐射）', degrees(layer1['apparent_temperature_c'])),
-            'heat_index': ('实况热指数（阴凉处参考）', degrees(result['heat_index'])),
+            'current_temperature': (f'{current}气温', degrees(measurement(data['temperature']))),
+            'apparent_temperature': (f'{current}体感温度（无辐射）', degrees(layer1['apparent_temperature_c'])),
+            'heat_index': (f'{current}热指数（阴凉处参考）', degrees(result['heat_index'])),
             'extreme_combination': ('极端温湿组合', '超出指数显示范围，请核对高温提示'),
             'forecast_high': ('今日预报最高温', degrees(result['forecast_high'])),
         }
         cold_label = {
-            'current_temperature': '实况气温低',
+            'current_temperature': f'{current}气温低',
             'forecast_low': '今日预报最低温',
-            'wind_chill': '实况风寒体感',
+            'wind_chill': f'{current}风寒体感',
         }
         descriptions = {
             'heat': labels[layer1['heat_source']],
@@ -213,12 +222,12 @@ class HeatActionService:
         return None if days is None else max(0.0, min((days - 1) / 4.0, 1.0))
 
     @staticmethod
-    def _risk_level_from_score(score):
-        if score >= 75:
+    def _risk_level_from_score(score, offset=0):
+        if score >= 75 + offset:
             return 'extreme'
-        if score >= 55:
+        if score >= 55 + offset:
             return 'high'
-        if score >= 35:
+        if score >= 35 + offset:
             return 'medium'
         return 'low'
 
