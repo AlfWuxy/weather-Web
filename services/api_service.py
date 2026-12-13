@@ -31,6 +31,7 @@ from core.extensions import db
 from core.usage import log_usage_event
 from services import warning_service as _warning_service
 from services.alert_temperature import forecast_preparation, verified_forecast
+from services.forecast_revision import at_weather_read, resolve_daily
 from utils.parsers import parse_date, parse_int, safe_json_loads
 from utils.error_handlers import handle_api_exception
 from utils.validators import sanitize_input
@@ -1204,6 +1205,19 @@ def _comprehensive_estimates(forecast, today, meta):
     }
 
 
+def _exclude_superseded_start(summary):
+    """保留原批次七天温度作对照，清除旧首日及依赖它的次日变幅对建议和全周统计的影响。"""
+    from services.forecast_service import role_cards
+
+    days = list(summary['days'])
+    days[0] = dict(days[0], exposure_score=None, level=None, signals=[],
+                   range_status='superseded', exposure_status='superseded')
+    days[1] = dict(days[1], exposure_score=None, level=None, exposure_status='previous_day_superseded')
+    return dict(summary, days=days, high_exposure_days=None, first_day_superseded=True,
+                weather_attention_dates=[row['date'] for row in days[1:] if row['signals']],
+                role_action_cards=role_cards(days[1:]))
+
+
 def _alert_forecast(point):
     """优先完整一周。若只有较短的已核实批次，保留可用的单日和准备信息。"""
     best = ([], {}, None)
@@ -1238,15 +1252,18 @@ def _api_comprehensive_alert():
     city = city.strip()
     in_area = _warning_service.reference_location(city)
     point = current_app.config.get('QWEATHER_CANONICAL_LOCATION') or current_app.config.get('DEFAULT_LOCATION')
-    raw, forecast, meta, source, summary = None, [], {}, None, None
+    raw, forecast, meta, source, summary, previous = None, [], {}, None, None, None
     today = today_local()
     if in_area:
         try:
             raw, _ = get_weather_with_cache(DEFAULT_CITY_LABEL)
+            raw = at_weather_read(raw, utcnow())
         except Exception:
+            raw = None
             db.session.rollback()
             logger.warning("综合预警实况暂不可用")
         forecast, meta, source = _alert_forecast(point)
+        previous = resolve_daily(raw, (forecast, meta), point, utcnow(), source=source, allow_model=True)
         if len(forecast) == 7:
             try:
                 summary = _comprehensive_estimates(forecast, today, meta)
@@ -1272,23 +1289,14 @@ def _api_comprehensive_alert():
     # 午夜前的实况不作为新一天的天气信号。
     observation = fields if (stamp and stamp.astimezone(LOCAL).date() == local_day
                              and fields.get('temperature') is not None) else None
-    daily, daily_source = None, None
-    if fields.get('temperature_max') is not None:
-        daily = (fields['temperature_min'], fields['temperature_max'], parse_stamp(fields['temperature_range_updated_at']))
-        daily_source = fields['data_source']
-    verified_days = verified_forecast(forecast, meta, point, now, limit=7, source=source) if source else []
-    if len(verified_days) != 7 or today != local_day:
+    decision = resolve_daily(raw if clean else None, (forecast, meta), point, now, source=source,
+                             allow_model=True, previous=previous)
+    daily, daily_source = decision.daily, decision.source
+    conflict = decision.conflict
+    if decision.days != 7 or today != local_day or conflict:
         summary = None
-    conflict = revision = False
-    if verified_days:
-        issued = parse_stamp(meta['update_time'])
-        revision = bool(daily and daily_source == source and issued != daily[2]
-                        and tuple(daily[:2]) != verified_days[0])
-        # 不拿抓取时间与另一提供方的起报时间比新旧。跨来源时当日范围取选定的预报批次。
-        if not daily or daily_source != source or issued > daily[2]:
-            daily, daily_source = (*verified_days[0], issued), source
-        elif issued == daily[2] and tuple(daily[:2]) != verified_days[0]:
-            daily, daily_source, summary, conflict = None, None, None, True
+    elif summary and decision.superseded_first:
+        summary = _exclude_superseded_start(summary)
     # 最高和最低可由不同来源触发。按提示记录，不能把实况也归给备用日预报。
     from core.heat_inputs import HOT_DAY_C, COLD_DAY_C
     evidence = []
@@ -1303,8 +1311,9 @@ def _api_comprehensive_alert():
             signal_sources[key] = list(dict.fromkeys(matches))
     sources = {src for src, _, _ in evidence}
     signals = list(signal_sources)
-    preparation = (forecast_preparation(forecast, meta, point, now, source=source)
-                   if verified_days and not conflict else None)
+    preparation = (forecast_preparation(forecast, meta, point, now, source=source,
+                                        include_today=not decision.superseded_first)
+                   if decision.days >= 3 and not conflict else None)
     if observation:
         # 当前天气不重复给出另一版日预报，避免旧端同时出现两个互相冲突的极值。
         observation = {k: v for k, v in observation.items()
@@ -1323,6 +1332,8 @@ def _api_comprehensive_alert():
         text = '收到预警撤销通知，请核对最新发布'
     elif signals:
         text = '请核对当天冷热提示与出行时段'
+    elif summary and decision.superseded_first:
+        text = '今天的日预报已有订正，请单独核对。其余日期可查看原批次预报。'
     elif summary:
         text = '可查看七日天气和出行安排'
     else:
@@ -1330,19 +1341,19 @@ def _api_comprehensive_alert():
     has_official = snapshot['status'] != 'unavailable'
     usable = bool(has_official or observation or daily or summary)
     problem = ('location_out_of_scope' if not in_area else 'conflicting_forecast' if conflict else
-               'estimate_unavailable' if len(verified_days) == 7 else
+               'estimate_unavailable' if decision.days == 7 else
                'forecast_data_incomplete' if evidence else 'weather_unavailable')
     roles = (summary or {}).get('role_action_cards', {})
     response = {
         'success': usable,
-        'partial': usable and not (summary and has_official and observation),
+        'partial': usable and not (summary and has_official and observation and not decision.superseded_first),
         'estimate_status': 'weather_reference_only' if summary else problem,
         'clinical_available': False,
         'official_snapshot': snapshot,
         'weather_actions': {
             'signals': signals, 'is_official': False, 'range_conflict': conflict,
             'source': 'mixed' if len(sources) > 1 else next(iter(sources), None),
-            'range_revision': revision, 'signal_sources': signal_sources,
+            'range_revision': decision.revision, 'signal_sources': signal_sources,
             'location': snapshot['location'],
             'daily_range': {'min': daily[0], 'max': daily[1], 'updated_at': daily[2].isoformat(),
                             'date': local_day.isoformat(), 'source': daily_source,

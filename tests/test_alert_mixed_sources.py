@@ -197,14 +197,17 @@ def test_recheck_at_delivery_retires_expired_fields_even_when_official_lookup_su
     assert not reply['forecast_summary'] and not reply['recommendations']
 
 
+@pytest.mark.parametrize('path', ALERTS)
 @pytest.mark.parametrize('offset', [0, -1, 1])
-def test_same_source_daily_revision_or_conflict_does_not_mix_versions(alert, offset):
+def test_same_source_daily_revision_or_conflict_does_not_mix_versions(alert, offset, path):
     stamp = ISSUE + timedelta(minutes=offset)
     alert.current = _current(temperature=29, temperature_min=20, temperature_max=36,
                              temperature_range_source='daily', temperature_estimated=False,
                              temperature_range_date=NOW.date().isoformat(), temperature_range_updated_at=stamp.isoformat())
     alert.batches[QW] = _batch()
-    reply = alert.post()
+    before = deepcopy(alert.batches[QW])
+    reply = alert.post(path)
+    assert alert.batches[QW] == before
     assert reply['current_weather']['temperature'] == 29
     assert 'temperature_max' not in reply['current_weather']
     action = reply['weather_actions']
@@ -217,8 +220,96 @@ def test_same_source_daily_revision_or_conflict_does_not_mix_versions(alert, off
         assert parse_stamp(action['daily_range']['updated_at']) == max(ISSUE, stamp)
         summary = reply['forecast_summary']
         assert parse_stamp(summary['update_time']) == ISSUE and summary['days'][0]['low'] == 0
+        assert action['range_revision']
+        first, second, third = summary['days'][:3]
+        cards = summary['role_action_cards']['resident']
         if offset > 0:
-            assert action['range_revision']
+            assert reply['partial'] and summary['first_day_superseded']
+            assert first['range_status'] == 'superseded' and not first['signals']
+            assert first['exposure_score'] is second['exposure_score'] is summary['high_exposure_days'] is None
+            assert first['level'] is second['level'] is None
+            assert second['exposure_status'] == 'previous_day_superseded'
+            assert 0 <= third['exposure_score'] <= 100
+            assert [s['code'] for s in second['signals']] == ['heat']
+            assert first['date'] not in summary['weather_attention_dates']
+            assert second['date'] in summary['weather_attention_dates']
+            assert all('08/27' not in card.get('period', '') for card in cards)
+            assert any('08/28' in card.get('period', '') for card in cards)
+            assert '保暖' not in str(reply['recommendations'])
+            assert '炎热时段' in action['preparation'] and '气温变化较大' not in action['preparation']
+        else:
+            assert first['exposure_score'] is not None and second['exposure_score'] is not None
+            assert first['date'] in summary['weather_attention_dates']
+            assert '保暖' in str(reply['recommendations']) and '气温变化较大' in action['preparation']
+
+
+@pytest.mark.parametrize('offset', [-1, 0, 1])
+def test_equal_temperatures_retain_full_period_without_a_revision(alert, offset):
+    stamp = ISSUE + timedelta(minutes=offset)
+    alert.current = _current(temperature_min=0, temperature_max=12, temperature_range_source='daily',
+                             temperature_estimated=False, temperature_range_date=NOW.date().isoformat(),
+                             temperature_range_updated_at=stamp.isoformat())
+    alert.batches[QW] = _batch()
+    reply = alert.post()
+    actions = reply['weather_actions']
+    assert not actions['range_conflict'] and not actions['range_revision']
+    assert parse_stamp(actions['daily_range']['updated_at']) == max(ISSUE, stamp)
+    assert not reply['partial'] and all(r['exposure_score'] is not None for r in reply['forecast_summary']['days'])
+
+
+@pytest.mark.parametrize('current,batch', [(QW, OM), (OM, QW), (OM, OM)])
+def test_fetch_clock_does_not_prove_provider_revision(alert, current, batch):
+    alert.current = _current(current, temperature_min=25, temperature_max=40, temperature_range_source='daily',
+                             temperature_estimated=False, temperature_range_date=NOW.date().isoformat(),
+                             temperature_range_time_kind='provider' if current == QW else 'retrieved',
+                             temperature_range_updated_at=NOW.isoformat())
+    alert.batches[batch] = _batch(batch)
+    reply = alert.post()
+    actions = reply['weather_actions']
+    assert not actions['range_conflict'] and not actions['range_revision']
+    assert actions['signals'] == ['cold']
+    assert actions['daily_range']['source'] == batch and actions['daily_range']['max'] == 12
+    assert reply['forecast_summary']['days'][0]['exposure_score'] is not None
+
+
+@pytest.mark.parametrize('expires', ['new_batch', 'new_attached', 'tied'])
+def test_consulting_official_alerts_never_brings_back_a_superseded_version(alert, expires):
+    alert.end = NOW + timedelta(minutes=1)
+    stamp = ISSUE + timedelta(minutes={'new_batch': -1, 'new_attached': 1, 'tied': 0}[expires])
+    alert.current = _current(temperature=38, temperature_min=25, temperature_max=40, temperature_range_source='daily',
+                             temperature_estimated=False, temperature_range_date=NOW.date().isoformat(),
+                             temperature_range_updated_at=stamp.isoformat())
+    _, meta = alert.batches[QW] = _batch()
+    if expires == 'new_attached':
+        alert.current['expires_at'] = alert.end.isoformat()
+    else:
+        meta.update(fetched_at=NOW.isoformat(), expires_at=alert.end.isoformat())
+    reply = alert.post()
+    actions = reply['weather_actions']
+    assert actions['daily_range'] is None and reply['partial']
+    if expires == 'new_attached':
+        assert not actions['signals'] and reply['forecast_summary']['first_day_superseded']
+        assert '气温变化较大' not in actions['preparation']
+    else:
+        assert actions['signals'] == ['heat'] and reply['current_weather']['temperature'] == 38
+        assert not reply['forecast_summary'] and not actions['preparation']
+        assert actions['range_conflict'] == (expires == 'tied')
+
+
+def test_future_observation_and_daily_cannot_activate_while_waiting_for_official_check(alert):
+    alert.end = NOW + timedelta(minutes=1)
+    future = (NOW + timedelta(seconds=1)).isoformat()
+    alert.current = _current(
+        temperature=39, temperature_min=22, temperature_max=40, temperature_range_source='daily',
+        temperature_estimated=False, temperature_range_date=NOW.date().isoformat(),
+        temperature_range_updated_at=future, observed_at=future,
+    )
+    before = deepcopy(alert.current)
+    alert.batches[QW] = _batch()
+    reply = alert.post()
+    assert before == alert.current
+    assert reply['current_weather'] is None and reply['weather_actions']['signals'] == ['cold']
+    assert not reply['weather_actions']['range_revision']
 
 
 def _hourly(hours=6):

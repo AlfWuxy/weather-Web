@@ -17,12 +17,12 @@ from flask import current_app, has_app_context
 from core.constants import DEFAULT_CITY_LABEL
 from core.db_models import AlertDelivery, FamilyMember, FamilyMemberProfile, Pair, User, WeatherAlert
 from core.extensions import db
+from core.heat_inputs import COLD_DAY_C, HOT_DAY_C
 from core.time_utils import ensure_utc_aware, utcnow
 from core.usage import log_usage_event
 from core.weather import get_qweather_forecast_with_cache, get_weather_with_cache, is_demo_mode
-from services.alert_temperature import (
-    forecast_preparation, validated_point, verified_daily, verified_forecast, verified_observation,
-)
+from services.alert_temperature import forecast_preparation, validated_point, verified_observation
+from services.forecast_revision import at_weather_read, resolve_daily
 from services.push.dispatch_guard import dispatch_slot
 from services.push.wxpusher import accepted as _accepted, send as wxpusher_send
 from services.warning_service import REFERENCE_LABEL, get_warning_snapshot, reference_pair
@@ -74,13 +74,11 @@ def _threshold_alert(weather, now=None, forecast=None):
     """只有通过独立来源与时效核验的气温才可触发站内提醒。"""
     now = now or utcnow()
     point = _cfg("QWEATHER_CANONICAL_LOCATION") or _cfg("DEFAULT_LOCATION")
-    observation = verified_observation(weather, point, now)
-    daily = verified_daily(weather, point, now)
-    if not daily and forecast:
-        days, meta = forecast
-        checked = verified_forecast(days, meta, point, now)
-        if checked:
-            daily = (*checked[0], parse_alert_time(meta["update_time"]))
+    decision = resolve_daily(weather, forecast, point, now)
+    return _temperature_notice(verified_observation(weather, point, now), decision.daily, now)
+
+
+def _temperature_notice(observation, daily, now):
     readings = []
     if observation:
         temp, observed = observation
@@ -89,8 +87,8 @@ def _threshold_alert(weather, now=None, forecast=None):
         low, high, updated = daily
         today = now.astimezone(_LOCAL).date()
         readings.extend([(f"{today:%m月%d日} 预报最高", high), (f"{today:%m月%d日} 预报最低", low)])
-    hot = any(t >= 35 for _, t in readings)
-    cold = any(t <= 5 for _, t in readings)
+    hot = any(t >= HOT_DAY_C for _, t in readings)
+    cold = any(t <= COLD_DAY_C for _, t in readings)
     if not (hot or cold):
         return None
     kind = "heat_cold_threshold" if hot and cold else "heat_threshold" if hot else "cold_threshold"
@@ -123,7 +121,7 @@ def _version(w):
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:24]
 
 
-def _build_notice(snapshot, weather, now, seen=frozenset(), *, forecast=None, urgent_only=False):
+def _build_notice(snapshot, weather, now, seen=frozenset(), *, forecast=None, urgent_only=False, previous=None):
     """用本次核对时间区分无结果与不可用。排队期间再过期的消息也不发。"""
     checked = parse_alert_time(snapshot.get("checked_at"))
     expires = parse_alert_time(snapshot.get("expires_at"))
@@ -193,14 +191,15 @@ def _build_notice(snapshot, weather, now, seen=frozenset(), *, forecast=None, ur
     else:
         if urgent_only:
             return None
-        result = _threshold_alert(weather, now, forecast)
+        point = _cfg("QWEATHER_CANONICAL_LOCATION") or _cfg("DEFAULT_LOCATION")
+        decision = resolve_daily(weather, forecast, point, now, previous=previous)
+        result = _temperature_notice(verified_observation(weather, point, now), decision.daily, now)
         if result and (result[0] in seen or (
                 result[0] == "heat_cold_threshold" and {"heat_threshold", "cold_threshold"} <= seen)):
             result = None
         source = "AppThreshold"
-        if not result and forecast:
-            point = _cfg("QWEATHER_CANONICAL_LOCATION") or _cfg("DEFAULT_LOCATION")
-            result = forecast_preparation(*forecast, point, now)
+        if not result and decision.days >= 3 and not decision.conflict:
+            result = forecast_preparation(*forecast, point, now, include_today=not decision.superseded_first)
             source = "ForecastPrep"
         if not result or result[0] in seen:
             return None
@@ -445,31 +444,34 @@ def _dispatch_batch(at, dedupe_hours, subscribers, point, stats):
     snapshot = get_warning_snapshot(point)
     stats["warning_status"] = snapshot["status"]
     records = set()
-    weather, weather_checked, forecast = None, False, None
+    weather, forecast, previous = None, None, None
     for user_id, (uid, original, regular) in subscribers.items():
         checked = at or utcnow()
         cutoff = checked - timedelta(hours=max(int(dedupe_hours), 1))
         seen = _prior_versions(user_id, cutoff, checked)
         # 新官方消息优先。每轮只在需要时核对一次实况和一次日预报。
-        notice = _build_notice(snapshot, weather, checked, seen, forecast=forecast, urgent_only=not regular)
+        notice = _build_notice(snapshot, weather, checked, seen, forecast=forecast, urgent_only=not regular,
+                               previous=previous)
         if not notice and not regular:
             stats["skipped_quiet_hours"] += 1
             continue
-        if not notice and not weather_checked:
-            weather_checked = True
+        if not notice and forecast is None:
+            # 附带的日极值可能已被订正。即使旧极值已达线，也先核对独立的日预报。
             try:
                 weather, _ = get_weather_with_cache(DEFAULT_CITY_LABEL)
+                weather = at_weather_read(weather, at or utcnow())
             except Exception:
+                weather = None
                 db.session.rollback()
-            notice = _build_notice(snapshot, weather, at or utcnow(), seen, forecast=forecast)
-        if not notice and forecast is None:
             try:
                 days, _, meta = get_qweather_forecast_with_cache(DEFAULT_CITY_LABEL, days=7)
                 forecast = days, meta
             except Exception:
                 db.session.rollback()
                 forecast = [], {}
-            notice = _build_notice(snapshot, weather, at or utcnow(), seen, forecast=forecast)
+            checked = at or utcnow()
+            previous = resolve_daily(weather, forecast, point, checked)
+            notice = _build_notice(snapshot, weather, checked, seen, forecast=forecast, previous=previous)
         if not notice:
             continue
         token = _generate_delivery_token()
@@ -483,7 +485,8 @@ def _dispatch_batch(at, dedupe_hours, subscribers, point, stats):
         if not eligible:
             continue
         normal = eligible.intersection(consent[2])
-        notice = _build_notice(snapshot, weather, sending, seen, forecast=forecast, urgent_only=not normal)
+        notice = _build_notice(snapshot, weather, sending, seen, forecast=forecast, urgent_only=not normal,
+                               previous=previous)
         if not notice:
             if not normal:
                 stats["skipped_quiet_hours"] += 1
