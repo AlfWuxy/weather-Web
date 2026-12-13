@@ -93,7 +93,9 @@ function alertView(data, window) {
       const start = timestamp(row.start_time);
       const end = timestamp(row.end_time);
       const onset = timestamp(row.onset_time);
-      if (!(issued <= checked && end > start) || (row.onset_time && !Number.isFinite(onset))) {
+      // 撤销要到生效时刻才能出现。遇到相互矛盾的快照须重新查询，不能提示已解除。
+      if (!(issued <= checked && end > start) || (cancelled && start > window.earliest)
+          || (row.onset_time && !Number.isFinite(onset))) {
         return { view, remaining };
       }
       if (end <= window.latest) continue;

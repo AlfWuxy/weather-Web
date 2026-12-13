@@ -147,6 +147,23 @@ test('发布、生效、预计发生和到期各自显示，跨日分开移除�
   assert.equal(timers.size, 0);
 });
 
+test('未来才生效的撤销不能显示为已结束，仍保留独立可用的日预报', async () => {
+  const next = alert('update-later', {
+    message_type: 'cancel', phase: 'cancelled', start_time: iso(1), supersedes: ['previous'],
+  });
+  const { page } = runtime('alerts', [
+    response(data({ status: 'ended', warnings: [], changes: [next] })),
+    response(data({ status: 'ended', warnings: [], changes: [{ ...next, start_time: iso(0) }] })),
+  ]);
+  await page.onLoad({ pair_id: '2' });
+  assert.equal(page.data.status, 'unavailable');
+  assert.equal(page.data.changes.length, 0);
+  assert.equal(page.data.forecast.low, 0);
+  await page.refresh();
+  assert.equal(page.data.status, 'ended');
+  assert.equal(page.data.changes.length, 1);
+});
+
 test('只接受当前明确空结果。预警撤销、时效不足和断网各自显示', async () => {
   const cancel = alert('x', { message_type: 'cancel', phase: 'cancelled', supersedes: ['z'] });
   const replies = [

@@ -237,7 +237,9 @@ def test_wait_for_other_worker_and_never_commit_after_lease_loss(site):
             yield SimpleNamespace(owned=lambda: self.owns)
 
     shared = site.redis = SharedCache()
-    cancel = dict(_alert(), id="new", messageType={"code": "cancel", "supersedes": ["fixture-message"]})
+    # 这项测试只验证并发缓存；设定为已经生效的撤销，待生效的撤销另测。
+    cancel = dict(_alert(), id="new", effectiveTime=NOW.isoformat(),
+                  messageType={"code": "cancel", "supersedes": ["fixture-message"]})
     site.payload = _payload(cancel)
     first = service.get_warning_snapshot("都昌")
     assert first["status"] == "ended"
@@ -305,3 +307,58 @@ def test_direct_location_check_precedes_cache_and_requests(site, location):
     assert service.get_warning_snapshot(location) == service.unavailable_snapshot()
     assert service.get_qweather_warnings(location) == []
     assert len(site.calls) == len(site.spent) == 1
+
+
+@pytest.mark.parametrize('where', ['root', 'metadata', 'alert', 'messageType', 'eventType', 'color'])
+@pytest.mark.parametrize('bad', [
+    {'is_stale': True}, {'is_mock': True}, {'available': False}, {'success': False},
+    {'negative_cache': True}, {'data_tier': 'demo'}, {'data_source': 'Other'},
+])
+def test_bad_provider_marker_cannot_be_erased_by_projection(site, where, bad):
+    site.payload = _payload(_alert())
+    row = site.payload['alerts'][0]
+    records = {'root': site.payload, 'metadata': site.payload['metadata'], 'alert': row}
+    (records[where] if where in records else row[where]).update(bad)
+    assert service.get_warning_snapshot('都昌') == service.unavailable_snapshot()
+    assert not service._LOCAL_WARNING_CACHE
+
+
+@pytest.mark.parametrize('shared', [False, True])
+@pytest.mark.parametrize('where', ['record', 'body', 'row'])
+def test_bad_cache_marker_must_not_survive(site, shared, where):
+    if shared:
+        site.redis = MemoryRedis()
+    site.payload = _payload(_alert())
+    assert service.get_warning_snapshot('都昌')['status'] == 'active'
+    cache = site.redis.values if shared else service._LOCAL_WARNING_CACHE
+    key = next(iter(cache))
+    record = json.loads(cache[key])
+    {'record': record, 'body': record['body'], 'row': record['body']['messages'][0]}[where]['is_stale'] = True
+    cache[key] = json.dumps(record)
+    site.allowed = False
+    assert service.get_warning_snapshot('都昌') == service.unavailable_snapshot()
+
+
+def test_stale_zero_result_does_not_imply_no_alert(site):
+    site.payload['is_stale'] = True
+    assert service.get_warning_snapshot('都昌') == service.unavailable_snapshot()
+    assert not service._LOCAL_WARNING_CACHE
+
+
+@pytest.mark.parametrize('shared', [True, False])
+def test_cached_change_recomputes_state_at_exact_effective_time(site, shared):
+    if shared:
+        site.redis = MemoryRedis()
+    before = _alert()
+    before['effectiveTime'] = '2026-07-12T15:55Z'
+    after = dict(_alert(), id='cancel', messageType={'code': 'cancel', 'supersedes': [before['id']]})
+    site.payload = _payload(after, before)
+    transition = NOW + timedelta(minutes=4)
+    first = service.get_warning_snapshot('都昌')
+    assert [r['id'] for r in first['warnings']] == ['fixture-message']
+    assert first['expires_at'] == transition.isoformat() and not first['changes']
+    site.now = transition
+    next_view = service.get_warning_snapshot('都昌')
+    assert next_view['status'] == 'ended' and next_view['changes'][0]['id'] == 'cancel'
+    assert next_view['expires_at'] == (NOW + timedelta(minutes=20)).isoformat()
+    assert len(site.calls) == 1

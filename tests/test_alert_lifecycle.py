@@ -160,3 +160,61 @@ def test_invalid_empty_results_cannot_affirm_no_alerts(bad):
 def test_invalid_entries_do_not_hide_possible_cancellations(fields):
     with pytest.raises(ValueError):
         snapshot(message("valid"), message("broken", **fields))
+
+
+@pytest.mark.parametrize('kind', ['update', 'cancel'])
+def test_future_change_waits_for_effective_time_even_across_the_local_day(kind):
+    from services.weather_alerts import recheck_snapshot
+    old = message('a', severity='Extreme', urgency='Immediate')
+    new = message('b', kind, ['a'], issuedTime='2026-07-12T15:59Z', effectiveTime='2026-07-12T16:05Z')
+    change_at = NOW + timedelta(minutes=5)
+    before = change_at - timedelta(microseconds=1)
+    for rows in permutations([old, new]):
+        pending = snapshot(*rows)
+        assert pending['status'] == 'active' and not pending['changes']
+        assert [(r['id'], r['severity']) for r in pending['warnings'] if r['phase'] == 'active'] == [('a', 'Extreme')]
+        assert {r['id'] for r in pending['warnings'] if r['phase'] == 'upcoming'} == (
+            {'b'} if kind == 'update' else set())
+        assert parse_alert_time(pending['expires_at']) == change_at
+        assert recheck_snapshot(pending, before) == snapshot(*rows, at=before)
+        with pytest.raises(ValueError):
+            recheck_snapshot(pending, change_at)
+        after = snapshot(*rows, at=change_at)
+        assert [(r['id'], r['phase']) for r in after['warnings'] + after['changes']] == [
+            ('b', 'active' if kind == 'update' else 'cancelled')]
+
+
+def test_missing_or_expired_predecessor_cannot_confirm_future_cancellation():
+    new = message('b', 'cancel', ['a'], effectiveTime='2026-07-12T16:05Z')
+    assert snapshot(new)['status'] == 'unavailable'
+    assert snapshot(new)['changes'] == []
+    assert snapshot(new, at=NOW + timedelta(minutes=5))['status'] == 'ended'
+    old = message('a', expireTime='2026-07-12T16:04Z')
+    assert snapshot(old, new)['status'] == 'active'
+    assert parse_alert_time(snapshot(old, new)['expires_at']) == NOW + timedelta(minutes=4)
+    assert snapshot(old, new, at=NOW + timedelta(minutes=4))['status'] == 'unavailable'
+
+
+def test_later_version_issued_before_its_explicit_predecessor_is_invalid():
+    for kind in ('update', 'cancel'):
+        with pytest.raises(ValueError):
+            snapshot(message('a'), message('b', kind, ['a'], issuedTime='2026-07-12T15:55Z'))
+
+
+def test_early_cancel_blocks_intermediate_and_ancestor_even_after_cancel_expires():
+    rows = [message('a'), message('b', 'update', ['a'], effectiveTime='2026-07-12T16:08Z'),
+            message('c', 'cancel', ['b'], effectiveTime='2026-07-12T16:03Z', expireTime='2026-07-12T16:07Z')]
+    for order in permutations(rows):
+        assert [r['id'] for r in snapshot(*order)['warnings']] == ['a']
+        for minute in (3, 7, 8, 11):
+            after = snapshot(*order, at=NOW + timedelta(minutes=minute))
+            assert after['status'] == 'ended' and not after['warnings']
+
+
+def test_delayed_revisions_share_one_cancellation_without_resurrecting_any_earlier_message():
+    rows = [message('a'), message('b', 'update', ['a'], effectiveTime='2026-07-12T16:03Z'),
+            message('c', 'cancel', ['b'], effectiveTime='2026-07-12T16:07Z')]
+    for order in permutations(rows):
+        for minute, active in ((0, ['a']), (3, ['b']), (6, ['b']), (7, [])):
+            result = snapshot(*order, at=NOW + timedelta(minutes=minute))
+            assert [r['id'] for r in result['warnings'] if r['phase'] == 'active'] == active

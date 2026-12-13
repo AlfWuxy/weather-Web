@@ -18,6 +18,7 @@ from flask import current_app, has_app_context
 from config import COMMUNITY_COORDS_GCJ
 from core.hourly_reference_points import POINTS
 from core.constants import DEFAULT_CITY_LABEL
+from core.provider_flags import valid_source_flags
 from core.time_utils import utcnow
 from services.external_api import record_external_api_timing as _record_external_api_timing
 from services.qweather_auth import (
@@ -49,7 +50,7 @@ _FAMILY_UNKNOWN = _FAMILY_TOWNS | {FAMILY_NO_REFERENCE, "其他村庄"}
 _LOCAL_WARNING_CACHE = {}
 _LOCAL_WARNING_CACHE_LOCK = threading.Lock()
 _LOCAL_WARNING_CACHE_MAX_ITEMS = 128
-_CACHE_VERSION = "weatheralert-v1.2"
+_CACHE_VERSION = "weatheralert-v1.3"
 _COORDINATE = re.compile(r"-?[0-9]{1,3}(?:\.[0-9]{1,12})?")
 
 
@@ -85,7 +86,7 @@ def _read_cache(client, key, ttl):
         if entry is None:
             return None
         record = json.loads(entry)
-        if not isinstance(record, dict) or record.get("key") != key:
+        if not valid_source_flags(record, "QWeather") or record.get("key") != key:
             return None
         now = utcnow()
         checked = parse_alert_time(record.get("checked_at"))
@@ -100,8 +101,11 @@ def _read_cache(client, key, ttl):
 
 def _store_cache(client, key, ttl, body, snapshot):
     try:
+        # 缓存保留整批替换链，客户端显示期限可能因尚未生效的变更而更短。
+        checked = parse_alert_time(snapshot["checked_at"])
         entry = json.dumps({
-            "key": key, "body": body, "checked_at": snapshot["checked_at"], "expires_at": snapshot["expires_at"],
+            "key": key, "body": body, "checked_at": snapshot["checked_at"],
+            "expires_at": (checked + timedelta(seconds=ttl)).isoformat(),
         }, ensure_ascii=False)
         if client is not None:
             client.setex(key, ttl, entry)

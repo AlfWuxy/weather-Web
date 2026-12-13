@@ -5,6 +5,8 @@ from graphlib import TopologicalSorter
 from unicodedata import normalize
 import re
 
+from core.provider_flags import valid_source_flags
+
 
 _CLOCK = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,6})?)?"
@@ -67,10 +69,10 @@ def _identifier(value):
 
 def _project(item):
     """只保留必要字段。颜色与严重性相互独立，不能从颜色反推严重性。"""
-    _require(isinstance(item, dict))
+    _require(valid_source_flags(item, "QWeather"))
     msg, event, color = item.get("messageType"), item.get("eventType"), item.get("color")
-    _require(isinstance(msg, dict) and isinstance(event, dict))
-    _require(color is None or isinstance(color, dict))
+    _require(valid_source_flags(msg, "QWeather") and valid_source_flags(event, "QWeather"))
+    _require(color is None or valid_source_flags(color, "QWeather"))
     level = _text((color or {}).get("code")).lower()
     cap, missing = {}, []
     for name, allowed in _CAP.items():
@@ -92,9 +94,9 @@ def _project(item):
 
 def project_alerts(payload):
     """仅明确的 zeroResult 才可表示本次查询无结果。拒绝旧协议、错误响应及混合格式。"""
-    _require(isinstance(payload, dict) and not {"code", "error", "warning", "warnings"}.intersection(payload))
+    _require(valid_source_flags(payload, "QWeather") and not {"code", "error", "warning", "warnings"}.intersection(payload))
     meta = payload.get("metadata")
-    _require(isinstance(meta, dict))
+    _require(valid_source_flags(meta, "QWeather"))
     rows = payload.get("alerts", [])
     _require(isinstance(rows, list))
     return {
@@ -106,7 +108,7 @@ def project_alerts(payload):
 
 def _checked_message(item, checked):
     """同样校验缓存和新消息。事件可能在发布前已经开始，不把四个时间合为一个。"""
-    _require(isinstance(item, dict))
+    _require(valid_source_flags(item, "QWeather"))
     kind = item.get("message_type")
     _require(kind in ("alert", "update", "cancel"))
     supersedes = item.get("supersedes")
@@ -143,21 +145,33 @@ def _checked_message(item, checked):
     }
 
 
-def _current_ids(index):
-    """先判断替换关系再过滤过期项。撤销消息过期也不能使被撤销的消息复活。"""
+def _replacement_times(index, now):
+    """由新到旧传播最早的替换时刻。后继即使已过期，也不能让前任复活。"""
     previous = {key: row["supersedes"] for key, row in index.items()}
-    # 逆拓扑传播每一条最终版本。拒绝环、同一旧版本出现多个互相冲突的最终版本。
-    owner = {}
+    owner, current_owner, cutoff = {}, {}, {}
     for key in reversed(tuple(TopologicalSorter(previous).static_order())):
+        if key not in index:  # 服务方可以只返回最新版本，不能补造前一版的内容。
+            continue
+        row = index[key]
         last = owner.setdefault(key, key)
-        for target in previous.get(key, ()):
+        begins = parse_alert_time(row["start_time"])
+        effective = min(begins, cutoff.get(key, begins))
+        if effective <= now:
+            active = current_owner.setdefault(key, key)
+        for target in previous[key]:
+            if target in index:
+                _require(parse_alert_time(index[target]["issued_time"]) <= parse_alert_time(row["issued_time"]))
+            # 两条不可协调的现行分支，不能只凭将来的一次合并就任选其一。
             _require(owner.setdefault(target, last) == last)
-    return {key for key in index if owner[key] == key}
+            if effective <= now:
+                _require(current_owner.setdefault(target, active) == active)
+            cutoff[target] = min(effective, cutoff.get(target, effective))
+    return cutoff
 
 
 def current_snapshot(body, checked, now, expires):
     """按读取时刻重建状态，缓存中的空数组也须通过来源与时限校验。"""
-    _require(isinstance(body, dict) and checked <= now < expires)
+    _require(valid_source_flags(body, "QWeather") and checked <= now < expires)
     rows = body.get("messages")
     _require(isinstance(rows, list) and body.get("zero") is (not rows))
     credits = body.get("attributions")
@@ -167,18 +181,30 @@ def current_snapshot(body, checked, now, expires):
         row = _checked_message(item, checked)
         _require(index.setdefault(row["id"], row) == row)
 
-    current = _current_ids(index)
-    warnings, changes = [], []
+    cutoff = _replacement_times(index, now)
+    warnings, changes, switches = [], [], []
     for key, row in index.items():
-        if key not in current or parse_alert_time(row["end_time"]) <= now:
+        start = parse_alert_time(row["start_time"])
+        end = parse_alert_time(row["end_time"])
+        # 被提前覆盖、从未生效的版本不作为“即将生效”展示。
+        if end <= now or key in cutoff and cutoff[key] <= max(start, now):
             continue
+        if row["message_type"] != "alert" and start > now:
+            switches.append(start)
         if row["message_type"] == "cancel":
-            changes.append(dict(row, phase="cancelled"))
+            if start <= now:
+                changes.append(dict(row, phase="cancelled"))
         elif row["urgency"] != "Past":
-            phase = "upcoming" if parse_alert_time(row["start_time"]) > now else "active"
-            warnings.append(dict(row, phase=phase))
+            warnings.append(dict(row, phase="upcoming" if start > now else "active"))
+    status = "active" if warnings else ("ended" if rows else "empty")
+    if switches:
+        # 客户端仅取筛选后的消息。切换时必须让服务端依据完整原批次重新判定。
+        expires = min([expires, *switches] + [parse_alert_time(r["end_time"]) for r in warnings + changes])
+        if not warnings and not changes:
+            # 只有尚未生效的撤销，且无可核实的原消息，不能提前断言结束。
+            status = "unavailable"
     return {
-        "status": "active" if warnings else ("ended" if rows else "empty"),
+        "status": status,
         "warnings": warnings, "changes": changes,
         "attributions": [_text(credit, True) for credit in credits],
         "checked_at": checked.isoformat(), "expires_at": expires.isoformat(),
@@ -187,7 +213,7 @@ def current_snapshot(body, checked, now, expires):
 
 def recheck_snapshot(snapshot, now):
     """在响应边界重新判断时效。不能把失效、过去或已撤销的条目重新算进当前风险。"""
-    _require(isinstance(snapshot, dict) and snapshot.get("status") in ("active", "ended", "empty"))
+    _require(valid_source_flags(snapshot, "QWeather") and snapshot.get("status") in ("active", "ended", "empty"))
     checked, expires = (parse_alert_time(snapshot.get(key)) for key in ("checked_at", "expires_at"))
     _require(checked and expires and checked <= now < expires <= checked + timedelta(minutes=20))
     warnings, changes = snapshot.get("warnings"), snapshot.get("changes")
