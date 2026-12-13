@@ -210,7 +210,7 @@ def test_admin_edit_password_requires_min_8_chars(client, db_session):
     )
     assert resp.status_code == 200
     db_session.expire_all()
-    target = User.query.get(target_id)
+    target = db_session.get(User, target_id)
     assert target is not None
     assert target.check_password('original99')
     assert not target.check_password('short7')
@@ -239,7 +239,7 @@ def test_admin_password_reset_audits_any_user(client, db_session, app):
     )
     assert resp.status_code == 200
     db_session.expire_all()
-    target = User.query.get(target_id)
+    target = db_session.get(User, target_id)
     assert target is not None
     assert target.check_password('NewPass88!')
 
@@ -278,7 +278,7 @@ def test_admin_empty_password_skips_password_audit(client, db_session, app):
     )
     assert resp.status_code == 200
     db_session.expire_all()
-    target = User.query.get(target_id)
+    target = db_session.get(User, target_id)
     assert target is not None
     assert target.check_password('original99')
     after = AuditLog.query.filter_by(action='admin_password_reset').count()
