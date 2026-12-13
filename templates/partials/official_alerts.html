@@ -44,7 +44,7 @@
         <noscript>页面不会自动更新。请按上方核对时间手动刷新。</noscript>
     {% endif %}
     {% if snapshot.scope != 'out_of_scope' %}
-        <div class="mt-2"><a class="btn btn-outline-primary" href="{{ request.path }}{{ '?mode=elder' if request.args.get('mode') == 'elder' else '' }}">重新查询</a></div>
+        <div class="mt-2"><a class="btn btn-outline-primary" href="{{ weather_refresh_url or request.path }}">重新查询</a></div>
     {% endif %}
 </section>
 <script defer src="{{ url_for('static', filename='js/official-alerts.js') }}"></script>

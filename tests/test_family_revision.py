@@ -136,9 +136,22 @@ def dashboard(app, case, monkeypatch, elder=False):
     from flask_login import login_user
     from services.user import dashboard_service as board
     monkeypatch.setattr(board, 'render_template', lambda name, **values: values)
+    if elder:
+        # 三户并存时先从大字页取得可选标记。未选时不得读取照护人的县点天气。
+        with app.test_request_context('/elder-mode'):
+            login_user(case.user)
+            unselected = board.elder_dashboard()
+        assert unselected['elder_pair'] is None and unselected['weather'] is None
+        assert not unselected['checkin_actions'] and not unselected['weather_notices'] and not case.calls
+        ref, _ = unselected['elder_choices'][0]
+        with app.test_request_context('/elder-mode', query_string={'care': ref}):
+            login_user(case.user)
+            chosen = board.elder_dashboard()
+        assert chosen['elder_pair'].id == case.pairs[0].id
+        return chosen
     with app.test_request_context('/dashboard'):
         login_user(case.user)
-        return board.user_dashboard(force_elder=elder)
+        return board.user_dashboard()
 
 
 @pytest.mark.parametrize('prior, offset, first, expected', [

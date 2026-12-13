@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from flask import after_this_request, current_app, has_request_context, jsonify, render_template, request
+from flask import after_this_request, current_app, has_request_context, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
 from sqlalchemy import or_
 
@@ -500,17 +500,29 @@ def user_dashboard(force_elder=False):
     )
     is_guest = is_guest_user(current_user)
     demo_mode = is_demo_mode()
-    # 获取当前天气
+    family_view = False
+    if elder_mode:
+        from services.elder_actions import bind_elder_page, elder_page, help_snapshot
+        elder_pair, elder_ref, elder_label, elder_choices = elder_page()
+        # 多户未选、链接失效或已停用县点时，不能借用照护人位置。无绑定的普通浏览仍看账户所在地。
+        family_view = bool(elder_choices or 'care' in request.args)
+
+        @after_this_request
+        def _private_elder_page(response):
+            response.headers['Referrer-Policy'] = 'no-referrer'
+            response.headers['Cache-Control'] = 'private, no-store'
+            return response
+
     today = today_local()
     # 先保留原始受众范围，避免地点校正把一条未知地点查询变成默认县的官方预警。
-    alert_location = get_user_location_value()
+    alert_location = warning_service.family_weather_location(elder_pair) if family_view else get_user_location_value()
     in_area = warning_service.reference_location(alert_location)
-    user_location = ensure_user_location_valid() if in_area else alert_location
-    weather_location = canonical_weather_location(user_location)
+    user_location = ensure_user_location_valid() if in_area and not family_view else alert_location
+    weather_location = canonical_weather_location(user_location) if in_area else None
     alert_locations = [user_location]
     if user_location in ('都昌', '都昌县'):
         alert_locations = ['都昌', '都昌县']
-    weather_source_city = resolve_weather_city_label(user_location)
+    weather_source_city = resolve_weather_city_label(user_location) if in_area else None
     raw = {}
     if in_area:
         try:
@@ -531,7 +543,10 @@ def user_dashboard(force_elder=False):
             db.session.rollback()
             logger.warning("七日预报暂不可用，保留已核验的实况")
     # 预报和预警请求可能跨过午夜，不能沿用前一日的风险和落库日期。
-    official_snapshot = _dashboard_official_alerts(alert_location)
+    if family_view and not in_area:
+        official_snapshot = warning_service.reference_snapshot(None, clock=utcnow) if elder_pair else None
+    else:
+        official_snapshot = _dashboard_official_alerts(alert_location)
     refreshed = utcnow()
     weather_data = validated_reference_weather(raw, refreshed)
     weather_data, forecast_days, forecast_summary = _review_dashboard(
@@ -582,14 +597,16 @@ def user_dashboard(force_elder=False):
     else:
         weather = None
 
-    heat_result, heat_risk_label, heat_actions = _dashboard_actions(weather_data, weather_location)
+    heat_result, heat_risk_label, heat_actions = (
+        _dashboard_actions(weather_data, weather_location) if in_area else (None, '暂不可用', [])
+    )
     heat_action_weather_ready = heat_result is not None
     dashboard_hero_theme = _dashboard_hero_theme(
         getattr(weather, 'temperature', None) if display_weather_available else None
     )
-    dashboard_metric_cards = [] if is_guest else _dashboard_metric_cards(current_user.id)
+    dashboard_metric_cards = [] if is_guest or elder_mode else _dashboard_metric_cards(current_user.id)
     family_members = []
-    if not is_guest and getattr(current_user, 'role', None) != 'community':
+    if not elder_mode and not is_guest and getattr(current_user, 'role', None) != 'community':
         family_members = FamilyMember.query.filter_by(user_id=current_user.id).order_by(
             FamilyMember.created_at.desc()
         ).limit(3).all()
@@ -627,7 +644,7 @@ def user_dashboard(force_elder=False):
     # 旧画像评估没有可复核的天气点和预警版本。当天行动只使用本次核验的天气与预报。
     # 历史站内提醒与官方查询分开。站内记录缺失时不影响气象部门的消息。
     alerts = []
-    if in_area:
+    if in_area and not elder_mode:
         try:
             if qweather_production_ready and weather and weather.is_extreme:
                 _get_or_create_application_alert(weather_service, user_location, weather_data, alert_locations)
@@ -638,7 +655,8 @@ def user_dashboard(force_elder=False):
 
     # 用药提醒（根据天气触发；解除对 chronic_diseases / has_chronic_disease 非空的硬绑定）
     reminders = []
-    if not is_guest and qweather_production_ready and weather:
+    # 大字页选中家人的天气不能触发照护人名下其他成员的用药提醒。
+    if not elder_mode and not is_guest and qweather_production_ready and weather:
         now = utcnow()
         reminders_query = MedicationReminder.query.filter_by(
             user_id=current_user.id,
@@ -666,16 +684,17 @@ def user_dashboard(force_elder=False):
             db.session.commit()
 
     notifications = []
-    if current_app.config.get('FEATURE_NOTIFICATIONS') and not is_guest:
+    if not elder_mode and current_app.config.get('FEATURE_NOTIFICATIONS') and not is_guest:
         notifications = Notification.query.filter_by(user_id=current_user.id).order_by(
             Notification.created_at.desc()
         ).limit(5).all()
 
     if elder_mode:
-        elder_actions = list(heat_actions or [])[:3]
-
-        from services.elder_actions import elder_page, help_snapshot
-        elder_pair, elder_ref, elder_label, elder_choices = elder_page()
+        # 天气请求期间可能解绑或更改参考地点。重新核对后才读取联系人、建立行动授权。
+        if elder_pair:
+            elder_pair, current_ref, elder_label, elder_choices = elder_page()
+            if current_ref != elder_ref:
+                return redirect(url_for('user.elder_dashboard', care=elder_ref), code=303)
         emergency_contact = None
         if elder_pair and elder_pair.member_id:
             profiles = FamilyMemberProfile.query.join(FamilyMember).filter(
@@ -692,11 +711,29 @@ def user_dashboard(force_elder=False):
                     break
 
         snapshot = {}
-        checkin_actions = list(heat_actions or [])
+        elder_view = None
         if elder_pair:
             from services.action_events import record_seen
-            record_seen(elder_pair, 'elder_mode')
-            snapshot = help_snapshot(elder_pair, today)
+            record_seen(elder_pair, 'elder_mode', now=utcnow())
+            snapshot = help_snapshot(elder_pair, utcnow().astimezone(LOCAL).date())
+
+        # 画像查询或写入访问记录可能耗时。到期、跨日或时钟回拨时不再下发旧清单。
+        prepared = utcnow()
+        deadline = parse_stamp(weather_expiry)
+        timely = deadline is not None and refreshed <= prepared < deadline
+        if not timely:
+            weather = weather_as_of = outdoor_window = sunrise = sunset = None
+            weather_available = display_weather_available = heat_action_weather_ready = False
+            air_quality_available = qweather_production_ready = False
+            heat_result, heat_risk_label, heat_actions, weather_notices = None, '暂不可用', [], []
+            role_action_cards, air_quality_forecast_note = {}, ''
+            weather_expiry = _dashboard_expiry({}, {}, prepared)
+        checkin_actions = list(heat_actions or [])
+        if elder_pair:
+            elder_view = bind_elder_page(
+                elder_ref, checkin_actions, prepared, weather_expiry,
+                legacy_report=timely and in_area and len(elder_choices) == 1 and not weather_available,
+            )
 
         return render_template(
             'elder_dashboard.html',
@@ -714,7 +751,7 @@ def user_dashboard(force_elder=False):
             weather_notices=weather_notices,
             weather_expiry=weather_expiry,
             weather_as_of=weather_as_of,
-            elder_actions=elder_actions,
+            elder_actions=checkin_actions[:3],
             emergency_contact=emergency_contact,
             heat_result=heat_result,
             heat_risk_label=heat_risk_label,
@@ -727,6 +764,9 @@ def user_dashboard(force_elder=False):
             air_quality_forecast_note=air_quality_forecast_note,
             elder_pair=elder_pair,
             elder_ref=elder_ref,
+            elder_view=elder_view,
+            elder_county_reference=in_area,
+            elder_family_view=family_view,
             elder_label=elder_label,
             elder_choices=elder_choices,
             help_ref=snapshot.get('help_ref'),
@@ -778,57 +818,41 @@ def elder_dashboard():
 
 
 def _elder_mode_payload():
-    payload = request.get_json(silent=True) or {}
-    if not isinstance(payload, dict):
-        payload = {}
-    return payload
+    payload = request.get_json(silent=True) if request.is_json else {}
+    return payload if isinstance(payload, dict) else None
 
 
 def handle_elder_mode_event(stage):
-    from services.action_events import InvalidTransition, record_event, record_page_help, today_state as load_today_state
+    from services.action_events import (
+        InvalidTransition, _lock_pair, record_event, record_page_help, today_state as load_today_state,
+    )
     from services.public_service import _notify_help_requested
     from services.user._helpers import _refresh_community_daily
 
     from core.action_codes import ACTION_CODES, selected_code
-    from services.elder_actions import help_response, selected_pair
+    from services.elder_actions import help_response, selected_pair, valid_elder_action
 
     payload = _elder_mode_payload()
-    pair = selected_pair(payload)
+    pair = selected_pair(payload) if payload is not None else None
     if pair is None:
         return jsonify({'ok': False, 'error': 'no_active_pair'}), 400
     action_id = selected_code(request.form, payload)
-    actions_done = request.form.getlist('actions_done')
+    actions_done = request.form.getlist('actions_done') if stage == 'self_reported' else []
     if not actions_done and stage == 'self_reported':
         raw = payload.get('actions_done', payload.get('action_id', []))
         actions_done = [raw] if isinstance(raw, str) else raw
-    if (stage == 'action_selected' and action_id is None) or (
+    if (stage == 'action_selected' and (action_id is None or (
+        'action_id' not in payload and 'action_id' not in request.form
+    ))) or (
         stage == 'self_reported' and (
             not isinstance(actions_done, list) or len(actions_done) > len(ACTION_CODES)
             or any(type(item) is not str or item not in ACTION_CODES for item in actions_done)
+            or ('actions_done' in payload and 'action_id' in payload)
         )
     ):
         return jsonify({'ok': False, 'error': 'invalid_action'}), 400
     try:
-        from services.action_events import record_seen
-        if stage != 'help_requested':
-            record_seen(pair, 'elder_mode')
-        event = None
-        if stage == 'self_reported':
-            submitted = list(dict.fromkeys(actions_done))
-            if submitted:
-                for key in submitted:
-                    event = record_event(pair, 'self_reported', 'elder', 'elder_mode', action_id=key)
-            else:
-                event = record_event(pair, 'self_reported', 'elder', 'elder_mode')
-        elif stage == 'action_selected':
-            event = record_event(
-                pair,
-                'action_selected',
-                'elder',
-                'elder_mode',
-                action_id=action_id,
-            )
-        elif stage == 'help_requested':
+        if stage == 'help_requested':
             event = record_page_help(pair, 'elder_mode')
             try:
                 if getattr(event, 'was_created', True):
@@ -837,12 +861,22 @@ def handle_elder_mode_event(stage):
                 db.session.rollback()
                 logger.warning('大字页求助已记录，通知流程异常')
         else:
-            event = record_event(pair, stage, 'elder', 'elder_mode')
+            codes = [action_id] if stage == 'action_selected' else list(dict.fromkeys(actions_done))
+            # 每条事件写入后会提交并释放锁。下次写入前重新核对归属、地点和整份清单。
+            for key in codes or [None]:
+                _lock_pair(pair, stage)
+                checked = selected_pair(payload)
+                now = utcnow()
+                if (checked is None or checked.id != pair.id
+                        or not valid_elder_action(checked, payload, stage, codes, now)):
+                    db.session.rollback()
+                    return jsonify({'ok': False, 'error': 'refresh_required'}), 400
+                event = record_event(checked, stage, 'elder', 'elder_mode', action_id=key, now=now)
     except InvalidTransition as exc:
         db.session.rollback()
         return exc.to_response()
     try:
-        _refresh_community_daily(pair.community_code, event.local_date if stage == 'help_requested' else today_local())
+        _refresh_community_daily(pair.community_code, event.local_date)
     except Exception:
         if stage != 'help_requested':
             raise
@@ -853,14 +887,16 @@ def handle_elder_mode_event(stage):
     return jsonify({
         'ok': True,
         'event_id': getattr(event, 'id', None),
-        'state': load_today_state(pair, today_local()),
+        'state': load_today_state(pair, event.local_date),
+        'actions_done_count': len(codes) if stage == 'self_reported' else 0,
     })
 
 
 def handle_elder_mode_state():
     from services.elder_actions import help_response, selected_pair
 
-    pair = selected_pair(_elder_mode_payload())
+    payload = _elder_mode_payload()
+    pair = selected_pair(payload) if payload is not None else None
     if pair is None:
         return jsonify({'ok': False, 'error': 'no_active_pair'}), 400
     return help_response(pair)

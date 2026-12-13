@@ -13,6 +13,6 @@
 {% endif %}
 {% if weather_expiry %}
 <div class="alert alert-secondary" data-weather-expired data-weather-until="{{ weather_expiry }}" role="status" hidden>
-    天气资料需要重新核对。<a href="{{ request.path }}{{ '?mode=elder' if request.args.get('mode') == 'elder' else '' }}">刷新查看</a>
+    天气资料需要重新核对。<a href="{{ weather_refresh_url or request.path }}">刷新查看</a>
 </div>
 {% endif %}

@@ -1,6 +1,8 @@
 """大字页仅对当前登录者已选的有效绑定记录行动。"""
 
 import hmac
+import json
+import secrets
 from datetime import date, timedelta
 
 from flask import current_app, jsonify, request, session
@@ -10,7 +12,10 @@ from sqlalchemy import or_
 from core.db_models import FamilyMember, Pair
 from core.extensions import db
 from core.guest import is_guest_user
+from core.heat_inputs import LOCAL, parse_stamp
 from core.time_utils import today_local
+from services import warning_service
+from services.forecast_batches import configured_point
 
 SESSION_KEY = 'elder_action_ref'
 
@@ -27,11 +32,16 @@ def _choices():
             .outerjoin(FamilyMember, FamilyMember.id == Pair.member_id)
             .filter(Pair.status == 'active', Pair.caregiver_id == current_user.id,
                     or_(Pair.member_id.is_(None), FamilyMember.user_id == current_user.id))
-            .order_by(Pair.id.asc()).all())
+            .populate_existing().order_by(Pair.id.asc()).all())
     options = []
     for pair, member in rows:
-        binding = (f'elder-action-v1/{pair.caregiver_id}/{pair.id}/{pair.member_id}/'
-                   f'{pair.created_at}/{pair.short_code}')
+        # 只向页面传摘要。改换地点、撤回县点或变更参考坐标后，不沿用旧页的行动授权。
+        county = warning_service.family_weather_location(pair)
+        binding = json.dumps([
+            'elder-action-v2', pair.caregiver_id, pair.id, pair.member_id, str(pair.created_at),
+            pair.short_code, pair.community_code, pair.location_query, county,
+            configured_point() if county else None,
+        ])
         ref = hmac.digest(key, binding.encode(), 'sha256').hex()[:32]
         # 只在自己的登录页显示现有称呼。没有家人档案时须能区分绑定。
         label = member.name if member else '未设称呼'
@@ -50,28 +60,79 @@ def elder_page():
         selected = rows
     else:
         selected = []
-    session.pop(SESSION_KEY, None)
+    previous = session.pop(SESSION_KEY, None)
     selection = [(ref, label) for ref, label, _ in rows]
     if len(selected) != 1:
+        if previous is not None or rows or chosen:
+            session[SESSION_KEY] = {}
         return None, None, None, selection
     ref, label, pair = selected[0]
-    session[SESSION_KEY] = ref
+    # 无页面标记的旧端只能沿用本次登录中唯一且未变更的绑定。解绑换户后即使又只剩一户也不能猜。
+    single = len(rows) == 1 and (
+        previous is None or (isinstance(previous, dict) and previous.get('single_ref') == ref)
+    )
+    session[SESSION_KEY] = {'single_ref': ref if single else None}
     return pair, ref, label, selection
+
+
+def bind_elder_page(ref, actions, issued, expires, *, legacy_report=False):
+    """只保存本次展示的闭码和时限。页面换批后，旧表单不能借用新清单。"""
+    view = secrets.token_hex(16)
+    session[SESSION_KEY] = {
+        'ref': ref, 'view': view, 'issued': issued.isoformat(), 'expires': expires,
+        'single_ref': session[SESSION_KEY]['single_ref'],
+        'actions': [item['id'] for item in actions], 'legacy_report': legacy_report,
+    }
+    return view
+
+
+def _submitted_refs(payload):
+    values = request.form.getlist('care_ref') + request.args.getlist('care_ref')
+    if 'care_ref' in payload:
+        values.append(payload['care_ref'])
+    return values
 
 
 def selected_pair(payload):
     """以当前选择、页面标记和数据库归属三方核对，过期浏览器标签页不得代另一户写入。"""
-    stored = session.get(SESSION_KEY)
+    plan = session.get(SESSION_KEY)
+    stored = plan.get('ref') if isinstance(plan, dict) else None
     if not stored:
         return None
     rows = _choices()
-    submitted = request.form.getlist('care_ref') + request.args.getlist('care_ref')
-    if 'care_ref' in payload:
-        submitted.append(payload['care_ref'])
+    submitted = _submitted_refs(payload)
     # 兼容旧单户端，但须先亲自打开大字页建立会话，不能在候选者间猜测。
-    if (not submitted and len(rows) != 1) or (submitted and submitted != [stored]):
+    if submitted:
+        if submitted != [stored]:
+            return None
+    elif len(rows) != 1 or plan.get('single_ref') != stored or 'view' in request.args:
         return None
     return next((pair for ref, _, pair in rows if ref == stored), None)
+
+
+def valid_elder_action(pair, payload, stage, codes, now):
+    """独立于求助核验当天行动。无清单时允许明确自报，不把遗漏或非法项当成完成。"""
+    plan = session[SESSION_KEY]
+    issued, expires = parse_stamp(plan.get('issued')), parse_stamp(plan.get('expires'))
+    views = request.args.getlist('view')
+    if (not issued or not expires or not issued <= now < expires
+            or issued.astimezone(LOCAL).date() != now.astimezone(LOCAL).date()
+            or (views and views != [plan.get('view')])):
+        return False
+    allowed = plan['actions']
+    if stage == 'understood' or (stage == 'action_selected' and codes == ['undecided']):
+        return True
+    if not codes:
+        explicit = payload.get('actions_done') == [] or (
+            not request.is_json and views and 'care_ref' in request.form
+            and set(request.form) <= {'care_ref', 'csrf_token'} and set(request.args) == {'view'}
+        )
+        return stage == 'self_reported' and not allowed and bool(explicit)
+    if allowed:
+        return all(code in allowed for code in codes)
+    # 旧版单户端在天气中断时可主动报告固定行动。新版页面、停用县点或未核对地点均不适用。
+    return bool(stage == 'self_reported' and plan['legacy_report'] and not views
+                and not _submitted_refs(payload) and warning_service.family_weather_location(pair))
 
 
 def help_snapshot(pair, day=None, *, event=None):
