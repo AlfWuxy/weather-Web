@@ -90,6 +90,12 @@
     white-space: nowrap;
 }
 
+/* 校验完成后再放开图表和下载，避免 display 规则覆盖 hidden。 */
+#heatExposureGisApp [hidden],
+#heatExposureGisApp[data-verification="failed"] :is(.gis-method-grid, .dc-method, .gis-data-section, #gisBuildTimestamp) {
+    display: none !important;
+}
+
 .gis-status--pass {
     border-color: #8abbb0;
     color: #24685f;

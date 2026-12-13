@@ -346,6 +346,28 @@ def test_spatial_evidence_fail_closed_on_missing_or_tampered_bundle(
         app.static_folder = old_static_folder
 
 
+@pytest.mark.parametrize("content", [None, b"{}", b"not a geojson file"])
+def test_base_failure_withholds_display_and_download(app, authenticated_client, tmp_path, monkeypatch, content):
+    """模拟底图缺失或版本不符，确保统计、下载、脚本与通过标识均不下发。"""
+    target = tmp_path / "data/gis" / DEFAULT_GEOJSON_PATH.name
+    target.parent.mkdir(parents=True)
+    if content is not None:
+        target.write_bytes(content)
+    monkeypatch.setattr(app, "static_folder", str(tmp_path))
+    response = authenticated_client.get("/heat-exposure-gis")
+    html = response.get_data(as_text=True)
+    assert response.status_code == 200
+    assert 'id="gisBaseUnavailable"' in html and "基础图层暂不可用" in html
+    # 全站共享的说明字典始终保留方法文档。这里只核对此页下发的地图入口和结果。
+    html = re.sub(r'<script[^>]+id="metricExplanationCatalog"[^>]*>.*?</script>', "", html, flags=re.S)
+    for field in (
+        "独立复核程序通过", "可查看已核验", "2,593", "250,270", "dcConfig",
+        "gisToggleFacilities", "gisStatLine", "gisDownload", "data-geojson-url", "gisLayerButtons",
+        DEFAULT_GEOJSON_PATH.name, "js/heat-exposure-gis.js", "js/duchang-map-ui.js",
+    ):
+        assert field not in html
+
+
 def _comparison_config(html):
     match = re.search(r'<script[^>]+id="dcConfig"[^>]*>(.*?)</script>', html, re.DOTALL)
     assert match is not None
@@ -391,7 +413,15 @@ def test_public_outputs_zero_pii_zero_forbidden_terms_and_boundary_notice(
     assert config["routes"]["hash"] == APPROVED_ROUTES
     assert config["fusion"]["hash"] == hashlib.sha256(DEFAULT_SPATIAL_FUSION_PATH.read_bytes()).hexdigest()
     assert len(config["markers"]) == 7
-    assert set(config["markers"][0]) == {"lon", "lat", "name"}
+    points = load_public_facilities()["facilities"]
+    assert config["markers"] == [
+        {field: point[field] for field in ("lon", "lat", "name", "cell_id")} for point in points
+    ]
+    assert "1 个卫生院位置和 6 个公共代表点" in gis_html
+    assert "道路往返另核 19 个卫生院参考点" in gis_html
+    assert 'id="gisBaseVerified" hidden' in gis_html and 'id="gisToggleFacilities" disabled' in gis_html
+    assert 'id="gisDownload" download="duchang_heat_exposure_cells.geojson" hidden' in gis_html
+    assert not re.search(r'<a\b[^>]*href="[^"]*duchang_heat_exposure_cells\.geojson', gis_html)
 
     risk_resp = client.get("/community-risk")
     assert risk_resp.status_code == 200

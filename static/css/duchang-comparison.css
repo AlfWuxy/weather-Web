@@ -40,8 +40,26 @@
 .dc-details { background: #eff7f5; border-left: 3px solid var(--gis-teal); font-size: .9rem; padding: 10px 12px; line-height: 1.58; font-variant-numeric: tabular-nums; margin: 10px 0; }
 .dc-details p { margin: 4px 0; }
 .dc-details strong { display: block; color: #134f54; }
-.dc-markers { display: block; font-size: .95rem; padding: 10px 2px; }
+.dc-markers { display: block; cursor: pointer; font-size: .95rem; padding: 10px 2px; }
+.dc-markers input { width: 1.15rem; height: 1.15rem; vertical-align: middle; }
 .dc-markers small { display: block; color: #4b6073; margin-top: 4px; }
+.dc-public-marker:focus-visible { stroke: #ea9436; stroke-width: 4; }
+@media screen and (max-width: 1180px) {
+    /* 小屏用下拉框替代图层侧栏，仍保留同一个公共点开关。 */
+    .gis-page .gis-layer-rail { display: contents; }
+    .gis-page .gis-layer-rail > :not(.dc-markers):not(#gisResetView) { display: none; }
+    .gis-page .gis-layer-rail #gisResetView {
+        grid-column: 1 / -1;
+        justify-self: start;
+        margin: 4px 12px;
+        min-height: 44px;
+    }
+    .gis-page .gis-layer-rail .dc-markers {
+        grid-column: 1 / -1;
+        padding: 12px;
+        border-bottom: 1px solid var(--gis-line);
+    }
+}
 .dc-method-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 24px; }
 .dc-method-grid h3 { font-size: 1.08rem; font-weight: 660; color: var(--gis-navy); }
 .dc-method-grid p { margin: 8px 0; font-size: .95rem; line-height: 1.7; }

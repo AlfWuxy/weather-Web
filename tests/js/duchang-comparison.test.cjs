@@ -203,13 +203,17 @@ test('浏览器校验来源和完整字节，失败不读取替代资料', async
     }
     assert.equal(count, 0);
     const url = '/static/data/gis/duchang_route_evidence.json';
-    const value = await load({url, hash});
+    const copies = [];
+    const publish = bytes => copies.push(digest(bytes));
+    const value = await load({url, hash}, publish);
+    assert.deepEqual(copies, [hash]);
     assert.equal(value.schema, roads.schema);
     assert.equal(Object.keys(value.cells).length, cells.length);
-    await assert.rejects(load({url, hash: '0'.repeat(64)}));
+    await assert.rejects(load({url, hash: '0'.repeat(64)}, publish));
     ok = false;
-    await assert.rejects(load({url, hash}));
+    await assert.rejects(load({url, hash}, publish));
     assert.equal(count, 3);
+    assert.deepEqual(copies, [hash]);
 });
 
 test('在陆地、水面和边界逐格反查真实经纬度，拒绝邻格与图外点', () => {

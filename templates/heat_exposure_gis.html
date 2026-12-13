@@ -12,7 +12,19 @@
 {% endblock %}
 
 {% block content %}
-<div class="gis-page" id="heatExposureGisApp"
+{% if not base_verified %}
+<div class="gis-page">
+    <header class="gis-hero"><h1>都昌县 1 km 网格级热暴露 GIS</h1></header>
+    <div class="gis-fusion-fail-banner" id="gisBaseUnavailable" role="alert">
+        <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
+        <div>
+            <strong>基础图层暂不可用</strong>
+            <p class="mb-0">网格文件缺失或版本无法核实，已暂停地图、统计和下载。请稍后重试。</p>
+        </div>
+    </div>
+</div>
+{% else %}
+<div class="gis-page" id="heatExposureGisApp" data-verification="pending"
      data-geojson-url="{{ gis_data_url }}"
      data-default-cell="{{ default_cell_id }}"
      data-transparency-url="{{ url_for('public.transparency') }}">
@@ -23,13 +35,14 @@
             <p class="gis-lede">哪些地方老年人占比高，哪些地方可能需要更多物资？点选网格，对照昼夜地表温度、人口构成和就医路程。</p>
         </div>
         <div class="gis-status-group" aria-label="数据状态">
-            <span class="gis-status gis-status--pass"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>基础图层独立复核程序通过</span>
+            <span class="gis-status" id="gisBaseStatus" role="status">正在核对网格版本</span>
+            <span class="gis-status gis-status--pass" id="gisBaseVerified" hidden><i class="bi bi-check-circle-fill" aria-hidden="true"></i>基础图层独立复核程序通过</span>
             <span class="gis-status"><i class="bi bi-globe2" aria-hidden="true"></i>WGS84</span>
             <span class="gis-status"><i class="bi bi-shield-lock" aria-hidden="true"></i>聚合数据</span>
         </div>
     </header>
 
-    <section class="gis-statline" aria-label="研究数据摘要">
+    <section class="gis-statline" id="gisStatLine" aria-label="研究数据摘要" hidden>
         <div><strong id="gisStatCellCount">2,593</strong><span>县域中心网格</span></div>
         <div><strong id="gisStatPopulationCells">1,721</strong><span>正人口支持网格</span></div>
         <div><strong id="gisStatQ3Days">250,270</strong><span>Q3 有效网格日</span></div>
@@ -50,7 +63,7 @@
         <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
         <div>
             <strong>网格比较和设施图层暂不可用</strong>
-            <p class="mb-0">证据包完整性校验未通过或文件缺失（{{ spatial_fusion_error or '未通过 SHA-256 校验' }}）。可查看已核验的基础图层。缺失资料留空，绝不使用演示数据替代。</p>
+            <p class="mb-0">证据包完整性校验未通过或文件缺失。基础图层须单独核验。缺失资料留空，绝不使用演示数据替代。</p>
         </div>
     </div>
     {% endif %}
@@ -59,9 +72,10 @@
     <noscript>
         <style>
             .gis-page .gis-workspace, .gis-page .gis-mobile-layer-control,
-            .gis-page .gis-data-section, .gis-page #dcScenario, #gisBuildTimestamp { display: none; }
+            .gis-page .gis-data-section, .gis-page #dcScenario, #gisBuildTimestamp,
+            #gisBaseStatus, #gisFingerprintToggle { display: none; }
         </style>
-        <p class="gis-interpretation-notice">浏览器停用了脚本。交互地图和搜索需要 JavaScript，仍可在下方查看指标口径、数据来源及下载链接。</p>
+        <p class="gis-interpretation-notice">浏览器停用了脚本。仍可查看下方的指标口径与资料来源。地图、搜索和下载需要浏览器完成文件校验。</p>
     </noscript>
     <div class="gis-mobile-layer-control">
         <label for="gisLayerSelect">地图图层</label>
@@ -79,9 +93,9 @@
             </div>
             <div id="gisLayerButtons" class="gis-layer-buttons" role="list"></div>
             {% if spatial_fusion_available %}
-            <label class="dc-markers" for="gisToggleFacilities">
-                <input type="checkbox" id="gisToggleFacilities"> 叠加 {{ public_facilities|length }} 个参考点
-                <small>公开公共设施点位，非个人家庭住址。含乡镇中心，未核开门时间。</small>
+            <label class="dc-markers" for="gisToggleFacilities" id="gisFacilitiesControl" hidden>
+                <input type="checkbox" id="gisToggleFacilities" disabled> 叠加 {{ public_facilities|length }} 个格心估时参考点
+                <small>1 个卫生院位置和 6 个公共代表点。正交模式按格内相对位置示意。道路往返另核 19 个卫生院参考点。</small>
             </label>
             {% endif %}
             <div class="gis-layer-note">
@@ -207,7 +221,7 @@
                     <p>链接指向数据生产机构、国际组织或同行评审论文。</p>
                 </div>
                 <div class="gis-source-actions">
-                    <a class="gis-download-link" href="{{ gis_data_url }}" download="duchang_heat_exposure_cells.geojson">
+                    <a class="gis-download-link" id="gisDownload" download="duchang_heat_exposure_cells.geojson" hidden>
                         <i class="bi bi-download" aria-hidden="true"></i>下载 GeoJSON
                     </a>
                     <button type="button" class="gis-quiet-button" id="gisFingerprintToggle" aria-expanded="false" aria-controls="gisFingerprints">
@@ -315,12 +329,15 @@
         <p id="gisBuildTimestamp">正在读取数据构建时间…</p>
     </footer>
 </div>
+{% endif %}
 {% endblock %}
 
 {% block extra_js %}
+{% if base_verified %}
 <script src="{{ url_for('static', filename='vendor/leaflet/dist/leaflet.js') }}"></script>
 <script type="application/json" id="dcConfig">{{ comparison_config|tojson }}</script>
 <script src="{{ url_for('static', filename='js/duchang-comparison.js') }}"></script>
 <script src="{{ url_for('static', filename='js/duchang-map-ui.js') }}"></script>
 <script src="{{ url_for('static', filename='js/heat-exposure-gis.js') }}"></script>
+{% endif %}
 {% endblock %}

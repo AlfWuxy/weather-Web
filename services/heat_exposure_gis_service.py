@@ -193,7 +193,7 @@ FUSION_LAYER_DEFINITIONS = {
         "unit": "分",
         "digits": 1,
         "definition": "地表和热环境处理相同，人口项换成 65 岁及以上模型量，供准备物资时核查。",
-        "source": "65 岁及以上 · 量档",
+        "source": "65 岁及以上 · 估计量",
         "palette": ["#f7f4f9", "#e7e1ef", "#c994c7", "#df65b0", "#dd1c77", "#980043"],
     },
 }
@@ -987,7 +987,6 @@ def render_heat_exposure_gis():
     fusion_path = static_dir / SPATIAL_FUSION_FILENAME
     facilities_path = static_dir / PUBLIC_FACILITIES_FILENAME
     spatial_fusion_available = False
-    spatial_fusion_error = None
     spatial_fusion_url = None
     public_facilities_url = None
     spatial_fusion_audit = None
@@ -995,10 +994,13 @@ def render_heat_exposure_gis():
     fusion_layers: dict[str, Any] = {}
     fusion_layer_order: list[str] = []
 
+    base_verified = False
     comparison_config = {"base": APPROVED_BASE}
     try:
         if not static_path.is_file() or _sha256(static_path) != APPROVED_BASE:
             raise SpatialEvidenceError("base_version", "原生网格版本不符")
+        # 基础图层独立核验。融合包缺失时仍可查看基础图，反之不成立。
+        base_verified = True
         bundle = load_spatial_fusion_bundle(
             fusion_path=fusion_path,
             facilities_path=facilities_path,
@@ -1014,7 +1016,7 @@ def render_heat_exposure_gis():
         fusion_layers = bundle["fusion_layers"]
         comparison_config.update({
             "fusion": {"url": spatial_fusion_url, "hash": spatial_fusion_audit["fingerprints"]["spatial_fusion_file_sha256"]},
-            "markers": [{"name": m["name"], "lon": m["lon"], "lat": m["lat"]} for m in public_facilities],
+            "markers": [{key: m[key] for key in ("name", "lon", "lat", "cell_id")} for m in public_facilities],
             "layers": fusion_layers,
         })
         route_path = static_dir / ROUTE_FILENAME
@@ -1027,15 +1029,14 @@ def render_heat_exposure_gis():
     except (SpatialEvidenceError, OSError, ValueError) as exc:
         # 证据包损坏或缺失时 fail-closed，绝不用演示数值填充页面。
         current_app.logger.warning("空间融合与公开设施证据包未通过完整性校验: %s", exc)
-        spatial_fusion_error = str(exc)
 
     return render_template(
         "heat_exposure_gis.html",
-        gis_data_url=url_for("static", **url_values),
+        base_verified=base_verified,
+        gis_data_url=url_for("static", **url_values) if base_verified else None,
         comparison_config=comparison_config,
         default_cell_id=DEFAULT_CELL_ID,
         spatial_fusion_available=spatial_fusion_available,
-        spatial_fusion_error=spatial_fusion_error,
         spatial_fusion_url=spatial_fusion_url,
         public_facilities_url=public_facilities_url,
         spatial_fusion_audit=spatial_fusion_audit,

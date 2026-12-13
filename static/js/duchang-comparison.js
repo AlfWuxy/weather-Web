@@ -131,7 +131,7 @@
         return prefix + '同院往返 ' + dist(x.distance) + '。去 ' + dist(r.out / 1000) + '，回 ' +
             dist(r.back / 1000) + '。' + via + (r.wet > 0 ? '最长连续待核涉水约 ' + r.wet.toFixed(1) + ' 米。' : '');
     }
-    async function fetchVerified(ref) {
+    async function fetchVerified(ref, acceptBytes) {
         if (!ref?.url || !ref.hash || !host.crypto?.subtle) throw new Error('无法核对地图版本');
         const target = new URL(ref.url, host.location.href);
         if (target.origin !== host.location.origin || !['http:', 'https:'].includes(target.protocol))
@@ -142,7 +142,10 @@
         const digest = await host.crypto.subtle.digest('SHA-256', bytes);
         const hash = Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, '0')).join('');
         if (hash !== ref.hash) throw new Error('地图资料与当前页面版本不一致');
-        return JSON.parse(new TextDecoder().decode(bytes));
+        const data = JSON.parse(new TextDecoder().decode(bytes));
+        // 只向下载控件交付已核过摘要且可解析的同一份字节，避免二次请求拿到不同版本。
+        if (acceptBytes) acceptBytes(bytes);
+        return data;
     }
 
     // 两种显示几何都按西北、东北、东南、西南顺序保存。依照点击经纬度反查，

@@ -124,7 +124,10 @@ def test_three_theme_percentiles_and_county_maps_use_distinct_inputs():
     assert '并列数 − 1' in screening['variables'][1] and '/ 3' in screening['formula']
     assert WEIGHTS == (0.2, 0.2, 0.1, 0.1, 0.4)
     assert '0.4 × 人口项' in maps['formula'] and '0.2 × 地表项' in maps['formula']
-    assert '路程不改变两张人口图的评分' in METRIC_EXPLANATIONS['gis_round_trip']['limitations']
+    assert '默认方案' in maps['summary'] and '去掉地表项' in maps['method']
+    road = ''.join(METRIC_EXPLANATIONS['gis_round_trip']['limitations'])
+    assert '默认仅叠加往返资料，分数不变' in road
+    assert '筛选有路程格会改变排名范围' in road and '原分占 80%' in road and '40 公里' in road
 
 
 def test_daily_reminder_explanation_matches_provider_units_and_temperature_boundaries():

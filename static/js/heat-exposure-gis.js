@@ -42,6 +42,10 @@
     };
 
     const ui = {
+        baseStatus: document.getElementById('gisBaseStatus'),
+        baseVerified: document.getElementById('gisBaseVerified'),
+        statLine: document.getElementById('gisStatLine'),
+        download: document.getElementById('gisDownload'),
         map: document.getElementById('gisMap'),
         mapLoading: document.getElementById('gisMapLoading'),
         mapFallback: document.getElementById('gisMapFallback'),
@@ -533,7 +537,10 @@
         const changed = state.geometryMode !== mode;
         state.geometryMode = mode;
         syncGeometryControls();
-        if (changed && state.map) renderCellGeometry();
+        if (changed && state.map) {
+            renderCellGeometry();
+            state.repositionMarkers?.();
+        }
         updateUrl();
     }
 
@@ -801,13 +808,34 @@
         ui.statScenes.textContent = state.metadata.study_period.local_frozen_scenes.toLocaleString('zh-CN');
         ui.buildTimestamp.textContent = `GeoJSON 构建：${state.metadata.generated_at_utc} · schema ${state.metadata.schema_version}`;
         initializeMap();
-        comparison.markerToggle(state);
+        comparison.markerToggle(state, selectCell, clearHover);
         updateUrl();
     }
 
-    Promise.resolve().then(() => comparison.load(app.dataset.geojsonUrl))
-        .then(initializeData)
+    // 摘要验证和网格结构检查均通过后再显示统计、下载与状态。下载只用已核对的原文件。
+    let verifiedBytes = null;
+    Promise.resolve().then(() => comparison.load(app.dataset.geojsonUrl, bytes => { verifiedBytes = bytes; }))
+        .then(collection => {
+            initializeData(collection);
+            if (verifiedBytes && typeof URL.createObjectURL === 'function') {
+                ui.download.href = URL.createObjectURL(new Blob([verifiedBytes], {type: 'application/geo+json'}));
+                ui.download.hidden = false;
+            }
+            ui.baseStatus.hidden = true;
+            ui.baseVerified.hidden = false;
+            ui.statLine.hidden = false;
+            app.dataset.verification = 'passed';
+        })
         .catch(function (error) {
+            app.dataset.verification = 'failed';
+            ui.baseStatus.textContent = '网格版本未核实';
+            ui.baseStatus.hidden = false;
+            ui.baseVerified.hidden = true;
+            ui.statLine.hidden = true;
+            ui.download.hidden = true;
+            ui.download.removeAttribute('href');
+            const markers = document.getElementById('gisFacilitiesControl');
+            if (markers) markers.hidden = true;
             ui.mapLoading.hidden = true;
             ui.mapFallback.hidden = false;
             const controls = document.getElementById('dcScenario');
@@ -824,7 +852,7 @@
             ui.tableToggle.disabled = true;
             ui.tableToggle.textContent = '数据表不可用';
             console.error('热暴露 GIS 初始化失败', error);
-        });
+        }).finally(() => { verifiedBytes = null; });
 
     window.addEventListener('resize', function () {
         closeMetricPopovers(false);
