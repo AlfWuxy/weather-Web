@@ -578,7 +578,7 @@ def api_dlnm_summary():
 def _api_forecast_7day():
     """一整批经核对的预报，或用户明确提供的七个气温情景。两者均不写归档。"""
     from core.heat_inputs import measurement
-    from services.forecast_batches import obtain_week, utcnow, verified_week_time
+    from services.forecast_batches import ReviewClock, obtain_week, verified_week_time
     from services.town_forecast import resolve_week_scope, town_week
     from services.forecast_service import is_clinic_reviewer, verify_week_review
     from core.hourly_reference_points import POINTS
@@ -597,7 +597,9 @@ def _api_forecast_7day():
         return jsonify(success=False, error='review_only'), 403
     if review and (request.args or set(data) - {'mode', 'point', 'city'}):
         return jsonify(success=False, error='invalid_review_request'), 400
-    review_start = utcnow() if review else None
+    clock = ReviewClock() if review else None
+    if review:
+        clock.read()
     if scenario:
         if review or 'point' in data:
             return jsonify(success=False, error='ambiguous_inputs'), 400
@@ -623,11 +625,11 @@ def _api_forecast_7day():
             rows, meta = town_week(code)
         else:
             rows, meta = obtain_week(DEFAULT_CITY_LABEL, get_qweather_forecast_with_cache,
-                                     get_openmeteo_forecast_with_cache)
+                                     get_openmeteo_forecast_with_cache, review_clock=clock)
         if not rows:
             return jsonify(success=False, error='forecast_data_incomplete',
                            message='暂时没有可核实的完整七天预报，请稍后重试。'), 503
-        context = {'forecast_meta': meta, 'reference_code': code,
+        context = {'forecast_meta': meta, 'reference_code': code, 'review_clock': clock,
                    'include_history': code is None, 'clinic_review': review}
         source = meta['source']
     try:
@@ -635,9 +637,9 @@ def _api_forecast_7day():
             rows, start_date=start, context=context,
         )
         if not scenario:
-            finished = verified_week_time(rows, meta, start, code)
+            verified_week_time(rows, meta, start, code, review_clock=clock)
             if review:
-                verify_week_review(forecasts, summary, review_start, finished)
+                verify_week_review(forecasts, summary, clock)
     except ValueError:
         return jsonify(success=False, error='forecast_unavailable',
                        message='预报已过期或内容不完整，请重新查询。'), 503
@@ -719,9 +721,14 @@ def _api_forecast_daily():
             if not is_clinic_reviewer():
                 return jsonify(success=False, error='review_only'), 403
             lead = _integer_in_range(data.get('lead', 0), 0, 6)
-            if lead is None or set(data) - {'mode', 'lead'}:
+            if lead is None or request.args or set(data) - {'mode', 'lead'}:
                 return jsonify(success=False, error='invalid_review_request'), 400
-            result = get_forecast_service().forecast_clinic_day(today_local() + timedelta(days=lead), lead)
+            from core.heat_inputs import LOCAL
+            from services.forecast_batches import ReviewClock
+            clock = ReviewClock()
+            stamp = clock.read()
+            target = stamp.astimezone(LOCAL).date() + timedelta(days=lead) if stamp else None
+            result = get_forecast_service().forecast_clinic_day(target, lead, review_clock=clock)
             response = jsonify(success=True, prediction=result, available=result['status'] == 'review_only')
         else:
             if data.get('mode', 'scenario') != 'scenario':

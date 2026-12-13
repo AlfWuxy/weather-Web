@@ -8,12 +8,12 @@ from flask import current_app, has_request_context
 from flask_login import current_user
 
 from core import clinic_counts as counts
-from core.heat_inputs import COLD_DAY_C, HOT_DAY_C, measurement, wind_speed_ms
+from core.heat_inputs import COLD_DAY_C, HOT_DAY_C, LOCAL, measurement, wind_speed_ms
 from core.normalization import compute_layer1_weather_hazard
 from core.time_utils import today_local
 from services.clinic_projection import ClinicRegistry, DESCRIPTIVE_LIMIT, POINT_SHA256, Schedule, unavailable
 from services.clinic_protocol import matches_code
-from services.forecast_batches import heat_comparison, review_clock_changed, verified_week_time
+from services.forecast_batches import ReviewClock, heat_comparison, verified_week_time
 
 logger = logging.getLogger(__name__)
 DEFAULT_CLAIM_CEILING = (
@@ -37,9 +37,9 @@ def _withdraw_clinic_results(forecasts, reason):
         row['probability_high_visits'] = None
 
 
-def verify_week_review(forecasts, summary, start, finish):
+def verify_week_review(forecasts, summary, review_clock):
     """排班核验与天气时效各自判断。同一批复核不能混用两个决策时段。"""
-    if not review_clock_changed(start, finish):
+    if not review_clock.changed:
         return
     _withdraw_clinic_results(forecasts, 'review_clock_changed')
     summary.update(clinical_available=False, clinical_days=0, total_expected_visits=None,
@@ -188,14 +188,14 @@ class ForecastService:
             },
         }
 
-    def forecast_clinic_day(self, target, lead, *, as_of=None, replay=None, archive_clock=None):
+    def forecast_clinic_day(self, target, lead, *, as_of=None, replay=None, archive_clock=None, review_clock=None):
         """实际加载的服务和离线回测都从这里进入同一套估计与阈值。"""
         if not self.protocol_matches or not matches_code(self._protocol_path):
             return unavailable('protocol_mismatch')
         if type(target) is not date or type(lead) is not int or not 0 <= lead <= 6:
             return unavailable('invalid_day')
         if replay is not None:
-            if (has_request_context() or type(replay) is not Schedule
+            if (has_request_context() or review_clock is not None or type(replay) is not Schedule
                     or ("simulation" if archive_clock is None else archive_clock)
                     != ("simulation" if replay.replay else "received")
                     or replay.panel.lead != lead or as_of is None):
@@ -203,8 +203,18 @@ class ForecastService:
             return replay.forecast(target, as_of=as_of)
         if archive_clock is not None or not is_clinic_reviewer() or as_of is not None:
             return unavailable('review_only')
+        # 服务端时钟决定原日，避免午夜后把昨天仍在 24 小时预估窗内的结果标成今天。
+        clock = review_clock if type(review_clock) is ReviewClock else ReviewClock()
+        at = clock.read()
+        if clock.changed or at is None or target != at.astimezone(LOCAL).date() + timedelta(days=lead):
+            return unavailable('review_clock_changed')
         registry = current_app.extensions.get('clinic_projection_v3')
-        return self._registered_day(target, lead, registry)
+        result = self._registered_day(target, lead, registry, verified_at=at)
+        if (not is_clinic_reviewer() or registry is not current_app.extensions.get('clinic_projection_v3')
+                or not matches_code(self._protocol_path)):
+            return unavailable('review_context_changed')
+        clock.read()
+        return unavailable('review_clock_changed') if clock.changed else result
 
     @staticmethod
     def _registered_day(target, lead, registry, *, verified_at=None):
@@ -244,14 +254,18 @@ class ForecastService:
         context = context if isinstance(context, dict) else {}
         meta = context.get('forecast_meta')
         code = context.get('reference_code')
+        reviewer = (not scenario and code is None and context.get('clinic_review') is True
+                    and is_clinic_reviewer())
+        clock = context.get('review_clock') if reviewer else None
+        if reviewer and type(clock) is not ReviewClock:
+            clock = ReviewClock()
         if not scenario:
             if first != today_local():
                 raise ValueError('unverified weather batch')
-            verified_at = verified_week_time(rows, meta, first, code)
+            verified_at = verified_week_time(rows, meta, first, code, review_clock=clock)
         # 背景升温始终另列。不开启时不增加外部请求，对照异常也不扣减当天信号。
-        heat = heat_comparison(rows, meta, first) if not scenario and code is None and context.get('include_history') is True else []
-        reviewer = (not scenario and code is None and context.get('clinic_review') is True
-                    and is_clinic_reviewer())
+        heat = (heat_comparison(rows, meta, first, review_clock=clock)
+                if not scenario and code is None and context.get('include_history') is True else [])
         # 七个提前期共享同一组已登记的汇总，禁止逐天重读时钟后拼出半份结果。
         registry = current_app.extensions.get('clinic_projection_v3') if reviewer else None
         protocol_ok = reviewer and self.protocol_matches and matches_code(self._protocol_path)
@@ -313,9 +327,9 @@ class ForecastService:
             'scenario_totals': {}, 'probability_products': {},
         }
         if not scenario:
-            finished = verified_week_time(rows, meta, first, code)
+            verified_week_time(rows, meta, first, code, review_clock=clock)
             if reviewer:
-                verify_week_review(forecasts, summary, verified_at, finished)
+                verify_week_review(forecasts, summary, clock)
         return forecasts, summary
 
     def get_service_status(self):

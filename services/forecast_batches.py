@@ -38,9 +38,28 @@ def checked_batch(rows, meta, at=None, *, reference_code=None):
                                utcnow() if at is None else at)
 
 
-def verified_week_time(rows, meta, first, reference_code):
+class ReviewClock:
+    """只在本次请求内部传递。任意相邻读数跨线或回拨，整次复核持续失效。"""
+
+    def __init__(self):
+        self.last = None
+        self.changed = False
+
+    def read(self):
+        stamp = parse_stamp(utcnow())
+        if stamp is None or (self.last is not None and review_clock_changed(self.last, stamp)):
+            self.changed = True
+        self.last = stamp
+        return stamp
+
+
+def _read_at(review_clock):
+    return review_clock.read() if review_clock is not None else parse_stamp(utcnow())
+
+
+def verified_week_time(rows, meta, first, reference_code, *, review_clock=None):
     """按核验当刻的本地日期及原有效期检查整批，返回同一个服务端时刻。"""
-    at = parse_stamp(utcnow())
+    at = _read_at(review_clock)
     if (at is None or at.astimezone(LOCAL).date() != first
             or not checked_batch(rows, meta, at=at, reference_code=reference_code)):
         raise ValueError('unverified or expired weather batch')
@@ -58,34 +77,37 @@ def review_clock_changed(start, finish):
     return before.date() != after.date() or before.hour < DECISION_HOUR <= after.hour
 
 
-def obtain_week(location, primary, fallback):
+def obtain_week(location, primary, fallback, *, review_clock=None):
     """保持一个完整批次。不能从两个来源各取几天拼出一周。"""
     for source, fetch in (('QWeather', primary), ('Open-Meteo', fallback)):
         try:
             rows, cached, meta = fetch(location, days=7)
-            if checked_batch(rows, meta) and meta.get('source') == source:
+            at = _read_at(review_clock)
+            if at is not None and checked_batch(rows, meta, at=at) and meta.get('source') == source:
                 return rows, dict(meta, from_cache=bool(cached))
         except Exception:
             logger.warning("七日气象来源暂不可用，source=%s", source)
     return [], {}
 
 
-def heat_comparison(rows, meta, start):
+def heat_comparison(rows, meta, start, *, review_clock=None):
     """和风为主时，历史与未来均另取同一 Open-Meteo 点，绝不拼接两个产品。"""
     if not has_app_context() or current_app.config.get('HEAT_HISTORY_ENABLED') is not True:
         return []
     from core.weather import get_openmeteo_forecast_with_cache
     try:
-        if not checked_batch(rows, meta):
+        at = _read_at(review_clock)
+        if at is None or not checked_batch(rows, meta, at=at):
             return []
         history = public_heat_history(DEFAULT_CITY_LABEL, start)
         if history.get('status') != 'ok':
             return []
         if meta['source'] == 'QWeather':
             rows, _, meta = get_openmeteo_forecast_with_cache(DEFAULT_CITY_LABEL, days=7)
-        if not checked_batch(rows, meta) or meta['source'] != 'Open-Meteo':
+        at = _read_at(review_clock)
+        if at is None or not checked_batch(rows, meta, at=at) or meta['source'] != 'Open-Meteo':
             return []
-        return rolling_heat(rows, history, utcnow(), configured_point())
+        return rolling_heat(rows, history, at, configured_point())
     except Exception:
         logger.warning("近期升温对照暂不可用，保留原预报")
         return []

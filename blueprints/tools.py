@@ -129,7 +129,7 @@ def forecast_7day():
     from core.constants import DEFAULT_CITY_LABEL
     from core.heat_inputs import LOCAL, parse_stamp
     from core.hourly_reference_points import POINTS
-    from services.forecast_batches import checked_batch, obtain_week, utcnow
+    from services.forecast_batches import ReviewClock, checked_batch, obtain_week, utcnow
     from services.forecast_service import (
         AIR_NOTE, DEFAULT_CLAIM_CEILING, is_clinic_reviewer, role_cards, verify_week_review,
     )
@@ -149,26 +149,28 @@ def forecast_7day():
     review = (is_reviewer and request.args.get('review') == 'clinic'
               and set(request.args) <= {'point', 'location', 'review'})
     if not guest and not error:
-        review_start = utcnow() if review else None
+        clock = ReviewClock() if review else None
+        if review:
+            clock.read()
         if code:
             rows, meta = town_week(code)
         else:
             rows, meta = obtain_week(DEFAULT_CITY_LABEL, get_qweather_forecast_with_cache,
-                                     get_openmeteo_forecast_with_cache)
+                                     get_openmeteo_forecast_with_cache, review_clock=clock)
         if rows:
             try:
                 health, summary = get_forecast_service().generate_7day_forecast(
                     rows, start_date=start,
                     context={'forecast_meta': meta, 'include_history': code is None,
-                             'reference_code': code, 'clinic_review': review},
+                             'reference_code': code, 'clinic_review': review, 'review_clock': clock},
                 )
             except Exception:
                 current_app.logger.warning('七日附加估计不可用，独立核对天气')
                 health, summary = [], {}
-            verified = parse_stamp(utcnow())
+            verified = clock.read() if review else parse_stamp(utcnow())
             if verified and start == today_local() and checked_batch(rows, meta, at=verified, reference_code=code):
                 if review:
-                    verify_week_review(health, summary, review_start, verified)
+                    verify_week_review(health, summary, clock)
                 window = _week_window(meta, verified, review=review,
                                       review_crossed=review and bool(summary.get('review_crossed')))
                 cards = build_forecast_cards(rows, health, start, summary)

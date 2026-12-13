@@ -210,3 +210,88 @@ def test_cards_use_unrounded_weather_score_and_reject_invalid_raw_values():
     for score, expected in ((0, 'low'), (45, 'mid'), (70, 'high')):
         health['composite_exposure'] = dict(composite, final_score=score, score=score)
         assert build_forecast_cards([daily], [health], DAY)[0]['risk_level'] == expected
+
+
+@pytest.mark.parametrize('path', ['/api/forecast/daily', '/api/v1/forecast/daily'])
+@pytest.mark.parametrize('start,finish', [
+    (END - MICRO, END),
+    (DECISION - MICRO, DECISION),
+    (DECISION + MICRO, DECISION),
+    (DECISION, DECISION - MICRO),
+])
+def test_daily_review_rechecks_time_after_estimate(serve, monkeypatch, path, start, finish):
+    now, request = serve
+    original = cp.ClinicRegistry.forecast
+    seen = []
+
+    def change(self, target, lead, *, as_of=None):
+        seen.append((target, lead, as_of))
+        now[0] = finish
+        return original(self, target, lead, as_of=as_of)
+
+    monkeypatch.setattr(cp.ClinicRegistry, 'forecast', change)
+    monkeypatch.setattr(cp, 'utcnow', lambda: now[0])
+    for lead in (0, 6):
+        result = request(start, path=path, extra={'lead': lead})
+        assert result.status_code == 200 and result.cache_control.no_store
+        assert not result.json['available']
+        assert result.json['prediction'] == cp.unavailable('review_clock_changed')
+        assert seen[-1] == (DAY + lead * D, lead, start)
+
+
+def test_daily_review_takes_local_day_from_county_clock(serve, monkeypatch):
+    _, request = serve
+    path = '/api/v1/forecast/daily'
+    monkeypatch.setattr('services.api_service.today_local', lambda: DAY - D)
+    monkeypatch.setattr(cp, 'utcnow', lambda: DECISION - MICRO)
+    assert not request(DECISION - MICRO, path=path).json['available']
+    for lead in range(7):
+        response = request(DECISION, path=path, extra={'lead': lead})
+        assert response.json['available']
+        assert response.json['prediction']['target'] == (DAY + lead * D).isoformat()
+        assert response.json['prediction']['decision'] == DECISION.isoformat()
+    for key in ('as_of', 'clock', 'review_clock', 'lead', 'archive_clock'):
+        assert request(DECISION, path=path, query='?' + key + '=x').status_code == 400
+
+
+def test_daily_review_withdraws_if_registry_changed(serve, monkeypatch, app):
+    _, request = serve
+    original = cp.ClinicRegistry.forecast
+
+    def remove(*args, **kwargs):
+        result = original(*args, **kwargs)
+        app.extensions.pop('clinic_projection_v3')
+        return result
+
+    monkeypatch.setattr(cp.ClinicRegistry, 'forecast', remove)
+    monkeypatch.setattr(cp, 'utcnow', lambda: DECISION)
+    response = request(DECISION, path='/api/v1/forecast/daily')
+    assert response.status_code == 200 and not response.json['available']
+    assert response.json['prediction'] == cp.unavailable('review_context_changed')
+
+
+@pytest.mark.parametrize('page', [False, True])
+@pytest.mark.parametrize('offsets', [
+    (-50, -20, 0, 15, -10),   # 首尾都在 07 时之前，内层曾跨线
+    (10, 30, 40, 50, 20),     # 同一日同一时段，返回前回拨
+    (10, 50, 40, 60, 70),     # 核对天气后、内层开始前回拨
+    (10, 20, 30, 25, 40),     # 内层结束时回拨
+    (10, -10, 30, 40, 50),    # 只在查询天气时回拨
+])
+def test_week_review_never_recovers_from_intermediate_reversal(serve, monkeypatch, page, offsets):
+    _, request = serve
+    stamps = [DECISION + timedelta(milliseconds=v) for v in offsets]
+    ticks = iter(stamps)
+    monkeypatch.setattr('services.forecast_batches.utcnow', lambda: next(ticks, stamps[-1]))
+    response = request(stamps[0], page=page)
+    assert response.status_code == 200 and response.cache_control.no_store
+    assert list(ticks) == []
+    if page:
+        assert '本次查询跨过复核时刻' in response.text and response.text.count('class="wp-track"') == 7
+        assert '至少 6 人次的估计概率' not in response.text
+        return
+    summary = response.json['summary']
+    assert summary.get('review_crossed') and summary['weather_available']
+    assert not summary['clinical_available'] and summary['total_expected_visits'] is None
+    assert all(r['visits'] == cp.unavailable('review_clock_changed') and r['probability_high_visits'] is None
+               for r in response.json['forecasts'])
