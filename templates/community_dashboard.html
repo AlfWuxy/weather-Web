@@ -38,7 +38,8 @@
                         <div class="card-body">
                             {% if item.weather_available %}
                             <div class="alert alert-light border py-2 px-3" role="status">
-                                <strong>本地基础热风险：{{ item.risk_label }}</strong> · 天气来源：{{ item.weather_source_label }}
+                                <strong>县域天气行动参考：{{ item.risk_label }}</strong> · 天气来源：{{ item.weather_source_label }}
+                                <br>{{ item.reference_line }}
                                 {% if not item.public_share_ready %}
                                 <br>当前数据只供本页查看；微信群与公共传播内容待新鲜、完整的和风天气实况恢复后生成。
                                 {% endif %}

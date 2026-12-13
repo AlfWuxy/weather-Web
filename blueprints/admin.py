@@ -8,6 +8,7 @@ from flask import Blueprint, current_app, flash, redirect, render_template, requ
 from flask_login import current_user, login_required
 
 from core.extensions import db
+from core.heat_inputs import measurement
 from core.audit import log_audit
 from core.db_models import Community, CoolingResource, HealthRiskAssessment, MedicalRecord, User, WeatherAlert
 from core.time_utils import utcnow
@@ -508,7 +509,7 @@ def admin_delete_user(user_id):
         flash('权限不足', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    user = User.query.get_or_404(user_id)
+    user = db.get_or_404(User, user_id)
     if user.role == 'admin':
         # 禁止删除任意 admin（含多 admin 场景），避免误删与自锁
         flash('不能删除管理员账户', 'error')
@@ -556,7 +557,7 @@ def admin_edit_user(user_id):
         flash('权限不足', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    user = User.query.get_or_404(user_id)
+    user = db.get_or_404(User, user_id)
 
     if request.method == 'POST':
         # 验证用户名
@@ -782,6 +783,31 @@ def admin_add_user():
     return render_template('admin_add_user.html', communities=communities)
 
 
+def _community_demographics(form, existing=None):
+    """管理员登记的统计数仅供核对；空白与实填零比例分开保留。"""
+    result = {}
+    for field in ('population', 'elderly_ratio', 'chronic_disease_ratio'):
+        values = form.getlist(field)
+        if not values:
+            result[field] = getattr(existing, field, None)
+            continue
+        if len(values) != 1:
+            return None
+        value = values[0].strip()
+        if not value:
+            result[field] = None
+        elif field == 'population':
+            if not value.isascii() or not value.isdecimal() or len(value) > 10 or not 1 <= int(value) <= 2_147_483_647:
+                return None
+            result[field] = int(value)
+        else:
+            ratio = measurement(value, 0, 1)
+            if ratio is None:
+                return None
+            result[field] = ratio
+    return result
+
+
 @bp.route('/admin/community/add', methods=['GET', 'POST'], endpoint='admin_add_community')
 @login_required
 def admin_add_community():
@@ -801,28 +827,18 @@ def admin_add_community():
             flash('社区名称已存在', 'error')
             return redirect(url_for('admin.admin_add_community'))
 
-        # 创建新社区
+        demographics = _community_demographics(request.form)
+        if demographics is None:
+            flash('常住人口请填正整数，比例请填 0 到 1 之间的小数。资料不明时请留空。', 'error')
+            return redirect(url_for('admin.admin_add_community'))
+        # 缺少医疗可及性和环境质量的核验来源，不为新社区生成推算等级。
         community = Community(
             name=name,
             location=sanitize_input(request.form.get('location'), max_length=200),
             latitude=parse_float(request.form.get('latitude')),
             longitude=parse_float(request.form.get('longitude')),
-            population=parse_int(request.form.get('population')),
-            elderly_ratio=parse_float(request.form.get('elderly_ratio'), default=0),
-            chronic_disease_ratio=parse_float(request.form.get('chronic_disease_ratio'), default=0)
+            vulnerability_index=None, risk_level=None, **demographics,
         )
-
-        # 计算脆弱性指数
-        from services.health_risk_service import HealthRiskService
-        service = HealthRiskService()
-        result = service.calculate_community_vulnerability_index({
-            'elderly_ratio': community.elderly_ratio or 0,
-            'chronic_disease_ratio': community.chronic_disease_ratio or 0,
-            'medical_accessibility': 60,
-            'env_quality_score': 70
-        })
-        community.vulnerability_index = result['vulnerability_index']
-        community.risk_level = result['risk_level']
 
         db.session.add(community)
         db.session.commit()
@@ -841,7 +857,7 @@ def admin_edit_community(community_id):
         flash('权限不足', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    community = Community.query.get_or_404(community_id)
+    community = db.get_or_404(Community, community_id)
 
     if request.method == 'POST':
         name = sanitize_input(request.form.get('name'), max_length=100)
@@ -852,25 +868,20 @@ def admin_edit_community(community_id):
             flash('社区名称已存在', 'error')
             return redirect(url_for('admin.admin_edit_community', community_id=community_id))
 
+        demographics = _community_demographics(request.form, existing=community)
+        if demographics is None:
+            flash('常住人口请填正整数，比例请填 0 到 1 之间的小数。资料不明时请留空。', 'error')
+            return redirect(url_for('admin.admin_edit_community', community_id=community_id))
+        if name != community.name or any(getattr(community, key) != value for key, value in demographics.items()):
+            # 输入发生变化后，旧分数也不能代表本次档案。
+            community.vulnerability_index = None
+            community.risk_level = None
+        for key, value in demographics.items():
+            setattr(community, key, value)
         community.name = name
         community.location = sanitize_input(request.form.get('location'), max_length=200)
         community.latitude = parse_float(request.form.get('latitude'))
         community.longitude = parse_float(request.form.get('longitude'))
-        community.population = parse_int(request.form.get('population'))
-        community.elderly_ratio = parse_float(request.form.get('elderly_ratio'), default=0)
-        community.chronic_disease_ratio = parse_float(request.form.get('chronic_disease_ratio'), default=0)
-
-        # 重新计算脆弱性指数
-        from services.health_risk_service import HealthRiskService
-        service = HealthRiskService()
-        result = service.calculate_community_vulnerability_index({
-            'elderly_ratio': community.elderly_ratio,
-            'chronic_disease_ratio': community.chronic_disease_ratio,
-            'medical_accessibility': 60,
-            'env_quality_score': 70
-        })
-        community.vulnerability_index = result['vulnerability_index']
-        community.risk_level = result['risk_level']
 
         db.session.commit()
         flash('社区信息更新成功', 'success')
@@ -957,7 +968,7 @@ def admin_edit_cooling_resource(resource_id):
         flash('权限不足', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    resource = CoolingResource.query.get_or_404(resource_id)
+    resource = db.get_or_404(CoolingResource, resource_id)
     if request.method == 'POST':
         community_code = sanitize_input(request.form.get('community_code'), max_length=100)
         name = sanitize_input(request.form.get('name'), max_length=120)
@@ -998,7 +1009,7 @@ def admin_verify_cooling_resource(resource_id):
         flash('权限不足', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    resource = CoolingResource.query.get_or_404(resource_id)
+    resource = db.get_or_404(CoolingResource, resource_id)
     amenities = {
         'ac': parse_bool(request.form.get('amenity_ac'), default=False),
         'water': parse_bool(request.form.get('amenity_water'), default=False),

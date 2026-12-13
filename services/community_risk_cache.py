@@ -7,6 +7,7 @@ import time
 
 from flask import current_app
 
+from core.heat_inputs import heat_ready, observed_temperature, verified_air, wind_speed_ms
 from core.weather import _get_redis_client, _redis_get_json, _redis_set_json
 from services.community_vulnerability_evidence import RANKING_METHOD_VERSION
 
@@ -23,6 +24,10 @@ _WEATHER_SIGNATURE_KEYS = (
     'aqi',
     'weather_condition',
     'wind_speed',
+    'pm25',
+    'air_quality_available',
+    'is_mock',
+    'is_forecast',
 )
 _LAG_TEMPERATURE_KEYS = (
     'lag_temperatures',
@@ -38,17 +43,9 @@ def clear_local_community_risk_cache():
 
 
 def _normalize_cache_value(value):
-    if isinstance(value, float):
-        return round(value, 3)
-    if isinstance(value, int):
-        return value
     if isinstance(value, (list, tuple)):
-        normalized = []
-        for item in value:
-            if item is None:
-                continue
-            normalized.append(_normalize_cache_value(item))
-        return normalized
+        # 空槽标记缺测对应的自然日，去掉会让不同日期的输入共用缓存。
+        return [_normalize_cache_value(item) for item in value]
     if isinstance(value, dict):
         return {
             str(key): _normalize_cache_value(item)
@@ -63,7 +60,13 @@ def build_community_weather_signature(weather_data):
     if not isinstance(weather_data, dict):
         return {}
 
-    signature = {}
+    # 同一份缓存会在天气、日预报和空气各自过期时失效，不能只指纹原始数值。
+    signature = {
+        'current_verified': observed_temperature(weather_data) is not None,
+        'daily_verified': heat_ready(weather_data),
+        'air_verified': verified_air(weather_data),
+        'wind_ms': wind_speed_ms(weather_data),
+    }
     for key in _WEATHER_SIGNATURE_KEYS:
         value = weather_data.get(key)
         if value is not None:
@@ -73,6 +76,7 @@ def build_community_weather_signature(weather_data):
         value = weather_data.get(key)
         if isinstance(value, (list, tuple)) and value:
             signature['lag_temperatures'] = _normalize_cache_value(value)
+            signature['lag_start_day'] = weather_data.get('lag_start_day')
             break
 
     return signature
@@ -109,6 +113,7 @@ def build_community_risk_cache_params(
 
     return {
         'ranking_contract': RANKING_METHOD_VERSION,
+        'lag_contract': 'calendar_slots_v2',
         'analysis_date': analysis_date,
         'window_days': _normalize_window_days(window_days),
         'disease_filter': _normalize_disease_filter(disease_filter),

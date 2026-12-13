@@ -1,18 +1,31 @@
 # -*- coding: utf-8 -*-
 from datetime import date
 
-from core.time_utils import utcnow
+from core.time_utils import today_local, utcnow
 
 
 def _fresh_qweather(**overrides):
     """生成满足社区风险生产门的和风实况夹具。"""
+    from config import DEFAULT_LOCATION
+    from core.weather_evidence import point_hash
+
     payload = {
+        'location': '都昌县',
+        'weather_point_hash': point_hash(DEFAULT_LOCATION),
+        'temperature_unit': '°C',
         'temperature': 30.0,
         'temperature_max': 34.0,
         'temperature_min': 25.0,
         'humidity': 65.0,
         'pressure': 1005.0,
+        'temperature_range_date': today_local().isoformat(),
+        'temperature_range_source': 'daily',
+        'temperature_range_updated_at': utcnow().isoformat(),
+        'temperature_estimated': False,
         'wind_speed': 1.8,
+        'wind_speed_unit': 'm/s',
+        'aqi_standard': 'cn-mee',
+        'pm25_unit': 'μg/m³',
         'weather_condition': '晴',
         'aqi': 45.0,
         'pm25': 20.0,
@@ -189,6 +202,8 @@ def test_community_risk_api_reuses_cached_result(authenticated_client, monkeypat
     assert response1.get_json()['ranking_mode'] == 'exploratory_geospatial_screening'
     assert response1.get_json()['ranking_status'] == 'available'
     assert response1.get_json()['ranking_metadata']['method_version'] == 'screening-test-v1'
+    assert response1.get_json()['management_suggestions'] == []
+    assert response2.get_json()['management_suggestions'] == []
     assert calls['risk'] == 1
 
     clear_local_community_risk_cache()
@@ -430,12 +445,10 @@ def test_real_api_returns_known_16_screening_without_weather_or_community_rows(
     """真实 API 链在空 Community 表与无天气时仍返回 16 个规范社区。"""
     from config import COMMUNITY_COORDS_GCJ
     from core.db_models import Community
-    import services.community_risk_service as risk_module
     from services.community_risk_cache import clear_local_community_risk_cache
 
     db_session.query(Community).delete()
     db_session.commit()
-    monkeypatch.setattr(risk_module, '_community_service', None)
     monkeypatch.setitem(
         authenticated_client.application.config,
         'COMMUNITY_COORDS_GCJ',

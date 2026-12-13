@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 
 from core.db_models import Community, MedicalRecord
-from core.time_utils import utcnow
+from core.time_utils import today_local, utcnow
 
 
 class _CommunityRiskModeParser(HTMLParser):
@@ -49,13 +49,26 @@ def _source_between(source, start_marker, end_marker):
 
 def _fresh_qweather(**overrides):
     """生成满足社区风险生产门的和风实况夹具。"""
+    from config import DEFAULT_LOCATION
+    from core.weather_evidence import point_hash
+
     payload = {
+        'location': '都昌县',
+        'weather_point_hash': point_hash(DEFAULT_LOCATION),
+        'temperature_unit': '°C',
         'temperature': 30.0,
         'temperature_max': 34.0,
         'temperature_min': 25.0,
         'humidity': 65.0,
         'pressure': 1005.0,
+        'temperature_range_date': today_local().isoformat(),
+        'temperature_range_source': 'daily',
+        'temperature_range_updated_at': utcnow().isoformat(),
+        'temperature_estimated': False,
         'wind_speed': 1.8,
+        'wind_speed_unit': 'm/s',
+        'aqi_standard': 'cn-mee',
+        'pm25_unit': 'μg/m³',
         'weather_condition': '晴',
         'aqi': 45.0,
         'pm25': 20.0,
@@ -135,7 +148,7 @@ def _install_complete_service(authenticated_client, monkeypatch, profiles, coord
     }
     # 请求期间保留测试档案，避免 ORM 缺失的字段覆盖正向夹具。
     monkeypatch.setattr(service, '_load_community_profiles', lambda: None)
-    monkeypatch.setattr(risk_module, '_community_service', service)
+    monkeypatch.setattr(risk_module, 'get_community_service', lambda **_: service)
     monkeypatch.setitem(
         authenticated_client.application.config,
         'COMMUNITY_COORDS_GCJ',
@@ -177,7 +190,8 @@ def test_community_risk_page_has_academic_sections(authenticated_client):
     assert '优先安排提醒和走访' in html
     assert '社区排序将在天气更新后显示' in html
     assert '加载失败：' not in html
-    assert 'BaselineVisits' in html
+    assert '实测基线' in html
+    assert '暂无核验过的分类汇总' in html
     assert 'id="profileDataAlert"' in html
     assert '数据不足，未参与排名' in html
     assert '不生成预计就诊或行动优先级' in html
@@ -349,7 +363,8 @@ def test_screening_rows_use_api_color_and_exclusions_never_receive_rank(authenti
 
     assert 'row && row.screening_score' in score_function
     assert 'risk_index' not in score_function
-    assert 'row && row.ranking_eligible === false' in eligibility_function
+    assert 'row.ranking_eligible !== true' in eligibility_function
+    assert "row.comparison_status !== 'eligible'" in eligibility_function
     assert 'if (!rowIsRanked(row))' in style_function
     assert "color: '#94a3b8', label: '未进入筛查'" in style_function
     assert 'screeningColor(row, fallbackColor)' in style_function
@@ -376,9 +391,9 @@ def test_screening_status_explains_evidence_failure_and_weather_context(authenti
     assert 'activeRankingMetadata.message' in profile_status
     assert 'activeRankingMetadata.reason' in profile_status
     assert 'summary.data_message' in profile_status
-    assert '探索性筛查证据不可用：${unavailableReason}' in profile_status
-    assert 'activeRankingMetadata.weather_context_available === false' in profile_status
-    assert '实时天气上下文不可用，但未参与本筛查，排名仍可使用。' in profile_status
+    assert '地图资料未核验。${unavailableReason}' in profile_status
+    assert 'activeRankingMetadata.weather_context_available !== true' in profile_status
+    assert '暂时没有可核验的县域气温。历史排名仍可使用，不受当前天气影响。' in profile_status
 
 
 def test_community_risk_api_returns_extended_fields(
@@ -518,10 +533,8 @@ def test_missing_vulnerability_fields_fail_closed_without_proxy_ranking(
 ):
     _seed_community_risk_data(db_session)
 
-    import services.community_risk_service as risk_module
     from services.community_risk_cache import clear_local_community_risk_cache
 
-    monkeypatch.setattr(risk_module, '_community_service', None)
     monkeypatch.setitem(
         authenticated_client.application.config,
         'COMMUNITY_COORDS_GCJ',
@@ -549,8 +562,9 @@ def test_missing_vulnerability_fields_fail_closed_without_proxy_ranking(
     assert summary['ranked_communities'] == 0
     assert summary['unranked_communities'] == 3
     assert summary['total_expected_excess'] is None
-    assert summary['matched_records'] == 0
-    assert summary['excluded_incomplete_profile_records'] > 0
+    assert summary['historical_window_queried'] is False
+    assert summary['matched_records'] is summary['total_records'] is None
+    assert summary['excluded_incomplete_profile_records'] is None
     assert payload['map_data']['features'] == []
     assert payload['management_suggestions'] == []
     assert payload['impact_likelihood_matrix']['data_available'] is False
@@ -573,7 +587,12 @@ def test_missing_vulnerability_fields_fail_closed_without_proxy_ranking(
         assert row['matrix_score'] is None
         assert row['coordinate_available'] is False
         assert row['coordinate_status'] == 'missing_in_config'
+        # 历史表这三列可能来自病历记录，未核验的数字也必须视为缺失。
+        assert row['population'] is row['elderly_ratio'] is row['chronic_disease_ratio'] is None
         assert set(row['missing_fields']) == {
+            'population',
+            'elderly_ratio',
+            'chronic_disease_ratio',
             'green_space_ratio',
             'heat_island_index',
             'medical_accessibility',
@@ -682,6 +701,7 @@ def test_all_unmatched_records_keep_historical_component_unavailable(
     payload = response.get_json()
     summary = payload['summary']
     assert summary['total_records'] == 1
+    assert summary['historical_window_queried'] is True
     assert summary['matched_records'] == 0
     assert summary['unmatched_records'] == 1
     assert summary['data_coverage_ratio'] == 0.0
@@ -709,3 +729,179 @@ def test_all_unmatched_records_keep_historical_component_unavailable(
             + row['risk_weights']['svi'] * row['svi_percentile']
         )
         assert abs(recomputed - row['risk_index']) <= 0.2
+
+
+def test_community_v2_maps_use_current_grid_semantics(authenticated_client):
+    html = authenticated_client.get("/community-risk").get_data(as_text=True)
+    assert "65岁及以上占比图" in html
+    assert "65岁及以上估计量图" in html
+    assert "七个公共参考点" in html
+    assert "水面温差试算尚未验证" in html
+    assert "公共参考点，只核对了位置，不代表服务能力。" in html
+    for obsolete in ("孤立村", "已水体校正", "率视角", "量视角", "密集格", "路网可达性", "最近公开设施", "代理密度"):
+        assert obsolete not in html
+    assert "if (fac.coordinate_verified !== true) return;" in html
+    assert "firstAvailable(fac.lon_gcj02" not in html
+
+
+def test_community_map_refresh_invalidates_stale_results(authenticated_client, db_session):
+    """用本地脚本和测试接口重放成功、资料缺失、恢复、同格冲突，避免只匹配源码文字。"""
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+    from services.community_risk_cache import clear_local_community_risk_cache
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("本地没有 Node，无法执行社区页脚本")
+    db_session.query(Community).delete()
+    db_session.commit()
+    clear_local_community_risk_cache()
+    html = authenticated_client.get("/community-risk").get_data(as_text=True)
+    script = next(block for block in re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.DOTALL)
+                  if "function loadRiskMap()" in block)
+    response = authenticated_client.post(
+        "/api/community/risk-map-v2", json={"weather": {}},
+        headers={"X-CSRF-Token": "test-csrf-token"},
+    )
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["ranking_status"] == "available"
+    assert payload["ranking_metadata"]["unique_cell_count"] == 8
+
+    harness = r"""
+const assert = require('node:assert/strict');
+const payload = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let reply = payload;
+const fetch = async () => ({ok:true, json: async () => reply});
+const window = {};
+const makeElement = () => ({
+  classList: { toggle(){}, add(){}, remove(){} },
+  children: [], dataset: {}, style: {}, value: '', textContent: '',
+  get firstChild() { return this.children[0]; },
+  appendChild(child) { this.children.push(child); },
+  removeChild(child) { this.children.splice(this.children.indexOf(child), 1); },
+  setAttribute(){}, addEventListener(){}
+});
+const nodes = new Map();
+const document = {
+  readyState: 'loading', addEventListener(){}, querySelectorAll(){return [];},
+  createElement: makeElement, createTextNode(textContent) {return {textContent};},
+  getElementById(id) {
+    if (!nodes.has(id)) nodes.set(id, makeElement());
+    return nodes.get(id);
+  }
+};
+const pageText = node => node.textContent + (node.children || []).map(pageText).join(' ');
+const tick = () => new Promise(resolve => setImmediate(resolve));
+"""
+    checks = r"""
+(async () => {
+    loadRiskMap();
+    await tick();
+    assert.equal(riskRows.length, 16);
+    assert.equal(nodes.get('screeningDetailTableBody').children.length, 16);
+    const panel = pageText(nodes.get('dualAxisComparisonBody'));
+    assert.ok(panel.includes('17 格重合'));
+    assert.ok(panel.includes('8 个网格'));
+    assert.ok(!panel.includes('undefined'));
+    const reference = {
+        temperature:0, temperature_unit:'°C', data_source:'QWeather',
+        observed_at_kind:'observation', observed_at:'2026-01-01T16:15:00Z'
+    };
+    const showReference = async current_reference => {
+        reply = {...payload, ranking_metadata: {
+            ...payload.ranking_metadata, weather_context_available:true, current_reference
+        }};
+        loadRiskMap();
+        await tick();
+        assert.equal(riskRows.length,16);
+        return pageText(nodes.get('profileDataAlert'));
+    };
+    const real = await showReference(reference);
+    assert.ok(real.includes('2026-01-02 00:15') && real.includes('和风实况 0°C'));
+    assert.ok(real.includes('不参与历史排名'));
+    const model = await showReference({...reference, data_source:'Open-Meteo', observed_at_kind:'model_valid_time'});
+    assert.ok(model.includes('Open-Meteo 模型估计') && !model.includes('和风实况'));
+    for (const invalid of [null, {...reference, temperature:null}, {...reference, data_source:'Open-Meteo'}]) {
+        const empty = await showReference(invalid);
+        assert.ok(empty.includes('排名仍可使用') && !empty.includes('0°C'));
+    }
+    assert.equal(toNumber(null), null);
+    assert.equal(toNumber(false), null);
+    assert.equal(toNumber('  '), null);
+    assert.equal(amountBandText({age65_amount_band:0}), '0 档（含极小值）');
+    assert.equal(amountBandText({age65_amount_band:null}), '未核验');
+    for (const key of ['hvi_intensity', 'risk_burden']) {
+        const spec = screeningLayerScale(key);
+        const field = key + '_score';
+        const row = riskRows[0];
+        assert.equal(getLayerStyle({...row,[field]:spec.breaks[1]},key).color, spec.palette[0]);
+        assert.equal(getLayerStyle({...row,[field]:null},key).valueText, '--');
+        renderRanking(riskRows, key);
+        const first = pageText(nodes.get('community-list').children[0]);
+        assert.ok(first.includes('庙北吴村'));
+    }
+    let removed = 0;
+    map = {remove(){removed += 1;},clearInfoWindow(){}};
+    riskOverlays = [{marker:{}, circle:{}}];
+    facilityOverlays = [{}];
+    reply = {...payload,ranking_status:'unavailable',
+        ranking_metadata:{ ...payload.ranking_metadata,status:'unavailable',reason:'资料指纹不符'}};
+    loadRiskMap();
+    await tick();
+    assert.equal(removed, 3);
+    assert.equal(riskRows.length, 0);
+    assert.equal(nodes.get('layerSelect').disabled, true);
+    assert.ok(pageText(nodes.get('profileDataAlert')).includes('未核验'));
+    assert.ok(!pageText(nodes.get('profileDataAlert')).includes('排名仍可使用'));
+    assert.ok(!pageText(nodes.get('dualAxisComparisonBody')).includes('庙北吴村'));
+    assert.equal(nodes.get('kpiScreeningCells').textContent,'--');
+    reply = payload;
+    loadRiskMap();
+    await tick();
+    assert.equal(riskRows.length,16);
+    assert.equal(nodes.get('layerSelect').disabled,false);
+    reply.rankings.find(row => row.community === '吴家仓').risk_burden_score += 0.1;
+    loadRiskMap();
+    await tick();
+    assert.equal(riskRows.length,0);
+    assert.equal(nodes.get('analysisMeta').textContent,'未核验');
+})().catch(error => {console.error(error); process.exitCode=1;});
+"""
+    completed = subprocess.run(
+        [node, "-e", harness + script + checks],
+        input=json.dumps(payload, ensure_ascii=False),
+        text=True, capture_output=True, timeout=12, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+
+
+def test_community_detail_missing_values_are_distinct_from_real_zero(app):
+    """确认率缺失时不做乘法，统计缺失不改成零，保留真实的零。"""
+    from flask import render_template
+
+    with app.test_request_context("/"):
+        html = render_template(
+            "community_detail.html",
+            community={"name": "合成社区"},
+            status_date=datetime(2025, 8, 1).date(),
+            snapshot={
+                "total_people": 8, "confirm_rate": None, "escalation_rate": 0.0,
+                "help_rate": None, "open_help_count": None,
+                "risk_distribution": {"低风险": 0, "中风险": None, "高风险": 1},
+            },
+            confirmed_total=None, escalation_count=0, help_count=None,
+            risk_counts=None, confirmed_counts=None,
+            debrief_total=None, debrief_optin=0, weather_available=False,
+        )
+    panel = _source_between(html, "今日概览", "今日风险分布与确认覆盖")
+    assert "None" not in panel
+    assert "低 0" in panel
+    assert "中 未核验" in panel
+    assert "极 未核验" in panel
+    assert "0.0%" in panel
+    assert "未结案求助（含跨夜）：</span><strong>未核验</strong>" in panel
+    assert "统计未核验，暂不显示。" in html

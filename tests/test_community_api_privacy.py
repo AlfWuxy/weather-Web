@@ -49,6 +49,14 @@ def _seed_list_community(db_session, app, name=_LIST_SEED_NAME):
 
     from services.community_risk_service import get_community_service
 
+    # 保留旧表的错误人口，确认只从核验过的同名汇总读取。
+    app.extensions['community_profile_summary'] = lambda *_: {
+        'community': name, 'scope': 'residents', 'population': 613, 'verified': True,
+        'as_of': '2021-01-01', 'available_at': '2021-01-31T11:00:00+08:00',
+        'indicators': {'elderly_ratio': 0.6699, 'chronic_disease_ratio': 0.15,
+                       'medical_accessibility': 70, 'env_quality_score': 85},
+    }
+
     # 单例可能在空表时已创建；测试内手动重载，保证 get_all_communities 有数据
     with app.app_context():
         svc = get_community_service()
@@ -157,7 +165,7 @@ def test_authenticated_user_community_list_keeps_full_profile_fields(
         None,
     )
     assert seed is not None
-    assert seed.get('population') == 132
+    assert seed.get('population') == 613
     assert seed.get('elderly_ratio') == 0.6699
     assert seed.get('chronic_disease_ratio') == 0.15
 

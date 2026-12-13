@@ -22,7 +22,7 @@
         </div>
         <div class="card-body">
             {% if weather_available %}
-            <div class="text-muted small mb-3">本地基础热风险：{{ risk_label }} · 天气来源：{{ weather_source_label }}</div>
+            <div class="text-muted small mb-3">县域天气行动参考：{{ risk_label }} · 天气来源：{{ weather_source_label }}<br>{{ reference_line }}</div>
             {% endif %}
             {% if public_share_ready %}
             <textarea class="form-control" rows="10" id="wechatMessage" readonly>{{ message }}</textarea>
