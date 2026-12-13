@@ -72,8 +72,10 @@ def admin_dashboard():
     total_records = MedicalRecord.query.count()
     total_communities = Community.query.count()
     # 使用 UTC-aware 时间比较（alert_date 是 UTC 时间戳）
-    active_alerts = WeatherAlert.query.filter(
-        WeatherAlert.alert_date >= utcnow() - timedelta(days=1)
+    # 含求助等站内提醒，统计记录数而非当前有效的官方预警数。
+    through = utcnow()
+    recent_notices = WeatherAlert.query.filter(
+        WeatherAlert.alert_date > through - timedelta(days=1), WeatherAlert.alert_date <= through
     ).count()
 
     # 统计数据中所有月份的病例趋势（完整时间范围）
@@ -116,7 +118,7 @@ def admin_dashboard():
                          total_users=total_users,
                          total_records=total_records,
                          total_communities=total_communities,
-                         active_alerts=active_alerts,
+                         recent_notices=recent_notices,
                          month_labels=month_labels,
                          month_trend=month_trend,
                          disease_labels=disease_labels,
