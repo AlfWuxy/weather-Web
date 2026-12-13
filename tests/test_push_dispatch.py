@@ -1,8 +1,20 @@
 # -*- coding: utf-8 -*-
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
+
+import pytest
 
 from core.time_utils import utcnow
+
+
+@pytest.fixture(autouse=True)
+def _offline(app, monkeypatch):
+    app.config["DEMO_MODE"] = False
+    monkeypatch.setattr("requests.sessions.Session.request", lambda *a, **k: pytest.fail("禁止真实请求"))
+    monkeypatch.setattr(
+        "services.push.dispatch.get_qweather_forecast_with_cache", lambda *a, **k: ([], False, {})
+    )
 
 
 def _production_weather(**overrides):
@@ -17,6 +29,8 @@ def _production_weather(**overrides):
         "wind_speed": 2.0,
         "data_source": "QWeather",
         "observed_at": utcnow().isoformat(),
+        "weather_point_hash": hashlib.sha256(b"116.20,29.27").hexdigest(),
+        "location": "都昌县",
         "quality_version": 1,
         "is_mock": False,
     }
@@ -31,7 +45,7 @@ def test_dispatch_alerts_dedupes_success(app, db_session, monkeypatch):
     from services.push import dispatch as dispatch_mod
 
     with app.app_context():
-        # user with push enabled
+        # 明确开启了家庭订阅。
         user = User(username="u1", role="user", wxpusher_uid="UID_TEST", push_enabled=True)
         user.set_password("pw123456")
         db_session.add(user)
@@ -59,11 +73,11 @@ def test_dispatch_alerts_dedupes_success(app, db_session, monkeypatch):
             "wxpusher_send",
             lambda *args, **kwargs: sent.append((args, kwargs)) or {"ok": True, "msg_id": "1"},
         )
-        monkeypatch.setattr(dispatch_mod, "get_qweather_warnings", lambda _location: [])
+        monkeypatch.setattr(dispatch_mod, "get_warning_snapshot", lambda _location: {"status": "unavailable"})
         monkeypatch.setattr(
             dispatch_mod,
             "get_weather_with_cache",
-            lambda _location: (_production_weather(), False),
+            lambda _location: (_production_weather(observed_at=fixed_now.isoformat()), False),
         )
 
         fixed_now = datetime(2026, 8, 28, 1, 30, tzinfo=timezone.utc)
@@ -79,17 +93,17 @@ def test_dispatch_alerts_dedupes_success(app, db_session, monkeypatch):
         assert alert.ends_at is None
         assert "行动阈值" in alert.description
         assert "官方预警" not in alert.description
-        assert "天气提醒" in sent[0][1]["content"]
+        assert "站内高温提醒" in sent[0][1]["content"]
         assert "行动阈值" in sent[0][1]["content"]
-        assert "官方预警" not in sent[0][1]["content"]
+        assert "暂时无法核实官方预警" in sent[0][1]["content"]
 
-        # second run should dedupe (no new delivery)
+        # 同一时窗内不应重复发送。
         result2 = dispatch_mod.dispatch_alerts(now=fixed_now)
         assert AlertDelivery.query.count() == 1
         assert result2["deliveries"] == 0 or result2["sent"] == 0
 
 
-def test_threshold_alert_rejects_mock_weather():
+def test_threshold_alert_rejects_mock_weather(db_session):
     from services.push.dispatch import _threshold_alert
 
     assert _threshold_alert({
@@ -109,7 +123,7 @@ def test_threshold_alert_rejects_mock_weather():
 
 
 def test_parse_warning_datetime_returns_utc_aware():
-    from services.push.dispatch import _parse_warning_datetime
+    from services.weather_alerts import parse_alert_time as _parse_warning_datetime
 
     starts_at = _parse_warning_datetime("2026-02-09T08:00:00+08:00")
     ends_at = _parse_warning_datetime("2026-02-09T12:30:00Z")
@@ -117,32 +131,31 @@ def test_parse_warning_datetime_returns_utc_aware():
 
     assert starts_at == datetime(2026, 2, 9, 0, 0, tzinfo=timezone.utc)
     assert ends_at == datetime(2026, 2, 9, 12, 30, tzinfo=timezone.utc)
-    assert naive_qweather_time == datetime(2026, 2, 9, 12, 0, tzinfo=timezone.utc)
+    assert naive_qweather_time is None
     assert starts_at.tzinfo is timezone.utc
     assert _parse_warning_datetime("不是时间") is None
 
 
 def test_official_warning_window_requires_complete_current_validity():
-    from services.push.dispatch import _active_warning_window
+    from services.weather_alerts import current_snapshot, project_alerts
 
-    now = datetime(2026, 2, 9, 2, 0, tzinfo=timezone.utc)
-    active = {
-        'start_time': '2026-02-09T08:00:00+08:00',
-        'end_time': '2026-02-09T12:00:00+08:00',
-    }
-    assert _active_warning_window(active, now) == (
-        datetime(2026, 2, 9, 0, 0, tzinfo=timezone.utc),
-        datetime(2026, 2, 9, 4, 0, tzinfo=timezone.utc),
-    )
-    assert _active_warning_window({**active, 'end_time': ''}, now) is None
-    assert _active_warning_window({
-        **active,
-        'end_time': '2026-02-09T09:00:00+08:00',
-    }, now) is None
-    assert _active_warning_window({
-        **active,
-        'start_time': '2026-02-09T11:00:00+08:00',
-    }, now) is None
+    start = datetime(2026, 2, 9, 2, 0, tzinfo=timezone.utc)
+    def read_snapshot(minutes, end=10):
+        row = {
+            "id": "fixture", "headline": "测试", "eventType": {"name": "测试"},
+            "messageType": {"code": "alert"}, "issuedTime": (start - timedelta(minutes=1)).isoformat(),
+            "effectiveTime": start.isoformat(),
+            "expireTime": (start + timedelta(minutes=end)).isoformat() if end is not None else "",
+        }
+        body = project_alerts({"metadata": {"zeroResult": False}, "alerts": [row]})
+        return current_snapshot(body, start - timedelta(minutes=1), start + timedelta(minutes=minutes),
+                                start + timedelta(minutes=19))
+
+    assert read_snapshot(-1)["warnings"][0]["phase"] == "upcoming"
+    assert read_snapshot(0)["warnings"][0]["phase"] == "active"
+    assert read_snapshot(10)["warnings"] == []
+    with pytest.raises(ValueError):
+        read_snapshot(0, None)
 
 
 def test_dispatch_persists_qweather_provenance_and_validity(app, db_session, monkeypatch):
@@ -178,7 +191,14 @@ def test_dispatch_persists_qweather_provenance_and_validity(app, db_session, mon
             "end_time": "2026-02-09T20:00:00+08:00",
         }
         captured = {}
-        monkeypatch.setattr(dispatch_mod, "get_qweather_warnings", lambda _location: [warning])
+        from services.weather_alerts import current_snapshot
+        at = datetime(2026, 2, 9, 1, 30, tzinfo=timezone.utc)
+        item = dict(warning, message_type="alert", id="example", supersedes=[], sender="测试气象台",
+                    issued_time="2026-02-09T07:00:00+08:00", onset_time="", instruction="",
+                    severity="Minor", certainty="Likely", urgency="Expected")
+        snapshot = current_snapshot({"zero": False, "messages": [item], "attributions": []},
+                                    at, at, at + timedelta(minutes=20))
+        monkeypatch.setattr(dispatch_mod, "get_warning_snapshot", lambda _location: snapshot)
         monkeypatch.setattr(
             dispatch_mod,
             "get_weather_with_cache",
@@ -200,7 +220,7 @@ def test_dispatch_persists_qweather_provenance_and_validity(app, db_session, mon
         assert alert.is_official is True
         assert ensure_utc_aware(alert.starts_at) == datetime(2026, 2, 9, 0, 0, tzinfo=timezone.utc)
         assert ensure_utc_aware(alert.ends_at) == datetime(2026, 2, 9, 12, 0, tzinfo=timezone.utc)
-        assert alert.description == warning["text"]
+        assert warning["text"] in alert.description
         assert "官方预警" in captured["content"]
 
 
@@ -262,7 +282,7 @@ def test_tracking_route_marks_clicked(client, app, db_session):
 
 
 def _stub_dispatch_weather(monkeypatch, dispatch_mod):
-    monkeypatch.setattr(dispatch_mod, "get_qweather_warnings", lambda _location: [])
+    monkeypatch.setattr(dispatch_mod, "get_warning_snapshot", lambda _location: {"status": "unavailable"})
     monkeypatch.setattr(
         dispatch_mod,
         "get_weather_with_cache",
@@ -368,13 +388,8 @@ def test_dispatch_minimizes_identity_data_sent_to_third_party(app, db_session, m
 
         monkeypatch.setattr(dispatch_mod, "wxpusher_send", fake_send)
         monkeypatch.setattr(
-            dispatch_mod,
-            "resolve_location",
-            lambda _query: {
-                "location_code": "101240201",
-                "provider": "amap",
-                "display_name": "都昌某路123号",
-            },
+            "services.location_resolver.resolve_location",
+            lambda *a, **k: pytest.fail("不应外传详细地址"),
         )
         _stub_dispatch_weather(monkeypatch, dispatch_mod)
 
@@ -383,4 +398,4 @@ def test_dispatch_minimizes_identity_data_sent_to_third_party(app, db_session, m
         assert result["deliveries"] == 1
         assert "不应外发的姓名" not in captured["content"]
         assert "都昌某路123号" not in captured["content"]
-        assert "地点：都昌县" in captured["content"]
+        assert "都昌县参考点" in captured["content"]

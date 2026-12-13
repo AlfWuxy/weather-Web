@@ -1,0 +1,120 @@
+"""都昌县参考点的气温证据，供家庭提醒与小程序共同核验。"""
+
+from datetime import datetime, timedelta
+import math
+import re
+from zoneinfo import ZoneInfo
+
+from core.constants import DEFAULT_CITY_LABEL
+from core.weather import is_weather_observation_fresh
+from core.weather_evidence import forecast_provenance, point_hash
+from services.weather_alerts import parse_alert_time
+
+
+_LOCAL = ZoneInfo("Asia/Shanghai")
+
+
+def validated_point(raw):
+    if not isinstance(raw, str):
+        return None
+    parts = raw.strip().split(",")
+    if len(parts) != 2 or not all(re.fullmatch(r"-?[0-9]{1,3}(?:\.[0-9]{1,12})?", p.strip()) for p in parts):
+        return None
+    if abs(float(parts[0])) > 180 or abs(float(parts[1])) > 90:
+        return None
+    return raw.strip()
+
+
+def _temperature(value):
+    return type(value) in (int, float) and -90 <= value <= 60 and math.isfinite(value)
+
+
+def _verified_source(data, point):
+    return (
+        isinstance(data, dict) and point and data.get("location") in (DEFAULT_CITY_LABEL, point)
+        and data.get("data_source") == "QWeather" and data.get("source", "QWeather") == "QWeather"
+        and data.get("is_mock") is False and data.get("is_stale", False) is False
+        and data.get("is_demo", False) is False and data.get("data_tier") != "unavailable"
+        and data.get("is_forecast", False) is False
+    )
+
+
+def verified_daily(data, point, now):
+    """只接受绑定同一请求点、预报日为当地今天、距更新不足十二小时的日极值。"""
+    point = validated_point(point)
+    if not _verified_source(data, point) or not isinstance(now, datetime) or now.utcoffset() is None:
+        return None
+    stamp = parse_alert_time(data.get("temperature_range_updated_at"))
+    low, high = data.get("temperature_min"), data.get("temperature_max")
+    if (data.get("weather_point_hash") != point_hash(point)
+            or data.get("temperature_estimated") is not False
+            or data.get("temperature_range_source") != "daily"
+            or data.get("temperature_range_date") != now.astimezone(_LOCAL).date().isoformat()
+            or not stamp or not timedelta(0) <= now - stamp < timedelta(hours=12)
+            or not _temperature(low) or not _temperature(high) or low > high):
+        return None
+    return low, high, stamp
+
+
+def verified_observation(data, point, now):
+    """只认同一参考点带时区的观测时刻，不使用缓存入库时间。"""
+    point = validated_point(point)
+    if not _verified_source(data, point) or not isinstance(now, datetime) or now.utcoffset() is None:
+        return None
+    if data.get("weather_point_hash") != point_hash(point):
+        return None
+    stamp = parse_alert_time(data.get("observed_at"))
+    temp = data.get("temperature")
+    if (not stamp or not _temperature(temp) or not timedelta(0) <= now - stamp <= timedelta(hours=2)
+            or stamp.astimezone(_LOCAL).date() != now.astimezone(_LOCAL).date()
+            or not is_weather_observation_fresh(data, now=now, future_tolerance_minutes=0)):
+        return None
+    return temp, stamp
+
+
+def verified_forecast(days, meta, point, now, *, limit=3, source="QWeather"):
+    """预报元数据和逐日记录复用全站的地点、时间、单位与来源核验。"""
+    point = validated_point(point)
+    if not forecast_provenance(days, meta, source, point, now):
+        return []
+    stamp = parse_alert_time(meta.get("update_time"))
+    if not stamp or not timedelta(0) <= now - stamp < timedelta(hours=12):
+        return []
+    pairs = []
+    for day in days[:limit]:
+        low, high = day.get("temperature_min"), day.get("temperature_max")
+        if not _temperature(low) or not _temperature(high):
+            return []
+        pairs.append((low, high))
+    return pairs
+
+
+def forecast_preparation(days, meta, point, now, *, source="QWeather"):
+    """明、后天各自按日历核验。日最高和日最低均不作具体小时或寒潮判定。"""
+    checked = verified_forecast(days, meta, point, now, source=source)
+    if len(checked) != 3:
+        return None
+    (today_low, today_high), (a_low, a_high), (b_low, b_high) = checked
+    high_drop = max(today_high - a_high, a_high - b_high)
+    low_drop = max(today_low - a_low, a_low - b_low)
+    rise = max(a_high - today_high, b_high - a_high)
+    cold = min(a_low, b_low) <= 5 or (high_drop >= 8 and min(a_low, b_low) <= 10)
+    change = high_drop >= 8 or low_drop >= 6 or rise >= 8 or max(a_high - a_low, b_high - b_low) >= 14
+    heat = max(a_high, b_high) >= 35 or max(a_low, b_low) >= 26 or min(a_high, b_high) >= 33
+    # 记录首个触发类别，但展示同批所有条件，防止温差提醒盖过高温。
+    reasons = []
+    if cold:
+        reasons.append("留意低温，提前核对保暖和接送安排")
+    if heat:
+        reasons.append("留意炎热时段，提前查看室内降温条件")
+    if change:
+        reasons.append("气温变化较大，出门和回来时分别核对穿着")
+    if not reasons:
+        return None
+    label = "cold_prep_48h" if cold else "heat_prep_48h" if heat else "sudden_change_prep"
+    updated = parse_alert_time(meta["update_time"]).astimezone(_LOCAL)
+    clock_label = "预报获取于" if source == "Open-Meteo" else "预报更新于"
+    text = (f"明天（{days[1]['date']}）{a_low:g} 至 {a_high:g}°C，"
+            f"后天（{days[2]['date']}）{b_low:g} 至 {b_high:g}°C。"
+            f"{'。'.join(reasons)}。{clock_label} {updated:%m月%d日 %H:%M}")
+    return label, "备勤提醒", text

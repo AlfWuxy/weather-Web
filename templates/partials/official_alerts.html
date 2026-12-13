@@ -1,0 +1,51 @@
+{# 家庭页和大字页共用同一份查询。上游文字始终由模板转义。 #}
+{% if official_snapshot %}
+{% set snapshot = official_snapshot %}
+<section class="card border-0 shadow-sm mb-3 p-3 text-break" aria-label="官方预警查询"
+         data-official-panel data-served="{{ snapshot.served_at }}" data-expires="{{ snapshot.expires_at or '' }}"
+         data-checked="{{ snapshot.checked_at or '' }}">
+    {% if snapshot.scope == 'out_of_scope' %}
+        <strong>未能核对所在地的预警</strong>
+        <div>本站目前只核对都昌县参考点。请查看家人所在地区的最新发布。</div>
+    {% elif snapshot.status == 'unavailable' %}
+        <strong>都昌县参考点的官方预警暂时无法核实</strong>
+        <div>请另查当地气象部门的最新发布，再安排出门。</div>
+    {% else %}
+        <div data-official-live>
+            <strong>都昌县参考点 · 官方预警查询</strong>
+            <div class="mt-1">北京时间 {{ snapshot.checked }} 核对，请在 {{ snapshot.expires }} 前重新查询。</div>
+            {% if snapshot.status == 'empty' %}
+                <p class="my-1">本次查询未返回预警。出门前请再核对往返沿途和目的地。</p>
+            {% elif snapshot.status == 'ended' and not snapshot.changes %}
+                <p class="my-1">本次返回的预警已结束，请留意当地最新发布。</p>
+            {% else %}
+                <p class="my-1">请按发布机构的指引，核对家人所在地、去程和返程。</p>
+            {% endif %}
+            {% for row in snapshot.rows %}
+            <article class="mt-3 ps-3 border-start border-4 {{ 'border-warning' if row.phase == 'active' else 'border-secondary' }}"
+                     data-official-row data-phase="{{ row.phase }}" data-start="{{ row.start_time }}" data-end="{{ row.end_time }}">
+                <div>
+                    <strong data-official-phase>{{ {'active': '正在生效', 'upcoming': '尚未生效', 'cancelled': '撤销通知'}[row.phase] }}</strong>
+                    {% if row.level and row.level not in row.title %} · {{ row.level }}{% endif %}
+                </div>
+                <h2 class="h5 my-2">{{ row.title }}</h2>
+                <div>{{ row.sender or '发布机构未列，请核对当地最新发布' }}</div>
+                <div>{{ '更新' if row.message_type == 'update' else '发布' }}于 {{ row.issued }}</div>
+                <div>{{ '撤销通知' if row.phase == 'cancelled' else '预警' }}有效期 {{ row.start }} 至 {{ row.end }}</div>
+                {% if row.onset and row.phase != 'cancelled' %}<div>天气预计开始于 {{ row.onset }}</div>{% endif %}
+                {% if row.instruction %}<p class="my-2" style="white-space:pre-wrap">{{ row.instruction }}</p>{% endif %}
+                {% if row.text %}<details><summary>查看发布原文</summary><p style="white-space:pre-wrap">{{ row.text }}</p></details>{% endif %}
+            </article>
+            {% endfor %}
+            <div class="mt-2">数据来源 QWeather</div>
+            {% for credit in snapshot.attributions %}<div style="white-space:pre-wrap">{{ credit }}</div>{% endfor %}
+        </div>
+        <div data-official-stale role="status" hidden>本次预警信息已过时，请刷新核对最新发布。</div>
+        <noscript>页面不会自动更新。请按上方核对时间手动刷新。</noscript>
+    {% endif %}
+    {% if snapshot.scope != 'out_of_scope' %}
+        <div class="mt-2"><a class="btn btn-outline-primary" href="{{ request.path }}{{ '?mode=elder' if request.args.get('mode') == 'elder' else '' }}">重新查询</a></div>
+    {% endif %}
+</section>
+<script defer src="{{ url_for('static', filename='js/official-alerts.js') }}"></script>
+{% endif %}

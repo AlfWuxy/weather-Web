@@ -1,0 +1,18 @@
+{# 实况、当天极值和官方预警各自校验，独立提醒无需健康模型生成分数。 #}
+{% if weather_notices %}
+<section class="card border-0 shadow-sm mb-3 p-3" data-weather-current aria-label="出门前需要核对的天气">
+    <strong>出门前和家人一起核对</strong>
+    {% for entry in weather_notices %}
+    <div class="mt-2">
+        <strong>{{ entry.kind }}提示</strong>
+        <p class="mb-1">{{ entry.text }}</p>
+        <div>{{ entry.source }} · 都昌县参考点 · 北京时间{% if entry.stamp %} · {{ entry.stamp }}{% endif %}</div>
+    </div>
+    {% endfor %}
+</section>
+{% endif %}
+{% if weather_expiry %}
+<div class="alert alert-secondary" data-weather-expired data-weather-until="{{ weather_expiry }}" role="status" hidden>
+    天气资料需要重新核对。<a href="{{ request.path }}{{ '?mode=elder' if request.args.get('mode') == 'elder' else '' }}">刷新查看</a>
+</div>
+{% endif %}
