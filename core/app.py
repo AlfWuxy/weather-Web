@@ -62,7 +62,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _DB_BOOTSTRAPPED = False
 
 
-def create_app(register_blueprints=True):
+def create_app(register_blueprints=True, *, config_overrides=None):
     """Application factory."""
     app = Flask(
         __name__,
@@ -70,6 +70,9 @@ def create_app(register_blueprints=True):
         static_folder=str(PROJECT_ROOT / 'static')
     )
     configure_app(app, logger)
+    # 显式运行配置须在扩展和蓝图初始化之前生效。
+    if config_overrides is not None:
+        app.config.update(config_overrides)
     init_extensions(app)
     register_user_loader(login_manager)
     register_hooks(app)
@@ -91,6 +94,7 @@ def register_blueprints(app):
     from blueprints.api import bp as api_bp
     from blueprints.mp_api import bp as mp_api_bp
     from blueprints.status import bp as status_bp
+    from blueprints.trip_reference import bp as trip_reference_bp
 
     app.register_blueprint(public_bp)
     app.register_blueprint(user_bp)
@@ -101,6 +105,9 @@ def register_blueprints(app):
     app.register_blueprint(api_bp)
     app.register_blueprint(mp_api_bp)
     app.register_blueprint(status_bp)
+    app.register_blueprint(trip_reference_bp)
+    from services.agriculture_workbench import register_agriculture_workbench
+    register_agriculture_workbench(app, embed_template="agriculture.html")
 
 
 _register_blueprints = register_blueprints

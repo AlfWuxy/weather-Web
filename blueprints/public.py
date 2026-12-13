@@ -348,7 +348,7 @@ def cooling_feedback(resource_id):
             return jsonify({'error': 'unauthorized'}), 401
         return redirect(url_for('public.login'))
 
-    resource = CoolingResource.query.get_or_404(resource_id)
+    resource = db.get_or_404(CoolingResource, resource_id)
     payload = request.get_json(silent=True) if request.is_json else None
     if isinstance(payload, dict):
         code = payload.get('code')

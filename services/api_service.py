@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """API routes."""
+from datetime import datetime, timedelta
 import json
 import logging
 import math
@@ -9,12 +10,15 @@ from flask_login import current_user, login_required
 
 from core.constants import DEFAULT_CITY_LABEL
 from core.guest import is_guest_user
+from core.normalization import apply_cap_idempotent_gate
 from core.notifications import create_notification
 from core.security import _is_guest_subject, csrf_failure_response, validate_csrf
-from core.time_utils import now_local, today_local
+from core.time_utils import now_local, today_local, utcnow
 from core.weather import (
     ensure_user_location_valid,
     get_qweather_forecast_with_cache,
+    get_openmeteo_forecast_with_cache,
+    get_user_location_value,
     get_weather_fetcher,
     get_weather_with_cache,
     is_air_quality_available,
@@ -25,6 +29,8 @@ from core.weather import (
 from core.db_models import Community, FamilyMember, Pair
 from core.extensions import db
 from core.usage import log_usage_event
+from services import warning_service as _warning_service
+from services.alert_temperature import forecast_preparation, verified_forecast
 from utils.parsers import parse_date, parse_int, safe_json_loads
 from utils.error_handlers import handle_api_exception
 from utils.validators import sanitize_input
@@ -228,111 +234,94 @@ def _api_csrf_protect():
 
 
 def _normalize_sunshine_seconds(payload):
-    """Normalize sunshine duration to seconds.
-
-    Accepted input fields (API contract):
-    - sunshine_duration_seconds (preferred)
-    - sunshine_duration_hours
-
-    Legacy compatibility:
-    - sunshine_hours is treated as *hours* only.
-    - values > 24 are considered ambiguous and rejected to avoid unit confusion.
-    """
-    default_seconds = 20000.0
-    if not isinstance(payload, dict):
-        return default_seconds
-
-    if payload.get('sunshine_duration_seconds') is not None:
-        raw = payload.get('sunshine_duration_seconds')
-        as_hours = False
-    elif payload.get('sunshine_duration_hours') is not None:
-        raw = payload.get('sunshine_duration_hours')
-        as_hours = True
-    elif payload.get('sunshine_hours') is not None:
-        raw = payload.get('sunshine_hours')
-        as_hours = True
-    else:
-        raw = default_seconds
-        as_hours = False
-
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return default_seconds
-
-    if as_hours:
-        if value > 24.0:
-            raise ValueError(
-                "sunshine_hours 已废弃且存在单位歧义；请改用 "
-                "sunshine_duration_seconds 或 sunshine_duration_hours"
-            )
-        value *= 3600.0
-
-    value = max(0.0, min(value, 86400.0))
-    return value
+    """兼容旧客户端的小时字段，仅做单位检查，预测不采用请求中的天气值。"""
+    from services.ml_prediction_service import sunshine_seconds
+    return sunshine_seconds(payload, allow_legacy=True)
 
 
 # ======================== 天气/社区基础API ========================
 
+def _public_weather_input():
+    """只向气象服务传递既定公共点，不把查询者的个人地点发往上游。"""
+    location = request.args.get('location') or DEFAULT_CITY_LABEL
+    if len(request.args.getlist('location')) > 1 or not _warning_service.reference_location(location):
+        return None
+    return DEFAULT_CITY_LABEL
+
+
+def _public_weather_fields(data):
+    """未知字段、附带定位、历史空气质量及原始报文均不回传。"""
+    from core.heat_inputs import parse_stamp
+    source = data.get('data_source', data.get('source'))
+    obs = parse_stamp(data.get('observed_at'))
+    updated = parse_stamp(data.get('temperature_range_updated_at')) if data.get('temperature_max') is not None else None
+    air = parse_stamp(data.get('air_observed_at')) if data.get('air_quality_available') is True else None
+    return {
+        'location': DEFAULT_CITY_LABEL, 'data_source': source, 'is_mock': False,
+        'temperature': data.get('temperature'), 'temperature_unit': '°C',
+        'temperature_max': data.get('temperature_max'), 'temperature_min': data.get('temperature_min'),
+        'temperature_range_updated_at': updated.isoformat() if updated else None,
+        'temperature_range_date': data.get('temperature_range_date') if updated else None,
+        'temperature_range_source': 'daily' if updated else 'unavailable',
+        'humidity': data.get('humidity'), 'pressure': data.get('pressure'),
+        'condition': data.get('weather_condition') or None, 'wind_speed': data.get('wind_speed'),
+        'wind_speed_unit': 'm/s', 'observed_at': obs.isoformat() if obs else None,
+        'observed_at_kind': 'model_valid_time' if source == 'Open-Meteo' else 'observation',
+        'aqi': data.get('aqi') if air else None, 'pm25': data.get('pm25') if air else None,
+        'aqi_standard': 'cn-mee' if air else None, 'pm25_unit': 'μg/m³' if air else None,
+        'air_quality_available': bool(air), 'air_observed_at': air.isoformat() if air else None,
+    }
+
+
 def _api_current_weather():
-    """获取当前天气（调用实时API）"""
-    location = sanitize_input(request.args.get('location', '都昌'), max_length=100)
-    location = normalize_location_name(location)
-
-    # 使用带缓存的天气获取函数
-    weather_data, from_cache = get_weather_with_cache(location)
-
-    if weather_data:
-        air_quality_available = is_air_quality_available(weather_data)
-        return jsonify({
-            'success': True,
-            'data': {
-                'temperature': weather_data.get('temperature'),
-                'temperature_max': weather_data.get('temperature_max'),
-                'temperature_min': weather_data.get('temperature_min'),
-                'humidity': weather_data.get('humidity'),
-                'pressure': weather_data.get('pressure'),
-                'condition': weather_data.get('weather_condition'),
-                'wind_speed': weather_data.get('wind_speed'),
-                'aqi': weather_data.get('aqi') if air_quality_available else None,
-                'pm25': weather_data.get('pm25') if air_quality_available else None,
-                'air_quality_available': air_quality_available,
-                'observed_at': weather_data.get('observed_at'),
-                'location': weather_data.get('location'),
-                'is_mock': weather_data.get('is_mock', False),
-                'data_source': weather_source_label(weather_data),
-                'from_cache': from_cache
-            }
-        })
-
-    return jsonify({'success': False, 'message': '暂无天气数据'})
+    """实况与当天日预报分别验时。保留旧客户端的 200 响应，失败明确标记不可用。"""
+    from core.heat_inputs import heat_notice, outdoor_notices
+    from services.reference_weather import validated_reference_weather
+    location = _public_weather_input()
+    if not location:
+        return jsonify(success=False, error='location_out_of_scope', data=None), 400
+    try:
+        raw, cached = get_weather_with_cache(location)
+        now = utcnow()
+        data = validated_reference_weather(raw, now)
+    except Exception:
+        logger.warning('公共点天气请求暂不可用')
+        data = {}
+    if not data or (data.get('temperature') is None and data.get('temperature_max') is None):
+        return jsonify(success=False, data=None, error='weather_unavailable', message='暂无可核实的天气数据。')
+    fields = _public_weather_fields(data)
+    fields.update(from_cache=bool(cached), current_available=fields['temperature'] is not None,
+                  heat_notice=heat_notice(data, at=now), outdoor_notices=outdoor_notices(data, at=now))
+    result = jsonify(success=True, data=fields)
+    result.headers['Cache-Control'] = 'no-store'
+    return result
 
 
 def _api_weather_nowcast():
-    """获取未来小时级降水时间轴（短临预报）"""
-    location = sanitize_input(request.args.get('location'), max_length=100)
-    if location:
-        location = normalize_location_name(location)
-    else:
-        location = ensure_user_location_valid()
-
+    """未来逐小时的模式预报。只接受明确的参考点和整数时长。"""
+    from core.weather import is_demo_mode
+    from services.forecast_batches import configured_point
+    from services.weather_service import nowcast_for_display
+    location = _public_weather_input()
+    if not location:
+        return jsonify(success=False, error='location_out_of_scope'), 400
+    hours = _integer_in_range(request.args.get('hours', 6), 1, 24)
+    if hours is None or len(request.args.getlist('hours')) > 1:
+        return jsonify(success=False, error='invalid_hours'), 400
+    missing = {'available': False, 'timeline': []}
     try:
-        hours = int(request.args.get('hours', 6))
+        fetcher = get_weather_fetcher()
+        raw = fetcher.get_short_term_nowcast(location, hours=hours) if fetcher and not is_demo_mode() else None
+        served_at = utcnow()
+        nowcast = nowcast_for_display(raw, hours, configured_point(), served_at)
     except Exception:
-        hours = 6
-    hours = max(1, min(hours, 24))
-
-    weather_service = get_weather_fetcher()
-    if weather_service is None or not hasattr(weather_service, 'get_short_term_nowcast'):
-        return jsonify({'success': False, 'message': '短临服务未启用', 'data': {'available': False, 'timeline': []}})
-
-    try:
-        nowcast = weather_service.get_short_term_nowcast(location, hours=hours)
-    except (ValueError, TypeError, RuntimeError, OSError) as exc:
-        logger.warning("Nowcast fetch failed: %s", exc)
-        nowcast = {'available': False, 'timeline': [], 'reason': 'fetch_failed'}
-
-    return jsonify({'success': True, 'data': nowcast})
+        logger.warning('公共点逐小时预报暂不可用')
+        served_at, nowcast = utcnow(), None
+    if not isinstance(nowcast, dict) or nowcast.get('available') is not True:
+        nowcast = missing
+    result = jsonify(success=True, data=nowcast, served_at=served_at.isoformat())
+    result.headers['Cache-Control'] = 'no-store'
+    return result
 
 
 def api_v1_current_weather():
@@ -346,33 +335,16 @@ def api_current_weather():
 
 
 def _api_community_risk_map():
-    """获取社区风险地图数据。
+    """保留旧接口的键。资料待核时不回填导入表中的人口、坐标或等级。"""
+    from services.community_risk_service import get_community_service
 
-    匿名/游客：保留 name、risk_level 色阶、地图所需 lat/lon；去掉 population
-    与精确 vulnerability_index（与 list 同一主体判定）。
-    正式用户：附带 population、vulnerability_index。
-    """
-    communities = Community.query.all()
-    # 正式用户可见人口/精确 VI；匿名与游客必须去 population
-    rich = not _is_anonymous_or_guest()
-    data = []
-
-    for community in communities:
-        item = {
-            'name': community.name,
-            'latitude': community.latitude,
-            'longitude': community.longitude,
-            'risk_level': community.risk_level,
-        }
-        if rich:
-            item['vulnerability_index'] = community.vulnerability_index
-            item['population'] = community.population
-        else:
-            # 兜底白名单（防后续误加敏感键）
-            item = _redact_community_risk_map_item(item)
-        data.append(item)
-
-    return jsonify({'success': True, 'data': data})
+    rich = _viewer_can_see_community_demographics()
+    data = get_community_service(include_residents=rich).map_directory(include_residents=rich)
+    if not rich:
+        data = [_redact_community_risk_map_item(item) for item in data]
+    response = jsonify(success=True, data=data)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 def api_v1_community_risk_map():
@@ -403,197 +375,83 @@ def api_disease_weather_stats():
 
 # ======================== ML预测API ========================
 
-def _api_ml_predict():
-    """使用机器学习模型进行疾病风险预测（多分类版本）"""
+def _visit_category_response(*, community=False):
+    """类别对照只读核验过的历史日。当前天气单列，失败互不影响。"""
+    from services.ml_prediction_service import current_weather_reference, get_ml_service
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False, error='invalid_request'), 400
     try:
-        from services.ml_prediction_service import get_ml_service
-        ml_service = get_ml_service()
-
-        data = request.get_json() or {}
-
-        # 获取用户信息
-        user_info = {
-            'age': data.get('age') or current_user.age or 40,
-            'gender': data.get('gender') or current_user.gender or '男'
-        }
-
-        # 先校验旧单位输入，生产计算不采信客户端天气值。
         _normalize_sunshine_seconds(data)
-        trusted_weather = _server_weather_for_risk(data)
-        invalid_weather_response = _validate_qweather_for_risk(
-            trusted_weather,
-            'ml_predict',
-            require_air_quality=True,
-        )
-        if invalid_weather_response:
-            return invalid_weather_response
-        sunshine_seconds = _normalize_sunshine_seconds(trusted_weather)
-        # 天气特征全部来自通过门禁的服务端实况。
-        weather_info = {
-            # 温度相关
-            'temperature': trusted_weather.get('temperature'),
-            'tmean': trusted_weather.get('temperature'),
-            'tmin': trusted_weather.get('temperature_min'),
-            'tmax': trusted_weather.get('temperature_max'),
-            'feels_like': trusted_weather.get('feels_like'),
-            # 湿度
-            'humidity': trusted_weather.get('humidity'),
-            # 风速
-            'wind_speed': trusted_weather.get('wind_speed'),
-            # 降水量
-            'precipitation': trusted_weather.get('precipitation', 0),
-            # 训练特征沿用 sunshine_hours 字段名，但单位统一为秒
-            'sunshine_hours': sunshine_seconds,
-            'sunshine_duration_seconds': sunshine_seconds,
-            # 空气质量
-            'aqi': trusted_weather.get('aqi'),
-            # 时间
-            'month': data.get('month', now_local().month)
-        }
+    except ValueError:
+        return jsonify(success=False, error='invalid_sunshine_units'), 400
 
-        # 执行预测
-        result = ml_service.predict_disease_risk(user_info, weather_info)
+    service = get_ml_service()
+    if community:
+        from services.user._helpers import _community_access_allowed
+        key = data.get('community_id')
+        if type(key) is str and key.isascii() and key.isdigit() and len(key) <= 10:
+            key = int(key)
+        if type(key) is not int or not 0 < key < 2**31:
+            return jsonify(success=False, error='invalid_community'), 400
+        entry = db.session.get(Community, key)
+        if entry is None or not _community_access_allowed(entry.name):
+            return jsonify(success=False, error='community_unavailable'), 403
+        result = service.predict_community_risk(entry.name)
+    else:
+        # 0 岁为有效值，空年龄与未知性别均不得替代成固定档案。
+        result = service.predict_disease_risk({
+            'age': data.get('age', current_user.age), 'gender': data.get('gender', current_user.gender),
+        })
+    fields = (
+        'success', 'status', 'reason', 'error', 'service_role', 'disclaimer', 'predictions',
+        'reference_kind', 'reference_date', 'reference_hour', 'source', 'probability_sum',
+    )
+    output = {key: result[key] for key in fields if key in result}
+    output['weather_reference'] = current_weather_reference(get_weather_with_cache)
+    return jsonify(output)
 
-        if not current_app.config.get('FEATURE_EXPLAIN_OUTPUT'):
-            if isinstance(result, dict):
-                result.pop('explain', None)
-                result.pop('rule_version', None)
-                result.pop('triggered_rules', None)
 
-        return jsonify(result)
-
-    except INPUT_EXCEPTIONS as exc:
-        # 输入参数错误或数据格式问题
-        return handle_api_exception(exc, "ML疾病风险预测参数错误", log=logger, status_code=400)
-    except SERVICE_EXCEPTIONS as exc:
-        # 运行或依赖异常
-        return handle_api_exception(exc, "ML疾病风险预测失败", log=logger)
+def _api_ml_predict():
+    return _visit_category_response()
 
 
 @login_required
 def api_v1_ml_predict():
-    """使用机器学习模型进行疾病风险预测（v1）"""
+    """历史就诊类别构成对照（v1）"""
     return _api_ml_predict()
 
 
 def api_ml_predict():
-    """使用机器学习模型进行疾病风险预测（兼容）"""
+    """历史就诊类别构成对照（兼容）"""
     return api_v1_ml_predict()
 
 
 def _api_ml_predict_community():
-    """使用机器学习模型进行社区风险预测（多分类版本）"""
-    try:
-        from services.ml_prediction_service import get_ml_service
-        ml_service = get_ml_service()
-
-        data = request.get_json() or {}
-
-        # 获取社区信息
-        community_id = data.get('community_id')
-        if community_id:
-            community = db.session.get(Community, community_id)
-            if community:
-                community_info = {
-                    'name': community.name,
-                    'elderly_ratio': community.elderly_ratio,
-                    'chronic_disease_ratio': community.chronic_disease_ratio,
-                    'population': community.population
-                }
-            else:
-                return jsonify({'success': False, 'error': '社区不存在'})
-        else:
-            community_info = {
-                'name': data.get('name', '未知社区'),
-                'elderly_ratio': data.get('elderly_ratio', 0.2),
-                'chronic_disease_ratio': data.get('chronic_disease_ratio', 0.1),
-                'population': data.get('population', 100)
-            }
-
-        _normalize_sunshine_seconds(data)
-        trusted_weather = _server_weather_for_risk(data)
-        invalid_weather_response = _validate_qweather_for_risk(
-            trusted_weather,
-            'ml_predict_community',
-            require_air_quality=True,
-        )
-        if invalid_weather_response:
-            return invalid_weather_response
-        sunshine_seconds = _normalize_sunshine_seconds(trusted_weather)
-        # 生产社区预测不使用客户端伪造的天气特征。
-        weather_info = {
-            # 温度相关
-            'temperature': trusted_weather.get('temperature'),
-            'tmean': trusted_weather.get('temperature'),
-            'tmin': trusted_weather.get('temperature_min'),
-            'tmax': trusted_weather.get('temperature_max'),
-            'feels_like': trusted_weather.get('feels_like'),
-            # 湿度
-            'humidity': trusted_weather.get('humidity'),
-            # 风速
-            'wind_speed': trusted_weather.get('wind_speed'),
-            # 降水量
-            'precipitation': trusted_weather.get('precipitation', 0),
-            # 日照时长（秒）
-            'sunshine_hours': sunshine_seconds,
-            'sunshine_duration_seconds': sunshine_seconds,
-            # 空气质量
-            'aqi': trusted_weather.get('aqi'),
-            # 时间
-            'month': data.get('month', now_local().month)
-        }
-
-        # 执行预测
-        result = ml_service.predict_community_risk(community_info, weather_info)
-
-        return jsonify(result)
-
-    except API_EXCEPTIONS as exc:
-        return handle_api_exception(exc, "ML社区风险预测失败", log=logger)
+    return _visit_category_response(community=True)
 
 
 @login_required
 def api_v1_ml_predict_community():
-    """使用机器学习模型进行社区风险预测（v1）"""
+    """按常住人口构成加权的历史类别对照（v1）"""
     return _api_ml_predict_community()
 
 
 def api_ml_predict_community():
-    """使用机器学习模型进行社区风险预测（兼容）"""
+    """按常住人口构成加权的历史类别对照（兼容）"""
     return api_v1_ml_predict_community()
 
 
 def _api_ml_status():
-    """获取ML模型状态"""
-    try:
-        from services.ml_prediction_service import get_ml_service
-        ml_service = get_ml_service()
-        raw_status = ml_service.get_model_status()
-        raw_status = raw_status if isinstance(raw_status, dict) else {}
-        public_fields = (
-            'model_loaded',
-            'loaded',
-            'model_name',
-            'model_type',
-            'accuracy',
-            'f1_score',
-            'classes',
-            'description',
-            'sklearn_compatible',
-        )
-        status = {
-            field: raw_status.get(field)
-            for field in public_fields
-            if field in raw_status
-        }
-        status['availability'] = (
-            'available'
-            if bool(raw_status.get('model_loaded', raw_status.get('loaded')))
-            else 'unavailable'
-        )
-        return jsonify({'success': True, 'status': status})
-    except API_EXCEPTIONS as exc:
-        return handle_api_exception(exc, "ML模型状态获取失败", log=logger)
+    """只公开任务和可用性，避免配置文件的旧随机切分指标被当成线上成绩。"""
+    from services.ml_prediction_service import get_ml_service
+    raw = get_ml_service().get_model_status()
+    fields = ('model_loaded', 'loaded', 'model_name', 'model_type', 'service_role', 'disclaimer',
+              'reference_available', 'reference_date', 'reference_hour')
+    status = {key: raw[key] for key in fields if key in raw}
+    status['availability'] = 'available' if raw.get('reference_available') is True else 'unavailable'
+    return jsonify(success=True, status=status)
 
 
 def api_v1_ml_status():
@@ -613,56 +471,62 @@ def _api_dlnm_risk():
     try:
         from services.dlnm_risk_service import get_dlnm_service
 
-        data = request.get_json() or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(success=False, error='invalid_payload'), 400
 
-        # 安全的参数获取和类型转换
-        try:
-            temperature = float(data.get('temperature', 20))
-        except (TypeError, ValueError):
-            temperature = 20.0
-        if not math.isfinite(temperature):
+        temperature, temp_err = _parse_api_temperature(data.get('temperature'))
+        if temp_err:
+            err_code, err_msg = temp_err
             return jsonify({
                 'success': False,
-                'error': 'invalid_temperature',
-                'message': 'temperature 必须是有限数字'
+                'error': err_code,
+                'message': err_msg,
             }), 400
 
         disease_type = data.get('disease_type')
-        if disease_type and disease_type not in ['respiratory', 'cardiovascular', 'digestive', 'general']:
-            disease_type = None
+        if disease_type is not None and disease_type not in ('respiratory', 'cardiovascular', 'digestive', 'general'):
+            return jsonify(success=False, error='invalid_disease_type'), 400
+        age = _integer_in_range(data.get('age'), 0, 120)
+        if 'age' in data and data['age'] is not None and age is None:
+            return jsonify(success=False, error='invalid_age'), 400
 
-        try:
-            age = int(data.get('age')) if data.get('age') is not None else None
-        except (TypeError, ValueError):
-            age = None
-
-        lag_temps = data.get('lag_temperatures')
-        if lag_temps:
-            try:
-                lag_temps = [float(t) for t in lag_temps]
-            except (TypeError, ValueError):
-                lag_temps = None
-            if lag_temps is not None and not all(math.isfinite(value) for value in lag_temps):
-                return jsonify({
-                    'success': False,
-                    'error': 'invalid_lag_temperatures',
-                    'message': 'lag_temperatures 必须是有限数字列表'
-                }), 400
+        lag_temps, lag_err = _parse_lag_temperatures(data.get('lag_temperatures'))
+        if lag_err:
+            err_code, err_msg = lag_err
+            return jsonify({
+                'success': False,
+                'error': err_code,
+                'message': err_msg,
+            }), 400
 
         dlnm = get_dlnm_service()
-        rr, breakdown = dlnm.calculate_rr(
-            temperature,
-            lag_temperatures=lag_temps,
-            disease_type=disease_type,
-            age=age
-        )
+        # 这里只能解释群体曲线。既有 60 岁以上样本不再按个人年龄、病种二次放大。
+        rr, breakdown = dlnm.calculate_rr(temperature, lag_temperatures=lag_temps)
+        usable = (not isinstance(rr, bool) and isinstance(rr, (int, float))
+                  and math.isfinite(rr) and rr > 0)
+        if (age is not None or disease_type not in (None, 'general')) and usable:
+            aligned = (breakdown.get('is_cases_60plus_aligned') is True
+                       and breakdown.get('outcome_scope') in ('cases_60plus', 'cases_60plus_dedup'))
+            if disease_type not in (None, 'general'):
+                reason = 'disease_specific_curve_unavailable'
+            elif age < 60:
+                reason = 'age_out_of_scope'
+            elif not aligned:
+                reason = 'outcome_not_aligned'
+            else:
+                reason = None
+            if reason:
+                usable = False
+                breakdown = {'status': 'unavailable', 'reason': reason}
 
         # 识别极端天气
         extreme_events = dlnm.identify_extreme_weather_events(temperature)
 
         return jsonify({
             'success': True,
-            'rr': round(rr, 4) if rr else 1.0,
+            'rr': round(rr, 4) if usable else None,
+            'available': usable, 'scope': 'population_curve', 'individual_adjustment': False,
             'breakdown': breakdown,
             'extreme_events': extreme_events,
             'thresholds': dlnm.get_risk_thresholds()
@@ -711,97 +575,73 @@ def api_dlnm_summary():
 # ======================== 7天预测API ========================
 
 def _api_forecast_7day():
-    """获取未来7天健康预测"""
-    try:
-        from services.forecast_service import get_forecast_service
+    """一整批经核对的预报，或用户明确提供的七个气温情景。两者均不写归档。"""
+    from core.heat_inputs import measurement
+    from services.forecast_batches import obtain_week
+    from services.town_forecast import resolve_week_scope, town_week
+    from services.forecast_service import is_clinic_reviewer
+    from core.hourly_reference_points import POINTS
+    from services.forecast_service import get_forecast_service
 
-        forecast_service = get_forecast_service()
-
-        data = request.get_json() or {}
-        forecast_context = {}
-        forecast_start_date = None
-
-        # 获取天气预报温度
-        if 'forecast_temps' in data and data['forecast_temps']:
-            forecast_temps = data['forecast_temps']
-            # 验证并转换温度数据
-            try:
-                if not isinstance(forecast_temps, list):
-                    raise TypeError('forecast_temps must be a list')
-                forecast_temps = [float(t) for t in forecast_temps]
-                if not all(math.isfinite(t) for t in forecast_temps):
-                    raise ValueError('forecast_temps must contain finite numbers')
-            except (TypeError, ValueError):
-                return jsonify({
-                    'success': False,
-                    'error': 'invalid_forecast_temps',
-                    'message': 'forecast_temps 必须是 7 个数字'
-                }), 400
-            if len(forecast_temps) != 7:
-                return jsonify({
-                    'success': False,
-                    'error': 'invalid_forecast_temps_length',
-                    'message': 'forecast_temps 必须提供完整 7 天'
-                }), 400
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False, error='invalid_payload', message='请提交 JSON 对象。'), 400
+    start = today_local()
+    context, code = {}, None
+    scenario = 'forecast_temps' in data
+    if data.get('mode', 'weather') not in ('weather', 'clinic_review'):
+        return jsonify(success=False, error='invalid_mode'), 400
+    review = data.get('mode') == 'clinic_review'
+    if review and not is_clinic_reviewer():
+        return jsonify(success=False, error='review_only'), 403
+    if scenario:
+        if review or 'point' in data:
+            return jsonify(success=False, error='ambiguous_inputs'), 400
+        rows = data['forecast_temps']
+        if not isinstance(rows, list) or any(measurement(value) is None for value in rows):
+            return jsonify(success=False, error='invalid_forecast_temps', message='请提供七个有效气温。'), 400
+        if len(rows) != 7:
+            return jsonify(success=False, error='invalid_forecast_temps_length', message='请提供完整七天。'), 400
+        rows = [float(value) for value in rows]
+        source = 'provided_forecast_temps'
+    else:
+        try:
+            if 'point' in data and data['point'] is None:
+                raise ValueError('invalid_reference')
+            code = resolve_week_scope(data.get('point'), data.get('city'))
+        except ValueError:
+            return jsonify(success=False, error='location_out_of_scope', message='请选一个都昌县公共参考点。'), 400
+        if code is not None:
+            if review:
+                return jsonify(success=False, error='point_out_of_scope'), 400
+            if is_guest_user(current_user):
+                return jsonify(success=False, error='guest_restricted'), 403
+            rows, meta = town_week(code)
         else:
-            # 页面默认链路只使用和风 7 日预报，避免融合或 mock 数据影响风险判断。
-            city = sanitize_input(data.get('city'), max_length=100)
-            if city:
-                city = normalize_location_name(city)
-            else:
-                city = ensure_user_location_valid()
-            try:
-                weather_forecast, _, forecast_meta = get_qweather_forecast_with_cache(city, days=7)
-                # 当前空气质量作为复合暴露的背景场（小时级无稳定AQI预报时）
-                current_weather, _ = get_weather_with_cache(city)
-                invalid_weather_response = _validate_qweather_for_risk(
-                    current_weather,
-                    'forecast_7day',
-                    require_air_quality=True,
-                )
-                if invalid_weather_response:
-                    return invalid_weather_response
-                forecast_context = {
-                    'aqi': current_weather.get('aqi'),
-                    'pm25': current_weather.get('pm25')
-                }
-                forecast_temps = [f for f in weather_forecast if isinstance(f, dict)]
-                forecast_start_date = today_local()
-            except (ValueError, TypeError, RuntimeError, OSError) as exc:
-                logger.warning("Forecast cache unavailable: %s", exc)
-                return jsonify({
-                    'success': False,
-                    'error': 'forecast_unavailable',
-                    'message': '天气预报暂不可用，请稍后重试'
-                }), 503
-            if len(forecast_temps) != 7:
-                logger.warning(
-                    "QWeather forecast data incomplete for city=%s, count=%s, meta=%s",
-                    city,
-                    len(forecast_temps),
-                    forecast_meta,
-                )
-                return jsonify({
-                    'success': False,
-                    'error': 'forecast_data_incomplete',
-                    'message': '和风天气预报数据不完整，暂无法生成7天预测'
-                }), 503
-
-        # 生成7天预测
-        forecasts, summary = forecast_service.generate_7day_forecast(
-            forecast_temps,
-            start_date=forecast_start_date,
-            context=forecast_context
+            rows, meta = obtain_week(DEFAULT_CITY_LABEL, get_qweather_forecast_with_cache,
+                                     get_openmeteo_forecast_with_cache)
+        if not rows:
+            return jsonify(success=False, error='forecast_data_incomplete',
+                           message='暂时没有可核实的完整七天预报，请稍后重试。'), 503
+        context = {'forecast_meta': meta, 'reference_code': code,
+                   'include_history': code is None, 'clinic_review': review}
+        source = meta['source']
+    try:
+        forecasts, summary = get_forecast_service().generate_7day_forecast(
+            rows, start_date=start, context=context,
         )
-
-        return jsonify({
-            'success': True,
-            'forecasts': forecasts,
-            'summary': summary,
-            'data_source': 'QWeather' if forecast_start_date else 'provided_forecast_temps'
-        })
+    except ValueError:
+        return jsonify(success=False, error='forecast_unavailable',
+                       message='预报已过期或内容不完整，请重新查询。'), 503
     except API_EXCEPTIONS as exc:
-        return handle_api_exception(exc, "7天预测失败", log=logger)
+        return handle_api_exception(exc, "七日预报暂不可用", log=logger)
+    result = jsonify(success=True, forecasts=forecasts, summary=summary, data_source=source,
+                     location=None if scenario else POINTS[code].name if code else DEFAULT_CITY_LABEL,
+                     reference_code=code, scenario=scenario,
+                     update_time=None if scenario else meta['update_time'],
+                     update_time_kind=None if scenario else meta['update_time_kind'])
+    result.headers['Cache-Control'] = 'private, no-store'
+    return result
 
 
 @login_required
@@ -815,63 +655,89 @@ def api_forecast_7day():
     return api_v1_forecast_7day()
 
 
-def _api_forecast_daily():
-    """获取单日门诊预测"""
+def _parse_api_temperature(raw_value):
+    """Fail-closed 解析必需气温参数，禁止静默回退到默认 T=20。"""
+    if raw_value is None or raw_value == '':
+        return None, ('missing_temperature', '缺少必填温度参数 temperature')
+    if isinstance(raw_value, bool):
+        return None, ('invalid_temperature', 'temperature 必须是有限数字')
     try:
-        from services.forecast_service import get_forecast_service
+        parsed = float(raw_value)
+    except (TypeError, ValueError, OverflowError):
+        return None, ('invalid_temperature', 'temperature 必须是有限数字')
+    if not math.isfinite(parsed) or parsed < -90.0 or parsed > 60.0:
+        return None, ('invalid_temperature', 'temperature 必须是 -90~60°C 之间的有限数字')
+    return parsed, None
 
-        data = request.get_json() or {}
 
-        temperature = data.get('temperature', 20)
+def _parse_lag_temperatures(raw_lags):
+    """Fail-closed 解析滞后气温列表。"""
+    if raw_lags is None:
+        return None, None
+    if not isinstance(raw_lags, list):
+        return None, ('invalid_lag_temperatures', 'lag_temperatures 必须是数字列表')
+    parsed = []
+    for item in raw_lags:
+        if item is None:
+            parsed.append(None)
+            continue
+        if isinstance(item, bool):
+            return None, ('invalid_lag_temperatures', 'lag_temperatures 包含无效布尔值')
         try:
-            parsed_temperature = float(temperature)
-        except (TypeError, ValueError):
-            pass
+            val = float(item)
+        except (TypeError, ValueError, OverflowError):
+            return None, ('invalid_lag_temperatures', 'lag_temperatures 必须是有限数字列表')
+        if not math.isfinite(val) or val < -90.0 or val > 60.0:
+            return None, ('invalid_lag_temperatures', 'lag_temperatures 必须是有效范围内的有限数字列表')
+        parsed.append(val)
+    return parsed, None
+
+
+def _integer_in_range(value, low, high):
+    if type(value) is str and len(value) <= 3 and value.isascii() and value.isdecimal():
+        value = int(value)
+    return value if type(value) is int and low <= value <= high else None
+
+
+def _api_forecast_daily():
+    """排班复核只用服务端登记的预报版本。温度输入永远是独立的情景。"""
+    from services.forecast_service import get_forecast_service, is_clinic_reviewer
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False, error='invalid_payload', message='请求体必须是 JSON 对象。'), 400
+    try:
+        if data.get('mode') == 'clinic_review':
+            if not is_clinic_reviewer():
+                return jsonify(success=False, error='review_only'), 403
+            lead = _integer_in_range(data.get('lead', 0), 0, 6)
+            if lead is None or set(data) - {'mode', 'lead'}:
+                return jsonify(success=False, error='invalid_review_request'), 400
+            result = get_forecast_service().forecast_clinic_day(today_local() + timedelta(days=lead), lead)
+            response = jsonify(success=True, prediction=result, available=result['status'] == 'review_only')
         else:
-            if not math.isfinite(parsed_temperature):
-                return jsonify({
-                    'success': False,
-                    'error': 'invalid_temperature',
-                    'message': 'temperature 必须是有限数字'
-                }), 400
-            temperature = parsed_temperature
-
-        lag_temps = data.get('lag_temperatures')
-        if isinstance(lag_temps, list):
-            has_nonfinite_lag = False
-            for value in lag_temps:
-                if value is None:
-                    continue
-                try:
-                    has_nonfinite_lag = not math.isfinite(float(value))
-                except (TypeError, ValueError):
-                    continue
-                if has_nonfinite_lag:
-                    break
-            if has_nonfinite_lag:
-                return jsonify({
-                    'success': False,
-                    'error': 'invalid_lag_temperatures',
-                    'message': 'lag_temperatures 必须是有限数字列表'
-                }), 400
-
-        month = data.get('month', now_local().month)
-        dow = data.get('day_of_week', now_local().weekday())
-
-        forecast_service = get_forecast_service()
-        result = forecast_service.predict_daily_visits(
-            temperature,
-            lag_temps=lag_temps,
-            month=month,
-            dow=dow
-        )
-
-        return jsonify({
-            'success': True,
-            'prediction': result
-        })
+            if data.get('mode', 'scenario') != 'scenario':
+                return jsonify(success=False, error='invalid_mode'), 400
+            temperature, temp_err = _parse_api_temperature(data.get('temperature'))
+            lags, lag_err = _parse_lag_temperatures(data.get('lag_temperatures'))
+            if temp_err or lag_err:
+                code, msg = temp_err or lag_err
+                return jsonify(success=False, error=code, message=msg), 400
+            today = today_local()
+            month = _integer_in_range(data.get('month', today.month), 1, 12)
+            dow = _integer_in_range(data.get('day_of_week', today.weekday()), 0, 6)
+            if month is None:
+                return jsonify(success=False, error='invalid_month', message='month 必须是 1 至 12 的整数。'), 400
+            if dow is None:
+                return jsonify(success=False, error='invalid_day_of_week', message='星期必须是 0 至 6 的整数。'), 400
+            result = get_forecast_service().predict_daily_visits(
+                temperature, lag_temps=lags, month=month, dow=dow,
+            )
+            response = jsonify(success=True, prediction=result, scenario=True, available=False)
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
     except API_EXCEPTIONS as exc:
-        return handle_api_exception(exc, "单日门诊预测失败", log=logger)
+        return handle_api_exception(exc, "单日复核暂不可用", log=logger)
 
 
 def api_v1_forecast_daily():
@@ -895,17 +761,33 @@ def _api_community_risk_map_v2():
             get_or_build_community_risk_result,
         )
 
-        community_service = get_community_service()
+        from services.reference_weather import validated_reference_weather
 
-        data = request.get_json() or {}
-        target_date = parse_date(data.get('analysis_date')) or parse_date(data.get('target_date'))
-        window_days = parse_int(data.get('window_days'), 30)
-        disease_filter = sanitize_input(data.get('disease'), max_length=100)
-        if disease_filter in ('', 'all', '全部'):
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(success=False, error='invalid_payload'), 400
+        dates = [data[k] for k in ('analysis_date', 'target_date') if k in data]
+        # 与预计算按同一自然日分桶，避免未指定日期的请求在跨日后复用昨日结果。
+        target_date = parse_date(dates[0]) if dates else today_local()
+        if dates and (target_date is None or any(value != target_date.isoformat() for value in dates)):
+            return jsonify(success=False, error='invalid_target_date'), 400
+        window_days = _integer_in_range(data.get('window_days', 30), 7, 120)
+        if window_days is None:
+            return jsonify(success=False, error='invalid_window_days'), 400
+        if target_date.toordinal() <= window_days:
+            return jsonify(success=False, error='invalid_target_date'), 400
+        # 兼容旧版分类代码。任意文字不能出现在缓存、汇总或地图回显中。
+        disease_filter = data.get('disease', '')
+        if disease_filter in ('', 'all', '全部', None):
             disease_filter = ''
+        elif disease_filter not in ('呼吸系统', '循环系统', '心血管系统', '消化系统',
+                                    'respiratory', 'circulatory', 'cardiovascular', 'digestive', 'general'):
+            return jsonify(success=False, error='invalid_disease'), 400
 
-        city = sanitize_input(data.get('city'), max_length=100)
-        city = normalize_location_name(city) if city else ''
+        community_service = get_community_service()
+        city = data.get('city')
+        recognized_city = _warning_service.reference_location(city)
+        city = normalize_location_name(city) if recognized_city else ''
 
         # 客户端天气仅供测试注入。生产风险结论必须读取服务端规范缓存，
         # 避免客户端仅声明 data_source=QWeather 就伪造数据来源。
@@ -915,8 +797,6 @@ def _api_community_risk_map_v2():
         )
         if allow_test_weather:
             weather_data = dict(data['weather'])
-            if 'temperature' not in weather_data:
-                weather_data['temperature'] = 20
         else:
             canonical_location = (
                 current_app.config.get('QWEATHER_CANONICAL_LOCATION')
@@ -934,12 +814,16 @@ def _api_community_risk_map_v2():
                 city = normalize_location_name(default_city)
             try:
                 weather_data, _ = get_weather_with_cache(canonical_location)
-            except (ValueError, TypeError, RuntimeError, OSError) as exc:
-                logger.warning("Community risk map canonical weather unavailable: %s", exc)
+            except (ValueError, TypeError, RuntimeError, OSError):
+                logger.warning("社区地图的公共气象点暂不可用")
                 weather_data = {}
 
+        rejected_mock = isinstance(weather_data, dict) and weather_data.get('is_mock') is True
+        weather_data = validated_reference_weather(weather_data, utcnow())
+        if rejected_mock:
+            weather_data = {'is_mock': True}
         invalid_weather_response = _validate_qweather_for_risk(weather_data, 'community_risk_map_v2')
-        screening_only = invalid_weather_response is not None
+        screening_only = invalid_weather_response is not None or _is_anonymous_or_guest()
         signature_builder = getattr(community_service, 'get_ranking_input_signature', None)
         ranking_input_signature = signature_builder() if callable(signature_builder) else ''
 
@@ -984,22 +868,51 @@ def _api_community_risk_map_v2():
                 'message': '社区分析暂时不可用，请稍后再试。',
             }), 503
 
-        return jsonify({
+        if _is_anonymous_or_guest() and result.get('ranking_mode') != 'exploratory_geospatial_screening':
+            return jsonify(success=False, error='community_risk_unavailable'), 503
+        metadata = result.get('ranking_metadata', {})
+        macro = result.get('macro_weather', {})
+        suggestions = []
+        latest = validated_reference_weather(weather_data, utcnow())
+        if result.get('ranking_mode') == 'exploratory_geospatial_screening':
+            # 筛查缓存可跨气象时刻复用。单独复核当次公共点，不修改缓存或发布临床模型输出。
+            fields = _public_weather_fields(latest)
+            available = fields['temperature'] is not None and fields['observed_at'] is not None
+            reference = {
+                key: fields[key] for key in (
+                    'temperature', 'temperature_unit', 'data_source', 'observed_at', 'observed_at_kind',
+                )
+            } if available else None
+            metadata = dict(metadata, weather_context_available=available, current_reference=reference)
+            macro = {
+                'available': available, 'temperature': fields['temperature'] if available else None,
+                'rr': None, 'rr_available': False, 'lag_temperatures_used': 0,
+                'used_in_ranking': False, 'role': 'context_only' if available else 'unavailable',
+            }
+        elif (target_date == today_local() and is_qweather_production_ready(latest)
+              and latest.get('observed_at') == result.get('action_observed_at')):
+            suggestions = result.get('management_suggestions', [])
+        response = jsonify({
             'success': True,
             'cache_hit': cache_hit,
+            # 兼容旧客户端提交的 city，明确响应覆盖范围，绝不回显未知地点。
+            'reference_location': DEFAULT_CITY_LABEL,
+            'requested_city_ignored': 'city' in data and not recognized_city,
             'ranking_mode': result.get('ranking_mode'),
             'ranking_status': result.get('ranking_status'),
-            'ranking_metadata': result.get('ranking_metadata', {}),
+            'ranking_metadata': metadata,
             'map_data': result.get('map_data', {}),
             'rankings': result.get('rankings', []),
             'summary': result.get('summary', {}),
-            'macro_weather': result.get('macro_weather', {}),
+            'macro_weather': macro,
             'layers': result.get('layers', {}),
             'impact_likelihood_matrix': result.get('impact_likelihood_matrix', {}),
             'equity_stratification': result.get('equity_stratification', {}),
             'methodology': result.get('methodology', []),
-            'management_suggestions': result.get('management_suggestions', [])
+            'management_suggestions': suggestions
         })
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
     except API_EXCEPTIONS as exc:
         return handle_api_exception(exc, "社区风险地图生成失败", log=logger)
 
@@ -1024,11 +937,12 @@ def _api_community_vulnerability(community_name):
     try:
         from services.community_risk_service import get_community_service
 
-        community_service = get_community_service()
+        rich = _viewer_can_see_community_demographics()
+        community_service = get_community_service(include_residents=rich)
         profile = community_service.get_community_profile(community_name)
 
         if profile:
-            if _is_anonymous_or_guest():
+            if not rich:
                 # 禁止完整 profile；403 仅 name+level 摘要
                 summary = _community_vulnerability_summary(
                     profile, community_name
@@ -1039,10 +953,9 @@ def _api_community_vulnerability(community_name):
                     'message': '登录后可查看完整社区画像',
                     'community': summary,
                 }), 403
-            return jsonify({
-                'success': True,
-                'community': profile
-            })
+            response = jsonify(success=True, community=profile)
+            response.headers['Cache-Control'] = 'private, no-store'
+            return response
         else:
             return jsonify({'success': False, 'error': '社区未找到'})
     except API_EXCEPTIONS as exc:
@@ -1069,18 +982,18 @@ def _api_community_list():
     try:
         from services.community_risk_service import get_community_service
 
-        community_service = get_community_service()
+        rich = _viewer_can_see_community_demographics()
+        community_service = get_community_service(include_residents=rich)
         communities = community_service.get_all_communities()
 
-        if _is_anonymous_or_guest():
+        if not rich:
             communities = [
                 _redact_community_list_item(c) for c in communities
             ]
 
-        return jsonify({
-            'success': True,
-            'communities': communities
-        })
+        response = jsonify(success=True, communities=communities)
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
     except API_EXCEPTIONS as exc:
         return handle_api_exception(exc, "社区列表获取失败", log=logger)
 
@@ -1098,49 +1011,10 @@ def api_community_list():
 # ======================== 慢病风险预测API ========================
 
 def _api_chronic_individual():
-    """个体慢病风险预测"""
-    try:
-        from services.chronic_risk_service import get_chronic_service
+    """本人照护清单与可核实的人群温度情景。"""
+    from services.chronic_guidance import chronic_api_response
 
-        chronic_service = get_chronic_service()
-
-        data = request.get_json() or {}
-
-        # 用户信息
-        user_info = {
-            'age': data.get('age') or current_user.age or 50,
-            'gender': data.get('gender') or current_user.gender or '未知',
-            'chronic_diseases': data.get('chronic_diseases') or (
-                safe_json_loads(current_user.chronic_diseases, [])
-            )
-        }
-
-        # 生产慢病风险只读服务端 canonical 天气。
-        weather_data = _server_weather_for_risk(data)
-
-        invalid_weather_response = _validate_qweather_for_risk(
-            weather_data,
-            'chronic_individual',
-            require_air_quality=True,
-        )
-        if invalid_weather_response:
-            return invalid_weather_response
-
-        # 预测
-        result = chronic_service.predict_individual_risk(user_info, weather_data)
-
-        if not current_app.config.get('FEATURE_EXPLAIN_OUTPUT'):
-            if isinstance(result, dict):
-                result.pop('explain', None)
-                result.pop('rule_version', None)
-                result.pop('triggered_rules', None)
-
-        return jsonify({
-            'success': True,
-            'result': result
-        })
-    except API_EXCEPTIONS as exc:
-        return handle_api_exception(exc, "个体慢病风险预测失败", log=logger)
+    return chronic_api_response(population=False, fetch=get_weather_with_cache)
 
 
 @login_required
@@ -1155,34 +1029,10 @@ def api_chronic_individual():
 
 
 def _api_chronic_population():
-    """人群分层慢病风险预测"""
-    try:
-        from services.chronic_risk_service import get_chronic_service
+    """县级人群参考。没有分层依据时不报告年龄组或病种排名。"""
+    from services.chronic_guidance import chronic_api_response
 
-        chronic_service = get_chronic_service()
-
-        data = request.get_json() or {}
-
-        # 生产人群风险只读服务端 canonical 天气。
-        weather_data = _server_weather_for_risk(data)
-
-        invalid_weather_response = _validate_qweather_for_risk(
-            weather_data,
-            'chronic_population',
-            require_air_quality=True,
-        )
-        if invalid_weather_response:
-            return invalid_weather_response
-
-        # 预测
-        result = chronic_service.predict_population_risk({}, weather_data)
-
-        return jsonify({
-            'success': True,
-            'result': result
-        })
-    except API_EXCEPTIONS as exc:
-        return handle_api_exception(exc, "人群慢病风险预测失败", log=logger)
+    return chronic_api_response(population=True, fetch=get_weather_with_cache)
 
 
 def api_v1_chronic_population():
@@ -1198,63 +1048,77 @@ def api_chronic_population():
 # ======================== AI问答API ========================
 
 def _api_ai_ask():
-    """AI问答接口"""
+    """先给出本地紧急和用药核对提示，外部问答不参与分流。"""
+    from services.ai_question_service import AIQuestionService, local_safety_answer
+    from services.emergency_triage import triage_symptoms
+
+    def reply(payload, code=200):
+        result = jsonify(payload)
+        result.headers['Cache-Control'] = 'private, no-store'
+        return result, code
+
     try:
-        from services.ai_question_service import AIQuestionService
-        data = request.get_json() or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get('question'), str):
+            return reply(dict(success=False, error='invalid_input'), 400)
+        raw = data['question'].strip()
+        limit = current_app.config.get('AI_QUESTION_MAX_LENGTH', 800)
+        # 不把截断后的问题发给问答服务，避免把句尾的风险线索或否定词剪掉。
+        if not raw:
+            return reply(dict(success=False, error='问题不能为空'))
+        if len(raw) > limit:
+            return reply(dict(success=False, error='问题过长，请只写一般天气问题。如有紧急表现，请立即拨打 120。'), 400)
+        question = sanitize_input(raw, max_length=limit)
+        if not question:
+            return reply(dict(success=False, error='问题不能为空'))
+
+        triage = triage_symptoms(question) if current_app.config.get('FEATURE_EMERGENCY_TRIAGE') else None
+        if triage and triage.get('is_emergency'):
+            guidance = '紧急时先拨打 120。可请身边的人协助联系当地乡镇卫生院或县医院，不要为等待回电延误呼救。'
+            triage['actions'] = [*triage['actions'], guidance]
+            triage['emergency_contacts'] = {'emergency_number': '120', 'local_clinic_guidance': guidance}
+            # 站内提示只保留固定文案，不记录提问、关键词或诊断。写入失败也应立即显示行动。
+            try:
+                create_notification(
+                    current_user.id, title='问答安全提醒', message=guidance,
+                    level='danger', category='triage', meta={'emergency_number': '120'},
+                )
+            except Exception:
+                db.session.rollback()
+                logger.warning("站内提示暂不可用，已保留本地安全说明")
+            return reply(dict(success=True, answer=' '.join(triage['actions']), triage=triage, local_guidance=True))
+
+        # 过滤前后各核对一次，不把包含敏感内容的原始提问写入日志或回传。
+        local = local_safety_answer(raw) or (local_safety_answer(question) if question != raw else None)
+        if local:
+            return reply(dict(success=True, answer=local, local_guidance=True))
 
         api_key = (current_app.config.get('SILICONFLOW_API_KEY') or '').strip()
         allowed_models = current_app.config.get('AI_ALLOWED_MODELS', []) or []
         if not api_key or not allowed_models:
-            return jsonify({
-                'success': False,
-                'error': 'ai_service_unavailable',
+            return reply({
+                'success': False, 'error': 'ai_service_unavailable',
                 'message': 'AI 服务当前未配置，请稍后再试。',
-            }), 503
-
-        question = data.get('question', '')
-        # 降低 AI 问答最大长度，防止滥用和费用激增
-        # 可通过环境变量 AI_QUESTION_MAX_LENGTH 覆盖（默认 800）
-        max_question_len = current_app.config.get('AI_QUESTION_MAX_LENGTH', 800)
-        question = sanitize_input(question, max_length=max_question_len)
+            }, 503)
         model = data.get('model')
-
         if model not in allowed_models:
-            return jsonify({'success': False, 'error': '模型不可用'})
-        if not question:
-            return jsonify({'success': False, 'error': '问题不能为空'})
-
-        api_base = current_app.config.get('SILICONFLOW_API_BASE')
+            return reply(dict(success=False, error='模型不可用'))
         service = AIQuestionService(
-            api_key,
-            api_base,
-            allowed_models,
+            api_key, current_app.config.get('SILICONFLOW_API_BASE'), allowed_models,
             connect_timeout=current_app.config.get('AI_CONNECT_TIMEOUT', 8),
             read_timeout=current_app.config.get('AI_READ_TIMEOUT', 60),
             retries=current_app.config.get('AI_REQUEST_RETRIES', 1),
             max_tokens=current_app.config.get('AI_MAX_TOKENS', 800)
         )
         answer = service.ask(question, model)
-        triage = None
-        if current_app.config.get('FEATURE_EMERGENCY_TRIAGE'):
-            from services.emergency_triage import triage_symptoms
-            triage = triage_symptoms(question)
-            if triage.get('is_emergency'):
-                create_notification(
-                    current_user.id,
-                    title='AI问答紧急提醒',
-                    message='AI问答中出现紧急症状关键词，请优先就医或联系家属。',
-                    level='danger',
-                    category='triage',
-                    meta={'matched_keywords': triage.get('matched_keywords', [])}
-                )
-
         payload = {'success': True, 'answer': answer}
         if triage is not None:
+            triage['emergency_fallback_hint'] = '如正出现紧急情况，请直接拨打 120。'
             payload['triage'] = triage
-        return jsonify(payload)
-    except API_EXCEPTIONS as exc:
-        return handle_api_exception(exc, "AI问答失败", log=logger)
+        return reply(payload)
+    except API_EXCEPTIONS:
+        logger.warning("问答服务未返回可用结果")
+        return reply(dict(success=False, error='问答暂不可用。如有紧急表现，请立即拨打 120。'), 503)
 
 
 @login_required
@@ -1295,98 +1159,211 @@ def api_chronic_rules_version():
 
 # ======================== 综合预警API ========================
 
+_CAP_SEVERITY_ORDER = {
+    'Extreme': 4,
+    'Severe': 3,
+    'Moderate': 2,
+    'Minor': 1,
+}
+
+
+def _warning_cap_severity(warning):
+    """仅接受预警原文的 CAP 严重度。颜色、站内等级或旧投递均不得补算。"""
+    if not isinstance(warning, dict) or warning.get('phase') != 'active':
+        return None
+    severity = warning.get('severity')
+    provenance = warning.get('cap_provenance') or {}
+    if provenance.get('severity_source') != 'upstream_cap':
+        return None
+    return severity if severity in _CAP_SEVERITY_ORDER else None
+
+
+def _comprehensive_estimates(forecast, today, meta):
+    """只读同一批七日天气的暴露分和逐日信号。门诊估计只在单独的授权界面展示。"""
+    from services.forecast_cards import build_forecast_cards
+    from services.forecast_service import get_forecast_service, role_cards
+
+    estimates, _ = get_forecast_service().generate_7day_forecast(
+        forecast, start_date=today, context={'forecast_meta': meta},
+    )
+    cards = build_forecast_cards(forecast, estimates, today)
+    if len(cards) != 7 or not all(row['risk_available'] for row in cards):
+        return None
+    # 重建白名单，并从原始日预报生成行动文字，不把任意返回值或调试信息透传给旧端。
+    days = [{
+        'date': row['full_date'], 'low': entry['temperature_min'], 'high': entry['temperature_max'],
+        'exposure_score': row['risk_score'], 'level': row['risk_level'], 'signals': row['signals'],
+    } for row, entry in zip(cards, forecast)]
+    return {
+        'weather_available': True, 'clinical_available': False, 'scope': 'weather_exposure',
+        'forecast_period': {'start': days[0]['date'], 'end': days[-1]['date']},
+        'high_exposure_days': sum(row['level'] == 'high' for row in days),
+        'weather_attention_dates': [row['date'] for row in days if row['signals']],
+        'source': meta['source'], 'update_time': meta['update_time'],
+        'update_time_kind': meta['update_time_kind'], 'days': days, 'role_action_cards': role_cards(days),
+    }
+
+
+def _alert_forecast(point):
+    """优先完整一周。若只有较短的已核实批次，保留可用的单日和准备信息。"""
+    best = ([], {}, None)
+    for source, fetch in (('QWeather', get_qweather_forecast_with_cache),
+                          ('Open-Meteo', get_openmeteo_forecast_with_cache)):
+        try:
+            rows, _, meta = fetch(DEFAULT_CITY_LABEL, days=7)
+            valid = verified_forecast(rows, meta, point, utcnow(), limit=7, source=source)
+            if len(valid) > len(best[0]):
+                best = (rows, meta, source)
+                if len(valid) == 7:
+                    break
+        except Exception:
+            db.session.rollback()
+            logger.warning("综合预警日预报暂不可用，source=%s", source)
+    return best
+
+
 def _api_comprehensive_alert():
-    """获取综合健康预警"""
+    """当前天气、日预报和官方消息分别核验。家庭能读取每一条有效信息。"""
+    from core.heat_inputs import LOCAL, parse_stamp
+    from services.reference_weather import validated_reference_weather
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False, error='invalid_payload'), 400
+    city = data.get('city')
+    if city is None or city == '':
+        city = get_user_location_value()
+    if not isinstance(city, str) or not city.strip() or len(city) > 100:
+        return jsonify(success=False, error='invalid_city'), 400
+    city = city.strip()
+    in_area = _warning_service.reference_location(city)
+    point = current_app.config.get('QWEATHER_CANONICAL_LOCATION') or current_app.config.get('DEFAULT_LOCATION')
+    raw, forecast, meta, source, summary = None, [], {}, None, None
+    today = today_local()
+    if in_area:
+        try:
+            raw, _ = get_weather_with_cache(DEFAULT_CITY_LABEL)
+        except Exception:
+            db.session.rollback()
+            logger.warning("综合预警实况暂不可用")
+        forecast, meta, source = _alert_forecast(point)
+        if len(forecast) == 7:
+            try:
+                summary = _comprehensive_estimates(forecast, today, meta)
+            except Exception:
+                db.session.rollback()
+                logger.warning("综合预警的七日暴露对照暂不可用")
+
+    # 最后读取快照，防止计算期间过期、撤销或换日。
+    snapshot = _warning_service.reference_snapshot(city, clock=utcnow)
+    active = [row for row in snapshot['warnings'] if row['phase'] == 'active']
+    upcoming = [row for row in snapshot['warnings'] if row['phase'] == 'upcoming']
+    highest = max((_warning_cap_severity(row) for row in active),
+                  key=lambda key: _CAP_SEVERITY_ORDER.get(key, 0), default=None)
+    now = utcnow()
+    local_day = now.astimezone(LOCAL).date()
     try:
-        from services.dlnm_risk_service import get_dlnm_service
-        from services.forecast_service import get_forecast_service
-        from services.community_risk_service import get_community_service
-
-        dlnm = get_dlnm_service()
-        forecast_service = get_forecast_service()
-        community_service = get_community_service()
-
-        data = request.get_json() or {}
-        city = sanitize_input(data.get('city'), max_length=100)
-        if city:
-            city = normalize_location_name(city)
-        elif current_user.is_authenticated:
-            city = ensure_user_location_valid()
-        else:
-            city = current_app.config.get('DEFAULT_CITY', DEFAULT_CITY_LABEL) or DEFAULT_CITY_LABEL
-
-        # 获取当前天气
-        current_weather, _ = get_weather_with_cache(city)
-        invalid_weather_response = _validate_qweather_for_risk(
-            current_weather,
-            'comprehensive_alert',
-            require_air_quality=True,
-        )
-        if invalid_weather_response:
-            return invalid_weather_response
-        temperature = current_weather.get('temperature', 20)
-
-        # 计算当前风险
-        rr, _ = dlnm.calculate_rr(temperature)
-        extreme_events = dlnm.identify_extreme_weather_events(temperature)
-
-        # 获取7天预报：综合预警只使用和风天气，避免 mock 或融合缓存抬高风险。
-        weather_forecast, _, forecast_meta = get_qweather_forecast_with_cache(city, days=7)
-        forecast_temps = [f for f in weather_forecast if isinstance(f, dict)]
-        if len(forecast_temps) != 7:
-            logger.warning(
-                "综合预警和风7日预报不可用: city=%s count=%s meta=%s",
-                city,
-                len(forecast_temps),
-                forecast_meta,
-            )
-            return jsonify({
-                'success': False,
-                'error': 'forecast_data_incomplete',
-                'message': '和风天气预报数据不完整，暂无法生成综合预警'
-            }), 503
-        forecasts, summary = forecast_service.generate_7day_forecast(
-            forecast_temps,
-            start_date=today_local(),
-            context={
-                'aqi': current_weather.get('aqi'),
-                'pm25': current_weather.get('pm25'),
-            },
-        )
-
-        # 社区风险
-        community_result = community_service.generate_community_risk_map(current_weather)
-
-        # 综合预警级别（蓝/黄/橙/红）
-        if rr >= 1.4 or summary['high_risk_days'] >= 3:
-            alert_level = 'red'
-            alert_text = '红色预警'
-        elif rr >= 1.25 or summary['high_risk_days'] >= 2:
-            alert_level = 'orange'
-            alert_text = '橙色预警'
-        elif rr >= 1.1 or summary['high_risk_days'] >= 1:
-            alert_level = 'yellow'
-            alert_text = '黄色预警'
-        else:
-            alert_level = 'blue'
-            alert_text = '蓝色预警'
-
-        return jsonify({
-            'success': True,
-            'alert': {
-                'level': alert_level,
-                'text': alert_text,
-                'rr': round(rr, 3),
-                'extreme_events': extreme_events
-            },
-            'current_weather': current_weather,
-            'forecast_summary': summary,
-            'community_summary': community_result['summary'],
-            'top_risk_communities': community_result['rankings'][:3],
-            'recommendations': summary['recommendations']
-        })
-    except API_EXCEPTIONS as exc:
-        return handle_api_exception(exc, "综合预警生成失败", log=logger)
+        clean = validated_reference_weather(raw, now) if in_area else {}
+    except Exception:
+        clean = {}
+        logger.warning("综合预警的当前天气字段无法核实")
+    fields = _public_weather_fields(clean) if clean else {}
+    stamp = parse_stamp(fields.get('observed_at'))
+    # 午夜前的实况不作为新一天的天气信号。
+    observation = fields if (stamp and stamp.astimezone(LOCAL).date() == local_day
+                             and fields.get('temperature') is not None) else None
+    daily, daily_source = None, None
+    if fields.get('temperature_max') is not None:
+        daily = (fields['temperature_min'], fields['temperature_max'], parse_stamp(fields['temperature_range_updated_at']))
+        daily_source = fields['data_source']
+    verified_days = verified_forecast(forecast, meta, point, now, limit=7, source=source) if source else []
+    if len(verified_days) != 7 or today != local_day:
+        summary = None
+    conflict = revision = False
+    if verified_days:
+        issued = parse_stamp(meta['update_time'])
+        revision = bool(daily and daily_source == source and issued != daily[2]
+                        and tuple(daily[:2]) != verified_days[0])
+        # 不拿抓取时间与另一提供方的起报时间比新旧。跨来源时当日范围取选定的预报批次。
+        if not daily or daily_source != source or issued > daily[2]:
+            daily, daily_source = (*verified_days[0], issued), source
+        elif issued == daily[2] and tuple(daily[:2]) != verified_days[0]:
+            daily, daily_source, summary, conflict = None, None, None, True
+    # 最高和最低可由不同来源触发。按提示记录，不能把实况也归给备用日预报。
+    from core.heat_inputs import HOT_DAY_C, COLD_DAY_C
+    evidence = []
+    if observation:
+        evidence.append((observation['data_source'], observation['temperature'], observation['temperature']))
+    if daily:
+        evidence.append((daily_source, daily[0], daily[1]))
+    signal_sources = {}
+    for key, matches in (('heat', [src for src, _, hi in evidence if hi >= HOT_DAY_C]),
+                         ('cold', [src for src, lo, _ in evidence if lo <= COLD_DAY_C])):
+        if matches:
+            signal_sources[key] = list(dict.fromkeys(matches))
+    sources = {src for src, _, _ in evidence}
+    signals = list(signal_sources)
+    preparation = (forecast_preparation(forecast, meta, point, now, source=source)
+                   if verified_days and not conflict else None)
+    if observation:
+        # 当前天气不重复给出另一版日预报，避免旧端同时出现两个互相冲突的极值。
+        observation = {k: v for k, v in observation.items()
+                       if not k.startswith('temperature_range_') and k not in ('temperature_min', 'temperature_max')}
+    # 仅活动中的明确严重程度能点亮旧端的颜色。七日分和临床复核都不映射成当下的预警。
+    gate = apply_cap_idempotent_gate(base_tier=None, cap_severity=highest)
+    tier_to_level = {4: ('red', '红色'), 3: ('orange', '橙色'), 2: ('yellow', '黄色'), 1: ('blue', '蓝色')}
+    level, label = tier_to_level.get(gate['final_tier'], (None, None))
+    if label:
+        text = '站内行动等级 · ' + label
+    elif active:
+        text = '有已生效的官方预警，请查看原文'
+    elif upcoming:
+        text = '有尚未生效的官方预警，请核对时间'
+    elif snapshot['changes']:
+        text = '收到预警撤销通知，请核对最新发布'
+    elif signals:
+        text = '请核对当天冷热提示与出行时段'
+    elif summary:
+        text = '可查看七日天气和出行安排'
+    else:
+        text = '站内行动等级暂不可用'
+    has_official = snapshot['status'] != 'unavailable'
+    usable = bool(has_official or observation or daily or summary)
+    problem = ('location_out_of_scope' if not in_area else 'conflicting_forecast' if conflict else
+               'estimate_unavailable' if len(verified_days) == 7 else
+               'forecast_data_incomplete' if evidence else 'weather_unavailable')
+    roles = (summary or {}).get('role_action_cards', {})
+    response = {
+        'success': usable,
+        'partial': usable and not (summary and has_official and observation),
+        'estimate_status': 'weather_reference_only' if summary else problem,
+        'clinical_available': False,
+        'official_snapshot': snapshot,
+        'weather_actions': {
+            'signals': signals, 'is_official': False, 'range_conflict': conflict,
+            'source': 'mixed' if len(sources) > 1 else next(iter(sources), None),
+            'range_revision': revision, 'signal_sources': signal_sources,
+            'location': snapshot['location'],
+            'daily_range': {'min': daily[0], 'max': daily[1], 'updated_at': daily[2].isoformat(),
+                            'date': local_day.isoformat(), 'source': daily_source,
+                            'time_kind': 'retrieved' if daily_source == 'Open-Meteo' else 'provider'} if daily else None,
+            'preparation': preparation[2] if preparation else None,
+            'preparation_source': source if preparation else None,
+        },
+        'alert': {
+            'level': level, 'text': text, 'is_official': False, 'basis': 'active_cap_severity' if label else None,
+            'rr': None, 'extreme_events': [], 'cap_gate': gate,
+            'official_warnings': active, 'upcoming_warnings': upcoming, 'warning_changes': snapshot['changes'],
+        },
+        'current_weather': observation, 'forecast_summary': summary or {},
+        'community_summary': {}, 'top_risk_communities': [],
+        'recommendations': [row['action'] for row in roles.get('resident', [])],
+    }
+    if not usable:
+        response.update(error=problem, message='暂时无法核实该地点的天气与预警，请查看当地最新发布。')
+    result = jsonify(response)
+    result.headers['Cache-Control'] = 'private, no-store'
+    return result, 200 if usable else 503
 
 
 def api_v1_comprehensive_alert():

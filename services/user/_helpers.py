@@ -3,15 +3,17 @@
 import json
 from datetime import timedelta
 
-from flask import url_for
+from flask import current_app, has_app_context, url_for
 from flask_login import current_user
 
 from core.extensions import db
+from core.heat_inputs import heat_notice, outdoor_notices
+from core.notifications import create_notification
 from core.security import hash_short_code
 from core.time_utils import now_local, today_local, utcnow, ensure_utc_aware
 from core.weather import is_demo_mode
-from core.db_models import CommunityDaily, DailyStatus, Pair
-from services.action_events import fill_community_daily_action_columns
+from core.db_models import CommunityDaily, DailyStatus, Notification, Pair, User
+from services.action_events import fill_community_daily_action_columns, pair_hash
 from utils.parsers import safe_json_loads
 
 from ._common import (
@@ -19,6 +21,7 @@ from ._common import (
     ANNOUNCE_SOURCE_LINES,
     AUTO_ESCALATE_AFTER,
     AUTO_ESCALATE_STAGE,
+    RELAY_STAGE_LABELS,
     _action_plan,
     _generate_elder_code,
     _generate_short_code,
@@ -30,12 +33,95 @@ from ._common import (
 _MISSING = object()
 
 
+def _notify_community_escalation(statuses, status_date):
+    """求助或行动链升级至 backup/community 时向对应社区账号写入去重站内 Notification。"""
+    if not statuses or not (has_app_context() and current_app.config.get('FEATURE_NOTIFICATIONS')):
+        return 0
+    backup_rank = _relay_stage_rank('backup')
+    by_community = {}
+    for status in statuses:
+        if not status or getattr(status, 'closed_at', None):
+            continue
+        comm = getattr(status, 'community_code', None)
+        if not comm:
+            continue
+        if _relay_stage_rank(getattr(status, 'relay_stage', None)) < backup_rank:
+            continue
+        by_community.setdefault(comm, []).append(status)
+    if not by_community:
+        return 0
+
+    sent_count = 0
+    for comm_code, comm_statuses in by_community.items():
+        community_users = User.query.filter(
+            User.role == 'community',
+            User.authorized_community == comm_code,
+        ).all()
+        if not community_users:
+            continue
+        action_url = f'/community/{comm_code}'
+        try:
+            action_url = url_for('user.community_detail', community_code=comm_code)
+        except Exception:
+            pass
+        for cu in community_users:
+            existing = Notification.query.filter_by(
+                user_id=cu.id,
+                category='community_escalation',
+            ).all()
+            seen_keys = set()
+            for item in existing:
+                meta = safe_json_loads(getattr(item, 'meta', None), {})
+                if isinstance(meta, dict):
+                    seen_keys.add((
+                        meta.get('pair_hash'),
+                        meta.get('relay_stage'),
+                        meta.get('status_date'),
+                    ))
+            for status in comm_statuses:
+                p_hash = pair_hash(status.pair_id)
+                stage = getattr(status, 'relay_stage', None) or 'backup'
+                date_str = (getattr(status, 'status_date', None) or status_date).isoformat()
+                dedupe_key = (p_hash, stage, date_str)
+                if dedupe_key in seen_keys:
+                    continue
+                stage_label = RELAY_STAGE_LABELS.get(stage, stage)
+                is_help = bool(getattr(status, 'help_flag', False))
+                title = '社区求助升级提醒' if is_help else '行动升级跟进提醒'
+                message = (
+                    f'{comm_code} 有配对（编号 {p_hash}）'
+                    f'{"发起求助并" if is_help else ""}升级至「{stage_label}」，请及时查看处理。'
+                )
+                created = create_notification(
+                    cu.id,
+                    title=title,
+                    message=message,
+                    level=('danger' if (is_help or stage == 'emergency') else 'warning'),
+                    category='community_escalation',
+                    member_id=None,
+                    action_url=action_url,
+                    meta={
+                        'type': 'community_escalation',
+                        'community_code': comm_code,
+                        'pair_hash': p_hash,
+                        'relay_stage': stage,
+                        'status_date': date_str,
+                        'help_flag': is_help,
+                    },
+                )
+                if created is not None:
+                    seen_keys.add(dedupe_key)
+                    sent_count += 1
+    return sent_count
+
+
 def _auto_escalate_overdue_statuses(statuses, status_date, target_stage=AUTO_ESCALATE_STAGE):
     if not statuses:
         return 0
     now = utcnow()
     target_rank = _relay_stage_rank(target_stage)
     updated_communities = set()
+    escalated_statuses = []
     updated_count = 0
     for status in statuses:
         if status.confirmed_at:
@@ -49,11 +135,13 @@ def _auto_escalate_overdue_statuses(statuses, status_date, target_stage=AUTO_ESC
             continue
         status.relay_stage = target_stage
         updated_communities.add(status.community_code)
+        escalated_statuses.append(status)
         updated_count += 1
     if updated_communities:
         db.session.commit()
         for code in updated_communities:
             _refresh_community_daily(code, status_date)
+        _notify_community_escalation(escalated_statuses, status_date)
     return updated_count
 
 def _build_recent_series(pair_id, days=7):
@@ -115,94 +203,45 @@ def _build_outreach_suggestions(total_people, confirmed_count, help_count, escal
     return suggestions[:3]
 
 
-def _personalized_care_notes(chronic_diseases):
-    diseases = chronic_diseases or []
-    text = '、'.join([d for d in diseases if d])
-    if not text:
-        return []
-    notes = [f'慢病提示（可选登记）：{text}']
-    # Light personalization only; avoid medical claims.
-    cold_sensitive = any('呼吸' in d or '慢阻肺' in d or '支气管' in d for d in diseases)
-    heat_sensitive = any('高血压' in d or '冠心病' in d or '脑卒中' in d for d in diseases)
-    if cold_sensitive:
-        notes.append('寒冷时更要注意保暖、减少外出，预防感冒与呼吸道不适。')
-    if heat_sensitive:
-        notes.append('高温时注意补水、避免暴晒和剧烈活动，留意头晕胸闷等不适。')
-    return notes
-
-
-def _build_caregiver_message(pair, alert_kind=None, weather_data=None, member=None, action_link=None):
-    """Build a one-click message the caregiver can forward to the elder."""
-    weather_data = weather_data or {}
-    location = (getattr(pair, 'location_query', None) or getattr(pair, 'community_code', None) or '').strip()
-    elder_name = getattr(member, 'name', None) if member else None
-    relation = (getattr(member, 'relation', None) or '').strip() if member else ''
-
-    # Pick a natural address term.
-    address = '你'
-    if relation in ('母亲', '妈妈', '妈'):
-        address = '妈'
-    elif relation in ('父亲', '爸爸', '爸'):
-        address = '爸'
-    elif elder_name:
-        address = elder_name
-
-    try:
-        tmax = weather_data.get('temperature_max')
-        tmin = weather_data.get('temperature_min')
-        tmax_s = f"{float(tmax):.0f}" if tmax is not None else None
-        tmin_s = f"{float(tmin):.0f}" if tmin is not None else None
-    except Exception:
-        tmax_s = None
-        tmin_s = None
-
+def _build_caregiver_message(pair, alert_kind=None, weather_data=None, member=None, action_link=None, heat_result=None):
+    """家属转发草稿。只引用已核验天气，不转发健康档案原文或姓名。"""
     if not action_link:
         action_link = url_for('public.elder_entry', short_code=pair.short_code, _external=True)
-
-    lines = []
-    if alert_kind == 'cold':
-        lines.append('【寒潮行动提醒】')
-        summary = f'{address}，我看到你那边今天可能比较冷'
-        if tmin_s is not None:
-            summary += f'（最低约 {tmin_s}°C）'
-        summary += '。'
-        lines.append(summary)
-        lines.append('建议：尽量少出门，外出注意保暖防滑；室内注意保暖，别受凉。')
-    elif alert_kind == 'heat':
-        lines.append('【高温行动提醒】')
-        summary = f'{address}，我看到你那边今天可能会很热'
-        if tmax_s is not None:
-            summary += f'（最高约 {tmax_s}°C）'
-        summary += '。'
-        lines.append(summary)
-        lines.append('建议：避开中午外出，多喝水；室内开风扇/空调或找阴凉处休息。')
-    else:
-        lines.append('【日常提醒】')
-        lines.append(f'{address}，我这边看看你那边天气有变化，注意劳逸结合，出门记得带水/外套。')
-
-    if location:
-        lines.append(f'地点：{location}')
-
-    chronic_diseases = safe_json_loads(getattr(member, 'chronic_diseases', None), []) if member else []
-    lines.extend(_personalized_care_notes(chronic_diseases))
-
-    lines.append('说明：这是行动提醒，不提供医疗诊断/治疗建议；如明显不适请及时就医。')
+    relation = (getattr(member, 'relation', None) or '').strip() if member else ''
+    address = ('妈' if relation in ('母亲', '妈妈', '妈') else
+               '爸' if relation in ('父亲', '爸爸', '爸') else '您')
+    result = heat_result if isinstance(heat_result, dict) else {}
+    # 消息中的高低温提示分别取证，旧的 alert_kind 不足以证明当前达线。
+    hot = heat_notice(weather_data)
+    outdoor = outdoor_notices(weather_data)
+    active = result.get('active_hazards') or []
+    lines = ['【天气行动提醒】', f'{address}，出门前我们一起看看往返天气，约好联系时间。']
+    if hot:
+        lines.append(hot)
+    lines.extend(outdoor.values())
+    if 'air' in active:
+        lines.append('请先查看当地空气质量提示，考虑调整户外活动和开窗时间。')
+    if hot or 'heat' in active:
+        lines.append('准备好凉爽的休息环境。先核对室温，不要只靠风扇降温。饮水有医嘱时按医嘱安排。')
+    if not hot and not outdoor and not active:
+        lines.append('出发前再查当地最新预警，临时需要接送就告诉我。')
+    lines.append('如有明显不适，请及时寻求帮助。')
     lines.append(f'（可选）行动页：{action_link}  短码：{pair.short_code}')
-    return '\n'.join([line for line in lines if line])
+    return '\n'.join(lines)
 
 
-def _build_community_message(community_code, risk_label, resources):
+def _build_community_message(community_code, risk_label, resources, *, heat_result=None):
     action_link = url_for('public.action_check', _external=True)
     lines = [
-        '【社区高温行动提醒】',
+        '【社区天气行动提醒】',
         f'社区：{community_code}',
-        f'今日热风险：{risk_label}',
+        f'今日天气行动参考：{risk_label}',
         '行动建议（非医疗诊断/治疗）：'
     ]
-    for item in _action_plan(risk_label):
+    for item in _action_plan(risk_label, heat_result=heat_result):
         lines.append(f'- {item["title"]}：{item["detail"]}')
-    if resources:
-        lines.append('附近避暑点可参考：')
+    if resources and 'heat' in ((heat_result or {}).get('active_hazards') or []):
+        lines.append('避暑点候选，出发前请先核实是否开放。')
         for item in resources[:3]:
             name_line = f'- {item.name}'
             if item.address_hint:
@@ -219,7 +258,7 @@ def _build_announce_message(title, location, risk_label, actions, extra_lines=No
     lines = [
         f'【{title}】',
         f'地点：{location}',
-        f'今日热风险：{risk_label}'
+        f'今日天气行动参考：{risk_label}'
     ]
     if extra_lines:
         lines.extend(extra_lines)
@@ -338,6 +377,16 @@ def _build_community_snapshot(community_code, status_date, record=_MISSING, stat
     flag_count = sum(
         1 for s in statuses if _relay_stage_rank(s.relay_stage) >= _relay_stage_rank(AUTO_ESCALATE_STAGE)
     )
+    overnight_open_helps = []
+    if active_pair_ids:
+        overnight_open_helps = DailyStatus.query.filter(
+            DailyStatus.community_code == community_code,
+            DailyStatus.status_date < status_date,
+            DailyStatus.pair_id.in_(active_pair_ids),
+            DailyStatus.help_flag.is_(True),
+            DailyStatus.closed_at.is_(None),
+        ).all()
+    overnight_help_count = len(overnight_open_helps)
     if record:
         risk_dist = safe_json_loads(
             record.risk_distribution,
@@ -353,13 +402,15 @@ def _build_community_snapshot(community_code, status_date, record=_MISSING, stat
         )
         escalation_rate = (flag_count / total_people) if total_people else 0
         help_rate = (help_count / total_people) if total_people else 0
+        today_open_help = int(getattr(record, 'open_help_count', 0) or 0)
         return {
             'total_people': total_people,
             'confirm_rate': round(confirm_rate, 4),
             'self_report_rate': round(self_report_rate or 0, 4),
             'understood_rate': round(getattr(record, 'understood_rate', 0) or 0, 4),
             'verified_rate': round(getattr(record, 'verified_rate', 0) or 0, 4),
-            'open_help_count': int(getattr(record, 'open_help_count', 0) or 0),
+            'open_help_count': today_open_help + overnight_help_count,
+            'overnight_help_count': overnight_help_count,
             'unknown_count': int(getattr(record, 'unknown_count', 0) or 0),
             'escalation_rate': round(escalation_rate, 4),
             'risk_distribution': risk_dist,
@@ -380,8 +431,9 @@ def _build_community_snapshot(community_code, status_date, record=_MISSING, stat
         pending = total_people - confirmed_count
         if escalation_count > 0:
             summary = f'已有{escalation_count}个家庭进入升级链，优先安排社区跟进。'
-        elif help_count > 0:
-            summary = f'已有{help_count}个家庭发出求助，请尽快联系。'
+        elif help_count > 0 or overnight_help_count > 0:
+            total_open = help_count + overnight_help_count
+            summary = f'已有{total_open}个未结案求助待跟进，请尽快联系。'
         elif pending > 0:
             summary = f'仍有{pending}个家庭未确认，建议分批提醒。'
         else:
@@ -399,7 +451,8 @@ def _build_community_snapshot(community_code, status_date, record=_MISSING, stat
         'self_report_rate': round(confirm_rate, 4),
         'understood_rate': round((understood / total_people), 4) if total_people else 0,
         'verified_rate': round((verified / total_people), 4) if total_people else 0,
-        'open_help_count': open_help,
+        'open_help_count': open_help + overnight_help_count,
+        'overnight_help_count': overnight_help_count,
         'unknown_count': max(total_people - len({s.pair_id for s in statuses if getattr(s, 'understood_at', None) or s.confirmed_at or s.help_flag}), 0),
         'escalation_rate': round(escalation_rate, 4),
         'risk_distribution': risk_dist,
@@ -464,3 +517,10 @@ def _refresh_community_daily(community_code, status_date):
     record.outreach_summary = summary
     fill_community_daily_action_columns(record, active_pair_ids, status_date, statuses)
     db.session.commit()
+    escalated_statuses = [
+        s for s in statuses
+        if not getattr(s, 'closed_at', None)
+        and _relay_stage_rank(getattr(s, 'relay_stage', None)) >= _relay_stage_rank(AUTO_ESCALATE_STAGE)
+    ]
+    if escalated_statuses:
+        _notify_community_escalation(escalated_statuses, status_date)

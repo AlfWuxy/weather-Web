@@ -34,21 +34,23 @@
 {% endif %}
 {% set risk_score = heat_result.risk_score if dashboard_heat_action_ready and heat_result else none %}
 {% set risk_level = heat_result.risk_level if dashboard_heat_action_ready and heat_result else none %}
-{% set risk_score_class = 'is-risk-high' if risk_level in ['high', 'extreme'] else 'is-risk-mid' if risk_level == 'medium' else 'is-risk-low' %}
-{% set risk_bar_width = risk_score if risk_score is not none else 0 %}
+{% set risk_score_class = 'is-risk-high' if risk_level in ['high', 'extreme'] else 'is-risk-mid' if risk_level == 'medium' else 'is-risk-low' if risk_level == 'low' else 'is-risk-unknown' %}
+{% set risk_bar_width = risk_score if risk_score is not none else none %}
 {% set hero_temperature = weather.temperature if dashboard_weather_available and weather.temperature is not none else none %}
 {% set hero_motion_risk = 'high' if risk_level in ['high', 'extreme'] else 'cold' if hero_temperature is not none and hero_temperature|float < 10 else '' %}
 {% set hero_motion_weather = 'rain' if dashboard_weather_available and weather.weather_condition and '雨' in weather.weather_condition else '' %}
 {% set heat_context = {
     '综合分': risk_score if risk_score is not none else '--',
     '体感热': ((heat_result.heat_index|string) ~ '°C') if heat_result and heat_result.heat_index is not none else '--',
-    '夜间最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
-    '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '0天'
+    '今日预报最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
+    '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '--'
 } %}
 <div class="yl-dashboard-shell">
+    {% include 'partials/official_alerts.html' %}
+    {% include 'partials/weather_action_notices.html' %}
 
     {# ============== 今日结论屏 ============== #}
-    <section class="yl-academic-today yl-fade-up"
+    <section data-weather-current class="yl-academic-today yl-fade-up"
              data-temp-theme="dynamic"
              data-temperature="{{ hero_temperature if hero_temperature is not none else '' }}"
              data-temp-intensity="{{ dashboard_hero_theme.intensity if dashboard_hero_theme else '' }}"
@@ -63,8 +65,12 @@
                     <span><i class="bi bi-geo-alt"></i> {{ current_location or '未设置' }}</span>
                 </div>
                 <h1>
-                    {% if risk_level in ['high', 'extreme'] %}
-                        今天先把外出和补水安排好。
+                    {% if official_snapshot and official_snapshot.warnings %}
+                        出门前先看预警和往返时间。
+                    {% elif weather_notices %}
+                        先和家人确认往返时间与接送。
+                    {% elif risk_level in ['high', 'extreme'] %}
+                        今天优先调整外出和照护安排。
                     {% elif risk_level == 'medium' %}
                         今天适合提前做一点防护。
                     {% elif not dashboard_heat_action_ready and dashboard_weather_available %}
@@ -72,23 +78,23 @@
                     {% elif not dashboard_weather_available %}
                         天气正在更新，先按日常防护安排。
                     {% else %}
-                        今天风险较低，保持日常照护。
+                        今日天气行动分较低，出门前再核对当地预警。
                     {% endif %}
                 </h1>
                 <p>
                     {% if dashboard_heat_action_ready %}
                         当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，
-                        今日温湿热行动参考为 {{ heat_risk_label or '待计算' }}。先完成下方行动，需要时再查看详细指标。
+                        今日天气行动参考为 {{ heat_risk_label or '待计算' }}。先完成下方行动，需要时再查看详细指标。
                     {% elif dashboard_weather_available %}
-                        当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，但计算今日热风险所需的数据还不完整，暂不显示风险等级。
+                        当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，但计算今日天气行动分所需的数据还不完整，暂不显示风险等级。
                     {% else %}
-                        天气正在更新，风险等级暂不显示。你仍可查看通用防护，并按所在地查询已录入的避暑资源。
+                        天气正在更新，风险等级暂不显示。有出门安排时，请联系家人并核对沿途天气。
                     {% endif %}
                 </p>
                 {% if dashboard_weather_available and weather_source_label %}
                 <p class="small text-muted mb-3">
-                    数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。
-                    基于气温和湿度的行动参考，不代表官方预警。{% if weather_source_label == 'Open-Meteo' %}空气质量暂无可用观测。{% endif %}
+                    数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。{% if weather_as_of %}北京时间 {{ weather_as_of }} {{ '格点模型时间' if weather_source_label == 'Open-Meteo' else '实况' }}。{% endif %}
+                    天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警。{% if weather_source_label == 'Open-Meteo' %}空气质量暂无可用观测。{% endif %}
                 </p>
                 {% endif %}
 
@@ -143,7 +149,7 @@
 
                 <div class="yl-risk-meter">
                     <div class="yl-risk-meter-head">
-                        <span>温湿热参考 {{ metric_info('heat_risk_score', heat_context) }}</span>
+                        <span>天气行动参考 {{ metric_info('heat_risk_score', heat_context) }}</span>
                         <strong class="{{ risk_score_class }}">
                             {% if risk_score is not none %}
                                 <span class="yl-count" data-target="{{ risk_score }}" data-decimals="0">{{ risk_score }}</span>
@@ -152,12 +158,14 @@
                             {% endif %}
                         </strong>
                     </div>
+                    {% if risk_score is not none %}
                     <div class="yl-risk-track" aria-hidden="true">
                         <span style="width: {{ risk_bar_width }}%;"></span>
                     </div>
                     <div class="yl-risk-scale">
                         <span>低</span><span>中</span><span>高</span>
                     </div>
+                    {% endif %}
                     <div class="yl-risk-label">
                         {% if risk_level in ['high', 'extreme'] %}
                             高风险，优先执行今日行动
@@ -166,7 +174,7 @@
                         {% elif not dashboard_heat_action_ready %}
                             风险数据不足
                         {% else %}
-                            低风险，保持日常节奏
+                            当前行动分较低，请同时查看独立天气提示
                         {% endif %}
                     </div>
                 </div>
@@ -182,7 +190,7 @@
     </section>
 
     {% if dashboard_heat_action_ready and heat_actions %}
-    <section class="yl-priority-actions yl-fade-up yl-fade-up-d1" aria-label="今日优先行动">
+    <section data-weather-current class="yl-priority-actions yl-fade-up yl-fade-up-d1" aria-label="今日优先行动">
         <div>
             <span>今日优先行动</span>
             <strong>{{ heat_actions[0].title }}</strong>
@@ -195,11 +203,10 @@
     <div class="yl-dash-grid">
         {# 预警 #}
         {% if alerts %}
-        {% set dashboard_official_alert_count = alerts | selectattr('is_official') | list | length %}
-        <section class="yl-section yl-fade-up yl-fade-up-d1 mb-3 yl-panel yl-panel-wide yl-panel-alerts">
+        <section data-alert-history class="yl-section yl-fade-up yl-fade-up-d1 mb-3 yl-panel yl-panel-wide yl-panel-alerts">
             <div class="section-heading compact">
-                <span class="section-kicker"><i class="bi bi-exclamation-triangle"></i> {{ '有效期内的官方预警与天气提醒' if dashboard_official_alert_count else '最近天气提醒' }}</span>
-                <h3 style="font-size:1.2rem; margin:4px 0 0;">共 {{ alerts|length }} 条需要关注</h3>
+                <span class="section-kicker"><i class="bi bi-exclamation-triangle"></i> 今日站内提醒记录</span>
+                <h3 style="font-size:1.2rem; margin:4px 0 0;">共 {{ alerts|length }} 条记录，出行请核对最新预警</h3>
             </div>
             <div class="yl-alert-list mt-3">
                 {% for a in alerts %}
@@ -217,7 +224,7 @@
         {% endif %}
 
         {# 今日行动清单 #}
-        <section class="yl-section yl-fade-up yl-fade-up-d2 mb-3 yl-panel yl-panel-actions">
+        <section data-weather-current class="yl-section yl-fade-up yl-fade-up-d2 mb-3 yl-panel yl-panel-actions">
             <div class="section-heading compact yl-section-head yl-section-head-illustrated">
                 <div class="yl-section-head-main">
                     <div class="yl-section-head-copy">
@@ -236,7 +243,7 @@
                         <i class="bi bi-cloud-slash"></i>
                         <div>
                             <strong>先做好日常防护</strong>
-                            <div class="detail">今日风险数据还不完整。可先补水、留意体感，需要降温时查询已录入的避暑资源。</div>
+                            <div class="detail">今日风险数据还不完整。出门前和家人确认时间、路线和接送安排。</div>
                         </div>
                     </div>
                 {% elif heat_actions %}
@@ -250,11 +257,7 @@
                     </div>
                     {% endfor %}
                 {% else %}
-                    {# 兜底，保证页面始终有内容可看 #}
-                    <div class="yl-action"><i class="bi bi-cup-hot"></i><div><strong>按日常习惯补水</strong><div class="detail">少量多次，具体饮水量以个人医嘱和身体情况为准</div></div></div>
-                    <div class="yl-action"><i class="bi bi-sun"></i><div><strong>避开炎热时段外出</strong><div class="detail">根据当前体感调整出门时间</div></div></div>
-                    <div class="yl-action"><i class="bi bi-heart-pulse"></i><div><strong>留意身体不适</strong><div class="detail">明显不适时及时联系家人或寻求专业帮助</div></div></div>
-                    <div class="yl-action"><i class="bi bi-capsule"></i><div><strong>按原有医嘱用药</strong><div class="detail">页面建议不用于调整药物或剂量</div></div></div>
+                    <div class="yl-action"><i class="bi bi-telephone"></i><div><strong>和家人约好联系时间</strong><div class="detail">出发前再看一次沿途和返程天气。</div></div></div>
                 {% endif %}
             </div>
         </section>
@@ -338,19 +341,19 @@
         </section>
 
         {# 7 日预测 #}
-        <section class="yl-section yl-fade-up yl-fade-up-d3 yl-panel yl-panel-forecast">
+        <section data-weather-current class="yl-section yl-fade-up yl-fade-up-d3 yl-panel yl-panel-forecast">
             {% set dashboard_forecast_source = forecast_days[0].data_source if forecast_days and forecast_days[0].data_source else '' %}
             {% set dashboard_forecast_has_risk = forecast_days and forecast_days[0].risk_available %}
             <div class="section-heading compact d-flex justify-content-between align-items-center flex-wrap gap-3 yl-section-head">
                 <div>
-                    <span class="section-kicker">7 日{{ '天气与健康趋势' if dashboard_forecast_has_risk else '天气趋势' }}</span>
+                    <span class="section-kicker">7 日天气趋势</span>
                     <h3 style="font-size:1.2rem; margin:4px 0 0;">
-                        {{ '接下来一周的风险趋势' if dashboard_forecast_has_risk else '接下来一周的天气' }}
+                        {{ '接下来一周的天气暴露参考' if dashboard_forecast_has_risk else '接下来一周的天气' }}
                         {% if dashboard_forecast_has_risk %}{{ metric_info('forecast_exposure_score') }}{% endif %}
                     </h3>
                     {% if dashboard_forecast_source %}
                     <p class="text-muted small mb-0 mt-1">
-                        预报来源：{{ dashboard_forecast_source }}。{% if not dashboard_forecast_has_risk %}当前仅展示天气，不生成健康风险评分。{% endif %}
+                        预报来源：{{ dashboard_forecast_source }}。{% if not dashboard_forecast_has_risk %}当前仅展示天气，未生成健康风险评分。{% else %}本周显示天气暴露，未生成健康风险评分。{% endif %}
                     </p>
                     {% endif %}
                 </div>
@@ -360,20 +363,12 @@
             <div class="yl-forecast-row mt-3">
                 {% if forecast_days %}
                     {% for d in forecast_days %}
-                    <div class="day" data-risk="{{ d.risk_level or 'low' }}">
+                    <div class="day" data-risk="{{ d.risk_level or 'unknown' }}">
                         {% set forecast_context = {
-                            '限幅前评分': d.composite_pre_clip_score if d.composite_pre_clip_score is not none else '--',
-                            '最终评分': d.composite_final_score if d.composite_final_score is not none else '--',
-                            '协同加分': d.composite_synergy_bonus if d.composite_synergy_bonus is not none else '--',
-                            '热分项': d.risk_components.heat if d.risk_components and d.risk_components.heat is not none else '--',
-                            'PM2.5分项': d.risk_components.pm25 if d.risk_components and d.risk_components.pm25 is not none else '--',
-                            '湿度分项': d.risk_components.humidity if d.risk_components and d.risk_components.humidity is not none else '--',
-                            '热夜分项': d.risk_components.hot_night if d.risk_components and d.risk_components.hot_night is not none else '--',
-                            'PM2.5实际使用': ((d.pm25_used|string) ~ ' μg/m³') if d.pm25_used is not none else '--',
-                            'PM2.5来源': ('未来日直接值' if d.pm25_source == 'direct' else '当前实况复用（非未来预报）' if d.pm25_source == 'current_observation_reuse' else '未来日AQI×0.65代理' if d.pm25_source == 'aqi_proxy' else '当前实况AQI×0.65代理' if d.pm25_source == 'current_observation_aqi_proxy' else '默认AQI 50代理' if d.pm25_source == 'default_aqi_50' else '--'),
-                            'AQI代理输入': d.pm25_aqi_used if d.pm25_source in ['aqi_proxy', 'current_observation_aqi_proxy', 'default_aqi_50'] and d.pm25_aqi_used is not none else '--',
-                            '湿度实际使用': ((d.humidity_used|string) ~ '%' ~ ('（插补）' if d.humidity_imputed else '（直接）')) if d.humidity_used is not none else '--',
-                            '夜间最低温实际使用': ((d.temp_min_used|string) ~ '°C' ~ ('（插补）' if d.temp_min_imputed else '（直接）')) if d.temp_min_used is not none else '--'
+                            '最高温': d.temp_high, '最低温': d.temp_low,
+                            '最终评分': d.composite_final_score, '协同加分': d.composite_synergy_bonus,
+                            '热分项': d.risk_components.heat, '冷分项': d.risk_components.cold,
+                            '热夜分项': d.risk_components.hot_night, '波动分项': d.risk_components.variability
                         } %}
                         <div class="dow">{{ d.dow }}</div>
                         <div class="t">{{ d.temp_high }}° / {{ d.temp_low }}°</div>
@@ -382,43 +377,13 @@
                         <span class="rk {{ d.risk_level or 'unknown' }}">{{ d.risk_label }}</span>
                         {{ metric_info('forecast_exposure_score', forecast_context) }}
                         {% else %}
-                        <span class="rk unknown">未生成健康风险</span>
+                        <span class="rk unknown">仅天气预报</span>
                         {% endif %}
-                        {% if d.probability_high_visits is not none or d.predictability_score is not none %}
-                        <div class="mt-1" style="font-size:.7rem; line-height:1.35; color:var(--yl-muted);">
-                            {% if d.probability_high_visits is not none %}
-                                {% set visit_context = {
-                                    '本日概率': (d.probability_high_visits|round(1)|string) ~ '%',
-                                    '概率所用原始门诊量': d.visit_raw_point_estimate if d.visit_raw_point_estimate is not none else '--',
-                                    '页面门诊量': d.visit_point_estimate if d.visit_point_estimate is not none else '--',
-                                    '温度RR': d.visit_rr if d.visit_rr is not none else '--',
-                                    '季节基线': d.visit_baseline if d.visit_baseline is not none else '--',
-                                    '星期系数': d.visit_dow_factor if d.visit_dow_factor is not none else '--',
-                                    '历史P90阈值': d.visit_threshold_p90 if d.visit_threshold_p90 is not none else '--',
-                                    '概率标准差': d.visit_std_estimate if d.visit_std_estimate is not none else '--',
-                                    '概率路径': ('正态近似' if d.visit_probability_method == 'normal_approximation' else '10%回退' if d.visit_probability_method == 'fallback_0.1' else '--')
-                                } %}
-                                高负荷 {{ d.probability_high_visits|round(0) }}% {{ metric_info('forecast_visit_probability', visit_context) }}
-                            {% endif %}
-                            {% if d.predictability_score is not none %}
-                                {% set predictability_context = {
-                                    '本日评分': d.predictability_score|round(1),
-                                    '等级': d.predictability_label or '--',
-                                    '计算分支': ('上游外部分数' if d.predictability_branch == 'external' else '本地推导公式' if d.predictability_branch == 'derived' else '--'),
-                                    '限幅前分数': d.predictability_raw_score if d.predictability_raw_score is not none else '--',
-                                    '外部分数输入': d.predictability_external_score if d.predictability_external_score is not none else '--',
-                                    '模型温差': d.predictability_model_spread if d.predictability_model_spread is not none else '--',
-                                    '提前天数': d.predictability_lead_day if d.predictability_lead_day is not none else '--',
-                                    '模型数量': d.predictability_model_count if d.predictability_model_count is not none else '--',
-                                    '提前期惩罚': d.predictability_lead_penalty if d.predictability_lead_penalty is not none else '--',
-                                    '多模型奖励': d.predictability_model_bonus if d.predictability_model_bonus is not none else '--'
-                                } %}
-                                <br>可预报性 {{ d.predictability_score|round(0) }} {{ metric_info('forecast_predictability', predictability_context) }}
-                            {% endif %}
-                        </div>
-                        {% endif %}
+                        {% for note in d.signals %}
+                        <div class="small mt-1">{{ note.text }}</div>
+                        {% endfor %}
                         <div class="why-tip">
-                            {% if d.risk_available %}风险 {{ d.risk_label or '待计算' }} · {% else %}仅天气预报 · {% endif %}{{ d.condition }} · {{ d.temp_high }}°/{{ d.temp_low }}°
+                            {% if d.risk_available %}天气暴露 {{ d.risk_label or '待计算' }} · {% else %}仅天气预报 · {% endif %}{{ d.condition }} · {{ d.temp_high }}°/{{ d.temp_low }}°
                         </div>
                     </div>
                     {% endfor %}
@@ -451,7 +416,7 @@
                         <div class="fw-semibold text-truncate">{{ m.name }}</div>
                         <div class="text-muted" style="font-size:.8rem;">{{ m.age }}岁 · 当前查询地：{{ m.location or current_location or '未设置' }}</div>
                     </div>
-                    <span class="risk-badge risk-{{ m.risk_level or 'low' }} badge">{{ dashboard_attention_label }}</span>
+                    <span class="risk-badge risk-{{ m.risk_level or 'unknown' }} badge">{{ dashboard_attention_label }}</span>
                 </a>
                 {% endfor %}
             </div>

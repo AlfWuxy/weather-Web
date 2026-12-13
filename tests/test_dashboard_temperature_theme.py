@@ -60,6 +60,8 @@ def test_dashboard_renders_weather_alert_real_fields_with_local_date(
         alert_date=datetime(2026, 1, 1, 18, 0, tzinfo=timezone.utc),
         location='都昌',
         alert_type='高温预警',
+        source='AppThreshold',
+        is_official=False,
         alert_level='红色',
         description='测试预警详情',
     ))
@@ -79,8 +81,8 @@ def test_dashboard_renders_weather_alert_real_fields_with_local_date(
 
     assert response.status_code == 200
     html = response.get_data(as_text=True)
-    assert '高温预警 · 红色' in html
-    assert '2026-01-02 · 都昌' in html
+    assert '高温提醒 · 红色' in html
+    assert '2026-01-02 02:00 · 都昌' in html
     assert '测试预警详情' in html
     assert 'yl-alert-item level-high' in html
     assert '<strong></strong>' not in html

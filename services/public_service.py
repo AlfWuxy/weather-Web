@@ -40,6 +40,7 @@ from core.db_models import (
     WeatherAlert,
 )
 from core.notifications import create_notification
+from core.heat_inputs import heat_notice, outdoor_notices
 from services.action_events import (
     InvalidTransition,
     record_event,
@@ -48,6 +49,11 @@ from services.action_events import (
 )
 from services.cooling_service import present_cooling_cards
 from services.heat_action_service import HeatActionService
+from services.user._common import (
+    _action_plan as _shared_action_plan,
+    active_cooling_resources_query,
+    filter_and_sort_cooling_resources,
+)
 from utils.parsers import parse_bool
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
@@ -340,30 +346,12 @@ def _risk_level_value(label):
     }.get(label, 0)
 
 
-def _action_plan(risk_label):
-    if risk_label == '极高':
-        return [
-            {'id': 'stay_cool', 'title': '留在有降温条件的室内', 'detail': '尽量避免外出，保持室内通风降温。'},
-            {'id': 'contact_now', 'title': '立即联系照护人/邻里', 'detail': '提前告知今日风险与行动安排。'},
-            {'id': 'cooling_center', 'title': '条件不足时优先去避暑点', 'detail': '优先选择就近、开放的避暑场所。'}
-        ]
-    if risk_label == '高风险':
-        return [
-            {'id': 'stay_indoor', 'title': '尽量待在阴凉通风处', 'detail': '避开正午高温时段外出。'},
-            {'id': 'hydrate', 'title': '少量多次补水', 'detail': '身边备好水或淡盐饮品。'},
-            {'id': 'check_in', 'title': '安排每日确认', 'detail': '与家人/邻里保持联系。'}
-        ]
-    if risk_label == '中风险':
-        return [
-            {'id': 'avoid_sun', 'title': '减少连续暴晒', 'detail': '户外活动分段进行。'},
-            {'id': 'cooling', 'title': '准备降温物品', 'detail': '风扇、湿毛巾或遮阳物品。'},
-            {'id': 'watch_signs', 'title': '关注体感变化', 'detail': '感到不适及时休息。'}
-        ]
-    return [
-        {'id': 'water', 'title': '规律补水', 'detail': '保持日常饮水习惯。'},
-        {'id': 'ventilate', 'title': '室内通风', 'detail': '早晚开窗换气。'},
-        {'id': 'shade', 'title': '适度遮阳', 'detail': '外出注意遮阳防晒。'}
-    ]
+def _action_plan(risk_label, *, weather_data=None, heat_result=None):
+    return _shared_action_plan(
+        risk_label,
+        weather_data=weather_data,
+        heat_result=heat_result,
+    )
 
 
 def _resolve_pair(short_code, token):
@@ -554,6 +542,18 @@ def _json_state(pair):
 
 def _notify_help_requested(pair):
     """站内通知 + 可选 WxPusher；推送失败不阻断事件。"""
+    from core.db_models import FamilyMember
+    from services.action_events import is_test_pair
+
+    if not pair or pair.status != 'active' or not pair.caregiver_id:
+        return
+    if pair.member_id is not None and not db.session.query(FamilyMember.id).filter_by(
+        id=pair.member_id, user_id=pair.caregiver_id,
+    ).first():
+        return
+    caregiver = db.session.get(User, pair.caregiver_id)
+    if not caregiver:
+        return
     action_url = f'/caregiver/pair/{pair.id}'
     try:
         action_url = url_for('user.caregiver_pair_detail', pair_id=pair.id)
@@ -571,11 +571,29 @@ def _notify_help_requested(pair):
             meta={'type': 'help_requested', 'pair_id': pair.id},
         )
     except Exception:
-        logger.warning('help_requested 站内通知失败', exc_info=True)
+        logger.warning('help_requested 站内通知失败')
         db.session.rollback()
 
-    caregiver = db.session.get(User, pair.caregiver_id) if pair.caregiver_id else None
-    if not caregiver or not getattr(caregiver, 'push_enabled', False):
+    # 测试家庭可在本账号演练求助，不触发社区升级或外部推送。
+    if is_test_pair(pair, caregiver) or any(
+        (label or '').strip().lower().startswith('qa_') for label in (pair.community_code, pair.location_query)
+    ):
+        return
+
+    try:
+        from services.user._helpers import _notify_community_escalation
+        status_date = today_local()
+        today_status = DailyStatus.query.filter_by(
+            pair_id=pair.id,
+            status_date=status_date,
+        ).first()
+        if today_status and getattr(today_status, 'relay_stage', None) in {'backup', 'community', 'emergency'}:
+            _notify_community_escalation([today_status], status_date)
+    except Exception:
+        logger.warning('community_escalation 站内通知失败')
+        db.session.rollback()
+
+    if not getattr(caregiver, 'push_enabled', False):
         return
     wx_uid = (getattr(caregiver, 'wxpusher_uid', None) or '').strip()
     if not wx_uid:
@@ -583,34 +601,13 @@ def _notify_help_requested(pair):
 
     try:
         from services.push.dispatch import _generate_delivery_token
-        from services.push.wxpusher import send as wxpusher_send
+        from services.push.wxpusher import accepted, send as wxpusher_send
     except Exception:
-        logger.warning('WxPusher 组件不可用', exc_info=True)
+        logger.warning('WxPusher 组件不可用')
         return
 
-    location = pair.location_query or pair.community_code or '未知'
-    alert = WeatherAlert.query.filter_by(
-        location=location,
-        alert_type='help_requested',
-    ).order_by(WeatherAlert.id.desc()).first()
-    if not alert:
-        alert = WeatherAlert(
-            alert_date=utcnow(),
-            location=location,
-            alert_type='help_requested',
-            alert_level='求助',
-            description='老人端求助推送',
-            source='AppThreshold',
-            is_official=False,
-            starts_at=utcnow(),
-            ends_at=None,
-        )
-        db.session.add(alert)
-        db.session.flush()
-
-    delivery_token = _generate_delivery_token()
-    status = 'failed'
-    error = None
+    # 求助独立于天气预警。渠道只看到固定文案，记录里不复制地址和外部错误正文。
+    ok = False
     try:
         result = wxpusher_send(
             wx_uid,
@@ -618,42 +615,42 @@ def _notify_help_requested(pair):
             content='已记录求助，请打开照护详情确认收到。',
             url=None,
         )
-        if result.get('ok'):
-            status = 'sent'
-        else:
-            error = result.get('error') or 'wxpusher_failed'
-    except Exception as exc:
-        error = str(exc) or 'wxpusher_failed'
-        logger.info('WxPusher help send failed: %s', exc)
+        ok = accepted(result, wx_uid)
+    except Exception:
+        logger.info('求助推送渠道未确认受理')
 
-    delivery = AlertDelivery(
-        alert_id=alert.id,
-        user_id=caregiver.id,
-        pair_id=pair.id,
-        channel='wxpusher',
-        status=status,
-        error=error,
-        delivery_token=delivery_token,
-        sent_at=utcnow(),
-    )
-    db.session.add(delivery)
     try:
+        stamp = utcnow()
+        alert = WeatherAlert(
+            alert_date=stamp, location='家庭求助', alert_type='help_requested', alert_level='求助',
+            description='老人端求助推送', source='FamilyHelp', is_official=False, starts_at=stamp,
+        )
+        db.session.add(alert)
+        db.session.flush()
+        db.session.add(AlertDelivery(
+            alert_id=alert.id, user_id=caregiver.id, pair_id=pair.id, channel='wxpusher',
+            status='sent' if ok else 'failed', error=None if ok else 'delivery_failed',
+            delivery_token=_generate_delivery_token(), sent_at=stamp,
+        ))
         db.session.commit()
     except Exception:
-        logger.warning('求助 AlertDelivery 写入失败', exc_info=True)
         db.session.rollback()
+        logger.warning('求助推送记录写入失败')
 
 
 def _build_action_context(pair, status_date):
     location = normalize_location_name(pair.location_query or pair.community_code)
     weather_data, _ = get_weather_with_cache(location)
-    resources = CoolingResource.query.filter_by(
-        community_code=pair.community_code,
-        is_active=True
-    ).all()
+    raw_resources = active_cooling_resources_query(community_code=pair.community_code).all()
+    resources = filter_and_sort_cooling_resources(raw_resources, now=utcnow())
     if not _heat_risk_weather_is_ready(weather_data):
         status = _get_or_create_daily_status(pair, status_date, None)
-        return status, [], resources, None, None, None, []
+        heat_signal, outdoor = heat_notice(weather_data), outdoor_notices(weather_data)
+        partial = {
+            'status': 'unavailable', 'risk_score': None, 'risk_level': 'unavailable',
+            'heat_notice': heat_signal, 'outdoor_notices': outdoor,
+        } if heat_signal or any(outdoor.values()) else None
+        return status, [], resources, None, partial, None, []
 
     heat_service = HeatActionService()
     consecutive_hot_days = get_consecutive_hot_days(
@@ -665,10 +662,10 @@ def _build_action_context(pair, status_date):
         weather_data,
         consecutive_hot_days=consecutive_hot_days
     )
-    risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
+    risk_label = HEAT_RISK_LABELS.get(heat_result.get('risk_level'))
     risk_reasons = heat_service.build_risk_reasons(heat_result)
     status = _get_or_create_daily_status(pair, status_date, risk_label)
-    actions = _action_plan(risk_label)
+    actions = _action_plan(risk_label, weather_data=weather_data, heat_result=heat_result) if risk_label else []
     return status, actions, resources, weather_data, heat_result, risk_label, risk_reasons
 
 
@@ -962,9 +959,10 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
     status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
         pair, status_date
     )
-    # 使用首次展示时保存的风险档，避免提交时天气变化导致合法行动被少计。
+    # 使用首次展示时保存的风险档，避免提交时天气变化导致合法行动被少计；同时兼容寒潮/高温行动卡。
     displayed_actions = (
-        _action_plan(status.risk_level)
+        list(_action_plan(status.risk_level, weather_data=weather_data, heat_result=heat_result))
+        + list(_action_plan(status.risk_level))
         if status.risk_level
         else []
     )
@@ -1056,46 +1054,50 @@ def _handle_action_help(token=None, confirm_action=None, debrief_action=None):
         flash('请先校验短码或使用完整链接', 'error')
         return redirect(url_for('public.action_check'))
 
-    status_date = today_local()
-    status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
-        pair, status_date
-    )
+    # 求助独立写入，不等待天气、风险评分或纳凉点查询。
     # 授权通过后清零短码失败计数，再写库
     _clear_short_code_failures()
     channel = _action_channel(token)
     _ensure_seen_for_write(pair, channel)
     try:
-        record_event(pair, 'help_requested', 'elder', channel)
+        event = record_event(pair, 'help_requested', 'elder', channel)
     except InvalidTransition as exc:
         db.session.rollback()
         return exc.to_response()
-    _notify_help_requested(pair)
-    log_usage_event(
-        'help_flagged',
-        user_id=pair.caregiver_id,
-        pair_id=pair.id,
-        member_id=getattr(pair, 'member_id', None),
-        source='web',
-        meta={'relay_stage': 'caregiver'},
-    )
-    _refresh_community_daily(pair.community_code, status_date)
-    flash('已记录，正在通知家属。', 'success')
+    status_date = event.local_date
+    try:
+        _notify_help_requested(pair)
+    except Exception:
+        db.session.rollback()
+        logger.warning('求助已记录，通知流程异常')
+    try:
+        log_usage_event(
+            'help_flagged',
+            user_id=pair.caregiver_id,
+            pair_id=pair.id,
+            member_id=getattr(pair, 'member_id', None),
+            source='web',
+            meta={'relay_stage': 'caregiver'},
+        )
+        _refresh_community_daily(pair.community_code, status_date)
+    except Exception:
+        db.session.rollback()
+        logger.warning('求助已记录，汇总暂不可用')
+    message = '已记录求助。请查看家属确认状态。如需立即帮助，请直接打电话联系。'
     if _wants_json_action():
-        return jsonify({
-            'ok': True,
-            'state': _json_state(pair),
-            'message': '已记录，正在通知家属；家属确认收到后这里会变绿',
-        })
+        return jsonify({'ok': True, 'state': _json_state(pair), 'message': message})
+    flash(message, 'success')
+    status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
     action_routes = _resolve_action_routes(token=token, confirm_action=confirm_action, debrief_action=debrief_action)
     return _render_action_page(
         pair,
         status,
-        actions,
-        resources,
-        weather_data,
-        heat_result,
-        risk_label,
-        risk_reasons=risk_reasons,
+        actions=[],
+        resources=[],
+        weather_data=None,
+        heat_result=None,
+        risk_label=None,
+        risk_reasons=[],
         **action_routes
     )
 
@@ -1558,7 +1560,7 @@ def render_cooling_resources_page(community, resource_type, has_ac_raw, is_acces
     if is_live_observational_weather(cooling_weather):
         outdoor_temp = cooling_weather.get('temperature')
 
-    query = CoolingResource.query.filter_by(is_active=True)
+    query = active_cooling_resources_query()
     if community:
         query = query.filter(CoolingResource.community_code == community)
     if resource_type:
@@ -1581,9 +1583,13 @@ def render_cooling_resources_page(community, resource_type, has_ac_raw, is_acces
             CoolingResource.open_hours != ''
         )
 
-    resources = query.all()
-    resource_cards = present_cooling_cards(resources, utcnow())
-    all_resources = CoolingResource.query.filter_by(is_active=True).all()
+    now = utcnow()
+    resources = filter_and_sort_cooling_resources(query.all(), now=now)
+    resource_cards = present_cooling_cards(resources, now)
+    all_resources = filter_and_sort_cooling_resources(
+        active_cooling_resources_query().all(),
+        now=now,
+    )
     communities = sorted({item.community_code for item in all_resources if item.community_code})
     resource_types = sorted({item.resource_type for item in all_resources if item.resource_type})
     grouped = {}
@@ -1609,7 +1615,7 @@ def render_cooling_resources_page(community, resource_type, has_ac_raw, is_acces
         'cooling.html',
         resource_cards=resource_cards,
         resources_by_community=grouped,
-        total=len(resources),
+        total=len(resource_cards),
         communities=communities,
         resource_types=resource_types,
         selected_community=community or '',
@@ -1636,6 +1642,8 @@ def render_public_risk_page(location):
             location=location,
             weather_source_city=resolve_weather_city_label(location),
             weather_source_label=weather_source_label(weather_data),
+            heat_notice=heat_notice(weather_data),
+            outdoor_notices=outdoor_notices(weather_data),
             weather=None,
             heat_result=None,
             risk_label=None,
@@ -1653,8 +1661,8 @@ def render_public_risk_page(location):
         weather_data,
         consecutive_hot_days=consecutive_hot_days
     )
-    risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
-    actions = _action_plan(risk_label)
+    risk_label = HEAT_RISK_LABELS.get(heat_result.get('risk_level'))
+    actions = _action_plan(risk_label, weather_data=weather_data, heat_result=heat_result) if risk_label else []
     risk_reasons = heat_service.build_risk_reasons(heat_result)
     return render_template(
         'risk.html',

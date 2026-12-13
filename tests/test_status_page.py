@@ -96,3 +96,64 @@ def test_get_version_falls_back_to_dev_when_git_unavailable(monkeypatch):
     failed = Mock(returncode=1, stdout='', stderr='fatal')
     monkeypatch.setattr(status_content.subprocess, 'run', lambda *args, **kwargs: failed)
     assert status_content.get_version() == 'dev'
+
+
+def test_public_and_analysis_pages_contain_no_forbidden_terms(app, client, authenticated_client, db_session, monkeypatch):
+    from datetime import timedelta
+    from core.db_models import Community
+    from core.time_utils import today_local, utcnow
+
+    app.config['FEATURE_HEAT_EXPOSURE_GIS'] = True
+    comm = Community(name='都昌县', population=1200, elderly_ratio=0.22, chronic_disease_ratio=0.18)
+    db_session.add(comm)
+    db_session.commit()
+
+    live_weather = {
+        'temperature': 34.0,
+        'temperature_max': 36.0,
+        'temperature_min': 26.0,
+        'humidity': 70.0,
+        'pressure': 1005.0,
+        'wind_speed': 2.5,
+        'weather_condition': '晴',
+        'data_source': 'QWeather',
+        'observed_at': utcnow().isoformat(),
+        'quality_version': 1,
+        'is_mock': False,
+        'pm25': 18.0,
+        'aqi': 42.0,
+        'air_quality_available': True,
+    }
+    start = today_local()
+    qweather_days = [
+        {
+            'date': (start + timedelta(days=i)).isoformat(),
+            'temperature_max': 33 + (i % 3),
+            'temperature_min': 24 + (i % 2),
+            'temperature_mean': 28.5,
+            'humidity': 68.0,
+            'wind_speed': 2.5,
+            'condition': '多云',
+            'sunrise': '05:25',
+            'sunset': '19:08',
+            'data_source': 'QWeather',
+            'is_mock': False,
+        }
+        for i in range(7)
+    ]
+
+    monkeypatch.setattr('services.public_service.get_weather_with_cache', lambda _loc: (live_weather, False))
+    monkeypatch.setattr('core.weather.get_weather_with_cache', lambda _loc: (live_weather, False))
+    monkeypatch.setattr('blueprints.tools.get_weather_with_cache', lambda _loc: (live_weather, False))
+    monkeypatch.setattr('blueprints.tools.get_qweather_forecast_with_cache', lambda _loc, days=7: (qweather_days[:days], False, {'source': 'QWeather'}))
+    monkeypatch.setattr('services.user.community_service.get_weather_with_cache', lambda _loc: (live_weather, False))
+
+    for path in ('/transparency', '/risk?location=都昌县'):
+        resp = client.get(path)
+        assert resp.status_code == 200
+        _assert_no_forbidden_terms(resp.get_data(as_text=True))
+
+    for path in ('/heat-exposure-gis', '/community-risk', '/forecast-7day'):
+        resp = authenticated_client.get(path)
+        assert resp.status_code == 200, f'{path} -> {resp.status_code} ({resp.headers.get("Location")})'
+        _assert_no_forbidden_terms(resp.get_data(as_text=True))
