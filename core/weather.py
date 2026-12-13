@@ -12,6 +12,10 @@ from flask_login import current_user
 
 from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
 from core.guest import is_guest_user
+from core.heat_inputs import (
+    daily_extremes, heat_ready, measurement, parse_stamp, recent, trusted, wind_speed_ms,
+)
+from core.weather_evidence import forecast_provenance, normalize_hours, point_hash, point_identity
 from core.extensions import db
 from core.db_models import Community, ForecastCache, WeatherCache, WeatherData
 from core.time_utils import (
@@ -274,21 +278,8 @@ def is_demo_mode():
 
 
 def get_demo_weather_data():
-    """固定的演示天气（热浪日）。"""
-    return {
-        'temperature': 37,
-        'temperature_max': 39,
-        'temperature_min': 29,
-        'humidity': 70,
-        'pressure': 1005,
-        'weather_condition': '高温',
-        'wind_speed': 1.5,
-        'pm25': 55,
-        'aqi': 90,
-        'is_mock': True,
-        'is_demo': True,
-        'data_source': 'Demo'
-    }
+    """旧演示开关仅保留状态，防止产生看似真实的气温。"""
+    return dict(get_fallback_weather_data(), is_demo=True, data_source='Demo')
 
 
 def weather_source_label(weather_data):
@@ -310,30 +301,21 @@ def weather_source_label(weather_data):
 
 
 def _finite_weather_value(weather_data, field):
-    """读取并校验天气数值；缺失、非有限值与明显越界值都返回 None。"""
-    if weather_data is None:
-        return None
-    try:
-        value = float(_weather_field(weather_data, field))
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(value):
-        return None
-    lower, upper = _WEATHER_VALUE_RANGES[field]
-    if not lower <= value <= upper:
-        return None
-    return value
+    return measurement(_weather_field(weather_data, field), *_WEATHER_VALUE_RANGES[field])
 
 
 def is_live_observational_weather(weather_data):
     """判断数据能否作为真实实况展示，允许 QWeather 与 Open-Meteo。"""
     if weather_data is None:
         return False
+    if isinstance(weather_data, dict):
+        if not trusted(weather_data) or weather_data.get('is_forecast') or parse_stamp(weather_data.get('observed_at')) is None:
+            return False
     if _weather_field(weather_data, 'is_mock') or _weather_field(weather_data, 'is_demo'):
         return False
     if weather_source_label(weather_data) not in _LIVE_WEATHER_SOURCES:
         return False
-    if not is_weather_observation_fresh(weather_data):
+    if not is_weather_observation_fresh(weather_data, future_tolerance_minutes=0):
         return False
     if _finite_weather_value(weather_data, 'temperature') is None:
         return False
@@ -348,32 +330,23 @@ def is_live_observational_weather(weather_data):
 
 
 def is_heat_action_weather_ready(weather_data):
-    """判断实况是否足以进入不含疾病模型的基础温湿热行动计算。"""
-    if not is_live_observational_weather(weather_data):
-        return False
-    values = {
-        field: _finite_weather_value(weather_data, field)
-        for field in ('temperature', 'temperature_max', 'temperature_min', 'humidity')
-    }
-    if any(value is None for value in values.values()):
-        return False
-    return values['temperature_max'] >= values['temperature_min']
+    """只有同日实况和日极值都通过各自时效检查，才可合成温湿热行动分。"""
+    return is_live_observational_weather(weather_data) and heat_ready(weather_data)
 
 
 def is_air_quality_available(weather_data):
-    """判断 AQI 与 PM2.5 是否为可展示、可触发提醒的真实和风观测。"""
-    if not is_live_observational_weather(weather_data):
-        return False
-    if weather_source_label(weather_data) != 'QWeather':
-        return False
-    if _weather_field(weather_data, 'air_quality_available') is not True:
-        return False
-    if not is_air_quality_observation_fresh(weather_data):
-        return False
-    if _weather_field(weather_data, 'aqi_estimated') or _weather_field(weather_data, 'air_quality_estimated'):
-        return False
+    """与气温分开检查空气观测时间。禁用未标标准、超时或推算的空气值。"""
     return (
-        _finite_weather_value(weather_data, 'aqi') is not None
+        is_live_observational_weather(weather_data)
+        and weather_source_label(weather_data) == 'QWeather'
+        and _weather_field(weather_data, 'air_quality_available') is True
+        and _weather_field(weather_data, 'aqi_standard') == 'cn-mee'
+        and _weather_field(weather_data, 'pm25_unit', 'μg/m³') == 'μg/m³'
+        and recent(_weather_field(weather_data, 'air_observed_at'), utcnow())
+        and is_air_quality_observation_fresh(weather_data, future_tolerance_minutes=0)
+        and _weather_field(weather_data, 'aqi_estimated', False) is False
+        and _weather_field(weather_data, 'air_quality_estimated', False) is False
+        and _finite_weather_value(weather_data, 'aqi') is not None
         and _finite_weather_value(weather_data, 'pm25') is not None
     )
 
@@ -393,26 +366,15 @@ def is_qweather_production_ready(weather_data):
         and is_heat_action_weather_ready(weather_data)
     ):
         return False
-    if any(
-        _finite_weather_value(weather_data, field) is None
-        for field in ('pressure', 'wind_speed')
-    ):
+    if _finite_weather_value(weather_data, 'pressure') is None or wind_speed_ms(weather_data) is None:
         return False
     condition = str(_weather_field(weather_data, 'weather_condition') or '').strip()
     return condition.lower() not in {'', '未知', 'unknown', 'none', 'n/a', '--'}
 
 
 def get_demo_forecast_data(days=7):
-    """演示用天气预报数据。"""
-    base = get_demo_weather_data()
-    forecast = []
-    for offset in range(days):
-        entry = dict(base)
-        entry['forecast_date'] = (today_local() + timedelta(days=offset)).isoformat()
-        entry['temperature_max'] = base['temperature_max'] - (offset % 3)
-        entry['temperature_min'] = base['temperature_min'] - (offset % 2)
-        forecast.append(entry)
-    return forecast
+    """演示请求不产生看似真实的日期序列。"""
+    return []
 
 
 def get_location_options():
@@ -555,6 +517,9 @@ def _canonicalize_weather_payload(weather_data):
         return weather_data
     result = dict(weather_data)
     if has_app_context() and current_app.config.get('QWEATHER_CANONICAL_LOCATION'):
+        if not point_identity(result, current_app.config['QWEATHER_CANONICAL_LOCATION']):
+            return get_fallback_weather_data()
+        result.pop('audience_location', None)
         result['location'] = DEFAULT_CITY_LABEL
         result['weather_location'] = DEFAULT_CITY_LABEL
     return result
@@ -565,6 +530,39 @@ def _weather_payload_for_caller(weather_data, audience_location):
     result = _canonicalize_weather_payload(weather_data)
     if not isinstance(result, dict):
         return result
+    if not is_air_quality_available(result):
+        result.update(aqi=None, pm25=None, air_quality_available=False, air_observed_at=None)
+        result.pop('air_quality', None)
+    now = utcnow()
+    scope = result.get('temperature_range_source')
+    rows = []
+    if result.get('hourly_series'):
+        rows = normalize_hourly_series(result['hourly_series'], at=now)
+        if any(row['data_source'] != weather_source_label(result) for row in rows):
+            rows = []
+        result['hourly_series'] = rows
+    # 只保留有原始时间戳可复核的小时序列。小时序列独立于旧日期的范围摘要。
+    if 'hourly_temps' in result or 'hourly_series' in result:
+        result['hourly_temps'] = [r['temperature'] for r in rows] if len(rows) == 24 else None
+        if not rows:
+            result['hourly_mode'] = 'unavailable_24h'
+    if scope == 'hourly':
+        samples = [[r['time'], r['temperature']] for r in rows if r['time'][:10] == today_local().isoformat()]
+        valid = (len(samples) >= 4 and result.get('temperature_estimated') is True
+                 and result.get('temperature_range_date') == today_local().isoformat()
+                 and parse_stamp(result.get('temperature_range_updated_at')) == parse_stamp(rows[0]['update_time'])
+                 and result.get('temperature_range_time_kind') == rows[0]['update_time_kind']
+                 and result.get('temperature_range_hours') == samples
+                 and measurement(result.get('temperature_min')) == min(v for _, v in samples)
+                 and measurement(result.get('temperature_max')) == max(v for _, v in samples))
+    else:
+        valid = scope == 'daily' and daily_extremes(result, now)[0] is not None
+    if not valid:
+        result.update(temperature_max=None, temperature_min=None, temperature_range_source='unavailable',
+                      temperature_estimated=True, temperature_range_confidence='none',
+                      temperature_range_date=None, temperature_range_updated_at=None)
+        for key in ('temperature_range_hours', 'temperature_range_time_kind', 'tmax', 'tmin'):
+            result.pop(key, None)
     if has_app_context() and current_app.config.get('QWEATHER_CANONICAL_LOCATION'):
         audience = str(audience_location or '').strip()
         if audience and audience != DEFAULT_CITY_LABEL:
@@ -572,13 +570,33 @@ def _weather_payload_for_caller(weather_data, audience_location):
     return result
 
 
+def _expected_point():
+    return point_hash(current_app.config.get('QWEATHER_CANONICAL_LOCATION')
+                      or current_app.config.get('DEFAULT_LOCATION')) if has_app_context() else None
+
+
 def _cached_weather_payload_usable(weather_data):
-    """旧真实天气缓存必须通过观测时间门；显式 demo/mock 仍可返回等待态。"""
+    """切换公共参考点后即使旧缓存尚未过期也应重取。"""
+    point = ((current_app.config.get('QWEATHER_CANONICAL_LOCATION') or current_app.config.get('DEFAULT_LOCATION'))
+             if has_app_context() else None)
+    return (
+        isinstance(weather_data, dict) and is_live_observational_weather(weather_data)
+        and bool(point) and weather_data.get('weather_point_hash') == point_hash(point)
+        and point_identity(weather_data, point)
+        and ('expires_at' not in weather_data or (
+            parse_stamp(weather_data['expires_at']) and utcnow() < parse_stamp(weather_data['expires_at'])))
+        and ('fetched_at' not in weather_data or (
+            parse_stamp(weather_data['fetched_at']) and parse_stamp(weather_data['fetched_at']) <= utcnow()))
+    )
+
+
+def _is_mock_or_demo_weather(weather_data):
+    """判断天气载荷是否属于 mock/demo 或兜底假数据。"""
     if not isinstance(weather_data, dict) or not weather_data:
-        return False
-    if weather_source_label(weather_data) in _LIVE_WEATHER_SOURCES:
-        return is_weather_observation_fresh(weather_data)
-    return bool(weather_data.get('is_mock') or weather_data.get('is_demo'))
+        return True
+    if weather_data.get('is_mock') or weather_data.get('is_demo'):
+        return True
+    return weather_source_label(weather_data) in ('Mock', 'Demo')
 
 
 def _weather_cache_location(location):
@@ -587,7 +605,7 @@ def _weather_cache_location(location):
 
 
 def get_weather_with_cache(location, ttl_minutes=None):
-    """获取带缓存的天气数据"""
+    """获取带缓存的天气数据（严禁将 is_mock/demo 数据写入缓存）。"""
     if is_demo_mode():
         return get_demo_weather_data(), False
     audience_location = location
@@ -596,7 +614,7 @@ def get_weather_with_cache(location, ttl_minutes=None):
         ttl_minutes = current_app.config.get('WEATHER_CACHE_TTL_MINUTES', WEATHER_CACHE_TTL_MINUTES)
     ttl_seconds = max(int(ttl_minutes * 60), 60)
     redis_client = _get_redis_client()
-    redis_key = _redis_cache_key('weather:current', location)
+    redis_key = _redis_cache_key('weather:current:v2', location, _expected_point())
     redis_payload = _redis_get_json(redis_client, redis_key, {})
     if _cached_weather_payload_usable(redis_payload):
         return _weather_payload_for_caller(redis_payload, audience_location), True
@@ -609,7 +627,7 @@ def get_weather_with_cache(location, ttl_minutes=None):
         ).first()
         if cache and cache.fetched_at:
             # 确保从数据库读取的 datetime 是 UTC aware 的
-            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
+            if timedelta(0) <= now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
                 cached_payload = safe_json_loads(cache.payload, {})
                 if _cached_weather_payload_usable(cached_payload):
                     return _weather_payload_for_caller(cached_payload, audience_location), True
@@ -622,23 +640,25 @@ def get_weather_with_cache(location, ttl_minutes=None):
             raise RuntimeError("Weather fetcher not configured")
         weather_data = weather_service.get_current_weather(location)
     except Exception as exc:
-        logger.warning("获取天气失败，使用默认数据: %s", exc)
+        logger.warning("获取天气失败，实况不可用 (%s)", type(exc).__name__)
         weather_data = None
     if not weather_data:
         weather_data = get_fallback_weather_data()
     weather_data = _canonicalize_weather_payload(weather_data)
+    if not _cached_weather_payload_usable(weather_data):
+        return get_fallback_weather_data(), False
     try:
         _redis_set_json(redis_client, redis_key, ttl_seconds, weather_data)
         if cache:
             cache.payload = json.dumps(weather_data, ensure_ascii=False)
             cache.fetched_at = now
-            cache.is_mock = bool(weather_data.get('is_mock'))
+            cache.is_mock = False
         else:
             cache = WeatherCache(
                 location=location,
                 fetched_at=now,
                 payload=json.dumps(weather_data, ensure_ascii=False),
-                is_mock=bool(weather_data.get('is_mock'))
+                is_mock=False
             )
             db.session.add(cache)
         db.session.commit()
@@ -649,82 +669,27 @@ def get_weather_with_cache(location, ttl_minutes=None):
 
 
 def get_fallback_weather_data():
-    """默认天气数据（用于异常兜底）"""
+    """保留旧客户端的字段与不可用标记，不向任何页面填入虚构气温。"""
     return {
-        'temperature': 20,
-        'temperature_max': 25,
-        'temperature_min': 15,
-        'humidity': 60,
-        'pressure': 1013,
-        'weather_condition': '未知',
-        'wind_speed': 2.0,
-        'pm25': 35,
-        'aqi': 50,
-        'air_quality_available': False,
-        'air_observed_at': None,
-        'location': DEFAULT_CITY_LABEL,
-        'is_mock': True,
-        'data_source': 'Mock',
+        'temperature': None, 'temperature_max': None, 'temperature_min': None,
+        'humidity': None, 'wind_speed': None, 'pressure': None, 'weather_condition': None,
+        'pm25': None, 'aqi': None, 'air_quality_available': False, 'air_observed_at': None,
+        'location': DEFAULT_CITY_LABEL, 'is_mock': True, 'data_tier': 'unavailable',
+        'data_source': 'Unavailable', 'hourly_series': [], 'hourly_mode': 'unavailable_24h',
     }
 
 
 def get_forecast_with_cache(location, days=7, ttl_minutes=None):
-    """获取带缓存的天气预报"""
-    if is_demo_mode():
-        return get_demo_forecast_data(days=days), True
-    location = _weather_cache_location(location)
-    if ttl_minutes is None:
-        ttl_minutes = current_app.config.get('FORECAST_CACHE_TTL_MINUTES', 20)
-    ttl_seconds = max(int(ttl_minutes * 60), 60)
-    redis_client = _get_redis_client()
-    redis_key = _redis_cache_key('weather:forecast', location, days)
-    redis_payload = _redis_get_json(redis_client, redis_key, [])
-    if redis_payload is not None:
-        return redis_payload, True
-    now = utcnow()
-    cache = None
-    try:
-        cache = ForecastCache.query.filter_by(location=location, days=days).order_by(
-            ForecastCache.fetched_at.desc(),
-            ForecastCache.id.desc()
-        ).first()
-        if cache and cache.fetched_at:
-            # 确保从数据库读取的 datetime 是 UTC aware 的
-            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
-                return safe_json_loads(cache.payload, []), True
-    except Exception as exc:
-        logger.warning("预报缓存不可用，已跳过缓存: %s", exc)
-        db.session.rollback()
-    weather_service = get_weather_fetcher()
-    try:
-        if weather_service is None:
-            raise RuntimeError("Weather fetcher not configured")
-        forecast_data = weather_service.get_weather_forecast(location, days=days)
-    except Exception as exc:
-        logger.warning("获取天气预报失败，使用兜底数据: %s", exc)
-        forecast_data = []
-    if not forecast_data:
-        forecast_data = []
-    try:
-        _redis_set_json(redis_client, redis_key, ttl_seconds, forecast_data)
-        if cache:
-            cache.payload = json.dumps(forecast_data, ensure_ascii=False)
-            cache.fetched_at = now
-            cache.is_mock = bool(forecast_data and forecast_data[0].get('is_mock'))
-        else:
-            cache = ForecastCache(
-                location=location,
-                days=days,
-                fetched_at=now,
-                payload=json.dumps(forecast_data, ensure_ascii=False),
-                is_mock=bool(forecast_data and forecast_data[0].get('is_mock'))
-            )
-            db.session.add(cache)
-        db.session.commit()
-    except Exception as exc:
-        logger.warning("预报缓存写入失败，已忽略: %s", exc)
-        db.session.rollback()
-    return forecast_data, False
+    """旧入口也使用同样的来源核验和缓存，不再读取没有出处的旧集合。"""
+    rows, cached, _ = get_qweather_forecast_with_cache(location, days, ttl_minutes)
+    if not rows:
+        rows, cached, _ = get_openmeteo_forecast_with_cache(location, days, ttl_minutes)
+    return rows, cached
+
+
+def _matches_forecast_batch(rows, meta, source):
+    point = current_app.config.get('QWEATHER_CANONICAL_LOCATION') or current_app.config.get('DEFAULT_LOCATION')
+    return forecast_provenance(rows, meta, source, point, utcnow())
 
 
 def _qweather_forecast_date(value):
@@ -753,22 +718,11 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
         tmax = _finite_weather_value(item, 'temperature_max')
         tmin = _finite_weather_value(item, 'temperature_min')
         humidity = _finite_weather_value(item, 'humidity')
-        wind_speed = _finite_weather_value(item, 'wind_speed')
-        condition = str(item.get('condition') or '').strip()
-        try:
-            tmean = float(item.get('temperature_mean'))
-        except (TypeError, ValueError):
-            return False
-        if (
-            tmax is None
-            or tmin is None
-            or humidity is None
-            or wind_speed is None
-            or not math.isfinite(tmean)
-            or tmax < tmin
-            or not tmin <= tmean <= tmax
-            or condition.lower() in {'', '未知', 'unknown', 'none', 'n/a', '--'}
-        ):
+        tmean = measurement(item.get('temperature_mean'))
+        # 可选项缺失时不推算。错误的已给值不得从缓存复用。
+        if (tmax is None or tmin is None or tmean is None or not tmin <= tmean <= tmax
+                or (item.get('humidity') is not None and humidity is None)
+                or (item.get('wind_speed') is not None and wind_speed_ms(item) is None)):
             return False
         item_date = _qweather_forecast_date(item.get('date') or item.get('forecast_date'))
         if item_date is None:
@@ -795,7 +749,7 @@ def _parse_qweather_only_cache_payload(payload, days, expected_start_date=None):
         forecast_data,
         days=days,
         expected_start_date=expected_start_date,
-    ):
+    ) or not _matches_forecast_batch(forecast_data, meta, 'QWeather'):
         return None, None
     return forecast_data[:days], meta
 
@@ -868,9 +822,9 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
     expected_start_date = today_local()
     redis_client = _get_redis_client()
     redis_key = _redis_cache_key('weather:qweather_forecast', location, days)
-    negative_redis_key = _redis_cache_key('weather:qweather_forecast:negative', location, days)
+    negative_redis_key = _redis_cache_key('weather:qweather_forecast:negative', location, days, _expected_point())
     app_identity = id(current_app._get_current_object()) if has_app_context() else 0
-    negative_memory_key = f'{app_identity}:{location}:{days}'
+    negative_memory_key = f'{app_identity}:{location}:{days}:{_expected_point()}'
     redis_payload = _redis_get_json(redis_client, redis_key, {})
     forecast_data, meta = _parse_qweather_only_cache_payload(
         redis_payload,
@@ -888,7 +842,7 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
             ForecastCache.id.desc()
         ).first()
         if cache and cache.fetched_at:
-            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
+            if timedelta(0) <= now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
                 forecast_data, meta = _parse_qweather_only_cache_payload(
                     safe_json_loads(cache.payload, {}),
                     days,
@@ -927,7 +881,7 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
                 )
                 return [], False, failure_meta
             meta = dict(raw_meta)
-            if not result.get('success') and not forecast_data:
+            if result.get('success') is not True:
                 failure_meta = _set_qweather_forecast_negative_cache(
                     redis_client,
                     negative_redis_key,
@@ -951,7 +905,7 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
         forecast_data,
         days=days,
         expected_start_date=expected_start_date,
-    ):
+    ) or not _matches_forecast_batch(forecast_data, meta, 'QWeather'):
         meta.setdefault('error', 'qweather_data_incomplete')
         failure_meta = _set_qweather_forecast_negative_cache(
             redis_client,
@@ -966,6 +920,8 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
     meta.pop('negative_cache', None)
     meta.pop('retry_after_seconds', None)
 
+    now = utcnow()
+    meta.update(fetched_at=now.isoformat(), expires_at=(now + timedelta(seconds=ttl_seconds)).isoformat())
     cache_payload = {
         'daily': forecast_data[:days],
         'meta': meta,
@@ -1010,18 +966,9 @@ def _valid_openmeteo_only_forecast(forecast_data, days=None, expected_start_date
             return False
         tmax = _finite_weather_value(item, 'temperature_max')
         tmin = _finite_weather_value(item, 'temperature_min')
-        try:
-            precipitation = float(item.get('precip_probability'))
-        except (TypeError, ValueError):
-            return False
-        if (
-            tmax is None
-            or tmin is None
-            or tmax < tmin
-            or not math.isfinite(precipitation)
-            or not 0.0 <= precipitation <= 100.0
-            or not str(item.get('condition') or '').strip()
-        ):
+        precipitation = measurement(item.get('precip_probability'), 0, 100)
+        if (tmax is None or tmin is None or tmax < tmin
+                or (item.get('precip_probability') is not None and precipitation is None)):
             return False
         item_date = _qweather_forecast_date(item.get('date') or item.get('forecast_date'))
         if item_date is None:
@@ -1048,7 +995,7 @@ def _parse_openmeteo_only_cache_payload(payload, days, expected_start_date=None)
         forecast_data,
         days=days,
         expected_start_date=expected_start_date,
-    ):
+    ) or not _matches_forecast_batch(forecast_data, meta, 'Open-Meteo'):
         return None, None
     return forecast_data[:days], meta
 
@@ -1062,7 +1009,7 @@ def get_openmeteo_forecast_with_cache(location, days=7, ttl_minutes=None):
     if is_demo_mode():
         return [], False, {'source': None, 'error': 'demo_mode'}
 
-    # 产品当前只有都昌县一个气象点，页面村名不应产生多份上游缓存。
+    # 这里只保存县级批次。显式的乡镇查询由独立的按点缓存处理。
     location = DEFAULT_CITY_LABEL
     if ttl_minutes is None:
         ttl_minutes = current_app.config.get('FORECAST_CACHE_TTL_MINUTES', 20)
@@ -1088,7 +1035,7 @@ def get_openmeteo_forecast_with_cache(location, days=7, ttl_minutes=None):
             ForecastCache.id.desc()
         ).first()
         if cache and cache.fetched_at:
-            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
+            if timedelta(0) <= now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
                 forecast_data, meta = _parse_openmeteo_only_cache_payload(
                     safe_json_loads(cache.payload, {}),
                     days,
@@ -1113,7 +1060,7 @@ def get_openmeteo_forecast_with_cache(location, days=7, ttl_minutes=None):
             if not isinstance(raw_meta, dict):
                 return [], False, {'source': None, 'error': 'invalid_meta'}
             meta = dict(raw_meta)
-            if not result.get('success') and not forecast_data:
+            if result.get('success') is not True:
                 meta['source'] = None
                 return [], False, meta
         else:
@@ -1126,7 +1073,7 @@ def get_openmeteo_forecast_with_cache(location, days=7, ttl_minutes=None):
         forecast_data,
         days=days,
         expected_start_date=expected_start_date,
-    ):
+    ) or not _matches_forecast_batch(forecast_data, meta, 'Open-Meteo'):
         meta.setdefault('error', 'openmeteo_data_incomplete')
         meta['source'] = None
         return [], False, meta
@@ -1134,6 +1081,8 @@ def get_openmeteo_forecast_with_cache(location, days=7, ttl_minutes=None):
     meta = dict(meta)
     meta['source'] = 'Open-Meteo'
 
+    now = utcnow()
+    meta.update(fetched_at=now.isoformat(), expires_at=(now + timedelta(seconds=ttl_seconds)).isoformat())
     cache_payload = {
         'daily': forecast_data[:days],
         'meta': meta,
@@ -1160,6 +1109,48 @@ def get_openmeteo_forecast_with_cache(location, days=7, ttl_minutes=None):
     return forecast_data[:days], False, meta
 
 
+def normalize_hourly_series(hourly_payload, *, min_points=4, max_hours=24, at=None):
+    """按实际时刻对齐。需要判断当下可用性时传入 at，防止旧数据被当成下一小时。"""
+    return normalize_hours(hourly_payload, min_points=min_points, max_hours=max_hours, at=at)
+
+
+def is_hourly_forecast_usable(
+    hourly_payload, *, min_points=4, max_hours=24, require_humidity=False, require_wind=False, at=None,
+):
+    series = normalize_hourly_series(
+        hourly_payload, min_points=min_points, max_hours=max_hours, at=utcnow() if at is None else at,
+    )
+    return bool(series) and all(
+        (not require_humidity or row['humidity'] is not None)
+        and (not require_wind or row['wind_speed_ms'] is not None)
+        for row in series
+    )
+
+
+def with_care_hours(weather_data):
+    """仅在本人评估按需补取同一公共点的天气。小时数据缺测不影响已有实况。"""
+    if not has_app_context() or not isinstance(weather_data, dict) or weather_data.get('hourly_series'):
+        return weather_data
+    point = current_app.config.get('QWEATHER_CANONICAL_LOCATION') or current_app.config.get('DEFAULT_LOCATION')
+    if (not point or weather_data.get('weather_point_hash') != point_hash(point)
+            or not is_qweather_online_weather(weather_data)):
+        return weather_data
+    fetcher = get_weather_fetcher()
+    if not hasattr(fetcher, 'get_qweather_hourly_24h'):
+        return weather_data
+    try:
+        snapshot = fetcher.get_qweather_hourly_24h(DEFAULT_CITY_LABEL)
+        if snapshot.get('weather_point_hash') != point_hash(point) or snapshot.get('source') != 'QWeather':
+            return weather_data
+        rows = normalize_hourly_series(snapshot.get('hourly_series'), at=utcnow())
+        if not rows:
+            return weather_data
+        return dict(weather_data, hourly_series=rows, hourly_mode=snapshot['hourly_mode'])
+    except Exception:
+        logger.warning("逐时资料未能补齐，本次仅使用已核实的部分")
+        return weather_data
+
+
 def get_consecutive_hot_days(
     location,
     target_date=None,
@@ -1168,65 +1159,65 @@ def get_consecutive_hot_days(
     max_days=7,
     weather_data=None,
 ):
-    """只从可信 canonical 和风历史计算连续高温；其他来源最多计算当天。"""
-    if is_demo_mode():
-        return 5
-    location = canonical_weather_location(location)
-    if threshold is None:
-        if has_app_context():
-            threshold = current_app.config.get('HEAT_HOT_DAY_THRESHOLD', 35)
-        else:
-            threshold = 35
-    try:
-        threshold = float(threshold)
-    except (TypeError, ValueError):
-        threshold = 35
-    if target_date is None:
-        target_date = today_local()
+    """返回截至今日有证据的连续达线天数下界，无可核验当日记录时返回 None。
 
-    trusted_today = WeatherData.query.filter(
-        WeatherData.date == target_date,
-        WeatherData.location == location,
-        WeatherData.data_source == 'QWeather',
-        WeatherData.quality_version >= 1,
-    ).order_by(WeatherData.id.desc()).first()
-    if today_max is None and trusted_today is not None:
-        today_max = trusted_today.temperature_max
-    if today_max is None:
+    今日使用同一天的实况或日预报。旧表缺少最高温的来源和起报时刻，
+    因此只接受同一地点、同一自然日实际测到的高温，不把较低时点当成日最高。
+    """
+    from core.heat_inputs import LOCAL, daily_extremes, heat_ready, measurement, observed_temperature
+
+    if is_demo_mode() or not isinstance(weather_data, dict):
+        return None
+    if type(max_days) is not int or not 1 <= max_days <= 366:
+        return None
+    now = utcnow()
+    target = now.astimezone(LOCAL).date()
+    if (target_date is not None and target_date != target) or not heat_ready(weather_data, target, now):
+        return None
+    if threshold is None:
+        threshold = current_app.config.get('HEAT_HOT_DAY_THRESHOLD', 35) if has_app_context() else 35
+    threshold = measurement(threshold, 0, 60)
+    if threshold is None or threshold <= 0:
+        return None
+    _, high = daily_extremes(weather_data, now)
+    if today_max is not None and measurement(today_max) != high:
+        return None
+    current = observed_temperature(weather_data, now)
+    if current is None or high is None:
+        return None
+
+    # 受众社区可与天气点不同。只按已核验的天气点查历史，不用受众名称拼接记录。
+    if not isinstance(location, str) or not location.strip():
+        return None
+    site = canonical_weather_location(location)
+    origin = weather_data.get('weather_location') or weather_data.get('location')
+    if origin in ('都昌', '都昌县'):
+        origin = DEFAULT_CITY_LABEL
+    if origin is not None and origin != site:
+        return None
+    if max(current, high) < threshold:
         return 0
-    try:
-        today_max = float(today_max)
-    except (TypeError, ValueError):
-        return 0
-    if not math.isfinite(today_max) or today_max < threshold:
-        return 0
+    if max_days == 1 or not origin or weather_source_label(weather_data) != 'QWeather':
+        return 1
 
     count = 1
-    if weather_data is not None:
-        allow_history = is_qweather_production_ready(weather_data)
-    else:
-        allow_history = trusted_today is not None
-    if not allow_history:
-        return count
-    if max_days is None or max_days <= 1:
-        return count
-    lookback = max_days - 1
     records = WeatherData.query.filter(
-        WeatherData.location == location,
-        WeatherData.date < target_date,
+        WeatherData.location == site,
+        WeatherData.date < target,
+        WeatherData.date >= target - timedelta(days=max_days - 1),
         WeatherData.data_source == 'QWeather',
         WeatherData.quality_version >= 1,
-    ).order_by(WeatherData.date.desc()).limit(lookback).all()
-    expected = target_date - timedelta(days=1)
+    ).order_by(WeatherData.date.desc()).all()
     for record in records:
-        if record.date != expected:
+        expected = target - timedelta(days=count)
+        if record.date != expected or record.observed_at is None:
             break
         try:
-            record_max = float(record.temperature_max)
-        except (TypeError, ValueError):
+            observed_day = ensure_utc_aware(record.observed_at).astimezone(LOCAL).date()
+        except (TypeError, ValueError, OverflowError):
             break
-        if not math.isfinite(record_max) or record_max < threshold:
+        temp = measurement(record.temperature)
+        if observed_day != expected or temp is None or temp < threshold:
             break
         count += 1
-        expected = expected - timedelta(days=1)
     return count

@@ -6,12 +6,19 @@ from datetime import date
 
 import pytest
 
+from config import DEFAULT_LOCATION
+from core.weather_evidence import point_hash
+
 from core.db_models import CommunityDaily, DailyStatus, Pair, User, WeatherData
 from core.security import hash_short_code
-from core.time_utils import utcnow
+from core.time_utils import today_local, utcnow
 
 
 VALID_QWEATHER = {
+    'temperature_range_source': 'daily', 'temperature_range_date': today_local().isoformat(),
+    'temperature_range_updated_at': utcnow().isoformat(), 'temperature_estimated': False,
+    'weather_point_hash': point_hash(DEFAULT_LOCATION),
+    'wind_speed_unit': 'm/s', 'aqi_standard': 'cn-mee',
     'temperature': 38.0,
     'temperature_max': 40.0,
     'temperature_min': 29.0,
@@ -231,6 +238,7 @@ def test_qweather_air_quality_v1_uses_origin_and_lat_lon(monkeypatch):
         },
     })
     air_response = _Response(200, {
+        'validTime': utcnow().isoformat(),
         'indexes': [
             {'code': 'cn-mee-1h', 'aqi': 99, 'category': '良'},
             {'code': 'qaqi', 'aqi': 2.4, 'category': 'Good'},
@@ -255,11 +263,12 @@ def test_qweather_air_quality_v1_uses_origin_and_lat_lon(monkeypatch):
     monkeypatch.setattr(
         service,
         '_resolve_qweather_current_temperature_range',
-        lambda _location: (34.0, 25.0, 'daily', 'high'),
+        lambda _location: {},
     )
 
     result = service.get_current_weather('牛家垄周村')
 
+    assert result['aqi_standard'] == 'cn-mee'
     assert result['aqi'] == 83
     assert result['pm25'] == 27.5
     assert result['air_quality'] == '良'
@@ -292,7 +301,7 @@ def test_qweather_air_quality_failure_keeps_weather_available(monkeypatch):
     monkeypatch.setattr(
         service,
         '_resolve_qweather_current_temperature_range',
-        lambda _location: (34.0, 25.0, 'daily', 'high'),
+        lambda _location: {},
     )
     monkeypatch.setattr(
         service,
@@ -328,7 +337,7 @@ def test_qweather_air_quality_does_not_use_generic_qaqi(monkeypatch):
 
     result = service._get_qweather_air_quality('116.20,29.27')
 
-    assert result == {'pm25': 18.0}
+    assert result == {}
 
 
 def test_qweather_air_quality_budget_guard_skips_http(monkeypatch):

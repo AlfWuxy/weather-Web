@@ -1,16 +1,13 @@
 # -*- coding: utf-8 -*-
-"""
-模块一：天气预警服务
-功能：自动天气数据采集、极端天气识别与定义、天气疾病相关分析、宏观气象风险预警
-"""
+"""公共天气产品的取回、逐项核验、时段对齐和站内天气提示。"""
 import logging
 import math
 import os
 import requests
-from datetime import datetime, timedelta
-import json
+from datetime import timedelta
+from email.utils import format_datetime, parsedate_to_datetime
+import re
 import time
-from statistics import mean, pstdev
 from urllib.parse import urlsplit
 from flask import current_app, has_app_context
 from core.constants import DEFAULT_CITY_LABEL
@@ -22,8 +19,187 @@ from services.qweather_auth import (
     is_qweather_configured,
 )
 from services.qweather_budget import reserve_qweather_request
-from core.time_utils import today_local
-from core.weather import normalize_weather_observed_at
+from core.time_utils import today_local, utcnow
+from core.heat_inputs import (
+    COLD_DAY_C, HOT_DAY_C, LOCAL, daily_extremes, measurement, observed_temperature, parse_stamp, recent, wind_speed_ms,
+)
+from core.hourly_reference_points import POINTS
+from services.weather_alerts import safe_public_text
+from core.weather_evidence import (
+    forecast_provenance, grid_at_point, om_daily, om_has_units, om_time, point_hash, point_identity,
+    qweather_air, qweather_daily,
+)
+from core.weather import (
+    is_air_quality_available,
+    get_fallback_weather_data,
+    normalize_hourly_series,
+)
+
+
+def _provider_payload(data, source):
+    """仅接收来源一致的产品。防止把代理层的失败、演示或陈旧标志洗成正常数据。"""
+    return (
+        isinstance(data, dict)
+        and all(data.get(k, source) == source for k in ('data_source', 'source'))
+        and all(data.get(k, False) is False for k in ('is_demo', 'is_mock', 'is_stale', 'error'))
+        and data.get('data_tier') != 'unavailable'
+        and data.get('temperature_unit', '°C') == '°C'
+        and (source != 'QWeather' or data.get('unit', 'm') == 'm')
+    )
+
+
+def _short_weather_text(raw):
+    """仅投影简短天气描述，拒绝异常正文或联系方式。"""
+    if (not isinstance(raw, str) or not 1 <= len(raw) <= 32
+            or not re.fullmatch(r'[\u4e00-\u9fffA-Za-z -]+', raw) or not safe_public_text(raw)):
+        return None
+    text = raw.strip()
+    return None if text.lower() in {'未知', 'unknown', 'none', '--'} else text
+
+
+def _clock_text(raw):
+    """日出、日落仅用于展示，保留缺测。"""
+    return raw if isinstance(raw, str) and re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', raw) else ''
+
+
+def _valid_om_response(response, received):
+    """用 HTTP 时间识别明显过期的中间缓存。不把响应日期当模式发布时间。"""
+    try:
+        headers = response.headers
+        content_type = headers.get('Content-Type', '').partition(';')[0].strip().lower()
+        age = headers.get('Age', '0')
+        if (response.status_code != 200 or content_type != 'application/json'
+                or 'Warning' in headers or not isinstance(age, str) or not re.fullmatch(r'[0-9]{1,6}', age)
+                or int(age) >= 300):
+            return False
+        raw_date = headers.get('Date', '')
+        date = parsedate_to_datetime(raw_date)
+        if date.utcoffset() != timedelta(0) or received.utcoffset() is None:
+            return False
+        # 邮件日期解析器容许尾随文字，故还要核对完整的 UTC 日期。
+        return (raw_date in (format_datetime(date, usegmt=True), format_datetime(date))
+                and abs((received - date).total_seconds()) < 300)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def _om_query(point, fields, metric):
+    """只查询已选公共参考点。同一响应共享一次取回时钟，和模式有效时刻分开。"""
+    lon, lat = point
+    params = {
+        'latitude': lat, 'longitude': lon, 'cell_selection': 'land',
+        'timezone': 'Asia/Shanghai', 'timeformat': 'iso8601', 'temperature_unit': 'celsius',
+        **fields,
+    }
+    started = utcnow()
+    tick = time.perf_counter()
+    response = requests.get(
+        'https://api.open-meteo.com/v1/forecast', params=params,
+        headers={'Accept': 'application/json', 'Cache-Control': 'no-cache'},
+        timeout=(3, 7), allow_redirects=False,
+    )
+    received = utcnow()
+    _record_external_api_timing(metric, (time.perf_counter() - tick) * 1000, response.status_code)
+    if (received < started or not _valid_om_response(response, received)):
+        raise ValueError('openmeteo_unverified_response')
+    data = response.json()
+    if (not _provider_payload(data, 'Open-Meteo')
+            or any(type(data.get(k)) not in (int, float) for k in ('latitude', 'longitude'))
+            or not grid_at_point(data, f'{lon},{lat}')
+            or data.get('timezone') != 'Asia/Shanghai' or type(data.get('utc_offset_seconds')) is not int
+            or data['utc_offset_seconds'] != 28800):
+        raise ValueError('openmeteo_unverified_grid')
+    return data, started, received
+
+
+_WMO_TEXT = {
+    0: '晴', 1: '晴', 2: '多云', 3: '阴',
+    45: '雾', 48: '雾凇', 51: '弱毛毛雨', 53: '毛毛雨', 55: '强毛毛雨',
+    56: '冻毛毛雨', 57: '强冻毛毛雨', 61: '小雨', 63: '中雨', 65: '大雨',
+    66: '冻雨', 67: '强冻雨', 71: '小雪', 73: '中雪', 75: '大雪', 77: '米雪',
+    80: '弱阵雨', 81: '阵雨', 82: '强阵雨', 85: '阵雪', 86: '强阵雪',
+    95: '雷阵雨', 96: '雷雨夹冰雹', 99: '雷雨夹强冰雹'
+}
+
+_RAIN_POP = 40.0
+_RAIN_UNITS = {'temperature': '°C', 'precipitation_probability': '%', 'precipitation_mm': 'mm'}
+
+
+def _rain_summary(timeline):
+    """只由逐小时数值确定峰值和连续降水概率窗口。服务和接口共用这一口径。"""
+    windows = []
+    for row in timeline:
+        probability = row['precipitation_probability']
+        row['risk_level'] = '高' if probability >= 70 else '中' if probability >= _RAIN_POP else '低'
+        if probability < _RAIN_POP:
+            continue
+        if windows and windows[-1]['end_time'] == row['time']:
+            windows[-1]['end_time'] = row['end']
+            windows[-1]['max_probability'] = max(windows[-1]['max_probability'], probability)
+        else:
+            windows.append({'start_time': row['time'], 'end_time': row['end'], 'max_probability': probability})
+    return {
+        'rain_probability_threshold': _RAIN_POP, 'risk_level_kind': 'hourly_precipitation_probability',
+        'timeline': timeline, 'peak': max(timeline, key=lambda v: v['precipitation_probability']),
+        'rain_window': windows[0] if windows else None, 'rain_windows': windows,
+        'replay': {'frame_interval_minutes': 60, 'total_frames': len(timeline)},
+    }
+
+
+def nowcast_for_display(raw, hours, point, now):
+    """在响应边界重新核验取回时间和连续性。只回传公开点白名单字段，重建所有汇总。"""
+    if (type(hours) is not int or not 1 <= hours <= 24 or not point_hash(point)
+            or not point_identity(raw, point)
+            or not _provider_payload(raw, 'Open-Meteo') or raw.get('available') is not True
+            or raw.get('source') != 'Open-Meteo' or raw.get('product') != 'hourly_forecast'
+            or raw.get('weather_point_hash') != point_hash(point) or raw.get('location') != DEFAULT_CITY_LABEL
+            or raw.get('issued_at') is not None or raw.get('update_time_kind') != 'retrieved'
+            or raw.get('timezone') != 'Asia/Shanghai' or raw.get('units') != _RAIN_UNITS
+            or not isinstance(raw.get('timeline'), list) or len(raw['timeline']) != hours):
+        return None
+    lon, lat = raw.get('grid_longitude'), raw.get('grid_latitude')
+    if (type(lon) not in (float, int) or type(lat) not in (float, int)
+            or not grid_at_point({'longitude': lon, 'latitude': lat}, point)):
+        return None
+    started, fetched, expires = [parse_stamp(raw.get(k)) for k in ('started_at', 'fetched_at', 'expires_at')]
+    now = parse_stamp(now)
+    if (not started or not fetched or not expires or not now or not started <= fetched <= now < expires
+            or parse_stamp(raw.get('generated_at')) != fetched or expires - fetched > timedelta(minutes=30)):
+        return None
+    hour = timedelta(hours=1)
+    origin = started.astimezone(LOCAL).replace(minute=0, second=0, microsecond=0)
+    if expires > origin + hour:
+        return None
+    timeline = []
+    for i, row in enumerate(raw['timeline']):
+        tick = origin + i * hour
+        if (not _provider_payload(row, 'Open-Meteo') or not point_identity(row, point)
+                or parse_stamp(row.get('time')) != tick or parse_stamp(row.get('end')) != tick + hour
+                or parse_stamp(row.get('condition_time')) != tick + hour):
+            return None
+        prob = row.get('precipitation_probability')
+        if type(prob) not in (float, int) or measurement(prob, 0, 100) is None:
+            return None
+        condition = row.get('condition')
+        timeline.append({
+            'time': tick.isoformat(), 'end': (tick + hour).isoformat(),
+            'precipitation_probability': prob,
+            'precipitation_mm': measurement(row.get('precipitation_mm'), 0, 1000),
+            'temperature': measurement(row.get('temperature')),
+            'condition': condition if isinstance(condition, str) and condition in _WMO_TEXT.values() else None,
+            'condition_time': (tick + hour).isoformat(),
+        })
+    return {
+        'available': True, 'source': 'Open-Meteo', 'product': 'hourly_forecast',
+        'location': DEFAULT_CITY_LABEL, 'weather_point_hash': point_hash(point),
+        'grid_latitude': lat, 'grid_longitude': lon,
+        'issued_at': None, 'started_at': started.astimezone(LOCAL).isoformat(),
+        'fetched_at': fetched.astimezone(LOCAL).isoformat(), 'generated_at': fetched.astimezone(LOCAL).isoformat(),
+        'expires_at': expires.astimezone(LOCAL).isoformat(),
+        'update_time_kind': 'retrieved', 'timezone': 'Asia/Shanghai',
+        'units': dict(_RAIN_UNITS), **_rain_summary(timeline),
+    }
+
 
 class WeatherService:
     """天气服务类"""
@@ -35,10 +211,11 @@ class WeatherService:
         self.qweather_jwt_project_id = None
         self.qweather_jwt_private_key_path = None
         self.api_base_url = None
-        self.city_map = {}
         self.default_location = '116.20,29.27'  # 都昌县
         self.canonical_location = self.default_location
         self.use_openmeteo_fallback = True  # 启用Open-Meteo备用API
+        self._hourly_24h_cache = {}
+        self._hourly_24h_cache_ttl_seconds = 1800
 
         self._load_config()
 
@@ -71,7 +248,6 @@ class WeatherService:
         if configured_api_base is None:
             configured_api_base = os.getenv('QWEATHER_API_BASE')
         self.api_base_url = (configured_api_base or '').strip()
-        self.city_map = app_config.get('CITY_LOCATION_MAP') or {}
         self.default_location = (
             app_config.get('DEFAULT_LOCATION')
             or os.getenv('DEFAULT_LOCATION', self.default_location)
@@ -85,11 +261,9 @@ class WeatherService:
     def _qweather_auth_config(self):
         """返回当前实例的认证配置，不包含任何日志输出。"""
         mode = str(self.qweather_auth_mode or '').strip().lower()
+        # 旧密钥仍在环境里时，显式禁用也必须生效。
         if mode not in {'api_key', 'jwt', 'disabled'}:
-            mode = 'api_key' if self.qweather_key else 'disabled'
-        # 旧调用方只给实例填 Key、不改 AUTH_MODE；有 Key 时按 api_key 回滚，显式 jwt 不变。
-        if mode == 'disabled' and self.qweather_key:
-            mode = 'api_key'
+            mode = 'disabled'
         return {
             'QWEATHER_AUTH_MODE': mode,
             'QWEATHER_KEY': self.qweather_key,
@@ -109,50 +283,19 @@ class WeatherService:
         )
     
     def _get_location(self, city):
-        """获取城市的location参数"""
-        if self.canonical_location:
-            return str(self.canonical_location).strip()
-        city = str(city).strip() if city is not None else ''
-        if not city:
-            return self.default_location
-
-        # Allow passing raw QWeather location id or lon,lat coordinates directly.
-        if city.isdigit():
-            return city
-        if self._parse_lon_lat(city):
-            return city
-
-        # 首先从映射中查找
-        if city in self.city_map:
-            return self.city_map[city]
-        
-        # 尝试模糊匹配
-        for key in self.city_map:
-            if city in key or key in city:
-                return self.city_map[key]
-        
-        # 返回默认位置
-        return self.default_location
+        """保留旧参数，仅取配置的公共天气点。住址、用户传入的坐标不参与外部请求。"""
+        return str(self.canonical_location or self.default_location or '').strip()
 
     def _parse_lon_lat(self, location: str):
-        """Parse 'lon,lat' string safely. Return (lon, lat) as floats or None."""
-        if not location or ',' not in str(location):
+        """解析经纬度，拒绝数值溢出和非数值文本。"""
+        if type(location) is not str or location.count(',') != 1:
             return None
-        parts = [p.strip() for p in str(location).split(',')]
-        if len(parts) != 2:
-            return None
-        try:
-            lon = float(parts[0])
-            lat = float(parts[1])
-        except ValueError:
-            return None
-        # basic sanity check
-        if not (-180 <= lon <= 180 and -90 <= lat <= 90):
-            return None
-        return lon, lat
+        raw_lon, raw_lat = location.split(',')
+        lon, lat = measurement(raw_lon.strip(), -180, 180), measurement(raw_lat.strip(), -90, 90)
+        return (lon, lat) if lon is not None and lat is not None else None
 
     def _get_fallback_weather(self, city, logger=None):
-        """按 Open-Meteo、Mock 的顺序返回兜底天气。"""
+        """实况来源依次尝试，用尽后返回无数值的状态。"""
         logger = logger or logging.getLogger(__name__)
         if self.use_openmeteo_fallback:
             logger.info("尝试使用Open-Meteo备用API...")
@@ -160,16 +303,16 @@ class WeatherService:
             if openmeteo_result:
                 return openmeteo_result
 
-        logger.error("所有天气API均失败，使用模拟数据")
+        logger.error("实况来源暂不可用")
         return self._get_mock_weather()
     
-    def get_current_weather(self, city="都昌"):
+    def get_current_weather(self, city="都昌", include_hourly_24h=False):
         """
-        获取当前天气数据，依次尝试和风天气、Open-Meteo 与模拟数据。
+        获取公共点当前天气，依次尝试和风天气、Open-Meteo。
         """
         logger = logging.getLogger(__name__)
-        # 尝试调用和风天气API
-        if self._qweather_is_configured():
+        # 尝试调用和风天气 API
+        if self._qweather_is_configured() and self._get_location(city):
             try:
                 # 获取城市location
                 location = self._get_location(city)
@@ -189,7 +332,7 @@ class WeatherService:
                     weather_url,
                     params=weather_params,
                     headers=headers,
-                    timeout=10,
+                    timeout=10, allow_redirects=False,
                 )
                 _record_external_api_timing('qweather_now', (time.perf_counter() - start_ts) * 1000, weather_response.status_code)
                 
@@ -203,61 +346,63 @@ class WeatherService:
                 try:
                     weather_data = weather_response.json()
                 except Exception as json_error:
-                    logger.warning("JSON解析失败: %s，尝试备用API", json_error)
-                    logger.debug("响应内容: %s", weather_response.text[:200])
+                    logger.warning("JSON解析失败: %s，尝试备用API", type(json_error).__name__)
                     return self._get_fallback_weather(city, logger)
                 
                 # 检查返回状态
+                if not _provider_payload(weather_data, 'QWeather'):
+                    return self._get_fallback_weather(city, logger)
                 code = weather_data.get('code')
                 if code != '200':
                     if str(code) == '401':
                         invalidate_qweather_token()
                     if code is None:
                         logger.warning("和风天气API响应格式异常，尝试备用API")
-                        logger.debug("响应内容: %s", str(weather_data)[:200])
                     else:
-                        error_msg = self._get_error_message(code)
-                        logger.warning("和风天气API返回错误[%s]: %s，尝试备用API", code, error_msg)
+                        logger.warning("和风天气调用异常，尝试备用来源")
                     return self._get_fallback_weather(city, logger)
                 
                 # 解析天气数据
                 now = weather_data.get('now')
-                if not isinstance(now, dict):
+                if not _provider_payload(now, 'QWeather'):
                     logger.warning("和风天气API缺少实况字段，尝试备用API")
                     return self._get_fallback_weather(city, logger)
-                observed_at = normalize_weather_observed_at(now.get('obsTime'))
-                if observed_at is None:
+                observed = parse_stamp(now.get('obsTime'))
+                if not recent(observed, utcnow()):
                     logger.warning("和风天气API缺少有效 obsTime，尝试备用API")
                     return self._get_fallback_weather(city, logger)
+                observed_at = observed.isoformat()
                 temp_val = self._bounded_float(now.get('temp'), -90.0, 60.0)
                 humidity_val = self._bounded_float(now.get('humidity'), 0.0, 100.0)
-                if (
-                    temp_val is None
-                    or humidity_val is None
-                    or not math.isfinite(temp_val)
-                    or not math.isfinite(humidity_val)
-                ):
-                    logger.warning("和风天气API关键实况字段不完整，尝试备用API")
+                if temp_val is None:
+                    logger.warning("和风天气缺实况气温，尝试备用来源")
                     return self._get_fallback_weather(city, logger)
+                wind = (measurement(now.get('windSpeed'), 0, 150)
+                        if now.get('wind_speed_unit', 'km/h') == 'km/h' else None)
                 result = {
-                    'temperature': temp_val,
+                    'temperature': temp_val, 'temperature_unit': '°C',
                     # 优先使用真实日极值，必要时回退到小时序列推导
                     'temperature_max': None,
                     'temperature_min': None,
                     'temperature_estimated': True,
                     'temperature_range_source': 'unavailable',
                     'temperature_range_confidence': 'none',
+                    'hourly_series': [],
+                    'hourly_temps': None,
+                    'hourly_mode': 'unavailable_24h',
                     'humidity': humidity_val,
                     'pressure': self._bounded_float(now.get('pressure'), 800.0, 1100.0),
-                    'weather_condition': now.get('text'),
-                    'wind_speed': self._bounded_float(now.get('windSpeed'), 0.0, 150.0),
-                    'wind_dir': now.get('windDir') or '',
-                    'feels_like': self._safe_float(now.get('feelsLike'), temp_val),
+                    'weather_condition': _short_weather_text(now.get('text')),
+                    'wind_speed': wind, 'wind_speed_unit': 'km/h',
+                    'wind_speed_ms': wind / 3.6 if wind is not None else None,
+                    'weather_point_hash': point_hash(location),
+                    'wind_dir': _short_weather_text(now.get('windDir')) or '',
+                    'feels_like': self._bounded_float(now.get('feelsLike'), -110, 100),
                     'pm25': None,
                     'aqi': None,
                     'air_quality_available': False,
                     'air_observed_at': None,
-                    'location': DEFAULT_CITY_LABEL if self.canonical_location else city,
+                    'location': DEFAULT_CITY_LABEL,
                     'update_time': now.get('obsTime'),
                     'observed_at': observed_at,
                     'quality_version': 1,
@@ -265,32 +410,39 @@ class WeatherService:
                     'data_source': 'QWeather'
                 }
 
-                tmax, tmin, range_source, range_confidence = self._resolve_qweather_current_temperature_range(location)
-                if tmax is not None and tmin is not None:
-                    result['temperature_max'] = tmax
-                    result['temperature_min'] = tmin
-                    result['temperature_estimated'] = (range_source != 'daily')
-                    result['temperature_range_source'] = range_source
-                    result['temperature_range_confidence'] = range_confidence
+                result.update(self._resolve_qweather_current_temperature_range(location))
+
+                if include_hourly_24h and not self._get_cached_hourly_24h(location):
+                    # 小时预测失败只影响时段对照，不得覆盖有效的单点实况。
+                    self.get_qweather_hourly_24h(city, use_cache=False)
+                hourly_snapshot = self._get_cached_hourly_24h(location)
+                if hourly_snapshot:
+                    result['hourly_series'] = [dict(row) for row in hourly_snapshot.get('hourly_series', [])]
+                    result['hourly_temps'] = (
+                        list(hourly_snapshot['hourly_temps'])
+                        if hourly_snapshot.get('hourly_temps') is not None
+                        else None
+                    )
+                    result['hourly_mode'] = hourly_snapshot.get('hourly_mode', 'unavailable_24h')
                 
                 # 空气质量失败不影响实时天气主链路；v1 接口优先，并尽量保留观测时刻。
                 air_quality = self._get_qweather_air_quality(location, logger)
                 if air_quality:
                     result.update(air_quality)
                 
-                logger.info("成功获取%s的真实天气数据 (温度: %s°C)", city, result['temperature'])
+                logger.info("已收到公共点天气实况")
                 return result
                     
             except QWeatherAuthError as auth_error:
-                logger.warning("和风天气认证失败: %s，尝试备用API", auth_error)
+                logger.warning("和风天气认证失败: %s，尝试备用API", type(auth_error).__name__)
             except requests.exceptions.Timeout:
                 logger.warning("和风天气API请求超时，尝试备用API")
             except requests.exceptions.ConnectionError:
                 logger.warning("网络连接失败，尝试备用API")
             except requests.exceptions.RequestException as e:
-                logger.warning("和风天气API请求异常: %s，尝试备用API", e)
+                logger.warning("和风天气API请求异常: %s，尝试备用API", type(e).__name__)
             except Exception as e:
-                logger.exception("和风天气API调用失败: %s，尝试备用API", e)
+                logger.warning("和风天气API调用失败: %s，尝试备用API", type(e).__name__)
         else:
             logger.warning("未配置和风天气API，尝试备用API")
         
@@ -336,7 +488,7 @@ class WeatherService:
                 air_url,
                 params={'lang': 'zh'},
                 headers=headers,
-                timeout=10,
+                timeout=10, allow_redirects=False,
             )
             _record_external_api_timing(
                 'qweather_air_v1',
@@ -353,240 +505,89 @@ class WeatherService:
             if not isinstance(payload, dict):
                 return {}
 
-            # 兼容旧 /air/now：无有效观测时刻则整组空气字段不可用（失败即关闭）。
-            if payload.get('code') == '200' and isinstance(payload.get('now'), dict):
-                air_now = payload['now']
-                pm25 = self._bounded_float(air_now.get('pm2p5'), 0.0, 1000.0)
-                aqi = self._bounded_float(air_now.get('aqi'), 0.0, 500.0)
-                air_observed_at = normalize_weather_observed_at(air_now.get('pubTime'))
-                if air_observed_at is None:
-                    air_observed_at = normalize_weather_observed_at(payload.get('updateTime'))
-                if (
-                    air_observed_at is None
-                    or pm25 is None
-                    or aqi is None
-                ):
-                    return {}
-                result = {
-                    'pm25': pm25,
-                    'aqi': int(round(aqi)),
-                    'air_observed_at': air_observed_at,
-                    'air_quality_available': True,
-                }
-                category = str(air_now.get('category') or '').strip()
-                if category:
-                    result['air_quality'] = category
-                return result
-
-            indexes = payload.get('indexes') or []
-            # 健康风险阈值优先采用中国 AQI 标准，不能依赖上游数组顺序。
-            local_index = None
-            for preferred_code in ('cn-mee', 'cn-mee-1h'):
-                local_index = next(
-                    (
-                        item for item in indexes
-                        if isinstance(item, dict)
-                        and str(item.get('code') or '').lower() == preferred_code
-                    ),
-                    None,
-                )
-                if local_index:
-                    break
-            if local_index is None:
-                # 非中国部署仍允许使用当地标准，排除 0-10 量纲的通用 QAQI。
-                local_index = next(
-                    (
-                        item for item in indexes
-                        if isinstance(item, dict)
-                        and str(item.get('code') or '').lower() != 'qaqi'
-                    ),
-                    None,
-                )
-
-            result = {}
-            if local_index:
-                aqi = self._safe_float(local_index.get('aqi'))
-                if aqi is not None and math.isfinite(aqi) and 0 <= aqi <= 500:
-                    result['aqi'] = int(round(aqi))
-                category = str(local_index.get('category') or '').strip()
-                if category:
-                    result['air_quality'] = category
-
-            pollutants = payload.get('pollutants') or []
-            pm25_item = next(
-                (
-                    item for item in pollutants
-                    if isinstance(item, dict)
-                    and str(item.get('code') or '').lower() == 'pm2p5'
-                ),
-                None,
-            )
-            concentration = pm25_item.get('concentration') if pm25_item else None
-            pm25 = self._safe_float(
-                concentration.get('value') if isinstance(concentration, dict) else None
-            )
-            if pm25 is not None and math.isfinite(pm25) and pm25 >= 0:
-                result['pm25'] = pm25
-            metadata = payload.get('metadata') if isinstance(payload.get('metadata'), dict) else {}
-            air_observed_at = normalize_weather_observed_at(
-                metadata.get('tag')
-                or metadata.get('updateTime')
-                or payload.get('updateTime')
-                or payload.get('pubTime')
-            )
-            if air_observed_at and ('aqi' in result or 'pm25' in result):
-                result['air_observed_at'] = air_observed_at
-                result['air_quality_available'] = True
-            return result
+            if (not _provider_payload(payload, 'QWeather') or any(
+                    not isinstance(payload.get(field), list)
+                    or any(not _provider_payload(item, 'QWeather') for item in payload[field])
+                    for field in ('indexes', 'pollutants'))):
+                return {}
+            return qweather_air(payload, utcnow())
         except requests.exceptions.Timeout:
             logger.debug("空气质量 v1 请求超时")
         except requests.exceptions.ConnectionError:
             logger.debug("空气质量 v1 网络连接失败")
         except requests.exceptions.RequestException as air_error:
-            logger.debug("空气质量 v1 请求失败: %s", air_error)
+            logger.debug("空气质量 v1 请求失败: %s", type(air_error).__name__)
         except Exception as air_error:
-            logger.debug("空气质量 v1 解析失败: %s", air_error)
+            logger.debug("空气质量 v1 解析失败: %s", type(air_error).__name__)
         return {}
     
     def _get_openmeteo_weather(self, city="都昌"):
-        """使用Open-Meteo免费API获取天气数据（无需API Key）"""
+        """当前模型格点、日预报和未来小时共享一次查询。只用响应声明的数值单位。"""
         logger = logging.getLogger(__name__)
+        location = self._get_location(city)
+        parsed = self._parse_lon_lat(location)
+        if not parsed:
+            return None
         try:
-            location = self._get_location(city)
-            parsed = self._parse_lon_lat(location)
-            if not parsed:
-                logger.info("Open-Meteo兜底跳过：location不是经纬度格式: %s", str(location)[:32])
-                return None
-            lon, lat = parsed
-            
-            # Open-Meteo API - 完全免费，无需注册
-            url = "https://api.open-meteo.com/v1/forecast"
-            params = {
-                'latitude': lat,
-                'longitude': lon,
+            data, _, fetched = _om_query(parsed, {
                 'current': 'temperature_2m,relative_humidity_2m,surface_pressure,weather_code,wind_speed_10m',
                 'daily': 'temperature_2m_max,temperature_2m_min',
-                'forecast_days': 1,
-                'timezone': 'Asia/Shanghai'
+                'hourly': 'temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation_probability',
+                'forecast_days': 2, 'wind_speed_unit': 'kmh',
+            }, 'openmeteo_now')
+            if (not om_has_units(data, 'current', 'temperature_2m')
+                    or not _provider_payload(data.get('current'), 'Open-Meteo')):
+                return None
+            current = data['current']
+            observed = om_time(current.get('time'))
+            raw_temp = current.get('temperature_2m')
+            temp = measurement(raw_temp) if type(raw_temp) in (int, float) else None
+            if temp is None or not recent(observed, fetched):
+                return None
+
+            def quantity(key, lower, upper):
+                if not om_has_units(data, 'current', key):
+                    return None
+                raw = current.get(key)
+                return measurement(raw, lower, upper) if type(raw) in (int, float) else None
+
+            wind = quantity('wind_speed_10m', 0, 150)
+            code = self._parse_wmo_code(quantity('weather_code', 0, 99))
+            rows = (normalize_hourly_series(data, at=fetched)
+                    if _provider_payload(data.get('hourly'), 'Open-Meteo') else [])
+            result = {
+                **get_fallback_weather_data(),
+                'is_mock': False, 'data_tier': 'model', 'fetched_at': fetched.isoformat(), 'data_source': 'Open-Meteo',
+                'location': DEFAULT_CITY_LABEL, 'weather_point_hash': point_hash(location),
+                'update_time': observed.isoformat(), 'observed_at': observed.isoformat(),
+                'grid_latitude': data['latitude'], 'grid_longitude': data['longitude'],
+                'observed_at_kind': 'model_valid_time', 'quality_version': 1,
+                'temperature': temp, 'temperature_unit': '°C', 'humidity': quantity('relative_humidity_2m', 0, 100),
+                'pressure': quantity('surface_pressure', 800, 1100),
+                'weather_condition': (self._weather_code_to_text(code)
+                                      if code is not None and self._weather_code_to_text(code) != '未知' else None),
+                'wind_speed': wind, 'wind_speed_unit': 'km/h',
+                'wind_speed_ms': wind / 3.6 if wind is not None else None,
+                'temperature_estimated': True, 'temperature_range_source': 'unavailable',
+                'temperature_range_confidence': 'none',
+                'hourly_series': rows,
+                'hourly_temps': [r['temperature'] for r in rows] if len(rows) == 24 else None,
+                'hourly_mode': ('openmeteo_24h' if len(rows) == 24
+                                else 'partial_24h' if rows else 'unavailable_24h'),
             }
-            
-            start_ts = time.perf_counter()
-            response = requests.get(url, params=params, timeout=10)
-            _record_external_api_timing(
-                'openmeteo_now',
-                (time.perf_counter() - start_ts) * 1000,
-                response.status_code
-            )
-            if response.status_code == 200:
-                data = response.json()
-                current = data.get('current')
-                if not isinstance(current, dict):
-                    logger.warning("Open-Meteo实况缺少 current 字段")
-                    return None
-                observed_at = normalize_weather_observed_at(current.get('time'))
-                if observed_at is None:
-                    logger.warning("Open-Meteo实况缺少有效 current.time")
-                    return None
-
-                temp = self._bounded_float(current.get('temperature_2m'), -90.0, 60.0)
-                humidity = self._bounded_float(current.get('relative_humidity_2m'), 0.0, 100.0)
-                pressure = self._bounded_float(current.get('surface_pressure'), 800.0, 1100.0)
-                wind_speed = self._bounded_float(current.get('wind_speed_10m'), 0.0, 150.0)
-                weather_code = self._parse_wmo_code(current.get('weather_code'))
-                if any(value is None for value in (temp, humidity, pressure, wind_speed, weather_code)):
-                    logger.warning("Open-Meteo实况关键字段缺失、非有限或越界")
-                    return None
-
-                # 天气代码转中文
-                weather_condition = self._weather_code_to_text(weather_code)
-                if weather_condition == '未知':
-                    logger.warning("Open-Meteo实况 weather_code 无法识别: %s", weather_code)
-                    return None
-
-                daily = data.get('daily', {})
-                daily_dates = daily.get('time') or []
-                tmax_list = daily.get('temperature_2m_max') or []
-                tmin_list = daily.get('temperature_2m_min') or []
-                daily_is_today = bool(
-                    daily_dates
-                    and str(daily_dates[0]) == today_local().isoformat()
-                )
-                tmax_daily = (
-                    self._bounded_float(tmax_list[0], -90.0, 60.0)
-                    if daily_is_today and tmax_list
-                    else None
-                )
-                tmin_daily = (
-                    self._bounded_float(tmin_list[0], -90.0, 60.0)
-                    if daily_is_today and tmin_list
-                    else None
-                )
-                if (
-                    tmax_daily is not None
-                    and tmin_daily is not None
-                    and tmax_daily >= tmin_daily
-                ):
-                    tmax = round(tmax_daily, 1)
-                    tmin = round(tmin_daily, 1)
-                    temp_estimated = False
-                    temp_range_source = 'daily'
-                    temp_range_confidence = 'high'
-                else:
-                    tmax_hourly, tmin_hourly, hourly_confidence = self._get_openmeteo_hourly_extremes(lon, lat)
-                    if tmax_hourly is not None and tmin_hourly is not None:
-                        tmax = tmax_hourly
-                        tmin = tmin_hourly
-                        temp_estimated = True
-                        temp_range_source = 'hourly'
-                        temp_range_confidence = hourly_confidence
-                    else:
-                        tmax = None
-                        tmin = None
-                        temp_estimated = True
-                        temp_range_source = 'unavailable'
-                        temp_range_confidence = 'none'
-                result = {
-                    'temperature': round(temp, 1),
-                    'temperature_max': tmax,
-                    'temperature_min': tmin,
-                    'temperature_estimated': temp_estimated,
-                    'temperature_range_source': temp_range_source,
-                    'temperature_range_confidence': temp_range_confidence,
-                    'humidity': round(humidity, 1),
-                    'pressure': round(pressure, 1),
-                    'weather_condition': weather_condition,
-                    'wind_speed': round(wind_speed, 1),
-                    'pm25': None,
-                    'aqi': None,
-                    'air_quality_available': False,
-                    'air_observed_at': None,
-                    'update_time': current.get('time'),
-                    'observed_at': observed_at,
-                    'quality_version': 1,
-                    'location': DEFAULT_CITY_LABEL if self.canonical_location else city,
-                    'is_mock': False,
-                    'data_source': 'Open-Meteo'
-                }
-                logger.info("Open-Meteo API调用成功")
-                return result
-        except Exception as e:
-            logger.warning("Open-Meteo API调用失败: %s", e)
-        return None
+            daily = om_daily(data, fetched) if _provider_payload(data.get('daily'), 'Open-Meteo') else {}
+            result.update(daily or self._hour_range(rows))
+            return result
+        except (requests.RequestException, ValueError, TypeError, KeyError, OverflowError, RecursionError, OSError) as exc:
+            logger.warning("Open-Meteo 气温暂缺 (%s)", type(exc).__name__)
+            return None
 
     def _weather_code_to_text(self, weather_code):
         """Open-Meteo 天气代码转中文描述"""
-        weather_map = {
-            0: '晴', 1: '晴', 2: '多云', 3: '阴',
-            45: '雾', 48: '雾', 51: '小雨', 53: '中雨', 55: '大雨',
-            56: '冻毛毛雨', 57: '强冻毛毛雨', 61: '小雨', 63: '中雨', 65: '大雨',
-            66: '冻雨', 67: '强冻雨', 71: '小雪', 73: '中雪', 75: '大雪', 77: '米雪',
-            80: '阵雨', 81: '阵雨', 82: '暴雨', 85: '阵雪', 86: '强阵雪',
-            95: '雷阵雨', 96: '雷雨夹冰雹', 99: '强雷雨'
-        }
         code = self._parse_wmo_code(weather_code)
         if code is None:
             return '未知'
-        return weather_map.get(code, '未知')
+        return _WMO_TEXT.get(code, '未知')
 
     def _parse_wmo_code(self, value):
         """WMO weather_code 必须是有限整数，拒绝小数被 int 静默截断。"""
@@ -601,6 +602,8 @@ class WeatherService:
         return code
 
     def _safe_float(self, value, default=None):
+        if isinstance(value, bool):
+            return default
         try:
             parsed = float(value)
         except Exception:
@@ -609,10 +612,7 @@ class WeatherService:
 
     def _bounded_float(self, value, lower, upper):
         """解析有限数值并拒绝明显越界的上游数据。"""
-        parsed = self._safe_float(value)
-        if parsed is None or not lower <= parsed <= upper:
-            return None
-        return parsed
+        return measurement(value, lower, upper)
 
     def _temperature_range_confidence(self, sample_count):
         """按样本点数量评估温差推导置信度。"""
@@ -638,13 +638,56 @@ class WeatherService:
         tmin = min(temps)
         if tmin > tmax:
             tmax, tmin = tmin, tmax
-        return round(tmax, 1), round(tmin, 1), self._temperature_range_confidence(len(temps))
+        return tmax, tmin, self._temperature_range_confidence(len(temps))
 
-    def _get_qweather_hourly_extremes(self, location):
-        """只从本地今天的和风小时样本推导温差。"""
+    def _get_cached_hourly_24h(self, location):
+        """读取未过期的逐小时 24h 标准化缓存（仅用于同一位置作息暴露调制）。"""
+        entry = (getattr(self, '_hourly_24h_cache', None) or {}).get(location)
+        if not isinstance(entry, dict):
+            return None
+        cached_at = entry.get('cached_at')
+        ttl = getattr(self, '_hourly_24h_cache_ttl_seconds', 1800)
+        if cached_at is None or not 0 <= time.monotonic() - cached_at <= ttl:
+            return None
+        if entry.get('weather_point_hash') != point_hash(location):
+            return None
+        if entry.get('available') and not normalize_hourly_series(entry.get('hourly_series'), at=utcnow()):
+            return None
+        return entry
+
+    def _cache_qweather_hourly_payload(self, location, payload):
+        """使用 core.weather.normalize_hourly_series 标准化并缓存 /weather/24h 序列。"""
+        if not hasattr(self, '_hourly_24h_cache') or not isinstance(self._hourly_24h_cache, dict):
+            self._hourly_24h_cache = {}
+        series = normalize_hourly_series(payload, at=utcnow()) if _provider_payload(payload, 'QWeather') else []
+        if series and series[0]['data_source'] != 'QWeather':
+            series = []
+        if len(series) == 24:
+            hourly_mode = 'qweather_24h'
+            hourly_temps = [item['temperature'] for item in series]
+        elif series:
+            hourly_mode = 'partial_24h'
+            hourly_temps = None
+        else:
+            hourly_mode = 'unavailable_24h'
+            hourly_temps = None
+        snapshot = {
+            'available': bool(series),
+            'weather_point_hash': point_hash(location),
+            'hourly_series': series,
+            'hourly_temps': hourly_temps,
+            'hourly_mode': hourly_mode,
+            'source': 'QWeather' if series else None,
+            'cached_at': time.monotonic(),
+        }
+        self._hourly_24h_cache[location] = snapshot
+        return snapshot
+
+    def _fetch_qweather_hourly_24h_payload(self, location):
+        """请求和风 /weather/24h 原始响应（保持认证在预算预占之前）。"""
         logger = logging.getLogger(__name__)
-        if not self._qweather_is_configured():
-            return None, None, 'none'
+        if not location or not self._qweather_is_configured():
+            return None
         try:
             hourly_url = f"{self.api_base_url}/weather/24h"
             hourly_params = {
@@ -652,13 +695,13 @@ class WeatherService:
             }
             headers = self._qweather_headers()
             if not reserve_qweather_request('weather_24h_current_range'):
-                return None, None, 'none'
+                return None
             start_ts = time.perf_counter()
             response = requests.get(
                 hourly_url,
                 params=hourly_params,
                 headers=headers,
-                timeout=10,
+                timeout=10, allow_redirects=False,
             )
             _record_external_api_timing(
                 'qweather_hourly_for_now',
@@ -668,77 +711,56 @@ class WeatherService:
             if response.status_code != 200:
                 if response.status_code == 401:
                     invalidate_qweather_token()
-                return None, None, 'none'
+                return None
             payload = response.json()
-            if payload.get('code') != '200':
-                if str(payload.get('code')) == '401':
+            if not isinstance(payload, dict) or payload.get('code') != '200':
+                if isinstance(payload, dict) and str(payload.get('code')) == '401':
                     invalidate_qweather_token()
-                return None, None, 'none'
-            hourly = payload.get('hourly') or []
-            today_prefix = today_local().isoformat()
-            temps = [
-                item.get('temp')
-                for item in hourly
-                if isinstance(item, dict)
-                and str(item.get('fxTime') or '')[:10] == today_prefix
-            ]
-            return self._derive_temperature_range(temps)
+                return None
+            return payload
         except Exception as exc:
-            logger.debug("获取和风 hourly 高低温失败: %s", exc)
-            return None, None, 'none'
+            logger.debug("获取和风 hourly 24h 失败: %s", type(exc).__name__)
+            return None
 
-    def _get_openmeteo_hourly_extremes(self, lon, lat):
-        """只从本地今天的 Open-Meteo 小时样本推导温差。"""
-        logger = logging.getLogger(__name__)
-        try:
-            url = "https://api.open-meteo.com/v1/forecast"
-            params = {
-                'latitude': lat,
-                'longitude': lon,
-                'hourly': 'temperature_2m',
-                'forecast_days': 2,
-                'timezone': 'Asia/Shanghai'
-            }
-            start_ts = time.perf_counter()
-            response = requests.get(url, params=params, timeout=10)
-            _record_external_api_timing(
-                'openmeteo_now_hourly',
-                (time.perf_counter() - start_ts) * 1000,
-                response.status_code
-            )
-            if response.status_code != 200:
-                return None, None, 'none'
-            payload = response.json()
-            hourly = payload.get('hourly') or {}
-            temps = hourly.get('temperature_2m') or []
-            time_list = hourly.get('time') or []
-            today_prefix = today_local().strftime('%Y-%m-%d')
-            today_temps = []
-            for idx, value in enumerate(temps):
-                ts = time_list[idx] if idx < len(time_list) else ''
-                if str(ts).startswith(today_prefix):
-                    today_temps.append(value)
+    def get_qweather_hourly_24h(self, city="都昌", *, use_cache=True):
+        """获取并缓存和风 24 小时标准化逐小时序列；缺 24h 时显式标 unavailable_24h。"""
+        location = self._get_location(city)
+        snapshot = self._get_cached_hourly_24h(location) if use_cache else None
+        if snapshot is None:
+            snapshot = self._cache_qweather_hourly_payload(location, self._fetch_qweather_hourly_24h_payload(location))
+        return {
+            'available': snapshot['available'], 'weather_point_hash': snapshot['weather_point_hash'],
+            'hourly_series': [dict(r) for r in snapshot['hourly_series']],
+            'hourly_temps': list(snapshot['hourly_temps']) if snapshot['hourly_temps'] is not None else None,
+            'hourly_mode': snapshot['hourly_mode'], 'source': snapshot['source'],
+        }
 
-            return self._derive_temperature_range(today_temps)
-        except Exception as exc:
-            logger.debug("获取 Open-Meteo hourly 高低温失败: %s", exc)
-            return None, None, 'none'
+    def _hour_range(self, rows):
+        """仅提供同日可见时段范围，保留完整时间轴，不能当作全天高低温。"""
+        today = today_local().isoformat()
+        samples = [[item['time'], item['temperature']] for item in rows if item['time'][:10] == today]
+        high, low, confidence = self._derive_temperature_range([value for _, value in samples])
+        if high is None:
+            return {}
+        return dict(
+            temperature_max=high, temperature_min=low, temperature_estimated=True,
+            temperature_range_source='hourly', temperature_range_confidence=confidence,
+            temperature_range_date=today, temperature_range_updated_at=rows[0]['update_time'],
+            temperature_range_time_kind=rows[0]['update_time_kind'], temperature_range_hours=samples,
+        )
+
+    def _get_qweather_hourly_extremes(self, location):
+        snapshot = self._cache_qweather_hourly_payload(location, self._fetch_qweather_hourly_24h_payload(location))
+        return self._hour_range(snapshot['hourly_series'])
 
     def _resolve_qweather_current_temperature_range(self, location):
-        """获取当前天气所需温差：daily 优先，失败则回退 hourly。"""
-        tmax, tmin = self._get_qweather_today_extremes(location)
-        if tmax is not None and tmin is not None:
-            return tmax, tmin, 'daily', 'high'
-        tmax_hourly, tmin_hourly, confidence = self._get_qweather_hourly_extremes(location)
-        if tmax_hourly is not None and tmin_hourly is not None:
-            return tmax_hourly, tmin_hourly, 'hourly', confidence
-        return None, None, 'unavailable', 'none'
+        return self._get_qweather_today_extremes(location) or self._get_qweather_hourly_extremes(location)
 
     def _get_qweather_today_extremes(self, location):
         """获取和风当日最高/最低温（用于修正实况无日温差的问题）。"""
         logger = logging.getLogger(__name__)
         if not self._qweather_is_configured():
-            return None, None
+            return {}
         try:
             forecast_url = f"{self.api_base_url}/weather/7d"
             forecast_params = {
@@ -746,13 +768,13 @@ class WeatherService:
             }
             headers = self._qweather_headers()
             if not reserve_qweather_request('weather_7d_current_range'):
-                return None, None
+                return {}
             start_ts = time.perf_counter()
             response = requests.get(
                 forecast_url,
                 params=forecast_params,
                 headers=headers,
-                timeout=10,
+                timeout=10, allow_redirects=False,
             )
             _record_external_api_timing(
                 'qweather_daily_for_now',
@@ -762,67 +784,44 @@ class WeatherService:
             if response.status_code != 200:
                 if response.status_code == 401:
                     invalidate_qweather_token()
-                return None, None
+                return {}
             payload = response.json()
-            if payload.get('code') != '200':
-                if str(payload.get('code')) == '401':
-                    invalidate_qweather_token()
-                return None, None
-            daily = payload.get('daily') or []
-            if not daily:
-                return None, None
-            today = daily[0]
-            if str(today.get('fxDate') or '') != today_local().isoformat():
-                logger.warning("和风 daily[0] 不是本地今天，拒绝用于当前日极值")
-                return None, None
-            tmax = self._safe_float(today.get('tempMax'))
-            tmin = self._safe_float(today.get('tempMin'))
-            if tmax is None or tmin is None:
-                return None, None
-            return round(tmax, 1), round(tmin, 1)
+            if isinstance(payload, dict) and str(payload.get('code')) == '401':
+                invalidate_qweather_token()
+            if (not _provider_payload(payload, 'QWeather') or not isinstance(payload.get('daily'), list)
+                    or not payload['daily'] or not _provider_payload(payload['daily'][0], 'QWeather')):
+                return {}
+            return qweather_daily(payload, utcnow())
         except Exception as exc:
-            logger.debug("获取当日高低温失败（将回退估算）: %s", exc)
-            return None, None
-
-    def _predictability_from_spread(self, spread, lead_day=1):
-        """
-        基于多模型离散度 + 提前期估计可预报性（0-100）。
-        spread 越大，lead_day 越远，可预报性越低。
-        """
-        try:
-            spread_v = max(0.0, float(spread))
-        except Exception:
-            spread_v = 0.0
-        day_penalty = max(0, int(lead_day) - 1) * 3.0
-        score = max(5.0, min(99.0, 100.0 - spread_v * 16.0 - day_penalty))
-        if score >= 75:
-            label = '高'
-        elif score >= 50:
-            label = '中'
-        else:
-            label = '低'
-        return round(score, 1), label
+            logger.debug("获取当日高低温失败（将回退估算）: %s", type(exc).__name__)
+            return {}
 
     def _normalize_qweather_daily_entry(self, day):
         """将和风天气 daily 条目标准化为统一结构"""
         tmax = self._bounded_float(day.get('tempMax'), -90.0, 60.0)
         tmin = self._bounded_float(day.get('tempMin'), -90.0, 60.0)
         humidity = self._bounded_float(day.get('humidity'), 0.0, 100.0)
-        temperature_mean = round((tmax + tmin) / 2, 2) if tmax is not None and tmin is not None else None
+        temperature_mean = (tmax + tmin) / 2 if tmax is not None and tmin is not None else None
         return {
             'date': day.get('fxDate', ''),
             'temperature_max': tmax,
             'temperature_min': tmin,
-            'temperature_mean': temperature_mean,
-            'condition': day.get('textDay') or '',
-            'condition_night': day.get('textNight') or '',
+            'temperature_mean': temperature_mean, 'temperature_mean_kind': 'midpoint',
+            'condition': _short_weather_text(day.get('textDay')) or '',
+            'condition_night': _short_weather_text(day.get('textNight')) or '',
             'humidity': humidity,
-            'wind_dir': day.get('windDirDay') or '',
-            'wind_speed': self._bounded_float(day.get('windSpeedDay'), 0.0, 150.0),
-            'uv_index': day.get('uvIndex', ''),
-            'sunrise': day.get('sunrise', ''),
-            'sunset': day.get('sunset', ''),
-            'precip_probability': self._safe_float(day.get('pop')),
+            'wind_dir': _short_weather_text(day.get('windDirDay')) or '',
+            'wind_speed': (measurement(day.get('windSpeedDay'), 0, 150)
+                           if day.get('wind_speed_unit', 'km/h') == 'km/h' else None),
+            'wind_speed_unit': 'km/h', 'temperature_unit': '°C',
+            'uv_index': measurement(day.get('uvIndex'), 0, 30),
+            'sunrise': _clock_text(day.get('sunrise')),
+            'sunset': _clock_text(day.get('sunset')),
+            # 和风 Web API v7 日产品给出预计总降水量，未定义逐日降水概率。
+            'precipitation_mm': (measurement(day.get('precip'), 0, 2000)
+                                 if day.get('precipitation_unit', 'mm') == 'mm' else None),
+            'precipitation_unit': 'mm',
+            'precip_probability': None, 'precip_probability_unit': None, 'precip_probability_kind': None,
             'data_source': 'QWeather',
             'is_mock': False,
         }
@@ -830,19 +829,17 @@ class WeatherService:
     def get_qweather_daily_forecast(self, city="都昌", days=7):
         """只获取和风天气 7 日预报，不启用备用源或模拟数据。"""
         logger = logging.getLogger(__name__)
-        try:
-            days = max(1, min(int(days or 7), 7))
-        except Exception:
-            days = 7
-
         meta = {'source': None}
-        if not self._qweather_is_configured():
+        if type(days) is not int or not 1 <= days <= 7:
+            meta['error'] = 'invalid_days'
+            return {'success': False, 'daily': [], 'meta': meta}
+        if not self._qweather_is_configured() or not self._get_location(city):
             meta['error'] = 'qweather_not_configured'
             logger.warning("和风天气预报未配置，跳过和风-only预报")
             return {'success': False, 'daily': [], 'meta': meta}
 
         location = self._get_location(city)
-        meta['location'] = DEFAULT_CITY_LABEL if self.canonical_location else city
+        meta['location'] = DEFAULT_CITY_LABEL
         meta['location_code'] = location
         try:
             forecast_url = f"{self.api_base_url}/weather/7d"
@@ -858,7 +855,7 @@ class WeatherService:
                 forecast_url,
                 params=forecast_params,
                 headers=headers,
-                timeout=10,
+                timeout=10, allow_redirects=False,
             )
             _record_external_api_timing(
                 'qweather_forecast_only',
@@ -876,53 +873,50 @@ class WeatherService:
                 payload = response.json()
             except Exception as exc:
                 meta['error'] = 'invalid_json'
-                logger.warning("和风-only预报JSON解析失败: %s", exc)
+                logger.warning("和风-only预报JSON解析失败: %s", type(exc).__name__)
                 return {'success': False, 'daily': [], 'meta': meta}
 
+            if not _provider_payload(payload, 'QWeather'):
+                meta['error'] = 'invalid_response'
+                return {'success': False, 'daily': [], 'meta': meta}
             code = payload.get('code')
             if code != '200':
                 if str(code) == '401':
                     invalidate_qweather_token()
-                meta['error'] = f'qweather_{code or "unknown"}'
-                meta['error_message'] = self._get_error_message(code or 'unknown')
-                logger.warning("和风-only预报返回错误[%s]: %s", code, meta['error_message'])
+                status = code if str(code) in {'204', '400', '401', '402', '403', '404', '500'} else 'unknown'
+                meta['error'] = f'qweather_{status}'
+                meta['error_message'] = self._get_error_message(status)
+                logger.warning("和风日预报返回错误 %s", status)
                 return {'success': False, 'daily': [], 'meta': meta}
 
-            daily = [
-                self._normalize_qweather_daily_entry(day)
-                for day in (payload.get('daily') or [])[:days]
-                if isinstance(day, dict)
-            ]
+            rows = payload.get('daily')
+            if (not isinstance(rows, list) or len(rows) < days
+                    or any(not _provider_payload(row, 'QWeather') for row in rows[:days])):
+                meta['error'] = 'qweather_data_incomplete'
+                return {'success': False, 'daily': [], 'meta': meta}
+            daily = [self._normalize_qweather_daily_entry(row) for row in rows[:days]]
+            batch = dict(forecast_point_hash=point_hash(location), update_time=payload.get('updateTime'),
+                         update_time_kind='provider')
             for entry in daily:
                 entry['forecast_date'] = entry.get('date')
-                entry['update_time'] = payload.get('updateTime')
-            meta['update_time'] = payload.get('updateTime')
-            meta['fx_link'] = payload.get('fxLink')
-            required_fields = (
-                'temperature_max',
-                'temperature_min',
-                'temperature_mean',
-                'humidity',
-                'wind_speed',
-            )
-            data_complete = len(daily) == days and all(
-                all(
-                    isinstance(entry.get(field), (int, float))
-                    and math.isfinite(float(entry.get(field)))
-                    for field in required_fields
-                )
-                and bool(str(entry.get('condition') or '').strip())
-                for entry in daily
-            )
-            if not data_complete:
+                entry.update(batch)
+            meta.update(batch)
+            link = payload.get('fxLink')
+            if (isinstance(link, str) and len(link) <= 220 and safe_public_text(link)
+                    and re.fullmatch(r'https://www\.qweather\.com/(?:[a-z]{2}/)?weather/[\w.-]+\.html', link)):
+                meta['fx_link'] = link
+            # 日极值是必备字段。风、湿度和天气描述各自核验，缺一项不抹掉七天的气温。
+            if len(daily) != days or not forecast_provenance(
+                daily, dict(meta, source='QWeather'), 'QWeather', location, utcnow(),
+            ):
                 meta['error'] = 'qweather_data_incomplete'
-                logger.warning("和风-only预报关键字段不完整，整组数据不进入缓存: city=%s count=%s", city, len(daily))
+                logger.warning("和风日预报未通过整组核验，收到 %s 行", len(daily))
                 return {'success': False, 'daily': [], 'meta': meta}
             meta['source'] = 'QWeather'
             return {'success': True, 'daily': daily, 'meta': meta}
         except QWeatherAuthError as auth_error:
-            meta['error'] = str(auth_error)
-            logger.warning("和风-only预报认证失败: %s", auth_error)
+            meta['error'] = 'auth_error'
+            logger.warning("和风-only预报认证失败: %s", type(auth_error).__name__)
         except requests.exceptions.Timeout:
             meta['error'] = 'timeout'
             logger.warning("和风-only预报请求超时")
@@ -931,698 +925,356 @@ class WeatherService:
             logger.warning("和风-only预报网络连接失败")
         except requests.exceptions.RequestException as exc:
             meta['error'] = 'request_exception'
-            logger.warning("和风-only预报请求异常: %s", exc)
+            logger.warning("和风-only预报请求异常: %s", type(exc).__name__)
         except Exception as exc:
             meta['error'] = 'exception'
-            logger.exception("和风-only预报调用失败: %s", exc)
+            logger.warning("和风-only预报调用失败: %s", type(exc).__name__)
         return {'success': False, 'daily': [], 'meta': meta}
 
-    def _get_openmeteo_forecast(self, city="都昌", days=7):
-        """获取字段完整的 Open-Meteo 逐日预报，缺失时整组标为不可用。"""
-        logger = logging.getLogger(__name__)
+    def _daily_point(self, reference_code):
+        """乡镇只认公开闭码。县域日预报固定使用配置点，不把传入的城市或住址发给供应商。"""
+        if reference_code is None:
+            return self._get_location(DEFAULT_CITY_LABEL), DEFAULT_CITY_LABEL
+        reference = POINTS.get(reference_code) if type(reference_code) is str else None
+        if not reference:
+            return None, None
+        return f'{reference.lon},{reference.lat}', reference.name
+
+    def _get_openmeteo_forecast(self, city="都昌", days=7, *, reference_code=None):
+        """同时核对地点、单位、HTTP 时间、七日日期和每一日的天气范围。"""
+        location, _ = self._daily_point(reference_code)
+        point = self._parse_lon_lat(location)
+        if not point or type(days) is not int or not 1 <= days <= 7:
+            return []
+        fields = ('temperature_2m_max', 'temperature_2m_min', 'precipitation_probability_max', 'weather_code')
         try:
-            days = max(1, min(int(days or 7), 7))
-            location = self._get_location(city)
-            parsed = self._parse_lon_lat(location)
-            if not parsed:
-                logger.info("Open-Meteo逐日预报跳过：location不是经纬度格式: %s", str(location)[:32])
+            payload, started, fetched = _om_query(point, {
+                'daily': ','.join(fields), 'forecast_days': days,
+            }, 'openmeteo_forecast_daily')
+            first_day = fetched.astimezone(LOCAL).date()
+            daily = payload.get('daily')
+            if started.astimezone(LOCAL).date() != first_day or not _provider_payload(daily, 'Open-Meteo'):
                 return []
-            lon, lat = parsed
-
-            url = "https://api.open-meteo.com/v1/forecast"
-            params = {
-                'latitude': lat,
-                'longitude': lon,
-                'daily': 'temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code',
-                'forecast_days': days,
-                'timezone': 'Asia/Shanghai'
-            }
-            start_ts = time.perf_counter()
-            response = requests.get(url, params=params, timeout=10)
-            _record_external_api_timing(
-                'openmeteo_forecast_daily',
-                (time.perf_counter() - start_ts) * 1000,
-                response.status_code
-            )
-            if response.status_code != 200:
+            # 可选列允许整列缺席或单元为空。有读数时必须核验单位、长度和数值，不能错位配对。
+            required, optional = fields[:2], fields[2:]
+            present = tuple(k for k in optional if daily.get(k) is not None)
+            if (not om_has_units(payload, 'daily', *required, *present)
+                    or any(not isinstance(daily.get(k), list) or len(daily[k]) != days
+                           for k in ('time', *required, *present))):
                 return []
-
-            payload = response.json()
-            if not isinstance(payload, dict):
-                return []
-            daily = payload.get('daily') or {}
-            if not isinstance(daily, dict):
-                return []
-            dates = daily.get('time') or []
-            tmax_list = daily.get('temperature_2m_max') or []
-            tmin_list = daily.get('temperature_2m_min') or []
-            pop_list = daily.get('precipitation_probability_max') or []
-            code_list = daily.get('weather_code') or []
-
-            if any(len(values) < days for values in (dates, tmax_list, tmin_list, pop_list, code_list)):
-                logger.warning("Open-Meteo逐日预报关键数组不足%s天", days)
-                return []
-
             entries = []
-            previous_date = None
-            for idx in range(days):
-                try:
-                    forecast_date = datetime.strptime(str(dates[idx]), '%Y-%m-%d').date()
-                except Exception:
-                    logger.warning("Open-Meteo逐日预报日期无效: index=%s value=%s", idx, dates[idx])
+            for i in range(days):
+                date = (first_day + timedelta(days=i)).isoformat()
+                if (daily['time'][i] != date or any(type(daily[key][i]) not in (int, float) for key in required)
+                        or any(daily[k][i] is not None and type(daily[k][i]) not in (int, float) for k in present)):
                     return []
-                if previous_date is not None and forecast_date != previous_date + timedelta(days=1):
-                    logger.warning("Open-Meteo逐日预报日期不连续: index=%s", idx)
-                    return []
-                previous_date = forecast_date
-
-                tmax = self._bounded_float(tmax_list[idx], -90.0, 60.0)
-                tmin = self._bounded_float(tmin_list[idx], -90.0, 60.0)
-                precipitation = self._bounded_float(pop_list[idx], 0.0, 100.0)
-                weather_code = self._parse_wmo_code(code_list[idx])
-                condition = self._weather_code_to_text(weather_code)
-                if (
-                    tmax is None
-                    or tmin is None
-                    or tmax < tmin
-                    or precipitation is None
-                    or weather_code is None
-                    or condition == '未知'
-                ):
-                    logger.warning("Open-Meteo逐日预报关键字段无效: index=%s", idx)
+                high = measurement(daily['temperature_2m_max'][i])
+                low = measurement(daily['temperature_2m_min'][i])
+                raw_pop, raw_code = (daily[k][i] if k in present else None for k in optional)
+                pop = measurement(raw_pop, 0, 100)
+                condition = self._weather_code_to_text(raw_code) if raw_code is not None else None
+                if (low is None or high is None or low > high
+                        or (raw_pop is not None and pop is None) or condition == '未知'):
                     return []
                 entries.append({
-                    'date': forecast_date.isoformat(),
-                    'forecast_date': forecast_date.isoformat(),
-                    'temperature_max': tmax,
-                    'temperature_min': tmin,
-                    'temperature_mean': round((tmax + tmin) / 2, 2),
-                    'condition': condition,
-                    'condition_night': condition,
-                    'humidity': None,
-                    'wind_dir': '',
-                    'wind_speed': None,
-                    'uv_index': '',
-                    'sunrise': '',
-                    'sunset': '',
-                    'precip_probability': precipitation,
-                    'data_source': 'Open-Meteo',
-                    'is_mock': False,
+                    'date': date, 'forecast_date': date, 'forecast_point_hash': point_hash(location),
+                    'grid_latitude': payload['latitude'], 'grid_longitude': payload['longitude'],
+                    'update_time': fetched.isoformat(), 'update_time_kind': 'retrieved',
+                    'temperature_max': high, 'temperature_min': low, 'temperature_unit': '°C',
+                    'temperature_mean': (high + low) / 2, 'temperature_mean_kind': 'midpoint',
+                    'condition': condition, 'condition_night': None,
+                    'humidity': None, 'wind_dir': '', 'wind_speed': None, 'wind_speed_unit': None,
+                    'uv_index': '', 'sunrise': '', 'sunset': '',
+                    'precip_probability': pop, 'precip_probability_unit': '%',
+                    'precip_probability_kind': 'hourly_max', 'precipitation_mm': None, 'precipitation_unit': None,
+                    'data_source': 'Open-Meteo', 'is_mock': False,
                 })
             return entries
-        except Exception as exc:
-            logger.warning("Open-Meteo逐日预报调用失败: %s", exc)
+        except (requests.RequestException, ValueError, TypeError, OverflowError, RecursionError, OSError) as exc:
+            logging.getLogger(__name__).warning("日预报暂缺 (%s)", type(exc).__name__)
             return []
 
-    def get_openmeteo_daily_forecast(self, city="都昌", days=7):
-        """只获取 Open-Meteo 日预报，不融合 QWeather，也不返回模拟值。"""
-        try:
-            days = max(1, min(int(days or 7), 7))
-        except Exception:
-            days = 7
-        meta = {
-            'source': None,
-            'location': DEFAULT_CITY_LABEL if self.canonical_location else city,
-            'location_code': self._get_location(city),
-        }
-        daily = self._get_openmeteo_forecast(city, days=days)
+    def get_openmeteo_daily_forecast(self, city="都昌", days=7, *, reference_code=None):
+        """公共参考点与网格位置分别保留。禁止串点、补齐缺日或把抓取时刻当作模式起报。"""
+        location, name = self._daily_point(reference_code)
+        meta = {'source': None, 'location': name, 'location_code': location}
+        if not location or type(days) is not int or not 1 <= days <= 7:
+            meta['error'] = 'invalid_reference' if not location else 'invalid_days'
+            return {'success': False, 'daily': [], 'meta': meta}
+        if reference_code is not None:
+            meta['reference_code'] = reference_code
+        daily = self._get_openmeteo_forecast(city, days=days, reference_code=reference_code)
         if len(daily) != days:
             meta['error'] = 'openmeteo_data_incomplete'
             return {'success': False, 'daily': [], 'meta': meta}
-        meta['source'] = 'Open-Meteo'
+        meta.update(source='Open-Meteo', update_time=daily[0].get('update_time'),
+                    forecast_point_hash=point_hash(location), update_time_kind='retrieved')
+        if not forecast_provenance(daily, meta, 'Open-Meteo', location, utcnow()):
+            return {'success': False, 'daily': [], 'meta': {'source': None, 'error': 'openmeteo_invalid_batch'}}
         return {'success': True, 'daily': daily, 'meta': meta}
 
     def _merge_multimodel_forecast(self, qweather_forecast, openmeteo_forecast, days=7):
-        """融合多模型日预报，并给出概率化统计指标。"""
-        if not qweather_forecast and not openmeteo_forecast:
+        """旧入口仅对照两个完整同点批次。两条预报的分歧无法代表误差分布。"""
+        if type(days) is not int or not 1 <= days <= 7:
             return []
+        point, at = self._get_location(DEFAULT_CITY_LABEL), utcnow()
+        for rows, source in ((qweather_forecast, 'QWeather'), (openmeteo_forecast, 'Open-Meteo')):
+            if not isinstance(rows, list) or len(rows) != days or not isinstance(rows[0], dict):
+                return []
+            meta = dict(
+                source=source, location_code=point, forecast_point_hash=point_hash(point),
+                update_time=rows[0].get('update_time'), update_time_kind=rows[0].get('update_time_kind'),
+            )
+            if not forecast_provenance(rows, meta, source, point, at):
+                return []
 
-        by_date = {}
-        for item in qweather_forecast or []:
-            date = item.get('date') or item.get('forecast_date')
-            if date:
-                by_date.setdefault(date, {})['qweather'] = item
-        for item in openmeteo_forecast or []:
-            date = item.get('date') or item.get('forecast_date')
-            if date:
-                by_date.setdefault(date, {})['openmeteo'] = item
+        def project(row):
+            return {
+                'min_c': measurement(row['temperature_min']), 'max_c': measurement(row['temperature_max']),
+                'updated_at': row['update_time'], 'update_time_kind': row['update_time_kind'],
+            }
 
-        ordered_dates = sorted(by_date.keys())[:days]
-        merged = []
-        for idx, date in enumerate(ordered_dates, start=1):
-            row = by_date[date]
-            qw = row.get('qweather')
-            om = row.get('openmeteo')
-
-            model_entries = []
-            model_names = []
-            if qw:
-                model_entries.append(qw.get('temperature_mean'))
-                model_names.append('QWeather')
-            if om:
-                model_entries.append(om.get('temperature_mean'))
-                model_names.append('Open-Meteo')
-            model_means = [self._safe_float(v) for v in model_entries if self._safe_float(v) is not None]
-            if not model_means:
-                continue
-
-            ensemble_mean = mean(model_means)
-            ensemble_std = pstdev(model_means) if len(model_means) > 1 else 0.0
-            p10 = ensemble_mean - 1.2816 * ensemble_std
-            p90 = ensemble_mean + 1.2816 * ensemble_std
-
-            # 对昼夜温差做平均，以便保留 max/min 兼容字段
-            ranges = []
-            for src in (qw, om):
-                if not src:
-                    continue
-                tmax = self._safe_float(src.get('temperature_max'))
-                tmin = self._safe_float(src.get('temperature_min'))
-                if tmax is not None and tmin is not None:
-                    ranges.append(max(2.0, tmax - tmin))
-            if not ranges:
-                continue
-            diurnal_range = mean(ranges)
-            tmax_ens = ensemble_mean + diurnal_range / 2
-            tmin_ens = ensemble_mean - diurnal_range / 2
-
-            predictability_score, predictability_label = self._predictability_from_spread(ensemble_std, lead_day=idx)
-
-            merged.append({
-                'date': date,
-                'forecast_date': date,
-                'temperature_max': round(tmax_ens, 1),
-                'temperature_min': round(tmin_ens, 1),
-                'temperature_ensemble_mean': round(ensemble_mean, 2),
-                'temperature_ensemble_p10': round(p10, 2),
-                'temperature_ensemble_p50': round(ensemble_mean, 2),
-                'temperature_ensemble_p90': round(p90, 2),
-                'temperature_ensemble_std': round(ensemble_std, 3),
-                'model_count': len(model_means),
-                'model_names': model_names,
-                'predictability_score': predictability_score,
-                'predictability_label': predictability_label,
-                'condition': (qw or om or {}).get('condition', '多云'),
-                'condition_night': (qw or om or {}).get('condition_night', '多云'),
-                'humidity': (qw or om or {}).get('humidity'),
-                'wind_dir': (qw or om or {}).get('wind_dir', ''),
-                'wind_speed': (qw or om or {}).get('wind_speed'),
-                'uv_index': (qw or om or {}).get('uv_index', ''),
-                'sunrise': (qw or om or {}).get('sunrise', ''),
-                'sunset': (qw or om or {}).get('sunset', ''),
-                'precip_probability': (qw or om or {}).get('precip_probability'),
-                'data_source': '+'.join(model_names) if len(model_names) > 1 else model_names[0],
-                'is_mock': False,
+        comparisons = []
+        for q, o in zip(qweather_forecast, openmeteo_forecast):
+            left, right = project(q), project(o)
+            comparisons.append({
+                'date': q['date'], 'data_source': 'QWeather+Open-Meteo', 'comparison_only': True,
+                'model_count': 2, 'model_names': ['QWeather', 'Open-Meteo'],
+                'forecast_point_hash': point_hash(point),
+                'by_provider': {'QWeather': left, 'Open-Meteo': right},
+                'min_gap_c': abs(left['min_c'] - right['min_c']),
+                'max_gap_c': abs(left['max_c'] - right['max_c']),
             })
-        return merged
+        return comparisons
 
     def get_short_term_nowcast(self, city="都昌", hours=6):
-        """获取未来小时级降水时间轴（短临交互数据）。"""
-        logger = logging.getLogger(__name__)
-        hours = max(1, min(int(hours or 6), 24))
+        """旧短临接口提供公共点逐小时模式预报。气温按整点，降水按以该点开始的一小时。"""
+        def unavailable(reason):
+            return {'available': False, 'source': 'Open-Meteo', 'reason': reason, 'timeline': []}
+
+        if type(hours) is not int or not 1 <= hours <= 24:
+            return unavailable('invalid_hours')
         location = self._get_location(city)
-        parsed = self._parse_lon_lat(location)
-        if not parsed:
-            return {
-                'available': False,
-                'source': 'Open-Meteo',
-                'reason': 'location_not_lon_lat',
-                'timeline': []
-            }
-        lon, lat = parsed
-
+        point = self._parse_lon_lat(location)
+        if not point:
+            return unavailable('location_not_lon_lat')
         try:
-            url = "https://api.open-meteo.com/v1/forecast"
-            params = {
-                'latitude': lat,
-                'longitude': lon,
+            payload, started, received = _om_query(point, {
                 'hourly': 'precipitation_probability,precipitation,temperature_2m,weather_code',
-                'forecast_hours': hours,
-                'timezone': 'Asia/Shanghai'
-            }
-            start_ts = time.perf_counter()
-            response = requests.get(url, params=params, timeout=10)
-            _record_external_api_timing(
-                'openmeteo_nowcast_hourly',
-                (time.perf_counter() - start_ts) * 1000,
-                response.status_code
-            )
-            if response.status_code != 200:
-                return {
-                    'available': False,
-                    'source': 'Open-Meteo',
-                    'reason': f'http_{response.status_code}',
-                    'timeline': []
-                }
-            payload = response.json()
-            hourly = payload.get('hourly') or {}
-            times = hourly.get('time') or []
-            pops = hourly.get('precipitation_probability') or []
-            precs = hourly.get('precipitation') or []
-            temps = hourly.get('temperature_2m') or []
-            wcodes = hourly.get('weather_code') or []
+                'forecast_hours': hours + 1, 'precipitation_unit': 'mm',
+            }, 'openmeteo_nowcast_hourly')
+            return self._rain_timeline(payload, started, received, location, hours) or unavailable('invalid_hourly')
+        except (requests.RequestException, ValueError, TypeError, OverflowError, RecursionError, OSError) as exc:
+            logging.getLogger(__name__).warning("逐时降水预报暂缺 (%s)", type(exc).__name__)
+            return unavailable('fetch_failed')
 
-            size = min(hours, len(times), len(pops), len(precs), len(temps))
-            timeline = []
-            for i in range(size):
-                pop = self._safe_float(pops[i], 0.0) or 0.0
-                entry = {
-                    'time': str(times[i]),
-                    'precipitation_probability': round(pop, 1),
-                    'precipitation_mm': round(self._safe_float(precs[i], 0.0) or 0.0, 2),
-                    'temperature': round(self._safe_float(temps[i], 0.0) or 0.0, 1),
-                    'condition': self._weather_code_to_text(wcodes[i] if i < len(wcodes) else None),
-                    'risk_level': '高' if pop >= 70 else '中' if pop >= 40 else '低'
-                }
-                timeline.append(entry)
+    def _rain_timeline(self, payload, started, received, point, hours):
+        """按完整当地时钟核验。旧端会把缺测概率画成 0%，所以概率缺一段就不返回时间轴。"""
+        clock = started.astimezone(LOCAL).replace(minute=0, second=0, microsecond=0)
+        hour = timedelta(hours=1)
+        ticks = [clock + i * hour for i in range(hours + 1)]
+        series = payload.get('hourly')
+        if (received >= ticks[1] or not _provider_payload(series, 'Open-Meteo')
+                or not om_has_units(payload, 'hourly', 'precipitation_probability')
+                or series.get('time') != [t.strftime('%Y-%m-%dT%H:%M') for t in ticks]):
+            return None
 
-            peak = max(timeline, key=lambda x: x.get('precipitation_probability', 0), default=None)
-            rain_threshold = 40.0
-            rain_windows = []
-            current_window = None
-            for item in timeline:
-                prob = self._safe_float(item.get('precipitation_probability'), 0.0) or 0.0
-                raining = prob >= rain_threshold
-                if raining and current_window is None:
-                    current_window = {
-                        'start_time': item.get('time'),
-                        'end_time': item.get('time'),
-                        'max_probability': prob
-                    }
-                elif raining and current_window is not None:
-                    current_window['end_time'] = item.get('time')
-                    current_window['max_probability'] = max(current_window['max_probability'], prob)
-                elif (not raining) and current_window is not None:
-                    rain_windows.append(current_window)
-                    current_window = None
-            if current_window is not None:
-                rain_windows.append(current_window)
+        def values(field, unit, low, high):
+            column = series.get(field)
+            if (payload['hourly_units'].get(field) != unit
+                    or not isinstance(column, list) or len(column) != len(ticks)):
+                return [None] * len(ticks)
+            return [measurement(v, low, high) if type(v) in (float, int) else None for v in column]
 
-            next_rain = rain_windows[0] if rain_windows else None
-            replay_meta = {
-                'frame_interval_minutes': 60,
-                'total_frames': len(timeline)
-            }
-            return {
-                'available': bool(timeline),
-                'source': 'Open-Meteo',
-                'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                'timeline': timeline,
-                'peak': peak,
-                'rain_window': next_rain,
-                'rain_windows': rain_windows,
-                'rain_probability_threshold': rain_threshold,
-                'replay': replay_meta
-            }
-        except Exception as exc:
-            logger.warning("Open-Meteo短临时间轴调用失败: %s", exc)
-            return {
-                'available': False,
-                'source': 'Open-Meteo',
-                'reason': 'exception',
-                'timeline': []
-            }
-    
+        pops = values('precipitation_probability', '%', 0, 100)
+        amounts = values('precipitation', 'mm', 0, 1000)
+        temps = values('temperature_2m', '°C', -90, 60)
+        codes = values('weather_code', 'wmo code', 0, 99)
+        # 文档的降水量、概率均指报文时刻前一小时。第一项覆盖已过去的时段，不能拿来提示下一小时。
+        if any(value is None for value in pops[1:]):
+            return None
+        timeline = []
+        for i, tick in enumerate(ticks[:-1]):
+            start, end, pop = tick.isoformat(), ticks[i + 1].isoformat(), pops[i + 1]
+            condition = self._weather_code_to_text(codes[i + 1])
+            timeline.append({
+                'time': start, 'end': end, 'temperature': temps[i],
+                'precipitation_probability': pop, 'precipitation_mm': amounts[i + 1],
+                'condition': condition if condition != '未知' else None, 'condition_time': end,
+            })
+        fetched = received.astimezone(LOCAL)
+        return {
+            'available': True, 'source': 'Open-Meteo', 'product': 'hourly_forecast',
+            'location': DEFAULT_CITY_LABEL, 'weather_point_hash': point_hash(point),
+            'grid_latitude': payload['latitude'], 'grid_longitude': payload['longitude'],
+            'issued_at': None, 'started_at': started.astimezone(LOCAL).isoformat(),
+            'fetched_at': fetched.isoformat(), 'generated_at': fetched.isoformat(),
+            'expires_at': min(fetched + timedelta(minutes=30), ticks[1]).isoformat(),
+            'update_time_kind': 'retrieved', 'timezone': 'Asia/Shanghai',
+            'units': dict(_RAIN_UNITS), **_rain_summary(timeline),
+        }
+
     def _get_mock_weather(self):
-        """获取模拟天气数据（最后备用方案）"""
-        import random
-        temp = random.uniform(10, 25)
-        return {
-            'temperature': round(temp, 1),
-            'temperature_max': round(temp + random.uniform(2, 5), 1),
-            'temperature_min': round(temp - random.uniform(2, 5), 1),
-            'humidity': round(random.uniform(40, 80), 1),
-            'pressure': round(random.uniform(1000, 1020), 1),
-            'weather_condition': random.choice(['晴', '多云', '阴', '小雨']),
-            'wind_speed': round(random.uniform(1, 8), 1),
-            'pm25': random.randint(20, 100),
-            'aqi': random.randint(30, 150),
-            'air_quality_available': False,
-            'air_observed_at': None,
-            'location': DEFAULT_CITY_LABEL,
-            'is_mock': True,
-            'data_source': 'Mock'
-        }
-    
+        """兼容旧调用，所有来源失败后仅返回空值状态。"""
+        return get_fallback_weather_data()
+
     def get_weather_forecast(self, city="都昌", days=7):
-        """
-        获取未来天气预报 - 使用和风天气7天预报API
-        如果API调用失败，返回模拟数据
-        """
-        logger = logging.getLogger(__name__)
-        # 限制最多7天
-        days = min(days, 7)
-        qweather_forecast = []
-        if self._qweather_is_configured():
-            try:
-                location = self._get_location(city)
-
-                # 调用7天预报API
-                forecast_url = f"{self.api_base_url}/weather/7d"
-                forecast_params = {
-                    'location': location
-                }
-
-                headers = self._qweather_headers()
-                if not reserve_qweather_request('weather_7d_forecast'):
-                    raise RuntimeError('qweather_budget_exhausted')
-                start_ts = time.perf_counter()
-                response = requests.get(
-                    forecast_url,
-                    params=forecast_params,
-                    headers=headers,
-                    timeout=10,
-                )
-                _record_external_api_timing(
-                    'qweather_forecast',
-                    (time.perf_counter() - start_ts) * 1000,
-                    response.status_code
-                )
-                if response.status_code == 200:
-                    data = response.json()
-                    if data.get('code') == '200' and 'daily' in data:
-                        qweather_forecast = [
-                            self._normalize_qweather_daily_entry(day)
-                            for day in data['daily'][:days]
-                        ]
-                        logger.info("成功获取%s的和风%s天预报数据", city, len(qweather_forecast))
-                    else:
-                        if str(data.get('code')) == '401':
-                            invalidate_qweather_token()
-                        error_msg = self._get_error_message(data.get('code', 'unknown'))
-                        logger.warning("和风预报获取失败: %s", error_msg)
-                else:
-                    if response.status_code == 401:
-                        invalidate_qweather_token()
-                    logger.warning("和风预报HTTP状态码: %s", response.status_code)
-            except QWeatherAuthError as auth_error:
-                logger.warning("和风预报认证失败: %s", auth_error)
-            except requests.exceptions.Timeout:
-                logger.warning("和风预报请求超时")
-            except requests.exceptions.ConnectionError:
-                logger.warning("和风预报网络连接失败")
-            except requests.exceptions.RequestException as e:
-                logger.warning("和风预报请求异常: %s", e)
-            except Exception as e:
-                logger.exception("和风预报调用失败: %s", e)
-        else:
-            logger.info("未配置和风预报Key，跳过和风源")
-
-        openmeteo_forecast = []
+        """保留兼容入口，只返回单一来源完整批次，避免模型间平均出不存在的一天。"""
+        primary = self.get_qweather_daily_forecast(city, days)
+        if primary.get('success'):
+            return primary['daily']
         if self.use_openmeteo_fallback:
-            openmeteo_forecast = self._get_openmeteo_forecast(city, days=days)
+            secondary = self.get_openmeteo_daily_forecast(city, days)
+            if secondary.get('success'):
+                return secondary['daily']
+        return []
 
-        # 多模型融合（优先）
-        merged = self._merge_multimodel_forecast(qweather_forecast, openmeteo_forecast, days=days)
-        if merged:
-            logger.info(
-                "多模型融合预报成功: city=%s days=%s qweather=%s openmeteo=%s",
-                city, len(merged), len(qweather_forecast), len(openmeteo_forecast)
-            )
-            return merged
-
-        if qweather_forecast:
-            return qweather_forecast
-        if openmeteo_forecast:
-            return openmeteo_forecast
-
-        # 返回模拟预报数据
-        logger.warning("所有预报源均不可用，使用模拟预报")
-        return self._get_mock_forecast(days)
-    
     def _get_mock_forecast(self, days=7):
-        """生成模拟的天气预报数据"""
-        import random
-        
-        forecast = []
-        base_temp = random.uniform(10, 25)
-        
-        base_date = today_local()
-        for i in range(days):
-            date = base_date + timedelta(days=i)
-            temp_variation = random.uniform(-3, 3)
-            
-            forecast.append({
-                'date': date.strftime('%Y-%m-%d'),
-                'temperature_max': round(base_temp + temp_variation + random.uniform(3, 8), 1),
-                'temperature_min': round(base_temp + temp_variation - random.uniform(2, 5), 1),
-                'condition': random.choice(['晴', '多云', '阴', '小雨', '晴转多云']),
-                'condition_night': random.choice(['晴', '多云', '阴']),
-                'humidity': round(random.uniform(40, 80), 0),
-                'wind_dir': random.choice(['东风', '南风', '西风', '北风', '东南风']),
-                'wind_speed': round(random.uniform(1, 8), 1),
-                'uv_index': str(random.randint(1, 10)),
-                'sunrise': '06:30',
-                'sunset': '18:00'
-            })
-            
-            # 温度有一定连续性
-            base_temp += random.uniform(-2, 2)
-        
-        return forecast
-    
-    def identify_extreme_weather(self, weather_data):
-        """
-        识别极端天气
-        定义：
-        - 高温：温度>35°C
-        - 低温：温度<-10°C
-        - 温差大：日温差>15°C
-        - 高湿度：湿度>85%
-        - 强风：风速>10m/s
-        - 重度污染：AQI>200
-        """
-        extreme_conditions = []
-        temp_now = self._safe_float(weather_data.get('temperature'), 0.0)
-        humidity = self._safe_float(weather_data.get('humidity'), 0.0)
-        wind_speed = self._safe_float(weather_data.get('wind_speed'), 0.0)
+        """兼容旧调用，不生成随机数。"""
+        return []
 
-        # 高温
-        if temp_now > 35:
-            extreme_conditions.append({
-                'type': '高温',
-                'severity': '高',
-                'description': f"当前温度{temp_now}°C，极易引发中暑、心脑血管疾病"
-            })
-        
-        # 低温
-        if temp_now < -10:
-            extreme_conditions.append({
-                'type': '低温',
-                'severity': '高',
-                'description': f"当前温度{temp_now}°C，需警惕呼吸道疾病、冻伤"
-            })
-        
-        # 温差大（处理 None 值，避免 TypeError）
-        temp_max = self._safe_float(weather_data.get('temperature_max'))
-        temp_min = self._safe_float(weather_data.get('temperature_min'))
-        temp_range_source = str(weather_data.get('temperature_range_source') or '').strip().lower()
-        temp_range_confidence = str(weather_data.get('temperature_range_confidence') or '').strip().lower()
-        if temp_max is not None and temp_min is not None:
-            temp_diff = temp_max - temp_min
-        else:
-            temp_diff = None
+    def _resolve_usable_aqi(self, weather_data, *, is_forecast=False):
+        """所有空气提醒经过同一入口。无时刻或者标准不明的高值也不能决定开关窗。"""
+        if is_forecast or not isinstance(weather_data, dict) or not is_air_quality_available(weather_data):
+            return None, False
+        return measurement(weather_data.get('aqi'), 0, 500), True
 
-        # 明确标记 unavailable/heuristic 的来源不参与高风险温差规则
-        range_usable = True
-        if temp_range_source in {'unavailable', 'heuristic'}:
-            range_usable = False
-        # 小时样本过少时，保守地不触发“温差过大”强规则
-        if temp_range_source == 'hourly' and temp_range_confidence == 'none':
-            range_usable = False
-
-        if temp_diff is not None and temp_diff > 15 and range_usable:
-            extreme_conditions.append({
-                'type': '温差过大',
-                'severity': '中',
-                'description': f"日温差达{temp_diff}°C，易引发感冒、关节炎复发"
-            })
-        
-        # 高湿度
-        if humidity > 85:
-            extreme_conditions.append({
-                'type': '高湿度',
-                'severity': '中',
-                'description': f"湿度{humidity}%，不利于呼吸道疾病患者"
-            })
-        
-        # 强风
-        if wind_speed > 10:
-            extreme_conditions.append({
-                'type': '强风',
-                'severity': '中',
-                'description': f"风速{wind_speed}m/s，老年人应减少外出"
-            })
-        
-        # 空气污染
-        aqi = self._safe_float(weather_data.get('aqi'), 0.0)
-        if aqi > 200:
-            extreme_conditions.append({
-                'type': '重度空气污染',
-                'severity': '高',
-                'description': f"AQI达{aqi}，严重影响呼吸系统，建议佩戴口罩"
-            })
-        elif aqi > 150:
-            extreme_conditions.append({
-                'type': '中度空气污染',
-                'severity': '中',
-                'description': f"AQI达{aqi}，敏感人群应减少户外活动"
-            })
-        elif aqi > 100:
-            extreme_conditions.append({
-                'type': '轻度空气污染',
-                'severity': '低',
-                'description': f"AQI达{aqi}，建议减少长时间户外活动"
-            })
-        
+    def evaluate_window_ventilation_gate(self, weather_data, *, is_forecast=False):
+        """只解释当前空气参考值。100 是站内核对线，不能推导室内环境或未来的空气情况。"""
+        aqi_val, aq_verified = self._resolve_usable_aqi(weather_data, is_forecast=is_forecast)
+        display = str(aqi_val).removesuffix('.0')
+        if aqi_val is not None and aqi_val >= 100:
+            return {
+                'window_action': 'close_and_purify',
+                'allow_open_window': False,
+                'force_close_window': True,
+                'air_quality_available': aq_verified,
+                'aqi': aqi_val,
+                'guidance_zh': (
+                    f'当前 AQI {display}，达到站内提醒线 100。先核对当地空气提示。'
+                    '如室外有烟尘，室内能保持凉爽时可关闭门窗，按需净化空气和湿式清扫。'
+                    '屋里过热时，先联系家人到更凉爽、空气更好的地方。'
+                ),
+            }
+        if aq_verified and aqi_val is not None and aqi_val < 100:
+            return {
+                'window_action': 'open_morning_evening_night',
+                'allow_open_window': True,
+                'force_close_window': False,
+                'air_quality_available': True,
+                'aqi': aqi_val,
+                'guidance_zh': (
+                    f'当前 AQI {display}，低于站内提醒线 100。开窗前再查当地空气提示。'
+                    '天气炎热时，等外面比室内凉、空气适合通风时再开窗。'
+                ),
+            }
         return {
-            'is_extreme': len(extreme_conditions) > 0,
-            'conditions': extreme_conditions
+            'window_action': 'hold_no_blind_open',
+            'allow_open_window': False,
+            'force_close_window': False,
+            'air_quality_available': False,
+            'aqi': None,
+            'guidance_zh': (
+                '空气实况暂缺，暂不建议盲目开窗通风。请先核对室内外温度与当地空气提示。'
+            ),
         }
-    
+
+    def identify_extreme_weather(self, weather_data):
+        """按站内规则独立提示气温、日预报、湿度、风和空气。每一项只使用已核验的量。"""
+        data = weather_data if isinstance(weather_data, dict) else {}
+        if data.get('temperature_unit', '°C') != '°C' or data.get('data_tier') == 'unavailable':
+            data = {}
+        now = utcnow()
+        temp = observed_temperature(data, now)
+        low, high = daily_extremes(data, now)
+        conditions = []
+
+        def add(kind, severity, description):
+            conditions.append({'type': kind, 'severity': severity, 'description': description})
+
+        if temp is not None and temp >= HOT_DAY_C:
+            add('高温', '高', f'当前参考气温 {temp:g}°C')
+        elif high is not None and high >= HOT_DAY_C:
+            add('高温', '高', f'今日预报最高气温 {high:g}°C')
+        if temp is not None and temp <= COLD_DAY_C:
+            add('低温', '高', f'当前参考气温 {temp:g}°C')
+        elif low is not None and low <= COLD_DAY_C:
+            add('低温', '高', f'今日预报最低气温 {low:g}°C')
+        if high is not None and low is not None and high - low > 15:
+            add('温差过大', '中', f'今日预报温差 {high - low:g}°C')
+        if temp is not None:
+            humidity = measurement(data.get('humidity'), 0, 100)
+            speed = wind_speed_ms(data)
+            if humidity is not None and humidity > 85:
+                add('高湿度', '中', f'当前相对湿度 {humidity:g}%')
+            if speed is not None and speed > 10:
+                add('强风', '中', f'当前风速 {speed:g} m/s')
+
+        aqi, _ = self._resolve_usable_aqi(data)
+        if aqi is not None and aqi >= 100:
+            add('空气提醒', '高' if aqi > 200 else '中' if aqi > 150 else '低',
+                f'当前 AQI {aqi:g}，达到站内空气提醒线')
+
+        supported = temp is not None or high is not None or aqi is not None
+        return {
+            'status': 'ok' if supported else 'unavailable',
+            'is_extreme': bool(conditions) if supported else None,
+            'conditions': conditions,
+        }
+
     def analyze_weather_disease_correlation(self, weather_conditions, disease_records):
-        """
-        分析天气与疾病的相关性
-        基于历史数据进行统计分析
-        """
-        correlations = {}
-        
-        # 呼吸道疾病与天气关系
-        correlations['呼吸道疾病'] = {
-            '低温': 0.75,  # 相关系数
-            '高湿度': 0.65,
-            '空气污染': 0.85,
-            '温差大': 0.70
-        }
-        
-        # 心血管疾病与天气关系
-        correlations['心血管疾病'] = {
-            '高温': 0.72,
-            '低温': 0.68,
-            '气压变化': 0.60,
-            '温差大': 0.65
-        }
-        
-        # 关节炎与天气关系
-        correlations['关节炎'] = {
-            '高湿度': 0.78,
-            '低温': 0.70,
-            '气压低': 0.62
-        }
-        
-        # 消化系统疾病与天气关系
-        correlations['消化系统疾病'] = {
-            '高温': 0.55,
-            '湿度变化': 0.45
-        }
-        
-        return correlations
-    
+        """兼容旧入口。此处没有经核实的配对数据或估计量，不返回固定相关系数。"""
+        return {}
+
     def generate_weather_alert(self, location, weather_data):
-        """
-        生成天气预警
-        """
+        """站内提醒独立于官方预警，不用命中条数推导颜色等级。"""
         extreme_result = self.identify_extreme_weather(weather_data)
-        
         if not extreme_result['is_extreme']:
             return None
-        
-        # 确定预警等级（蓝/黄/橙/红）
-        severity_weights = {'高': 3, '中': 2, '低': 1}
-        severity_score = sum(severity_weights.get(c['severity'], 1) for c in extreme_result['conditions'])
-        if severity_score >= 6:
-            alert_level = '红色预警'
-        elif severity_score >= 4:
-            alert_level = '橙色预警'
-        elif severity_score >= 2:
-            alert_level = '黄色预警'
-        else:
-            alert_level = '蓝色预警'
-        
+
+        alert_level = '天气提醒'
         # 生成预警内容
         descriptions = [c['description'] for c in extreme_result['conditions']]
         
+        ventilation_gate = self.evaluate_window_ventilation_gate(weather_data)
         alert = {
-            'location': location,
+            'location': DEFAULT_CITY_LABEL, 'source': 'AppThreshold', 'is_official': False,
             'alert_level': alert_level,
             'alert_type': '、'.join([c['type'] for c in extreme_result['conditions']]),
-            'description': '；'.join(descriptions),
-            'recommendations': self._generate_recommendations(extreme_result['conditions'])
+            'description': '。'.join(descriptions),
+            'ventilation_gate': ventilation_gate,
+            'recommendations': self._generate_recommendations(
+                extreme_result['conditions'],
+                weather_data=weather_data,
+            ),
         }
         
         return alert
     
-    def _generate_recommendations(self, conditions):
-        """根据极端天气条件生成健康建议"""
+    def _generate_recommendations(self, conditions, weather_data=None):
+        """根据极端天气条件生成健康建议（以 AQI 门控避免高湿与重污染开闭窗矛盾）。"""
         recommendations = []
         
         condition_types = [c['type'] for c in conditions]
-        
+        gate = self.evaluate_window_ventilation_gate(weather_data)
+
         if '高温' in condition_types:
-            recommendations.append('避免在高温时段外出，及时补充水分')
-            recommendations.append('老年人和慢性病患者应待在阴凉处')
-        
+            recommendations.append('核对去程和返程的体感，提前找好纳凉处。')
         if '低温' in condition_types:
-            recommendations.append('注意保暖，特别是头部和四肢')
-            recommendations.append('心血管疾病患者应避免剧烈运动')
-        
+            recommendations.append('出发前再核对气温和风速，安排好保暖和接送。')
         if '温差过大' in condition_types:
-            recommendations.append('早晚注意增减衣物')
-            recommendations.append('关节炎患者应注意关节保暖')
-        
-        if '重度空气污染' in condition_types or '中度空气污染' in condition_types:
-            recommendations.append('减少户外活动，外出佩戴口罩')
-            recommendations.append('呼吸道疾病患者应关闭门窗，使用空气净化器')
-        
-        if '高湿度' in condition_types:
-            recommendations.append('注意室内通风除湿')
-            recommendations.append('呼吸道疾病患者应谨慎外出')
-        
-        return recommendations
+            recommendations.append('早晚注意增减衣物。')
+        if '强风' in condition_types:
+            recommendations.append('看一下当地大风预警和沿途情况，再决定是否改期。')
+
+        if '高湿度' in condition_types or '空气提醒' in condition_types or gate['force_close_window']:
+            recommendations.append(gate['guidance_zh'])
+
+        return list(dict.fromkeys(recommendations))
     
     def calculate_risk_index(self, weather_data, user_health_profile):
-        """
-        计算个人天气健康风险指数
-        综合考虑天气因素和个人健康状况
-        """
-        risk_score = 0
-        
-        # 基础天气风险
-        extreme_result = self.identify_extreme_weather(weather_data)
-        if extreme_result['is_extreme']:
-            risk_score += len(extreme_result['conditions']) * 20
-        
-        # 根据个人健康状况调整
-        if user_health_profile.get('age', 0) > 65:
-            risk_score += 15  # 老年人风险增加
-        
-        if user_health_profile.get('has_chronic_disease'):
-            risk_score += 25  # 慢性病患者风险增加
-        
-        # 特定疾病与天气的关联
-        chronic_diseases = user_health_profile.get('chronic_diseases', [])
-        for disease in chronic_diseases:
-            if '呼吸' in disease and (self._safe_float(weather_data.get('aqi'), 0.0) > 100):
-                risk_score += 20
-            if '心血管' in disease and abs(weather_data.get('temperature', 20) - 20) > 10:
-                risk_score += 20
-            if '关节' in disease and weather_data.get('humidity', 0) > 80:
-                risk_score += 15
-        
-        # 标准化到0-100
-        risk_score = min(risk_score, 100)
-        
-        # 确定风险等级
-        if risk_score < 30:
-            risk_level = '低风险'
-        elif risk_score < 60:
-            risk_level = '中风险'
-        else:
-            risk_level = '高风险'
-        
+        """保留旧入口的字段。个人评估由专用服务处理，不按疾病条目或提醒个数累加。"""
         return {
-            'risk_score': risk_score,
-            'risk_level': risk_level
+            'status': 'unavailable', 'reason': 'personal_assessment_required',
+            'risk_score': None, 'risk_level': None, 'weather': self.identify_extreme_weather(weather_data),
         }
-
-  
