@@ -3,10 +3,15 @@
 
 from datetime import timedelta
 
+import pytest
+
 from core.db_models import CommunityDaily, DailyStatus, Pair, PairActionToken, PairLink, User
 from core.security import hash_pair_token, hash_short_code
 from core.time_utils import ensure_utc_aware, today_local, utcnow
 from core.extensions import db
+
+# 各例会提交虚构的照护确认记录。结束时清理会话和临时表，避免依赖测试顺序。
+pytestmark = pytest.mark.usefixtures('db_session')
 
 
 def _login(client, username, password):
