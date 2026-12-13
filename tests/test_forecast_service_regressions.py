@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """Forecast service regression tests."""
 
-import math
+import json
 from datetime import date
 
 import pytest
 
-from core.time_utils import utcnow
+from core.time_utils import today_local, utcnow
 
 
 def test_normalize_forecast_entry_preserves_zero_p50():
@@ -23,75 +23,60 @@ def test_normalize_forecast_entry_preserves_zero_p50():
     assert normalized['temp'] == 0.0
 
 
-def test_composite_exposure_returns_score_stages_and_input_trace():
+def test_composite_exposure_uses_layer1_and_strips_future_aqi():
     from services.forecast_service import ForecastService
 
     service = ForecastService.__new__(ForecastService)
-    result = service._composite_exposure_risk(
+
+    # 7 日预报模式下即使传入 AQI，也必须剔除并明确标记 unavailable_forecast（绝不填 50 或 0.65 代理）
+    forecast_res = service._composite_exposure_risk(
         temperature=36,
-        temp_min=None,
-        humidity=None,
-        pm25=None,
+        temp_min=26,
+        humidity=75,
+        pm25=42,
         aqi=100,
-        temp_min_fallback=26,
+        temp_max=39,
+        wind_speed=2.0,
+        is_forecast=True,
+        air_quality_available=True,
     )
+    assert forecast_res['status'] == 'ok'
+    assert forecast_res['air_quality_mode'] == 'unavailable_forecast'
+    assert forecast_res['pm25_source'] == 'unavailable_forecast'
+    assert forecast_res['pm25_proxy'] is None
+    assert forecast_res['inputs']['pm25']['used_value'] is None
+    assert forecast_res['inputs']['pm25']['aqi_used'] is None
+    assert 'air' not in forecast_res['normalized_components']
+    assert forecast_res['score'] == forecast_res['final_score']
 
-    assert result['synergy_bonus'] == 12.0
-    assert result['pre_clip_score'] == 63.4
-    assert result['final_score'] == 63.4
-    assert result['score'] == result['final_score']
-    assert result['pm25_source'] == 'aqi_proxy'
-    assert result['inputs']['pm25'] == {
-        'used_value': 65.0,
-        'imputed': True,
-        'source': 'aqi_proxy',
-        'detail_source': 'day_aqi_input',
-        'aqi_used': 100.0,
-        'aqi_imputed': False,
-    }
-    assert result['inputs']['humidity']['used_value'] == 60.0
-    assert result['inputs']['humidity']['imputed'] is True
-    assert result['inputs']['temp_min'] == {
-        'used_value': 26.0,
-        'imputed': True,
-        'source': 'temperature_uncertainty_lower',
-    }
-
-    reused_observation_result = service._composite_exposure_risk(
-        temperature=32,
-        temp_min=24,
-        humidity=80,
+    # 非预报实况模式下启用已核实空气质量才进入 Layer 1 联合核计算
+    obs_res = service._composite_exposure_risk(
+        temperature=36,
+        temp_min=26,
+        humidity=75,
         pm25=42,
         aqi=120,
-        pm25_origin='current_weather_context',
+        temp_max=39,
+        wind_speed=2.0,
+        is_forecast=False,
+        air_quality_available=True,
     )
-    assert reused_observation_result['pm25_source'] == 'current_observation_reuse'
-    assert reused_observation_result['inputs']['pm25']['used_value'] == 42.0
-    assert reused_observation_result['inputs']['pm25']['imputed'] is True
-    assert reused_observation_result['inputs']['pm25']['source'] == 'current_observation_reuse'
-    assert reused_observation_result['inputs']['pm25']['detail_source'] == 'current_weather_context'
+    assert obs_res['status'] == 'ok'
+    assert obs_res['air_quality_mode'] == 'observed'
+    assert obs_res['pm25_proxy'] == 42.0
+    assert 'air' in obs_res['normalized_components']
 
-    current_aqi_result = service._composite_exposure_risk(
-        temperature=32,
-        temp_min=24,
-        humidity=80,
-        pm25=None,
-        aqi=80,
-        aqi_origin='current_weather_context',
-    )
-    assert current_aqi_result['pm25_source'] == 'current_observation_aqi_proxy'
-    assert current_aqi_result['inputs']['pm25']['detail_source'] == 'current_weather_context'
-    assert current_aqi_result['inputs']['pm25']['aqi_used'] == 80.0
+    # 缺失核心气温或模拟气象 fail-closed
+    missing_temp = service._composite_exposure_risk(temperature=None, temp_min=None, humidity=None)
+    assert missing_temp['status'] == 'unavailable'
+    assert missing_temp['score'] is None
+    assert missing_temp['H_t'] is None
 
-    default_aqi_result = service._composite_exposure_risk(
-        temperature=32,
-        temp_min=24,
-        humidity=80,
+    mock_res = service._composite_exposure_risk(
+        temperature=34, temp_min=25, humidity=70, is_forecast=True, is_mock=True
     )
-    assert default_aqi_result['pm25_source'] == 'default_aqi_50'
-    assert default_aqi_result['inputs']['pm25']['source'] == 'default_aqi_50'
-    assert default_aqi_result['inputs']['pm25']['aqi_used'] == 50.0
-    assert default_aqi_result['inputs']['pm25']['aqi_imputed'] is True
+    assert mock_res['status'] == 'unavailable'
+    assert mock_res['score'] is None
 
 
 @pytest.mark.parametrize(
@@ -112,7 +97,7 @@ def test_qweather_forecast_contract_rejects_missing_or_nonfinite_fields(field, v
         'temperature_min': 24,
         'temperature_mean': 28,
         'humidity': 70,
-        'data_source': 'QWeather',
+        'data_source': 'QWeather', 'wind_speed': 2, 'wind_speed_unit': 'm/s', 'condition': '晴',
         'is_mock': False,
     }
     day[field] = value
@@ -137,328 +122,170 @@ def test_qweather_normalizer_does_not_insert_temperature_or_humidity_defaults():
     assert normalized['humidity'] is None
 
 
-def test_predict_daily_visits_exposes_raw_probability_inputs(monkeypatch):
+def test_temperature_scenario_exposes_signals_without_fabricating_probabilities():
     from services.forecast_service import ForecastService
 
-    class FakeDlnmService:
-        seasonal_baseline = {}
-
-        def calculate_rr(self, temperature, lag_temps=None):
-            return 2.0, {'temperature': temperature, 'lag_temps': lag_temps}
-
-    monkeypatch.setattr(
-        'services.dlnm_risk_service.get_dlnm_service',
-        lambda: FakeDlnmService(),
-    )
-
-    service = ForecastService.__new__(ForecastService)
-    service.visit_mean = 50.0
-    service.visit_threshold_p90 = 30.0
-    service.max_observed_daily_visits = 20.0
-
-    result = service.predict_daily_visits(temperature=35, lag_temps=[35], dow=6)
-
-    expected_std = math.sqrt(70.0 + 70.0 ** 2 / 2.0)
-    assert result['raw_point_estimate'] == 70.0
-    assert result['point_estimate'] == 40.0
-    assert result['rr'] == 2.0
-    assert result['baseline'] == 50.0
-    assert result['dow_factor'] == 0.7
-    assert result['visit_threshold_p90'] == 30.0
-    assert result['std_estimate'] == pytest.approx(expected_std, abs=1e-4)
-    assert result['probability_method'] == 'normal_approximation'
-    assert result['guardrail_cap'] == 40.0
-    assert result['guardrail_applied'] is True
-
-
-def test_predictability_reports_external_and_derived_branches():
-    from services.forecast_service import ForecastService
-
-    service = ForecastService.__new__(ForecastService)
-    external = service._calculate_predictability(
-        lead_day=4,
-        model_spread=2.0,
-        model_count=3,
-        external_score=87,
-    )
-    derived = service._calculate_predictability(
-        lead_day=3,
-        model_spread=1.5,
-        model_count=3,
-    )
-
-    assert external['branch'] == 'external'
-    assert external['score'] == 87.0
-    assert external['inputs']['external_score'] == 87.0
-    assert external['inputs']['lead_penalty'] is None
-    assert external['inputs']['model_bonus'] is None
-
-    assert derived['branch'] == 'derived'
-    assert derived['raw_score'] == 74.0
-    assert derived['score'] == 74.0
-    assert derived['inputs']['lead_penalty'] == 6.0
-    assert derived['inputs']['model_bonus'] == 4.0
-
-
-def test_forecast_cards_do_not_substitute_visit_probability_for_composite_score():
-    from services.forecast_cards import build_forecast_cards
-
-    qweather_days = [{
-        'date': '2026-07-10',
-        'temperature_max': 31,
-        'temperature_min': 24,
-        'temperature_mean': 27.5,
-        'humidity': 70,
-        'wind_speed': 2.0,
-        'condition': '多云',
-        'data_source': 'QWeather',
-        'is_mock': False,
-    }]
-    health_forecasts = [{
-        'date': '2026-07-10',
-        'probability_high_visits': 82.0,
-        'composite_exposure': {},
-    }]
-
-    card = build_forecast_cards(qweather_days, health_forecasts, date(2026, 7, 10))[0]
-
-    assert card['probability_high_visits'] == 82.0
-    assert card['risk_available'] is False
-    assert card['risk_score'] is None
-    assert card['risk_level'] == 'unknown'
-
-
-def test_forecast_cards_pass_transparency_inputs():
-    from services.forecast_cards import build_forecast_cards
-
-    qweather_days = [{
-        'date': '2026-07-10',
-        'temperature_max': 33,
-        'temperature_min': 25,
-        'temperature_mean': 29,
-        'humidity': 72,
-        'wind_speed': 2.0,
-        'condition': '晴',
-        'data_source': 'QWeather',
-        'is_mock': False,
-    }]
-    health_forecasts = [{
-        'date': '2026-07-10',
-        'probability_high_visits': 63.2,
-        'composite_exposure': {
-            'score': 71.2,
-            'pre_clip_score': 104.7,
-            'final_score': 100.0,
-            'synergy_bonus': 18.0,
-            'pm25_source': 'aqi_proxy',
-            'components': {'heat': 80, 'pm25': 55, 'humidity': 44, 'hot_night': 100},
-            'inputs': {
-                'temperature': {'used_value': 34.0, 'imputed': False, 'source': 'corrected_forecast'},
-                'temp_min': {'used_value': 25.0, 'imputed': True, 'source': 'temperature_uncertainty_lower'},
-                'humidity': {'used_value': 60.0, 'imputed': True, 'source': 'default_60'},
-                'pm25': {
-                    'used_value': 52.0,
-                    'imputed': True,
-                    'source': 'aqi_proxy',
-                    'detail_source': 'day_aqi_input',
-                    'aqi_used': 80.0,
-                },
-            },
-        },
-        'visits': {
-            'point_estimate': 40.0,
-            'raw_point_estimate': 47.25,
-            'rr': 1.35,
-            'baseline': 35.0,
-            'dow_factor': 1.0,
-            'visit_threshold_p90': 42.0,
-            'std_estimate': 18.4,
-            'probability_method': 'normal_approximation',
-            'guardrail_cap': 40.0,
-            'guardrail_applied': True,
-        },
-        'predictability': {
-            'score': 76.0,
-            'label': '高',
-            'branch': 'derived',
-            'raw_score': 76.0,
-            'inputs': {
-                'external_score': None,
-                'lead_day': 2,
-                'model_spread': 1.2,
-                'model_count': 2,
-                'lead_penalty': 3.0,
-                'model_bonus': 2.0,
-            },
-        },
-    }]
-
-    card = build_forecast_cards(qweather_days, health_forecasts, date(2026, 7, 10))[0]
-
-    assert card['risk_score'] == 100
-    assert card['composite_pre_clip_score'] == 104.7
-    assert card['composite_synergy_bonus'] == 18.0
-    assert card['pm25_source'] == 'aqi_proxy'
-    assert card['pm25_used'] == 52.0
-    assert card['humidity_imputed'] is True
-    assert card['temp_min_imputed'] is True
-    assert card['visit_raw_point_estimate'] == 47.25
-    assert card['visit_threshold_p90'] == 42.0
-    assert card['visit_dow_factor'] == 1.0
-    assert card['predictability_branch'] == 'derived'
-    assert card['predictability_lead_penalty'] == 3.0
-    assert card['predictability_model_bonus'] == 2.0
-
-
-def test_forecast_page_embeds_recalculation_context(authenticated_client, monkeypatch):
-    import json
-    from datetime import timedelta
-    from html.parser import HTMLParser
-
-    from core.time_utils import today_local
-
-    start = today_local()
-    qweather_days = [
-        {
-            'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
-            'temperature_max': 32 + idx,
-            'temperature_min': 24 + idx,
-            'temperature_mean': 28 + idx,
-            'condition': '晴',
-            'humidity': 75,
-            'wind_speed': 2.0,
-            'data_source': 'QWeather',
-            'is_mock': False,
-        }
-        for idx in range(7)
+    service = ForecastService()
+    dates = [0, 35, 34.99, 25, 23, 5, 3]
+    days, summary = service.generate_7day_forecast(dates, start_date=date(2026, 7, 1))
+    assert [day['horizon_day'] for day in days] == [f'H{i}' for i in range(7)]
+    assert [day['lead_day'] for day in days] == list(range(7))
+    assert [day['temperature']['corrected'] for day in days] == dates
+    for item in days:
+        assert item['scenario'] and item['risk_score'] is None
+        assert item['visits']['point_estimate'] is None and item['probability_high_visits'] is None
+        assert item['visits']['p10'] is item['visits']['p90'] is None
+    assert [d['signals'][0]['code'] if d['signals'] else None for d in days] == [
+        'cold', 'heat', None, None, None, 'cold', 'cold',
     ]
+    assert not summary['weather_available'] and not summary['clinical_available']
+    assert service.predict_daily_visits(0)['temperature'] == 0
+    assert service.predict_daily_visits(36)['signals'][0]['code'] == 'heat'
 
-    class FakeForecastService:
-        def generate_7day_forecast(self, forecast_temps, start_date=None, context=None):
-            forecasts = []
-            for idx in range(7):
-                pm25_source = 'current_observation_reuse' if idx == 0 else 'aqi_proxy'
-                pm25_input = (
-                    {
-                        'used_value': 42.0,
-                        'imputed': True,
-                        'source': 'current_observation_reuse',
-                        'detail_source': 'current_weather_context',
-                        'aqi_used': None,
-                    }
-                    if idx == 0
-                    else {
-                        'used_value': 52.0,
-                        'imputed': True,
-                        'source': 'aqi_proxy',
-                        'aqi_used': 80.0,
-                    }
-                )
-                forecasts.append({
-                    'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
-                    'probability_high_visits': 61.5,
-                    'composite_exposure': {
-                        'score': 72.0,
-                        'pre_clip_score': 72.0,
-                        'final_score': 72.0,
-                        'synergy_bonus': 12.0,
-                        'pm25_source': pm25_source,
-                        'components': {'heat': 60, 'pm25': 50, 'humidity': 20, 'hot_night': 72},
-                        'inputs': {
-                            'temp_min': {'used_value': 24.0, 'imputed': True, 'source': 'temperature_uncertainty_lower'},
-                            'humidity': {'used_value': 60.0, 'imputed': True, 'source': 'default_60'},
-                            'pm25': pm25_input,
-                        },
-                    },
-                    'visits': {
-                        'point_estimate': 35.0,
-                        'raw_point_estimate': 39.5,
-                        'rr': 1.25,
-                        'baseline': 31.6,
-                        'dow_factor': 1.0,
-                        'visit_threshold_p90': 38.0,
-                        'std_estimate': 16.2,
-                        'probability_method': 'normal_approximation',
-                        'guardrail_applied': False,
-                    },
-                    'predictability': {
-                        'score': 88.0,
-                        'label': '高',
-                        'branch': 'external',
-                        'raw_score': 88.0,
-                        'inputs': {
-                            'external_score': 88.0,
-                            'lead_day': idx + 1,
-                            'model_spread': 0.8,
-                            'model_count': 3,
-                            'lead_penalty': None,
-                            'model_bonus': None,
-                        },
-                    },
-                })
-            return forecasts, {'recommendations': []}
 
-    monkeypatch.setattr(
-        'blueprints.tools.get_qweather_forecast_with_cache',
-        lambda location, days=7: (qweather_days, False, {'source': 'QWeather'}),
-    )
-    monkeypatch.setattr(
-        'blueprints.tools.get_forecast_service',
-        lambda: FakeForecastService(),
-    )
-    monkeypatch.setattr(
-        'blueprints.tools.get_weather_with_cache',
-        lambda _location: ({
-            'temperature': 32.0,
-            'temperature_max': 35.0,
-            'temperature_min': 25.0,
-            'humidity': 75.0,
-            'pressure': 1005.0,
-            'wind_speed': 2.0,
-            'weather_condition': '晴',
-            'aqi': 65.0,
-            'pm25': 42.0,
-            'air_quality_available': True,
-            'observed_at': utcnow().isoformat(),
-            'air_observed_at': utcnow().isoformat(),
-            'quality_version': 1,
-            'data_source': 'QWeather',
-            'is_mock': False,
-        }, False),
-    )
+@pytest.mark.parametrize('change', [
+    {'temperature_mean': float('nan')}, {'temperature_min': True}, {'temperature_max': 130},
+    {'temperature_ensemble_p50': 1}, {'temperature_ensemble_p90': 6}, {'temperature_ensemble_mean': 11},
+    {'temperature_max': -0.001}, {'temperature_mean': 10}, {'temperature_mean_kind': 'daily_average'},
+    {'forecast_point_hash': 'a' * 64}, {'location_code': 'other'}, {'date': '2026-02-30'},
+    {'temperature_unit': '°F'}, {'source': 'other'}, {'is_mock': True}, {'is_demo': True},
+    {'is_stale': True}, {'data_tier': 'unavailable'}, {'update_time_kind': 'retrieved'},
+    {'update_time': '2018-01-01T00:00:00+08:00'},
+])
+def test_one_malformed_day_blocks_the_batch(app, change):
+    from services.forecast_service import ForecastService
+    from week_inputs import week
 
-    response = authenticated_client.get('/forecast-7day')
-    body = response.get_data(as_text=True)
+    rows, meta = week()
+    rows[0].update(change)
+    with app.app_context(), pytest.raises(ValueError):
+        ForecastService().generate_7day_forecast(rows, context={'forecast_meta': meta})
 
-    class MetricContextParser(HTMLParser):
-        def __init__(self):
-            super().__init__()
-            self.contexts = []
 
+def test_missing_clock_or_one_day_omitted_cannot_be_treated_as_a_week(app):
+    from services.forecast_service import ForecastService
+    from week_inputs import week
+
+    rows, meta = week()
+    with app.app_context():
+        for data, info in ((rows, {}), (rows[:6], meta), (rows[1:] + rows[:1], meta),
+                           (rows, dict(meta, is_demo=True)), (rows, dict(meta, negative_cache=True))):
+            with pytest.raises(ValueError):
+                ForecastService().generate_7day_forecast(data, context={'forecast_meta': info})
+
+
+def test_legacy_calibration_and_self_signed_changes_do_not_certify_predictions(tmp_path):
+    from services.clinic_protocol import protocol, fingerprint
+    from services.forecast_service import ForecastService
+
+    service = ForecastService()
+    assert service.protocol_matches and service.calibration_status == 'development'
+    path = tmp_path / 'protocol.json'
+    sealed = protocol()
+    path.write_text(json.dumps(sealed))
+    service = ForecastService(calibration_path=path)
+    assert service.protocol_matches
+    # 运行过程中替换文件也应失效，自报摘要不能修改已锁定的计算约定。
+    body = json.dumps(sealed)
+    path.write_text('{"status":"changed",' + body[1:])
+    assert not ForecastService(calibration_path=path).protocol_matches
+    payload = dict(sealed)
+    payload.pop('integrity')
+    payload['frozen_parameters']['review_line'] = 0.01
+    payload['frozen_parameters_sha256'] = fingerprint(payload['frozen_parameters'])
+    path.write_text(json.dumps(dict(payload, integrity={'payload_sha256': fingerprint(payload)})))
+    assert service.forecast_clinic_day(today_local(), 0)['reason'] == 'protocol_mismatch'
+    path.write_text('{"calibration_status":"verified"}')
+    assert ForecastService(calibration_path=path).calibration_status == 'unavailable'
+
+
+def test_display_and_scenario_requests_never_write_archive(app, db_session, authenticated_client, monkeypatch):
+    from core.db_models import ForecastVintage
+    from services.forecast_batches import persist_forecast_vintages
+    from services.forecast_service import ForecastService
+    from core.heat_inputs import LOCAL
+    from week_inputs import week, use_week
+
+    rows, meta = week(at=utcnow())
+    # 把未知列留在站内，显式归档只写白名单天气字段。
+    rows[0]['note'] = '不可归档的附加字段'
+    use_week(monkeypatch, rows, meta)
+    assert authenticated_client.get('/forecast-7day').status_code == 200
+    with app.app_context():
+        ForecastService().generate_7day_forecast([12] * 7)
+        assert ForecastVintage.query.count() == 0
+        assert persist_forecast_vintages(rows) == 0
+        assert persist_forecast_vintages(rows, meta=meta) == 7
+        assert persist_forecast_vintages(rows, meta=meta) == 0
+        values = ForecastVintage.query.order_by(ForecastVintage.target_date).all()
+        assert len(values) == 7 and [v.lead_day for v in values] == list(range(7))
+        assert all('不可归档' not in v.payload_json and 'visits' not in v.payload_json for v in values)
+        assert all(v.issue_date == utcnow().astimezone(LOCAL).date() for v in values)
+        rows[1].update(temperature_max=36, temperature_mean=30.5)
+        assert persist_forecast_vintages(rows, meta=meta) == 1
+        assert ForecastVintage.query.count() == 8
+        om, info = week('Open-Meteo')
+        assert persist_forecast_vintages(om, meta=info) == 0
+
+
+def test_forecast_cards_ignore_unsupported_proxy_scores_and_unverified_clinic_results():
+    from services.forecast_cards import build_forecast_cards
+    from week_inputs import week
+
+    rows, _ = week()
+    arbitrary = [{'date': d['date'], 'probability_high_visits': 82.0,
+                  'visits': {'probability_method': 'normal_approximation', 'point_estimate': 100},
+                  'composite_exposure': {'score': 72, 'pm25_source': 'aqi_proxy'}} for d in rows]
+    for day in build_forecast_cards(rows, arbitrary, today_local(), {'clinical_available': True}):
+        assert day['probability_high_visits'] is None and day['visits'] is None
+        assert not day['risk_available'] and day['risk_score'] is None and day['risk_level'] == 'unknown'
+    for day in build_forecast_cards(rows, list(reversed(arbitrary)), today_local()):
+        assert day['risk_score'] is None
+
+
+def test_forecast_cards_astro_uv_roles_and_weather_are_independent(app):
+    from services.forecast_cards import build_forecast_cards, build_weather_only_forecast_cards
+    from services.forecast_service import ForecastService
+    from week_inputs import week
+
+    rows, meta = week()
+    with app.app_context():
+        data, summary = ForecastService().generate_7day_forecast(rows, context={'forecast_meta': meta})
+    cards = build_forecast_cards(rows, data, today_local(), summary)
+    assert len(cards) == 7
+    assert cards[0]['sunrise'] == '05:28' and cards[0]['sunset'] == '19:10' and cards[0]['uv_index'] == 6
+    assert not cards[0]['risk_components']['variability']
+    assert cards[1]['risk_components']['variability'] is not None
+    assert cards[1]['composite_final_score'] == cards[1]['risk_score'] == data[1]['risk_score']
+    assert cards[1]['lag_source'] == 'previous_forecast_day'
+    assert cards[2]['temp_high'] == 34.99 and cards[2]['precipitation_mm'] == 0.5
+    assert all(c['air_quality_mode'] == 'unavailable_forecast' for c in cards)
+    assert all(c['probability_high_visits'] is None for c in cards)
+    assert set(summary['role_action_cards']) == {'caregiver', 'doctor', 'resident', 'community'}
+    assert all(a['action'] for role in summary['role_action_cards'].values() for a in role)
+    assert all(not d['risk_available'] for d in build_weather_only_forecast_cards(week('Open-Meteo')[0], today_local()))
+
+
+def test_forecast_page_embeds_only_actual_recalculation_inputs(authenticated_client, monkeypatch):
+    from html.parser import HTMLParser
+    from week_inputs import week, use_week
+
+    rows, meta = week()
+    use_week(monkeypatch, rows, meta)
+    body = authenticated_client.get('/forecast-7day').get_data(as_text=True)
+    contexts = []
+
+    class Parser(HTMLParser):
         def handle_starttag(self, tag, attrs):
-            if tag != 'button':
+            fields = dict(attrs)
+            if 'data-metric-info' not in fields or 'data-metric-context' not in fields:
                 return
-            values = dict(attrs)
-            metric_key = values.get('data-metric-info')
-            raw_context = values.get('data-metric-context')
-            if metric_key and raw_context:
-                self.contexts.append((metric_key, json.loads(raw_context)))
+            if fields['data-metric-info'] == 'forecast_exposure_score':
+                contexts.append(json.loads(fields['data-metric-context']))
 
-    parser = MetricContextParser()
-    parser.feed(body)
-    contexts_by_metric = {}
-    for metric_key, context_values in parser.contexts:
-        contexts_by_metric.setdefault(metric_key, []).append(context_values)
-
-    assert response.status_code == 200
-    exposure_context = contexts_by_metric['forecast_exposure_score'][0]
-    visit_context = contexts_by_metric['forecast_visit_probability'][0]
-    predictability_context = contexts_by_metric['forecast_predictability'][0]
-    assert exposure_context['限幅前评分'] == 72.0
-    assert exposure_context['协同加分'] == 12.0
-    assert exposure_context['PM2.5来源'] == '当前实况复用（非未来预报）'
-    assert contexts_by_metric['forecast_exposure_score'][1]['PM2.5来源'] == '未来日AQI×0.65代理'
-    assert visit_context['概率所用原始门诊量'] == 39.5
-    assert visit_context['历史P90阈值'] == 38.0
-    assert predictability_context['计算分支'] == '上游外部分数'
-    assert predictability_context['外部分数输入'] == 88.0
+    Parser().feed(body)
+    assert len(contexts) == 7
+    assert contexts[0]['最低温'] == 0 and contexts[2]['最高温'] == 34.99
+    assert contexts[0]['温度波动分项'] is None and contexts[1]['温度波动分项'] is not None
+    assert all(c['最终评分'] is not None and 'PM2.5来源' not in c for c in contexts)
+    assert '默认AQI' not in body and '天气暴露分' in body

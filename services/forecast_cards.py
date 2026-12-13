@@ -1,255 +1,118 @@
-# -*- coding: utf-8 -*-
-"""Shared helpers for rendering QWeather-based 7-day health forecasts."""
-from datetime import datetime
-import math
+"""仅将已核对的日预报转为展示字段。天气、模型、角色行动各自保留日期和来源。"""
+from datetime import date, timedelta
+import re
 
-from utils.parsers import parse_float
-
-
-def score_level(score):
-    """按分值映射页面展示等级。"""
-    if score >= 70:
-        return '高风险'
-    if score >= 45:
-        return '中等风险'
-    return '低风险'
-
-
-def level_bucket(score):
-    """按分值映射条形图样式。"""
-    if score >= 70:
-        return 'high'
-    if score >= 45:
-        return 'mid'
-    return 'low'
-
-
-def forecast_date(value):
-    """解析和风日期字段。"""
-    try:
-        return datetime.strptime(str(value), '%Y-%m-%d').date()
-    except Exception:
-        return None
-
-
-def forecast_temp(value):
-    """把温度转换成页面展示值，保留必要的小数。"""
-    parsed = parse_float(value)
-    if parsed is None or not math.isfinite(parsed):
-        return None
-    if float(parsed).is_integer():
-        return int(parsed)
-    return round(parsed, 1)
-
-
-def _finite_float(value):
-    """风险展示字段只接受有限数值。"""
-    parsed = parse_float(value)
-    if parsed is None or not math.isfinite(parsed):
-        return None
-    return parsed
-
-
-def _dict_or_empty(value):
-    return value if isinstance(value, dict) else {}
+from core.heat_inputs import measurement
+from services.weather_alerts import safe_public_text
 
 
 def forecast_day_labels(day, start_date):
-    """生成卡片用的“今/明/周几”标签。"""
     delta = (day - start_date).days
     if delta == 0:
         return '今', '今天'
     if delta == 1:
         return '明', '明天'
-    weekday = ['一', '二', '三', '四', '五', '六', '日'][day.weekday()]
+    weekday = '一二三四五六日'[day.weekday()]
     return weekday, f'周{weekday}'
 
 
-def build_forecast_cards(qweather_days, health_forecasts, start_date):
-    """把和风日预报与健康预测合并为模板卡片。"""
-    entries = list(qweather_days or [])
-    for entry in entries:
-        if not isinstance(entry, dict):
-            return []
-        for field in ('temperature_max', 'temperature_min', 'humidity', 'wind_speed'):
-            value = parse_float(entry.get(field))
-            if value is None or not math.isfinite(value):
-                return []
-        if not str(entry.get('condition') or '').strip():
-            return []
+def _clock(text):
+    return text if isinstance(text, str) and re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', text) else None
 
-    health_by_date = {
-        item.get('date'): item
-        for item in (health_forecasts or [])
-        if isinstance(item, dict) and item.get('date')
-    }
+
+def _display(value):
+    # 保留触发线附近的原始小数，34.99°C 不应显示成 35°C。
+    return int(value) if value.is_integer() else value
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _clinic_details(row, summary):
+    """只允许同一批次、相同目标日、授权的实际到报路径进入复核栏。"""
+    from services.forecast_service import is_clinic_reviewer
+    from core.clinic_counts import VERSION
+    visit = _dict(row.get('visits'))
+    if (not summary.get('clinical_available') or not is_clinic_reviewer()
+            or visit.get('model_version') != VERSION or visit.get('status') != 'review_only'
+            or visit.get('clock') != 'received' or visit.get('target') != row.get('date')
+            or visit.get('lead') != row.get('lead_day') or visit.get('probability_method') != 'poisson_exact'
+            or measurement(visit.get('p_ge_6'), 0, 1) is None
+            or measurement(visit.get('point_estimate'), 0, 10000) is None):
+        return None
+    return {key: visit[key] for key in (
+        'decision', 'delay', 'point_estimate', 'p_ge_6', 'threshold', 'prepare',
+        'training_days', 'q10', 'q50', 'q90', 'comparison_no_weather',
+    )} if all(key in visit for key in (
+        'decision', 'delay', 'threshold', 'prepare', 'training_days', 'q10', 'q50', 'q90', 'comparison_no_weather',
+    )) else None
+
+
+def build_forecast_cards(days, health_forecasts, start_date, summary=None):
+    """湿度、风力、空气质量或可用模型缺失时仍保留各自独立的预报信号。"""
+    from services.forecast_service import weather_signals
+
+    if not isinstance(days, (list, tuple)) or not days or len(days) > 7 or type(start_date) is not date:
+        return []
+    source = _dict(days[0]).get('data_source')
+    if source not in ('QWeather', 'Open-Meteo'):
+        return []
+    rows = health_forecasts if isinstance(health_forecasts, list) else []
+    if len(rows) != len(days) or any(
+        _dict(h).get('date') != _dict(d).get('date') or _dict(h).get('source', source) != source
+        for h, d in zip(rows, days)
+    ):
+        rows = []
     cards = []
-    for entry in entries:
-        day = forecast_date(entry.get('date') or entry.get('forecast_date'))
-        if not day:
-            continue
-        dow, date_label = forecast_day_labels(day, start_date)
-        health = _dict_or_empty(health_by_date.get(day.strftime('%Y-%m-%d')))
-        composite = _dict_or_empty(health.get('composite_exposure'))
-        components = _dict_or_empty(composite.get('components'))
-        composite_inputs = _dict_or_empty(composite.get('inputs'))
-        temperature_input = _dict_or_empty(composite_inputs.get('temperature'))
-        temp_min_input = _dict_or_empty(composite_inputs.get('temp_min'))
-        humidity_input = _dict_or_empty(composite_inputs.get('humidity'))
-        pm25_input = _dict_or_empty(composite_inputs.get('pm25'))
-        visits = _dict_or_empty(health.get('visits'))
-        predictability = _dict_or_empty(health.get('predictability'))
-        predictability_inputs = _dict_or_empty(predictability.get('inputs'))
-        score = _finite_float(composite.get('final_score'))
-        if score is None:
-            score = _finite_float(composite.get('score'))
-        risk_available = score is not None
-        if risk_available:
-            score = max(0, min(100, int(round(score))))
+    for i, entry in enumerate(days):
+        entry = _dict(entry)
+        day = start_date + timedelta(days=i)
+        low = measurement(entry.get('temperature_min'))
+        high = measurement(entry.get('temperature_max'))
+        if (low is None or high is None or low > high or entry.get('data_source') != source
+                or entry.get('date') != day.isoformat() or entry.get('is_mock') is not False
+                or entry.get('is_demo', False) is not False or entry.get('is_stale', False) is not False):
+            return []
+        dow, label = forecast_day_labels(day, start_date)
+        health = rows[i] if rows else {}
+        composite = _dict(health.get('composite_exposure'))
+        score = measurement(composite.get('final_score', composite.get('score')), 0, 100)
+        if (composite.get('status', 'ok') != 'ok' or composite.get('pm25_source') in
+                ('current_observation_reuse', 'aqi_proxy', 'current_observation_aqi_proxy', 'default_aqi_50')):
+            score = None
+        components = _dict(composite.get('components')) if score is not None else {}
+        tier = ('unknown' if score is None else 'high' if score >= 70 else 'mid' if score >= 45 else 'low')
+        condition = entry.get('condition')
+        if not isinstance(condition, str) or len(condition) > 32 or not safe_public_text(condition):
+            condition = None
+        signals, total, prob = weather_signals(entry)
+        visits = _clinic_details(health, _dict(summary))
+        heat = _dict(health.get('heat_history'))
         cards.append({
-            'data_source': 'QWeather',
-            'dow': dow,
-            'date': date_label,
-            'full_date': day.strftime('%Y-%m-%d'),
-            'temp_high': forecast_temp(entry.get('temperature_max')),
-            'temp_low': forecast_temp(entry.get('temperature_min')),
-            'condition': entry.get('condition') or entry.get('condition_night') or '未知',
-            'precip_probability': parse_float(entry.get('precip_probability')),
-            'risk_level': level_bucket(score) if risk_available else 'unknown',
-            'risk_score': score,
-            'risk_label': score_level(score) if risk_available else '待计算',
-            'risk_available': risk_available,
-            'risk_components': {
-                'heat': parse_float(components.get('heat')),
-                'pm25': parse_float(components.get('pm25')),
-                'humidity': parse_float(components.get('humidity')),
-                'hot_night': parse_float(components.get('hot_night')),
-            },
-            'composite_pre_clip_score': parse_float(composite.get('pre_clip_score')),
-            'composite_final_score': parse_float(composite.get('final_score', composite.get('score'))),
-            'composite_synergy_bonus': parse_float(composite.get('synergy_bonus')),
-            'temperature_used': parse_float(temperature_input.get('used_value')),
-            'temperature_imputed': temperature_input.get('imputed'),
-            'temp_min_used': parse_float(temp_min_input.get('used_value')),
-            'temp_min_imputed': temp_min_input.get('imputed'),
-            'temp_min_source': temp_min_input.get('source'),
-            'humidity_used': parse_float(humidity_input.get('used_value')),
-            'humidity_imputed': humidity_input.get('imputed'),
-            'humidity_source': humidity_input.get('source'),
-            'pm25_used': parse_float(pm25_input.get('used_value')),
-            'pm25_imputed': pm25_input.get('imputed'),
-            'pm25_source': composite.get('pm25_source') or pm25_input.get('source'),
-            'pm25_detail_source': pm25_input.get('detail_source'),
-            'pm25_aqi_used': parse_float(pm25_input.get('aqi_used')),
-            'pm25_proxy': parse_float(composite.get('pm25_proxy')),
-            'probability_high_visits': parse_float(health.get('probability_high_visits')),
-            'visit_point_estimate': parse_float(visits.get('point_estimate')),
-            'visit_raw_point_estimate': parse_float(visits.get('raw_point_estimate')),
-            'visit_rr': parse_float(visits.get('rr')),
-            'visit_baseline': parse_float(visits.get('baseline')),
-            'visit_dow_factor': parse_float(visits.get('dow_factor')),
-            'visit_threshold_p90': parse_float(visits.get('visit_threshold_p90')),
-            'visit_std_estimate': parse_float(visits.get('std_estimate')),
-            'visit_probability_method': visits.get('probability_method'),
-            'visit_guardrail_cap': parse_float(visits.get('guardrail_cap')),
-            'visit_guardrail_applied': visits.get('guardrail_applied'),
-            'predictability_score': parse_float(predictability.get('score')),
-            'predictability_label': predictability.get('label'),
-            'predictability_branch': predictability.get('branch'),
-            'predictability_raw_score': parse_float(predictability.get('raw_score')),
-            'predictability_external_score': parse_float(predictability_inputs.get('external_score')),
-            'predictability_lead_day': predictability_inputs.get('lead_day'),
-            'predictability_model_spread': parse_float(predictability_inputs.get('model_spread')),
-            'predictability_model_count': predictability_inputs.get('model_count'),
-            'predictability_lead_penalty': parse_float(predictability_inputs.get('lead_penalty')),
-            'predictability_model_bonus': parse_float(predictability_inputs.get('model_bonus')),
+            'data_source': source, 'dow': dow, 'date': label, 'full_date': day.isoformat(),
+            'horizon_day': f'H{i}', 'temp_high': _display(high), 'temp_low': _display(low),
+            'condition': condition or '天气现象待核', 'precip_probability': prob, 'precipitation_mm': total,
+            'sunrise': _clock(entry.get('sunrise')), 'sunset': _clock(entry.get('sunset')),
+            'uv_index': measurement(entry.get('uv_index'), 0, 30),
+            'risk_available': score is not None, 'risk_level': tier, 'risk_score': score,
+            'risk_label': {'unknown': '待计算', 'high': '较高', 'mid': '中等', 'low': '较低'}[tier],
+            'risk_components': {key: measurement(components.get(key), 0, 100)
+                                for key in ('heat', 'cold', 'hot_night', 'variability')},
+            'composite_pre_clip_score': measurement(composite.get('pre_clip_score'), 0, 120),
+            'composite_synergy_bonus': measurement(composite.get('synergy_bonus'), 0, 100),
+            'composite_final_score': score, 'temperature_used': (low + high) / 2,
+            'temp_min_used': low, 'temp_max_used': high, 'lag_source': health.get('lag_source'),
+            'air_quality_mode': 'unavailable_forecast', 'signals': signals,
+            'heat_history': heat if heat.get('status') == 'accl_only' and heat.get('date') == day.isoformat() else None,
+            'visits': visits, 'probability_high_visits': 100 * visits['p_ge_6'] if visits else None,
+            'predictability_score': None,
         })
     return cards
 
 
 def build_weather_only_forecast_cards(openmeteo_days, start_date):
-    """构造 Open-Meteo 天气卡，不生成或插补任何健康风险字段。"""
-    cards = []
-    for entry in list(openmeteo_days or []):
-        if not isinstance(entry, dict):
-            return []
-        if entry.get('is_mock') or entry.get('is_demo') or entry.get('data_source') != 'Open-Meteo':
-            return []
-        day = forecast_date(entry.get('date') or entry.get('forecast_date'))
-        tmax = forecast_temp(entry.get('temperature_max'))
-        tmin = forecast_temp(entry.get('temperature_min'))
-        precipitation = parse_float(entry.get('precip_probability'))
-        condition = str(entry.get('condition') or '').strip()
-        if (
-            day is None
-            or tmax is None
-            or tmin is None
-            or not -90 <= tmin <= 60
-            or not -90 <= tmax <= 60
-            or tmax < tmin
-            or precipitation is None
-            or not math.isfinite(precipitation)
-            or not 0 <= precipitation <= 100
-            or not condition
-        ):
-            return []
-        dow, date_label = forecast_day_labels(day, start_date)
-        cards.append({
-            'data_source': 'Open-Meteo',
-            'dow': dow,
-            'date': date_label,
-            'full_date': day.strftime('%Y-%m-%d'),
-            'temp_high': tmax,
-            'temp_low': tmin,
-            'condition': condition,
-            'precip_probability': round(precipitation, 1),
-            'risk_level': 'unknown',
-            'risk_score': None,
-            'risk_label': '健康风险待计算',
-            'risk_available': False,
-            'risk_components': {
-                'heat': None,
-                'pm25': None,
-                'humidity': None,
-                'hot_night': None,
-            },
-            'composite_pre_clip_score': None,
-            'composite_final_score': None,
-            'composite_synergy_bonus': None,
-            'temperature_used': None,
-            'temperature_imputed': None,
-            'temp_min_used': None,
-            'temp_min_imputed': None,
-            'temp_min_source': None,
-            'humidity_used': None,
-            'humidity_imputed': None,
-            'humidity_source': None,
-            'pm25_used': None,
-            'pm25_imputed': None,
-            'pm25_source': None,
-            'pm25_detail_source': None,
-            'pm25_aqi_used': None,
-            'pm25_proxy': None,
-            'probability_high_visits': None,
-            'visit_point_estimate': None,
-            'visit_raw_point_estimate': None,
-            'visit_rr': None,
-            'visit_baseline': None,
-            'visit_dow_factor': None,
-            'visit_threshold_p90': None,
-            'visit_std_estimate': None,
-            'visit_probability_method': None,
-            'visit_guardrail_cap': None,
-            'visit_guardrail_applied': None,
-            'predictability_score': None,
-            'predictability_label': None,
-            'predictability_branch': None,
-            'predictability_raw_score': None,
-            'predictability_external_score': None,
-            'predictability_lead_day': None,
-            'predictability_model_spread': None,
-            'predictability_model_count': None,
-            'predictability_lead_penalty': None,
-            'predictability_model_bonus': None,
-        })
-    return cards
+    """兼容只需要气象卡的调用。"""
+    if not openmeteo_days or any(_dict(entry).get('data_source') != 'Open-Meteo' for entry in openmeteo_days):
+        return []
+    return build_forecast_cards(openmeteo_days, [], start_date)
