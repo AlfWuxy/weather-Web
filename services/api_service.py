@@ -578,9 +578,9 @@ def api_dlnm_summary():
 def _api_forecast_7day():
     """一整批经核对的预报，或用户明确提供的七个气温情景。两者均不写归档。"""
     from core.heat_inputs import measurement
-    from services.forecast_batches import obtain_week
+    from services.forecast_batches import obtain_week, utcnow, verified_week_time
     from services.town_forecast import resolve_week_scope, town_week
-    from services.forecast_service import is_clinic_reviewer
+    from services.forecast_service import is_clinic_reviewer, verify_week_review
     from core.hourly_reference_points import POINTS
     from services.forecast_service import get_forecast_service
 
@@ -595,6 +595,9 @@ def _api_forecast_7day():
     review = data.get('mode') == 'clinic_review'
     if review and not is_clinic_reviewer():
         return jsonify(success=False, error='review_only'), 403
+    if review and (request.args or set(data) - {'mode', 'point', 'city'}):
+        return jsonify(success=False, error='invalid_review_request'), 400
+    review_start = utcnow() if review else None
     if scenario:
         if review or 'point' in data:
             return jsonify(success=False, error='ambiguous_inputs'), 400
@@ -631,6 +634,10 @@ def _api_forecast_7day():
         forecasts, summary = get_forecast_service().generate_7day_forecast(
             rows, start_date=start, context=context,
         )
+        if not scenario:
+            finished = verified_week_time(rows, meta, start, code)
+            if review:
+                verify_week_review(forecasts, summary, review_start, finished)
     except ValueError:
         return jsonify(success=False, error='forecast_unavailable',
                        message='预报已过期或内容不完整，请重新查询。'), 503

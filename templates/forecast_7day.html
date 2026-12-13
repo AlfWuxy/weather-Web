@@ -163,11 +163,11 @@
             <strong>{{ d.date }} · {{ d.horizon_day }}</strong>
             {% if d.visits %}
             <span>均值 {{ d.visits.point_estimate }} 人次 · 第 10 至 90 百分位 {{ d.visits.q10 }}–{{ d.visits.q90 }} 人次</span>
-            <span>至少 6 人次的估计概率 {{ '%.1f'|format(100*d.visits.p_ge_6) }}% {{ metric_info('forecast_visit_probability') }}</span>
+            <span>至少 6 人次的估计概率 {{ d.visits.probability_label }} {{ metric_info('forecast_visit_probability') }}</span>
             <span>{{ '达到复核线，核对排班' if d.visits.prepare else '未达复核线' }}（{{ '%.0f'|format(d.visits.threshold*100) }}%）· 上报延迟 {{ d.visits.delay }} 天</span>
             {% if d.visits.comparison_no_weather %}
             {% set ref = d.visits.comparison_no_weather %}
-            <span>不加天气时 {{ '%.1f'|format(100*ref.p_ge_6) }}% · {{ '两者均达到复核线' if ref.prepare and d.visits.prepare else '两者均未达线' if not ref.prepare and not d.visits.prepare else '只有加天气时达线' if d.visits.prepare else '只有不加天气时达线' }}</span>
+            <span>不加天气时 {{ ref.probability_label }} · {{ '两者均达到复核线' if ref.prepare and d.visits.prepare else '两者均未达线' if not ref.prepare and not d.visits.prepare else '只有加天气时达线' if d.visits.prepare else '只有不加天气时达线' }}</span>
             {% if not ref.same_training_rows %}<span>可用训练日不同，请勿将差异全部归于天气。</span>{% endif %}
             {% endif %}
             {% else %}<span>暂无可核实的到报版本，按常规核对值班安排。</span>{% endif %}

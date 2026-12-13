@@ -38,6 +38,26 @@ def checked_batch(rows, meta, at=None, *, reference_code=None):
                                utcnow() if at is None else at)
 
 
+def verified_week_time(rows, meta, first, reference_code):
+    """按核验当刻的本地日期及原有效期检查整批，返回同一个服务端时刻。"""
+    at = parse_stamp(utcnow())
+    if (at is None or at.astimezone(LOCAL).date() != first
+            or not checked_batch(rows, meta, at=at, reference_code=reference_code)):
+        raise ValueError('unverified or expired weather batch')
+    return at
+
+
+def review_clock_changed(start, finish):
+    """跨日、跨复核时刻或时钟回拨时，旧排班结果不能继续使用。"""
+    from core.clinic_counts import DECISION_HOUR
+
+    start, finish = parse_stamp(start), parse_stamp(finish)
+    if not start or not finish or finish < start:
+        return True
+    before, after = start.astimezone(LOCAL), finish.astimezone(LOCAL)
+    return before.date() != after.date() or before.hour < DECISION_HOUR <= after.hour
+
+
 def obtain_week(location, primary, fallback):
     """保持一个完整批次。不能从两个来源各取几天拼出一周。"""
     for source, fetch in (('QWeather', primary), ('Open-Meteo', fallback)):
@@ -149,25 +169,50 @@ def _records(rows, meta):
     return result
 
 
-def _save(records):
-    """单语句去重。失败时不留下前几天的部分结果，原有版本只读。"""
-    from core.db_models import ForecastVintage
-    from core.extensions import db
-    if len(records) != 7:
-        raise ValueError('archive_incomplete')
-    if db.engine.dialect.name == 'sqlite':
-        from sqlalchemy.dialects.sqlite import insert
-    elif db.engine.dialect.name == 'postgresql':
+def _insert_count(connection, table, records):
+    """PostgreSQL 多行插入的 rowcount 可能为 -1，只数实际新增的返回行。"""
+    if connection.dialect.name == 'postgresql':
         from sqlalchemy.dialects.postgresql import insert
+    elif connection.dialect.name == 'sqlite':
+        from sqlalchemy.dialects.sqlite import insert
     else:
         raise ValueError('archive_engine')
-    stmt = insert(ForecastVintage.__table__).values(records).on_conflict_do_nothing(
+    stmt = insert(table).values(records).on_conflict_do_nothing(
         index_elements=['location', 'issue_date', 'target_date', 'source', 'vintage_sha256'],
     )
-    result = db.session.execute(stmt)
-    if not 0 <= result.rowcount <= len(records):
-        raise ValueError('archive_rowcount')
-    return result.rowcount
+    if connection.dialect.name == 'postgresql':
+        return len(connection.execute(stmt.returning(table.c.id)).scalars().all())
+    return connection.execute(stmt).rowcount
+
+
+def _save(records):
+    """在同一事务中核对七天。静默漏写、旧版本内容冲突也必须整批撤回。"""
+    from sqlalchemy import select
+    from core.db_models import ForecastVintage
+    from core.extensions import db
+
+    if len(records) != 7 or len({r['target_date'] for r in records}) != 7:
+        raise ValueError('archive_incomplete')
+    table = ForecastVintage.__table__
+    columns = ('location', 'issue_date', 'target_date', 'source', 'vintage_sha256', 'lead_day', 'payload_json')
+    expected = {tuple(r[key] for key in columns) for r in records}
+    query = select(*(table.c[key] for key in columns)).where(
+        table.c.location == records[0]['location'], table.c.issue_date == records[0]['issue_date'],
+        table.c.source == records[0]['source'], table.c.vintage_sha256.in_([r['vintage_sha256'] for r in records]),
+    )
+    db.session.flush()
+    conn = db.session.connection()
+    if conn.dialect.name == 'sqlite' and not conn.connection.driver_connection.in_transaction:
+        # 旧版 SQLite 驱动在首个写操作前不发 BEGIN，不能让释放保存点替调用方提交。
+        conn.exec_driver_sql('BEGIN IMMEDIATE')
+    with conn.begin_nested():
+        count = _insert_count(conn, table, records)
+        if not 0 <= count <= len(records):
+            raise ValueError('archive_rowcount')
+        saved = [tuple(row) for row in conn.execute(query)]
+        if len(saved) != 7 or set(saved) != expected:
+            raise ValueError('archive_mismatch')
+    return count
 
 
 def persist_forecast_vintages(rows, *, meta=None):

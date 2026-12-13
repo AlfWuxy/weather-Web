@@ -96,7 +96,7 @@ def ai_qa():
     return render_template('ai_question.html', models=models, guest_demo=_guest_demo_flag())
 
 
-def _week_window(meta, verified, review_start=None):
+def _week_window(meta, verified, *, review, review_crossed):
     """使用核验批次的服务器时钟。跨过本地日期、预报时限或复核时刻即需重查。"""
     from datetime import datetime, time, timedelta
     from math import ceil, floor
@@ -108,19 +108,16 @@ def _week_window(meta, verified, review_start=None):
     deadline = min(midnight, parse_stamp(meta['update_time']) + DAILY_LIMIT)
     if 'expires_at' in meta:
         deadline = min(deadline, parse_stamp(meta['expires_at']))
-    crossed = False
-    if review_start is not None:
+    if review:
         decision = datetime.combine(day, time(DECISION_HOUR), LOCAL)
         if verified < decision:
             deadline = min(deadline, decision)
-        # 本次渲染若跨过七时，不能把前后两个时钟下的结果放进同一份复核。
-        crossed = review_start < decision <= verified or verified < review_start
     return {
         'now': ceil(verified.timestamp() * 1000),
         'until': floor(deadline.timestamp() * 1000),
         'day': day.isoformat(),
         'label': deadline.astimezone(LOCAL).strftime('%m月%d日 %H:%M:%S'),
-        'review_crossed': crossed,
+        'review_crossed': review_crossed,
     }
 
 
@@ -133,7 +130,9 @@ def forecast_7day():
     from core.heat_inputs import LOCAL, parse_stamp
     from core.hourly_reference_points import POINTS
     from services.forecast_batches import checked_batch, obtain_week, utcnow
-    from services.forecast_service import AIR_NOTE, DEFAULT_CLAIM_CEILING, is_clinic_reviewer, role_cards
+    from services.forecast_service import (
+        AIR_NOTE, DEFAULT_CLAIM_CEILING, is_clinic_reviewer, role_cards, verify_week_review,
+    )
     from services.town_forecast import resolve_week_scope, town_week
 
     start, guest = today_local(), _guest_demo_flag()
@@ -146,15 +145,17 @@ def forecast_7day():
     except ValueError:
         error = '地点无法核对。请选择都昌县参考点或一个乡镇驻地。'
     is_reviewer = is_clinic_reviewer() and code is None and not error
-    review = is_reviewer and request.args.get('review') == 'clinic'
+    # 带自选时刻或回放等参数的旧链接仅展示独立天气，排班复核须重新进入。
+    review = (is_reviewer and request.args.get('review') == 'clinic'
+              and set(request.args) <= {'point', 'location', 'review'})
     if not guest and not error:
+        review_start = utcnow() if review else None
         if code:
             rows, meta = town_week(code)
         else:
             rows, meta = obtain_week(DEFAULT_CITY_LABEL, get_qweather_forecast_with_cache,
                                      get_openmeteo_forecast_with_cache)
         if rows:
-            review_start = utcnow() if review else None
             try:
                 health, summary = get_forecast_service().generate_7day_forecast(
                     rows, start_date=start,
@@ -166,7 +167,10 @@ def forecast_7day():
                 health, summary = [], {}
             verified = parse_stamp(utcnow())
             if verified and start == today_local() and checked_batch(rows, meta, at=verified, reference_code=code):
-                window = _week_window(meta, verified, review_start)
+                if review:
+                    verify_week_review(health, summary, review_start, verified)
+                window = _week_window(meta, verified, review=review,
+                                      review_crossed=review and bool(summary.get('review_crossed')))
                 cards = build_forecast_cards(rows, health, start, summary)
         if not cards:
             meta, summary = {}, {}

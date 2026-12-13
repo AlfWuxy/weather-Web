@@ -13,7 +13,7 @@ from core.normalization import compute_layer1_weather_hazard
 from core.time_utils import today_local
 from services.clinic_projection import ClinicRegistry, DESCRIPTIVE_LIMIT, POINT_SHA256, Schedule, unavailable
 from services.clinic_protocol import matches_code
-from services.forecast_batches import checked_batch, heat_comparison
+from services.forecast_batches import heat_comparison, review_clock_changed, verified_week_time
 
 logger = logging.getLogger(__name__)
 DEFAULT_CLAIM_CEILING = (
@@ -29,6 +29,26 @@ def is_clinic_reviewer():
         and current_app.config.get('CLINIC_PROJECTION_ENABLED') is True
         and current_user.is_authenticated and getattr(current_user, 'role', None) == 'admin'
     )
+
+
+def _withdraw_clinic_results(forecasts, reason):
+    for row in forecasts:
+        row['visits'] = unavailable(reason)
+        row['probability_high_visits'] = None
+
+
+def verify_week_review(forecasts, summary, start, finish):
+    """排班核验与天气时效各自判断。同一批复核不能混用两个决策时段。"""
+    if not review_clock_changed(start, finish):
+        return
+    _withdraw_clinic_results(forecasts, 'review_clock_changed')
+    summary.update(clinical_available=False, clinical_days=0, total_expected_visits=None,
+                   review_crossed=True)
+
+
+def forecast_weather_tier(value):
+    """服务与页面共用未经四舍五入的 0 至 1 天气分。"""
+    return 'unknown' if value is None else 'high' if value >= .70 else 'mid' if value >= .45 else 'low'
 
 
 def _signals(low, high, rain, *, total_mm=None, example=False):
@@ -143,7 +163,7 @@ class ForecastService:
         synergy = 100 * layer.get('synergy_bonus', 0)
         mode = layer['air_quality_mode']
         value = layer.get('H_t')
-        level = '未知' if value is None else '高' if value >= .70 else '中' if value >= .45 else '低'
+        level = {'unknown': '未知', 'high': '高', 'mid': '中', 'low': '低'}[forecast_weather_tier(value)]
 
         def used(value, source):
             return dict(used_value=value, imputed=False, source=source if value is not None else 'unavailable')
@@ -184,10 +204,17 @@ class ForecastService:
         if archive_clock is not None or not is_clinic_reviewer() or as_of is not None:
             return unavailable('review_only')
         registry = current_app.extensions.get('clinic_projection_v3')
-        if type(registry) is not ClinicRegistry or registry.point_sha256 != POINT_SHA256:
+        return self._registered_day(target, lead, registry)
+
+    @staticmethod
+    def _registered_day(target, lead, registry, *, verified_at=None):
+        """单日与整周共用实收路径。整周只传入内部核验时刻，不能用请求里的时间。"""
+        if (not is_clinic_reviewer() or type(registry) is not ClinicRegistry
+                or registry is not current_app.extensions.get('clinic_projection_v3')
+                or registry.point_sha256 != POINT_SHA256):
             return unavailable('no_verified_registry')
         try:
-            return registry.forecast(target, lead)
+            return registry.forecast(target, lead, as_of=verified_at)
         except (ValueError, ArithmeticError, RuntimeError):
             return unavailable('decision_or_model_unavailable')
 
@@ -217,14 +244,17 @@ class ForecastService:
         context = context if isinstance(context, dict) else {}
         meta = context.get('forecast_meta')
         code = context.get('reference_code')
-        if not scenario and (first != today_local() or not checked_batch(rows, meta, reference_code=code)):
-            raise ValueError('unverified weather batch')
+        if not scenario:
+            if first != today_local():
+                raise ValueError('unverified weather batch')
+            verified_at = verified_week_time(rows, meta, first, code)
         # 背景升温始终另列。不开启时不增加外部请求，对照异常也不扣减当天信号。
         heat = heat_comparison(rows, meta, first) if not scenario and code is None and context.get('include_history') is True else []
-        if not scenario and not checked_batch(rows, meta, reference_code=code):
-            raise ValueError('weather expired')
         reviewer = (not scenario and code is None and context.get('clinic_review') is True
                     and is_clinic_reviewer())
+        # 七个提前期共享同一组已登记的汇总，禁止逐天重读时钟后拼出半份结果。
+        registry = current_app.extensions.get('clinic_projection_v3') if reviewer else None
+        protocol_ok = reviewer and self.protocol_matches and matches_code(self._protocol_path)
         for i, item in enumerate(values):
             day = first + timedelta(days=i)
             prev = values[i-1] if i else {}
@@ -239,9 +269,11 @@ class ForecastService:
                     prev_tmin=prev.get('temp_min'), prev_tmax=prev.get('temp_max'),
                 )
                 signals = _signals(low, high, item['precip_probability'], total_mm=item['precipitation_mm'])
-            visits = self.forecast_clinic_day(day, i) if reviewer else unavailable(
-                'temperature_only' if scenario else 'point_out_of_scope' if code else 'review_only'
-            )
+            if reviewer:
+                visits = (self._registered_day(day, i, registry, verified_at=verified_at)
+                          if protocol_ok else unavailable('protocol_mismatch'))
+            else:
+                visits = unavailable('temperature_only' if scenario else 'point_out_of_scope' if code else 'review_only')
             heat_item = heat[i] if len(heat) == 7 and heat[i].get('date') == day.isoformat() else None
             forecasts.append({
                 'date': day.isoformat(), 'day_of_week': '周' + '一二三四五六日'[day.weekday()],
@@ -258,6 +290,10 @@ class ForecastService:
                 'cap_semantics': None, 'scenarios': {},
             })
 
+        # 计算中若撤销或更换机构汇总，先前已经算出的几天也不能继续显示。
+        if reviewer and (not is_clinic_reviewer() or registry is not current_app.extensions.get('clinic_projection_v3')
+                         or (protocol_ok and not matches_code(self._protocol_path))):
+            _withdraw_clinic_results(forecasts, 'review_context_changed')
         projected = [r for r in forecasts if r['visits']['status'] == 'review_only']
         high = [r['date'] for r in forecasts if r['risk_level'] == '高']
         ready = [r['date'] for r in forecasts if r['signals']]
@@ -276,6 +312,10 @@ class ForecastService:
             'recommendations': [], 'sys_prep_tier': None,
             'scenario_totals': {}, 'probability_products': {},
         }
+        if not scenario:
+            finished = verified_week_time(rows, meta, first, code)
+            if reviewer:
+                verify_week_review(forecasts, summary, verified_at, finished)
         return forecasts, summary
 
     def get_service_status(self):

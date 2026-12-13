@@ -150,3 +150,55 @@ def test_cache_cannot_be_written_from_web_or_incomplete_transaction(cli, app, db
         result = cli.invoke(args=['archive-forecast', '--save'])
         assert result.exit_code != 0 and 'synthetic failure' not in result.output
         assert ForecastVintage.query.count() == 0
+
+
+def test_postgres_uses_returned_keys_even_if_bulk_rowcount_unknown():
+    from types import SimpleNamespace
+    from sqlalchemy.dialects import postgresql
+
+    db_kind = postgresql.dialect()
+    rows = _batch()
+    records = batches._records(rows['daily'], rows['meta'])
+
+    def execute(stmt):
+        sql = str(stmt.compile(dialect=db_kind))
+        assert 'DO NOTHING RETURNING forecast_vintages.id' in sql
+        return SimpleNamespace(rowcount=-1, scalars=lambda: SimpleNamespace(all=lambda: [8, 11]))
+    conn = SimpleNamespace(dialect=db_kind, execute=execute)
+    assert batches._insert_count(conn, ForecastVintage.__table__, records) == 2
+
+
+@pytest.mark.parametrize('fault', ['omitted', 'changed', 'preexisting'])
+def test_silent_partial_batch_is_detected_even_if_caller_commits(cli, db_session, fault):
+    if db_session.get_bind().dialect.name != 'sqlite':
+        pytest.skip('本合成触发器限于临时 SQLite')
+    snapshot = _batch()
+    _load(db_session, snapshot)
+    if fault == 'omitted':
+        db_session.execute(text("""
+            CREATE TRIGGER omit_day BEFORE INSERT ON forecast_vintages WHEN NEW.lead_day = 3
+            BEGIN SELECT RAISE(IGNORE); END
+        """))
+    elif fault == 'changed':
+        db_session.execute(text("""
+            CREATE TRIGGER change_day AFTER INSERT ON forecast_vintages WHEN NEW.lead_day = 3
+            BEGIN UPDATE forecast_vintages SET lead_day = 2 WHERE id = NEW.id; END
+        """))
+    else:
+        original = batches._records(snapshot['daily'], snapshot['meta'])[3]
+        db_session.add(ForecastVintage(**dict(original, payload_json='{}')))
+    db_session.commit()
+    with pytest.raises(ValueError, match='archive_mismatch'):
+        batches.archive_cached_week(save=True)
+    db_session.commit()
+    assert ForecastVintage.query.count() == int(fault == 'preexisting')
+    if fault == 'preexisting':
+        assert ForecastVintage.query.one().payload_json == '{}'
+
+
+def test_successful_archive_still_allows_outer_rollback(cli, db_session):
+    _load(db_session, _batch())
+    assert batches.archive_cached_week(save=True) == 7
+    assert ForecastVintage.query.count() == 7
+    db_session.rollback()
+    assert ForecastVintage.query.count() == 0

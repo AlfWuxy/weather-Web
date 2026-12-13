@@ -29,29 +29,46 @@ def _dict(value):
     return value if isinstance(value, dict) else {}
 
 
+def _probability_label(probability, threshold):
+    """保留达线方向，避免 29.992% 与 30.001% 同时显示为 30.0%。"""
+    label = f'{100 * probability:.1f}%'
+    if probability != threshold and label == f'{100 * threshold:.1f}%':
+        direction = '略低于' if probability < threshold else '略高于'
+        return f'{direction} {100 * threshold:g}%'
+    return label
+
+
 def _clinic_details(row, summary):
     """只允许同一批次、相同目标日、授权的实际到报路径进入复核栏。"""
     from services.forecast_service import is_clinic_reviewer
-    from core.clinic_counts import VERSION
+    from core.clinic_counts import DEFAULT_PROB, VERSION
     visit = _dict(row.get('visits'))
+    probability = measurement(visit.get('p_ge_6'), 0, 1)
     if (not summary.get('clinical_available') or not is_clinic_reviewer()
             or visit.get('model_version') != VERSION or visit.get('status') != 'review_only'
             or visit.get('clock') != 'received' or visit.get('target') != row.get('date')
             or visit.get('lead') != row.get('lead_day') or visit.get('probability_method') != 'poisson_exact'
-            or measurement(visit.get('p_ge_6'), 0, 1) is None
+            or probability is None or visit.get('threshold') != DEFAULT_PROB
+            or visit.get('prepare') is not (probability >= DEFAULT_PROB)
             or measurement(visit.get('point_estimate'), 0, 10000) is None):
         return None
-    return {key: visit[key] for key in (
-        'decision', 'delay', 'point_estimate', 'p_ge_6', 'threshold', 'prepare',
-        'training_days', 'q10', 'q50', 'q90', 'comparison_no_weather',
-    )} if all(key in visit for key in (
-        'decision', 'delay', 'threshold', 'prepare', 'training_days', 'q10', 'q50', 'q90', 'comparison_no_weather',
-    )) else None
+    fields = ('decision', 'delay', 'point_estimate', 'threshold', 'prepare', 'training_days', 'q10', 'q50', 'q90')
+    if not all(key in visit for key in fields):
+        return None
+    detail = {key: visit[key] for key in fields}
+    detail.update(p_ge_6=probability, probability_label=_probability_label(probability, DEFAULT_PROB),
+                  comparison_no_weather=None)
+    ref = _dict(visit.get('comparison_no_weather'))
+    ref_p = measurement(ref.get('p_ge_6'), 0, 1)
+    if (ref.get('status') == 'review_only' and ref_p is not None
+            and ref.get('prepare') is (ref_p >= DEFAULT_PROB)):
+        detail['comparison_no_weather'] = dict(ref, probability_label=_probability_label(ref_p, DEFAULT_PROB))
+    return detail
 
 
 def build_forecast_cards(days, health_forecasts, start_date, summary=None):
     """湿度、风力、空气质量或可用模型缺失时仍保留各自独立的预报信号。"""
-    from services.forecast_service import weather_signals
+    from services.forecast_service import forecast_weather_tier, weather_signals
 
     if not isinstance(days, (list, tuple)) or not days or len(days) > 7 or type(start_date) is not date:
         return []
@@ -81,8 +98,12 @@ def build_forecast_cards(days, health_forecasts, start_date, summary=None):
         if (composite.get('status', 'ok') != 'ok' or composite.get('pm25_source') in
                 ('current_observation_reuse', 'aqi_proxy', 'current_observation_aqi_proxy', 'default_aqi_50')):
             score = None
+        # 新报文按未取整原值分档。旧报文仅在没有原值字段时沿用百分制分数。
+        raw = measurement(composite.get('H_t'), 0, 1)
+        if 'H_t' in composite and (raw is None or score != round(100 * raw, 1)):
+            score = None
         components = _dict(composite.get('components')) if score is not None else {}
-        tier = ('unknown' if score is None else 'high' if score >= 70 else 'mid' if score >= 45 else 'low')
+        tier = forecast_weather_tier(raw if raw is not None else score / 100) if score is not None else 'unknown'
         condition = entry.get('condition')
         if not isinstance(condition, str) or len(condition) > 32 or not safe_public_text(condition):
             condition = None
