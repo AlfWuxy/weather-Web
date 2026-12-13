@@ -253,14 +253,16 @@ def test_live_action_link_follows_opt_out_without_hiding_help(county, client):
     query = parse_qs(urlsplit(link).query)
     url = "/e/" + query["token"][0] + "?short_code=" + pair.short_code
     page = client.get(url)
-    assert page.status_code == 200 and "以下天气来自都昌县参考点" in page.text
+    # 本例只有日范围，无可核实的实况。保留所选参考范围，不能声称取得了完整天气。
+    assert page.status_code == 200 and "已选都昌县参考点" in page.text
+    assert "以下天气来自都昌县参考点" not in page.text and "天气请在都昌时间" not in page.text
     assert county.calls == ["都昌县"]
     county.calls.clear()
     county.change(pair, location_query=FAMILY_NO_REFERENCE)
     page = client.get(url)
     assert page.status_code == 200 and "未使用都昌县参考点" in page.text
     assert "求助" in page.text and "以下天气来自都昌县参考点" not in page.text
-    assert "天气正在更新" not in page.text and not county.calls
+    assert "天气正在更新" not in page.text and "已选都昌县参考点" not in page.text and not county.calls
 
 
 def test_legacy_location_is_never_a_log_field_or_shared_message(county, client, monkeypatch, caplog):

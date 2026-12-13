@@ -53,17 +53,24 @@
     {% else %}
         <div class="row g-4">
             <div class="col-lg-8"{% if action_window %} data-family-clock data-server-ms="{{ action_window.now }}" data-deadline-ms="{{ action_window.until }}"{% endif %}>
-                {% if action_window %}
-                <p hidden data-family-expired role="status" tabindex="-1" class="alert alert-warning">本页的天气已经到期，请重新查询。仍可记录行动或求助。</p>
-                <p data-family-current>天气请在都昌时间 {{ action_window.label }} 前复核。</p>
-                {% endif %}
                 {% set ready_score = heat_result and risk_label and heat_result.risk_score is number %}
                 {% set heat_signal = (heat_result.heat_notice if heat_result else none) or heat_notice|default(none) %}
                 {% set outdoor = (heat_result.outdoor_notices if heat_result else none) or outdoor_notices|default({}) or {} %}
-                {% if county_reference is sameas true %}
-                <p>以下天气来自都昌县参考点。出门前请另查所在地的天气与预警。</p>
+                {% set has_weather = county_reference is not sameas false and (ready_score or heat_signal or outdoor.cold or outdoor.wind) %}
+                {% if action_window %}
+                <p hidden data-family-expired role="status" tabindex="-1" class="alert alert-warning">
+                    {% if has_weather %}本页的天气已到期，请重新查询。{% endif %}请重新打开行动页再记录今天的行动。仍可求助。
+                </p>
+                {% if has_weather %}
+                <p data-family-current>天气请在都昌时间 {{ action_window.label }} 前复核。</p>
                 {% endif %}
-                {% if county_reference is not sameas false and (heat_signal or outdoor) %}
+                {% endif %}
+                {% if county_reference is sameas true and has_weather %}
+                <p data-family-current>以下天气来自都昌县参考点。出门前请另查所在地的天气与预警。</p>
+                {% elif county_reference is sameas true %}
+                <p>已选都昌县参考点。本页暂无可核实的天气，请另查所在地的天气与预警。</p>
+                {% endif %}
+                {% if county_reference is not sameas false and (heat_signal or outdoor.cold or outdoor.wind) %}
                 <div data-family-current class="alert alert-warning mb-3" role="status">
                     <strong>出门前先核对</strong>
                     {% if heat_signal %}<p class="mb-1">{{ heat_signal }}</p>{% endif %}
@@ -74,7 +81,7 @@
                 {% set streak = heat_result.consecutive_hot_days if heat_result and heat_result.consecutive_hot_days is number else none %}
                 {% set streak_label = '记录不足' if streak is none else ('至少' ~ streak ~ '天' if streak else '今日未达线') %}
                 {% set heat_color = 'dark' if risk_label == '极高' else 'danger' if risk_label == '高风险' else 'warning' if risk_label == '中风险' else 'success' if risk_label == '低风险' else 'secondary' %}
-                <div data-family-current class="card shadow-sm mb-4">
+                <div{% if has_weather %} data-family-current{% endif %} class="card shadow-sm mb-4">
                     <div class="card-header bg-{{ heat_color }} {{ 'text-dark' if heat_color == 'warning' else 'text-white' }}">
                         {% set heat_context = {
                             '综合分': heat_result.risk_score if heat_result and heat_result.risk_score is not none else '--',
@@ -175,7 +182,7 @@
                         </div>
                         {% else %}
                         <div class="alert alert-warning mb-3" role="status">
-                            <strong>{{ '未使用都昌县参考点，请另查当地天气与预警。' if county_reference is sameas false else '天气正在更新。' }}</strong>
+                            <strong>{{ '未使用都昌县参考点，请另查当地天气与预警。' if county_reference is sameas false else ('仅供核对上方天气提示。' if has_weather else '天气资料不足。') }}</strong>
                             风险等级暂不显示。你仍可记录行动、发出求助或查看避暑资源。
                         </div>
                         <div class="d-flex flex-wrap gap-2">
