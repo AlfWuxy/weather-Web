@@ -10,7 +10,11 @@
         <div>
             <p class="wp-kicker">都昌 · 7 天预报</p>
             <h1>这周哪天要调整安排？</h1>
+            {% if week_window %}
+            <p id="wp-clock">本页“今天”为 {{ week_window.day }}。请在北京时间 {{ week_window.label }} 起重新查看。</p>
+            {% else %}
             <p>先看这周，再查去程和回程。</p>
+            {% endif %}
         </div>
         {% if not guest_demo %}
         <form method="get" action="{{ url_for('tools.forecast_7day') }}">
@@ -113,7 +117,7 @@
 
     <details class="wp-box wp-method">
         <summary>天气暴露分是怎么算的？</summary>
-        <p>每个可用分项先转成 0 至 100 分。最高一项占 65%，各项平均占 35%。白天和夜间都热时再加一项，最高显示 100 分。分值不代表发病概率。</p>
+        <p>每个可用分项先转成 0 至 100 分。最高一项乘 65%，再把每个已知分项的 8.75% 加上去。缺项不增加其他项的权重。白天和夜间都热时再加一项，最高显示 100 分。分档使用未舍入值。分值不代表发病概率。</p>
         <p>气温波动需要前后两天的高低温，第一天缺这一项。请把单项提示与分值分开看。</p>
         {% for d in forecast_days %}
         <div class="wp-method-row">
@@ -149,7 +153,9 @@
     {% if is_reviewer %}
     <section class="wp-box wp-method">
         <h2>机构负荷复核</h2>
-        {% if review %}
+        {% if week_window.review_crossed %}
+        <p>本次查询跨过复核时刻。请<a href="{{ week_refresh }}">重新核对排班参考</a>。</p>
+        {% elif review %}
         <p>{{ summary.clinical_scope or '机构汇总暂不可用。' }} 只复核已到报的固定版本，不依据画面中的天气临时推算。</p>
         <p class="wp-note">两者都用日历、既往人次和换源标记，天气模型另用固定研究点的 24 小时气温。两种结果有分歧时先人工核实，系统不会自动更改排班。</p>
         {% for d in forecast_days %}
@@ -173,4 +179,17 @@
     <p class="wp-note">点位来自 <a href="https://www.openstreetmap.org/copyright/en" rel="noreferrer">© OpenStreetMap contributors</a>。{% if forecast_meta.source == 'Open-Meteo' %}天气来自 <a href="https://open-meteo.com/" rel="noreferrer">Open-Meteo</a>，邻近乡镇可能共用一个预报格点。{% else %}天气来自 <a href="https://www.qweather.com/en/" rel="noreferrer">QWeather</a>。{% endif %}</p>
     {% endif %}
 </div>
+{% if week_window %}
+<template id="wp-expired" data-server-ms="{{ week_window.now }}" data-deadline-ms="{{ week_window.until }}">
+    <section class="wp-empty" role="alert">
+        <h2>{{ reference_label }}{{ '驻地' if point else '参考点' }}的预报需要重查</h2>
+        <p>本页已到重查时间。请重新核对天气和安排，出门前另看当地预警。</p>
+        <a class="wp-button" href="{{ week_refresh }}">重新查看七日预报{% if review %}和排班参考{% endif %}</a>
+        <p><a href="{{ url_for('trip_reference.index', point=point) }}">查往返天气</a> · <a href="{{ url_for('trip_reference.index', view='farm', point=point) }}">比较农活时段</a></p>
+    </section>
+</template>
+{% endif %}
+{% endblock %}
+{% block extra_js %}
+{% if week_window %}<script src="{{ url_for('static', filename='js/forecast_expiry.js') }}" defer></script>{% endif %}
 {% endblock %}

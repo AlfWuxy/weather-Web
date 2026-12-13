@@ -96,6 +96,34 @@ def ai_qa():
     return render_template('ai_question.html', models=models, guest_demo=_guest_demo_flag())
 
 
+def _week_window(meta, verified, review_start=None):
+    """使用核验批次的服务器时钟。跨过本地日期、预报时限或复核时刻即需重查。"""
+    from datetime import datetime, time, timedelta
+    from math import ceil, floor
+    from core.clinic_counts import DECISION_HOUR
+    from core.heat_inputs import DAILY_LIMIT, LOCAL, parse_stamp
+
+    day = verified.astimezone(LOCAL).date()
+    midnight = datetime.combine(day + timedelta(days=1), time.min, LOCAL)
+    deadline = min(midnight, parse_stamp(meta['update_time']) + DAILY_LIMIT)
+    if 'expires_at' in meta:
+        deadline = min(deadline, parse_stamp(meta['expires_at']))
+    crossed = False
+    if review_start is not None:
+        decision = datetime.combine(day, time(DECISION_HOUR), LOCAL)
+        if verified < decision:
+            deadline = min(deadline, decision)
+        # 本次渲染若跨过七时，不能把前后两个时钟下的结果放进同一份复核。
+        crossed = review_start < decision <= verified or verified < review_start
+    return {
+        'now': ceil(verified.timestamp() * 1000),
+        'until': floor(deadline.timestamp() * 1000),
+        'day': day.isoformat(),
+        'label': deadline.astimezone(LOCAL).strftime('%m月%d日 %H:%M:%S'),
+        'review_crossed': crossed,
+    }
+
+
 @bp.route('/forecast-7day', endpoint='forecast_7day')
 @login_required
 def forecast_7day():
@@ -104,13 +132,13 @@ def forecast_7day():
     from core.constants import DEFAULT_CITY_LABEL
     from core.heat_inputs import LOCAL, parse_stamp
     from core.hourly_reference_points import POINTS
-    from services.forecast_batches import checked_batch, obtain_week
+    from services.forecast_batches import checked_batch, obtain_week, utcnow
     from services.forecast_service import AIR_NOTE, DEFAULT_CLAIM_CEILING, is_clinic_reviewer, role_cards
     from services.town_forecast import resolve_week_scope, town_week
 
     start, guest = today_local(), _guest_demo_flag()
     rows, cards, health, summary, meta = [], [], [], {}, {}
-    error, code = None, None
+    error, code, window = None, None, None
     try:
         if any(len(request.args.getlist(k)) > 1 for k in ('point', 'location', 'review')):
             raise ValueError('ambiguous_location')
@@ -126,6 +154,7 @@ def forecast_7day():
             rows, meta = obtain_week(DEFAULT_CITY_LABEL, get_qweather_forecast_with_cache,
                                      get_openmeteo_forecast_with_cache)
         if rows:
+            review_start = utcnow() if review else None
             try:
                 health, summary = get_forecast_service().generate_7day_forecast(
                     rows, start_date=start,
@@ -135,7 +164,9 @@ def forecast_7day():
             except Exception:
                 current_app.logger.warning('七日附加估计不可用，独立核对天气')
                 health, summary = [], {}
-            if start == today_local() and checked_batch(rows, meta, reference_code=code):
+            verified = parse_stamp(utcnow())
+            if verified and start == today_local() and checked_batch(rows, meta, at=verified, reference_code=code):
+                window = _week_window(meta, verified, review_start)
                 cards = build_forecast_cards(rows, health, start, summary)
         if not cards:
             meta, summary = {}, {}
@@ -153,8 +184,12 @@ def forecast_7day():
             card['offset_pct'] = round(100 * (card['temp_low'] - low + 1) / (high - low + 2), 2)
             card['range_pct'] = round(100 * (card['temp_high'] - card['temp_low']) / (high - low + 2), 2)
 
+    # 从通过校验的地点和权限重新构造链接，绝不复制原查询串。
+    refresh_point = code or ('county' if request.args.get('point') == 'county' else None)
+    refresh = url_for('tools.forecast_7day', point=refresh_point, review='clinic' if review else None)
     response = make_response(render_template(
         'forecast_7day.html', current_location=location, forecast_days=cards, forecast_error=error,
+        week_window=window if cards else None, week_refresh=refresh,
         forecast_meta=meta, focus=focus, role_action_cards=actions, air_quality_note=AIR_NOTE,
         update_label=stamp.astimezone(LOCAL).strftime('%m月%d日 %H:%M') if stamp else None,
         points=POINTS.values(), point=code, reference_label=location, guest_demo=guest,
