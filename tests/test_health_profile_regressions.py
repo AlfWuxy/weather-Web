@@ -53,7 +53,8 @@ def test_health_assessment_marks_every_screening_group_required(authenticated_cl
             continue
         assert f'name="{field_name}"' in html
         assert f'name="{field_name}" value=' in html
-    assert html.count('class="visually-hidden assess-opt" required') == 16
+    assert html.count('class="visually-hidden assess-opt" required') == 17
+    assert 'name="medication_adherence" value="not_applicable"' in html
     assert 'class="d-none assess-opt" required' not in html
 
 

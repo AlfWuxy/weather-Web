@@ -44,7 +44,7 @@
         </button>
     </form>
 
-    <div id="teachbackPanel" class="{% if not state.get('understood') %}d-none{% endif %}">
+    <div data-weather-current id="teachbackPanel" class="{% if not state.get('understood') %}d-none{% endif %}">
         <form method="POST" action="{{ select_url }}" class="elder-select-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             {% if short_code_value %}
@@ -72,8 +72,8 @@
         </form>
     </div>
 
-    <button class="btn btn-success elder-three-btn" type="button" id="btnShowChecklist">我做到一项</button>
-    <form method="POST" action="{{ confirm_url }}" id="selfReportForm" class="{% if not state.get('self_reported') %}d-none{% endif %} elder-confirm-form">
+    <button data-weather-current class="btn btn-success elder-three-btn" type="button" id="btnShowChecklist">我做到一项</button>
+    <form data-weather-current method="POST" action="{{ confirm_url }}" id="selfReportForm" class="{% if not state.get('self_reported') %}d-none{% endif %} elder-confirm-form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         {% if short_code_value %}
         <input type="hidden" name="short_code" value="{{ short_code_value }}">
@@ -117,7 +117,7 @@
         {% if state.get('help_acknowledged') %}
             家属已确认收到
         {% else %}
-            已记录，正在通知家属；家属确认收到后这里会变绿
+            已记录求助，等待家属确认。如需立即帮助，请直接打电话联系。
         {% endif %}
     </div>
 </div>
@@ -163,7 +163,7 @@ document.addEventListener('DOMContentLoaded', function () {
             } else {
                 helpNote.classList.remove('alert-success', 'is-acked');
                 helpNote.classList.add('alert-warning');
-                helpNote.textContent = '已记录，正在通知家属；家属确认收到后这里会变绿';
+                helpNote.textContent = '已记录求助，等待家属确认。如需立即帮助，请直接打电话联系。';
             }
         }
     };

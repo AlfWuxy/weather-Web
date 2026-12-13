@@ -19,6 +19,7 @@ from core.weather import (
     weather_source_label,
 )
 from core.usage import log_usage_event
+from core.heat_inputs import heat_notice, outdoor_notices
 from services.heat_action_service import HeatActionService
 from services.location_resolver import resolve_location
 from utils.audit_log import log_security_event
@@ -115,7 +116,7 @@ def _load_heat_risk(location):
     except Exception:
         logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
         return weather_data, None, None
-    risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
+    risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'])
     return weather_data, heat_result, risk_label
 
 
@@ -269,27 +270,22 @@ def _build_pair_management_context(caregiver_mode=False):
                     weather_data,
                     consecutive_hot_days=consecutive_hot_days
                 )
-                risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
+                risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], _WEATHER_WAITING_LABEL)
+                weather_available = risk_label != _WEATHER_WAITING_LABEL
+                weather_share_available = weather_available and weather_share_available
             except Exception:
                 weather_available = False
                 heat_result = {}
                 risk_label = _WEATHER_WAITING_LABEL
                 logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
 
-        # Pilot alert label (heat/cold threshold)
-        alert_kind = None
-        alert_label = '天气待更新'
-        if weather_available:
-            tmax = weather_data.get('temperature_max')
-            tmin = weather_data.get('temperature_min')
-            if tmax is not None and float(tmax) >= 35:
-                alert_kind = 'heat'
-                alert_label = f'高温行动阈值（{float(tmax):.0f}°C）'
-            elif tmin is not None and float(tmin) <= 5:
-                alert_kind = 'cold'
-                alert_label = f'低温行动阈值（{float(tmin):.0f}°C）'
-            else:
-                alert_label = '温度未触发行动阈值'
+        # 实况、日预报和风寒各自验时，不能由首个命中的温度阈值遮掉另一个信号。
+        notice = heat_notice(weather_data)
+        outdoor = outdoor_notices(weather_data)
+        alert_kind = 'heat' if notice else 'cold' if outdoor.get('cold') else None
+        alert_label = ' '.join(s for s in [notice, *outdoor.values()] if s)
+        if not alert_label:
+            alert_label = '温度未触发行动阈值' if weather_available else '天气待更新'
 
         confirmed = bool(status and status.confirmed_at)
         is_overdue = bool(now >= deadline and not confirmed)
@@ -304,10 +300,11 @@ def _build_pair_management_context(caregiver_mode=False):
                 pair,
                 alert_kind=alert_kind,
                 weather_data=weather_data,
+                heat_result=heat_result,
                 member=member,
                 action_link=action_link
             )
-            if weather_share_available
+            if weather_available and weather_share_available
             else _build_weather_waiting_message(pair, action_link)
         )
         pair_cards.append({
@@ -657,17 +654,17 @@ def caregiver_wechat_template():
             and is_qweather_production_ready(weather_data)
         )
         if weather_available:
-            actions = _action_plan(risk_label)
+            actions = _action_plan(risk_label, weather_data=weather_data, heat_result=_heat_result)
 
     if weather_available:
         message_lines = [
-            '【高温行动提醒】',
+            '【天气行动提醒】',
             f'行动链接：{action_link}',
             f'短码：{short_code or "请填写"}'
         ]
         if community_code:
             message_lines.insert(1, f'社区：{community_code}')
-        message_lines.append(f'今日热风险：{risk_label}')
+        message_lines.append(f'今日天气行动参考：{risk_label}')
         message_lines.append('行动建议（非医疗诊断/治疗）：')
         for item in actions:
             message_lines.append(f'- {item["title"]}：{item["detail"]}')

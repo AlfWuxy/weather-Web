@@ -82,8 +82,74 @@
                                     <input type="text" class="form-control" name="allergies" value="{{ profile.allergies }}">
                                 </div>
                                 <div class="mb-3">
-                                    <label class="form-label">常用药</label>
-                                    <input type="text" class="form-control" name="medications" value="{{ profile.medications }}">
+                                    <fieldset id="family-medicine" style="scroll-margin-top:6.5rem" aria-describedby="family-med-hint">
+                                    <legend class="form-label text-break">{{ member.name or '这位家人' }}用到哪些类别的药？（可选）</legend>
+                                    <p id="family-med-hint">不确定时可以留空。“暂无上述长期用药”需单独勾选。即使不选药物类别，也可以在下方填写保管和余药情况。</p>
+                                    <div class="alert alert-warning py-2 px-3 mb-2" role="note">
+                                        分类会影响档案关注等级，不能确认几种药是否同时使用。<strong>切勿自行停药或调整剂量</strong>，请和医生或药师核对。
+                                    </div>
+                                    <div class="row g-2">
+                                        {% set selected_med_codes = profile.medication_class_codes or [] %}
+                                        {% for code, label in (medication_class_options or []) %}
+                                            <div class="col-md-6">
+                                                <div class="form-check">
+                                                    <input class="form-check-input" type="checkbox" name="medication_class_codes" value="{{ code }}" id="med_cls_{{ code }}"
+                                                           {% if code in selected_med_codes %}checked{% endif %}>
+                                                    <label class="form-check-label py-2" for="med_cls_{{ code }}">{{ label }}</label>
+                                                </div>
+                                            </div>
+                                        {% endfor %}
+                                    </div>
+                                    </fieldset>
+                                </div>
+                                <div class="row">
+                                    <div class="col-md-4 mb-3">
+                                        <label class="form-label" for="med_storage_env_code">药物储运环境（可选）</label>
+                                        <select class="form-select" name="med_storage_env_code" id="med_storage_env_code">
+                                            <option value="">暂不填写</option>
+                                            {% for code, label in (med_storage_env_options or []) %}
+                                                <option value="{{ code }}" {% if profile.med_storage_env_code == code %}selected{% endif %}>{{ label }}</option>
+                                            {% endfor %}
+                                        </select>
+                                    </div>
+                                    <div class="col-md-4 mb-3">
+                                        <label class="form-label" for="med_supply_buffer_code">常备余药缓冲（可选）</label>
+                                        <select class="form-select" name="med_supply_buffer_code" id="med_supply_buffer_code">
+                                            <option value="">暂不填写</option>
+                                            {% for code, label in (med_supply_buffer_options or []) %}
+                                                <option value="{{ code }}" {% if profile.med_supply_buffer_code == code %}selected{% endif %}>{{ label }}</option>
+                                            {% endfor %}
+                                        </select>
+                                    </div>
+                                    <div class="col-md-4 mb-3">
+                                        <label class="form-label" for="med_climate_review_code">季节前医嘱复核（可选）</label>
+                                        <select class="form-select" name="med_climate_review_code" id="med_climate_review_code">
+                                            <option value="">暂不填写</option>
+                                            {% for code, label in (med_climate_review_options or []) %}
+                                                <option value="{{ code }}" {% if profile.med_climate_review_code == code %}selected{% endif %}>{{ label }}</option>
+                                            {% endfor %}
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="row">
+                                    <div class="col-md-6 mb-3">
+                                        <label class="form-label" for="indoor_cooling_code">室内制冷方式（可选）</label>
+                                        <select class="form-select" name="indoor_cooling_code" id="indoor_cooling_code">
+                                            <option value="">暂不填写</option>
+                                            {% for code, label in (indoor_cooling_options or []) %}
+                                                <option value="{{ code }}" {% if profile.indoor_cooling_code == code %}selected{% endif %}>{{ label }}</option>
+                                            {% endfor %}
+                                        </select>
+                                    </div>
+                                    <div class="col-md-6 mb-3">
+                                        <label class="form-label" for="indoor_heating_code">室内取暖方式（可选）</label>
+                                        <select class="form-select" name="indoor_heating_code" id="indoor_heating_code">
+                                            <option value="">暂不填写</option>
+                                            {% for code, label in (indoor_heating_options or []) %}
+                                                <option value="{{ code }}" {% if profile.indoor_heating_code == code %}selected{% endif %}>{{ label }}</option>
+                                            {% endfor %}
+                                        </select>
+                                    </div>
                                 </div>
                                 <div class="mb-3">
                                     <label class="form-label">风险标签</label>
@@ -283,4 +349,27 @@
         </div>
     </div>
 </div>
+<script>
+(function () {
+    if (location.hash === '#family-medicine') {
+        const section = document.getElementById('editHealth');
+        const button = document.querySelector('[data-bs-target="#editHealth"]');
+        section.addEventListener('shown.bs.collapse', () => {
+            document.getElementById('family-medicine').scrollIntoView({block: 'start'});
+        }, {once: true});
+        window.addEventListener('load', () => {
+            if (!section.classList.contains('show')) button.click();
+        }, {once: true});
+    }
+    const choices = document.querySelectorAll('#family-medicine input[name="medication_class_codes"]');
+    choices.forEach(input => input.addEventListener('change', () => {
+        if (!input.checked) return;
+        choices.forEach(other => {
+            if (other !== input && (input.value === 'NONE' || other.value === 'NONE')) {
+                other.checked = false;
+            }
+        });
+    }));
+})();
+</script>
 {% endblock %}
