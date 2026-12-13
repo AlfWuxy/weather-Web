@@ -709,3 +709,65 @@ def test_channel_rejects_unsafe_endpoint(app, base):
     app.config.update(WXPUSHER_APP_TOKEN="fixture-only", WXPUSHER_API_BASE=base)
     with app.app_context():
         assert wxpusher.send("example", "演练", "合成文案")["error"] == "channel_invalid_endpoint"
+
+
+@pytest.mark.parametrize('also_valid', [True, False])
+def test_expiry_while_checking_final_consent(trial, monkeypatch, also_valid):
+    from services.push import dispatch
+
+    clock = [NOW]
+    lookup = dispatch._subscribers
+
+    def delayed(at, owner=None):
+        result = lookup(at, owner=owner)
+        if owner is not None:
+            clock[0] += timedelta(seconds=2)
+        return result
+
+    rows = [_row('A', end_time=(NOW + timedelta(seconds=1)).isoformat())]
+    if also_valid:
+        rows.append(_row('B'))
+    trial.snapshot = _snapshot(*rows)
+    monkeypatch.setattr(dispatch, '_subscribers', delayed)
+    monkeypatch.setattr(dispatch, 'utcnow', lambda: clock[0])
+    assert trial.run()['sent'] == int(also_valid)
+    if also_valid:
+        text = trial.sent[0][1]['content']
+        assert '大风预警A' not in text and '大风预警B' in text
+    else:
+        assert not trial.sent
+
+
+@pytest.mark.parametrize('advance,expected', [(2, 0), (-2, 0), (0, 1)])
+def test_consent_crossing_into_quiet_hours_rechecked_after_query(trial, db_session, monkeypatch, advance, expected):
+    from core.db_models import FamilyMember, FamilyMemberProfile
+    from services.push import dispatch
+
+    member = FamilyMember(user_id=trial.user.id, name='合成长辈')
+    db_session.add(member)
+    db_session.flush()
+    trial.pair.member_id = member.id
+    db_session.add(FamilyMemberProfile(member_id=member.id, quiet_hours='22:00-07:00'))
+    db_session.commit()
+    before = NOW.replace(hour=13, minute=59, second=59)
+    trial.snapshot = _snapshot(_row('A', issued_time=_clock(-100), start_time=_clock(-95)), at=before)
+    clock, calls = [before], []
+    lookup = dispatch._subscribers
+
+    def delayed(at, owner=None):
+        result = lookup(at, owner=owner)
+        if owner is not None:
+            calls.append(at)
+            clock[0] += timedelta(seconds=advance)
+        return result
+
+    monkeypatch.setattr(dispatch, '_subscribers', delayed)
+    monkeypatch.setattr(dispatch, 'utcnow', lambda: clock[0])
+    assert trial.run()['sent'] == expected
+    assert len(calls) == (2 if advance > 0 else 1)
+
+
+@pytest.mark.parametrize('which', ['root', 'row'])
+def test_stale_snapshot_does_not_regain_validity_before_channel(trial, which):
+    (trial.snapshot if which == 'root' else trial.snapshot['warnings'][0])['is_stale'] = True
+    assert trial.run(NOW)['sent'] == 0 and not trial.sent

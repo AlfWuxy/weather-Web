@@ -26,7 +26,7 @@ from services.forecast_revision import at_weather_read, resolve_daily
 from services.push.dispatch_guard import dispatch_slot
 from services.push.wxpusher import accepted as _accepted, send as wxpusher_send
 from services.warning_service import REFERENCE_LABEL, get_warning_snapshot, reference_pair
-from services.weather_alerts import parse_alert_time, safe_public_text
+from services.weather_alerts import parse_alert_time, recheck_snapshot, safe_public_text
 
 
 _LOCAL = ZoneInfo("Asia/Shanghai")
@@ -123,9 +123,11 @@ def _version(w):
 
 def _build_notice(snapshot, weather, now, seen=frozenset(), *, forecast=None, urgent_only=False, previous=None):
     """用本次核对时间区分无结果与不可用。排队期间再过期的消息也不发。"""
-    checked = parse_alert_time(snapshot.get("checked_at"))
-    expires = parse_alert_time(snapshot.get("expires_at"))
-    status = snapshot.get("status") if checked and expires and checked <= now < expires else "unavailable"
+    try:
+        snapshot = recheck_snapshot(snapshot, now)
+        status = snapshot["status"]
+    except (ValueError, TypeError, OverflowError):
+        status = "unavailable"
     credits = ["QWeather"]
     if status in {"active", "ended", "empty"}:
         credits.extend(snapshot["attributions"])
@@ -439,6 +441,22 @@ def _mark_delivery(user_id, delivery, pair_id, member_id, now):
                      alert_id=delivery.alert_id, delivery_id=delivery.id, now=now)
 
 
+def _last_consent(user_id, checked, at):
+    """静默时段精确到分钟。授权查询跨分钟时重新核验一次，持续跨界或时钟回拨就不发。"""
+    started = at or utcnow()
+    if started < checked:
+        return None, None
+    for _ in range(2):
+        consent = _subscribers(started, owner=user_id).get(user_id)
+        finished = at or utcnow()
+        if not consent or finished < started:
+            break
+        if finished.replace(second=0, microsecond=0) == started.replace(second=0, microsecond=0):
+            return consent, finished
+        started = finished
+    return None, None
+
+
 def _dispatch_batch(at, dedupe_hours, subscribers, point, stats):
     stats["locations"] = 1
     snapshot = get_warning_snapshot(point)
@@ -477,8 +495,8 @@ def _dispatch_batch(at, dedupe_hours, subscribers, point, stats):
         token = _generate_delivery_token()
         db.session.commit()
         # 排队期间可能进入静默、解绑、更换收件人，或消息和温度过期。
-        sending = at or utcnow()
-        consent = _subscribers(sending, owner=user_id).get(user_id)
+        tracking = _build_tracking_url(token) or None
+        consent, sending = _last_consent(user_id, checked, at)
         if not consent or consent[0] != uid:
             continue
         eligible = original.intersection(consent[1])
@@ -493,7 +511,7 @@ def _dispatch_batch(at, dedupe_hours, subscribers, point, stats):
             continue
         try:
             result = wxpusher_send(uid, title=notice.title, content=notice.content,
-                                   url=_build_tracking_url(token) or None)
+                                   url=tracking)
             ok = _accepted(result, uid)
         except Exception:
             ok = False
