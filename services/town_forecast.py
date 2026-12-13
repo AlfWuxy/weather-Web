@@ -8,6 +8,7 @@ from flask import current_app
 
 from core.hourly_reference_points import POINTS
 from core.heat_inputs import parse_stamp
+from core.provider_flags import valid_source_flags
 from core.time_utils import utcnow
 from core.weather import get_weather_fetcher, is_demo_mode
 from core.weather_evidence import forecast_provenance
@@ -75,6 +76,8 @@ class _TownWeeks:
                 data = get_weather_fetcher().get_openmeteo_daily_forecast(
                     POINTS[code].name, days=7, reference_code=code,
                 )
+                if not valid_source_flags(data, 'Open-Meteo') or data.get('success') is not True:
+                    raise ValueError('invalid_source')
                 rows = data['daily']
                 stamp = parse_stamp(data['meta']['update_time'])
                 # 缓存期限从实际取得该产品的时间起算，不因读取或重试顺延。
@@ -82,7 +85,7 @@ class _TownWeeks:
                     raise ValueError('invalid_source_clock')
                 meta = dict(data['meta'], from_cache=False,
                             fetched_at=stamp.isoformat(), expires_at=(stamp + timedelta(minutes=20)).isoformat())
-                if data['success'] is True and valid_town_week(code, rows, meta, utcnow()):
+                if valid_town_week(code, rows, meta, utcnow()):
                     self.batches[code] = deepcopy((rows, meta))
                     self.retry.pop(code, None)
                     return rows, meta

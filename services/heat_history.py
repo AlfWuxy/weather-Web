@@ -17,6 +17,7 @@ from flask import current_app, has_app_context
 
 from config import DEFAULT_LOCATION
 from core.heat_inputs import parse_stamp
+from core.provider_flags import valid_source_flags
 from core.time_utils import utcnow
 from core.weather_evidence import om_has_units, point_hash
 
@@ -45,7 +46,7 @@ _ALLOWED = frozenset({
 # 仅接收天气服务自身的归一化字段与核验用元数据，拦截混入的档案、地址或任意备注。
 _FORECAST_FIELDS = frozenset({
     'date', 'forecast_date', 'data_source', 'source', 'model', 'is_test', 'is_mock', 'is_demo',
-    'is_stale', 'is_forecast', 'temperature_estimated', 'data_tier', 'error', 'negative_cache',
+    'is_stale', 'is_forecast', 'temperature_estimated', 'data_tier', 'error', 'negative_cache', 'success', 'available',
     'forecast_point_hash', 'weather_point_hash', 'location_code', 'location',
     'grid_latitude', 'grid_longitude', 'elevation', 'timezone', 'utc_offset_seconds',
     'update_time', 'update_time_kind', 'fetched_at', 'expires_at', 'temperature_unit',
@@ -216,15 +217,12 @@ def _forecast(row, index, history, at, stamp):
     day = at.date() + index * _DAY
     if _daily_proxy(row, day) is None:
         return 'invalid_day'
-    if (row.get('data_source') != _SOURCE or row.get('source', _SOURCE) != _SOURCE
+    if (not valid_source_flags(row, _SOURCE) or row.get('data_source') != _SOURCE
             or row.get('model', 'best_match') != 'best_match'
             or row.get('is_test', False) is not False
             or row.keys() - _FORECAST_FIELDS
-            or row.get('is_mock') is not False or row.get('is_demo', False) is not False
-            or row.get('is_stale', False) is not False or row.get('is_forecast', True) is not True
-            or row.get('temperature_estimated', False) is not False
-            or row.get('data_tier') in ('demo', 'mock', 'unavailable')
-            or row.get('error') or row.get('negative_cache')):
+            or row.get('is_mock') is not False or row.get('is_forecast', True) is not True
+            or row.get('temperature_estimated', False) is not False):
         return 'invalid_source'
     if (row.get('forecast_point_hash') != _POINT_HASH or row.get('location_code', _POINT) != _POINT
             or row.get('weather_point_hash', _POINT_HASH) != _POINT_HASH

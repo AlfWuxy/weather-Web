@@ -5,6 +5,7 @@ import math
 import re
 from zoneinfo import ZoneInfo
 
+from core.provider_flags import valid_source_flags
 from core.time_utils import utcnow
 
 LOCAL = ZoneInfo('Asia/Shanghai')
@@ -59,17 +60,12 @@ def recent(raw, at=None, limit=CURRENT_LIMIT):
 
 def trusted(data):
     """只接受站内支持的明确来源，互相矛盾的别名不能覆盖。"""
-    if not isinstance(data, dict) or any(
-        data.get(key, False) is not False for key in ('is_mock', 'is_demo', 'is_stale')
-    ) or type(data.get('is_forecast', False)) is not bool:
+    if not isinstance(data, dict):
         return False
-    if (data.get('error') or data.get('negative_cache') or data.get('success', True) is not True
-            or data.get('available', True) is not True or data.get('data_tier') in ('mock', 'demo', 'stale', 'unavailable')
-            or data.get('temperature_unit', '°C') != '°C'):
-        return False
-    sources = [data[k] for k in ('data_source', 'source') if k in data]
-    return bool(sources) and sources[0] in ('QWeather', 'Open-Meteo') and all(
-        s == sources[0] for s in sources
+    source = data.get('data_source', data.get('source'))
+    return (
+        source in ('QWeather', 'Open-Meteo') and valid_source_flags(data, source)
+        and type(data.get('is_forecast', False)) is bool and data.get('temperature_unit', '°C') == '°C'
     )
 
 
@@ -204,6 +200,11 @@ def feels_hot_detail(t, humidity, speed):
     return None
 
 
+def current_temperature_label(data):
+    """当前时刻的格点估计与站点实况分开标识。"""
+    return '格点模型' if isinstance(data, dict) and data.get('data_source') == 'Open-Meteo' else '实况'
+
+
 def heat_notice(data, at=None):
     """实况、日预报、未来小时分别校验。35°C 是站内提示参考线。"""
     now = utcnow() if at is None else parse_stamp(at)
@@ -214,14 +215,14 @@ def heat_notice(data, at=None):
     signals = []
     if t is not None and t >= HOT_DAY_C:
         stamp = parse_stamp(data['observed_at']).astimezone(LOCAL)
-        signals.append(f'实况 {stamp:%m月%d日 %H:%M} 为 {t:g}°C')
+        signals.append(f'{current_temperature_label(data)} {stamp:%m月%d日 %H:%M} 为 {t:g}°C')
     if high is not None and high >= HOT_DAY_C:
         signals.append(f'今日预报最高 {high:g}°C')
     extra = feels_hot_detail(t, measurement(data.get('humidity'), 0, 100), wind_speed_ms(data)) if t is not None else None
     context = ''
     if extra:
         stamp = parse_stamp(data['observed_at']).astimezone(LOCAL)
-        context = f'实况 {stamp:%m月%d日 %H:%M} {extra}。'
+        context = f'{current_temperature_label(data)} {stamp:%m月%d日 %H:%M} {extra}。'
     if signals:
         return context + '，'.join(signals) + '，达到站内高温参考线。出门前请核对往返时段的气温。'
     peak = _hourly_peak(data, now)
@@ -246,7 +247,7 @@ def outdoor_notices(data, at=None):
     signals = []
     if t is not None and (t <= COLD_DAY_C or (chill is not None and chill <= COLD_DAY_C)):
         stamp = parse_stamp(data['observed_at']).astimezone(LOCAL)
-        signals.append(f'实况 {stamp:%m月%d日 %H:%M} 气温 {t:g}°C')
+        signals.append(f'{current_temperature_label(data)} {stamp:%m月%d日 %H:%M} 气温 {t:g}°C')
         if chill is not None and chill < t:
             signals.append(f'风寒体感约 {chill:.1f}°C')
     if low is not None and low <= COLD_DAY_C:
@@ -254,5 +255,5 @@ def outdoor_notices(data, at=None):
     if signals:
         result['cold'] = '，'.join(signals) + '。准备保暖衣物，出门前核对路况和接送安排。'
     if speed is not None and speed > 10.0:
-        result['wind'] = f'实况风速 {speed:.1f} m/s。请核对当地大风预警和沿途情况。'
+        result['wind'] = f'{current_temperature_label(data)}风速 {speed:.1f} m/s。请核对当地大风预警和沿途情况。'
     return result

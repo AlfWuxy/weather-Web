@@ -24,6 +24,7 @@ from core.heat_inputs import (
     COLD_DAY_C, HOT_DAY_C, LOCAL, daily_extremes, measurement, observed_temperature, parse_stamp, recent, wind_speed_ms,
 )
 from core.hourly_reference_points import POINTS
+from core.provider_flags import valid_source_flags
 from services.weather_alerts import safe_public_text
 from core.weather_evidence import (
     forecast_provenance, grid_at_point, om_daily, om_has_units, om_time, point_hash, point_identity,
@@ -39,10 +40,7 @@ from core.weather import (
 def _provider_payload(data, source):
     """仅接收来源一致的产品。防止把代理层的失败、演示或陈旧标志洗成正常数据。"""
     return (
-        isinstance(data, dict)
-        and all(data.get(k, source) == source for k in ('data_source', 'source'))
-        and all(data.get(k, False) is False for k in ('is_demo', 'is_mock', 'is_stale', 'error'))
-        and data.get('data_tier') != 'unavailable'
+        valid_source_flags(data, source)
         and data.get('temperature_unit', '°C') == '°C'
         and (source != 'QWeather' or data.get('unit', 'm') == 'm')
     )
@@ -300,7 +298,7 @@ class WeatherService:
         if self.use_openmeteo_fallback:
             logger.info("尝试使用Open-Meteo备用API...")
             openmeteo_result = self._get_openmeteo_weather(city)
-            if openmeteo_result:
+            if _provider_payload(openmeteo_result, 'Open-Meteo') and openmeteo_result.get('data_source') == 'Open-Meteo':
                 return openmeteo_result
 
         logger.error("实况来源暂不可用")
@@ -410,7 +408,9 @@ class WeatherService:
                     'data_source': 'QWeather'
                 }
 
-                result.update(self._resolve_qweather_current_temperature_range(location))
+                extremes = self._resolve_qweather_current_temperature_range(location)
+                if _provider_payload(extremes, 'QWeather'):
+                    result.update(extremes)
 
                 if include_hourly_24h and not self._get_cached_hourly_24h(location):
                     # 小时预测失败只影响时段对照，不得覆盖有效的单点实况。
@@ -427,7 +427,7 @@ class WeatherService:
                 
                 # 空气质量失败不影响实时天气主链路；v1 接口优先，并尽量保留观测时刻。
                 air_quality = self._get_qweather_air_quality(location, logger)
-                if air_quality:
+                if _provider_payload(air_quality, 'QWeather'):
                     result.update(air_quality)
                 
                 logger.info("已收到公共点天气实况")
@@ -647,13 +647,20 @@ class WeatherService:
             return None
         cached_at = entry.get('cached_at')
         ttl = getattr(self, '_hourly_24h_cache_ttl_seconds', 1800)
-        if cached_at is None or not 0 <= time.monotonic() - cached_at <= ttl:
+        if type(cached_at) not in (int, float) or not 0 <= time.monotonic() - cached_at <= ttl:
             return None
         if entry.get('weather_point_hash') != point_hash(location):
             return None
-        if entry.get('available') and not normalize_hourly_series(entry.get('hourly_series'), at=utcnow()):
+        # 只保留空结果的退避效果，不把失败条目中可能夹带的数值交给调用方。
+        if entry.get('available') is False and entry.get('hourly_series') == []:
+            return self._hourly_snapshot(location, [], cached_at)
+        if (not _provider_payload(entry, 'QWeather') or entry.get('available') is not True
+                or entry.get('source') != 'QWeather'):
             return None
-        return entry
+        rows = normalize_hourly_series(entry.get('hourly_series'), at=utcnow())
+        if not rows or rows[0]['data_source'] != 'QWeather':
+            return None
+        return self._hourly_snapshot(location, rows, cached_at)
 
     def _cache_qweather_hourly_payload(self, location, payload):
         """使用 core.weather.normalize_hourly_series 标准化并缓存 /weather/24h 序列。"""
@@ -662,6 +669,13 @@ class WeatherService:
         series = normalize_hourly_series(payload, at=utcnow()) if _provider_payload(payload, 'QWeather') else []
         if series and series[0]['data_source'] != 'QWeather':
             series = []
+        snapshot = self._hourly_snapshot(location, series, time.monotonic())
+        self._hourly_24h_cache[location] = snapshot
+        return snapshot
+
+    @staticmethod
+    def _hourly_snapshot(location, series, cached_at):
+        """从已核验的序列重建摘要，防止旧的温度列表绕过逐行核验。"""
         if len(series) == 24:
             hourly_mode = 'qweather_24h'
             hourly_temps = [item['temperature'] for item in series]
@@ -671,17 +685,15 @@ class WeatherService:
         else:
             hourly_mode = 'unavailable_24h'
             hourly_temps = None
-        snapshot = {
+        return {
             'available': bool(series),
             'weather_point_hash': point_hash(location),
             'hourly_series': series,
             'hourly_temps': hourly_temps,
             'hourly_mode': hourly_mode,
             'source': 'QWeather' if series else None,
-            'cached_at': time.monotonic(),
+            'cached_at': cached_at,
         }
-        self._hourly_24h_cache[location] = snapshot
-        return snapshot
 
     def _fetch_qweather_hourly_24h_payload(self, location):
         """请求和风 /weather/24h 原始响应（保持认证在预算预占之前）。"""
@@ -737,6 +749,7 @@ class WeatherService:
 
     def _hour_range(self, rows):
         """仅提供同日可见时段范围，保留完整时间轴，不能当作全天高低温。"""
+        rows = normalize_hourly_series(rows, at=utcnow())
         today = today_local().isoformat()
         samples = [[item['time'], item['temperature']] for item in rows if item['time'][:10] == today]
         high, low, confidence = self._derive_temperature_range([value for _, value in samples])
@@ -798,6 +811,8 @@ class WeatherService:
 
     def _normalize_qweather_daily_entry(self, day):
         """将和风天气 daily 条目标准化为统一结构"""
+        if not _provider_payload(day, 'QWeather'):
+            return {}
         tmax = self._bounded_float(day.get('tempMax'), -90.0, 60.0)
         tmin = self._bounded_float(day.get('tempMin'), -90.0, 60.0)
         humidity = self._bounded_float(day.get('humidity'), 0.0, 100.0)
@@ -890,11 +905,13 @@ class WeatherService:
                 return {'success': False, 'daily': [], 'meta': meta}
 
             rows = payload.get('daily')
-            if (not isinstance(rows, list) or len(rows) < days
-                    or any(not _provider_payload(row, 'QWeather') for row in rows[:days])):
+            if not isinstance(rows, list) or len(rows) < days:
                 meta['error'] = 'qweather_data_incomplete'
                 return {'success': False, 'daily': [], 'meta': meta}
             daily = [self._normalize_qweather_daily_entry(row) for row in rows[:days]]
+            if not all(daily):
+                meta['error'] = 'qweather_data_incomplete'
+                return {'success': False, 'daily': [], 'meta': meta}
             batch = dict(forecast_point_hash=point_hash(location), update_time=payload.get('updateTime'),
                          update_time_kind='provider')
             for entry in daily:
@@ -1120,13 +1137,19 @@ class WeatherService:
 
     def get_weather_forecast(self, city="都昌", days=7):
         """保留兼容入口，只返回单一来源完整批次，避免模型间平均出不存在的一天。"""
-        primary = self.get_qweather_daily_forecast(city, days)
-        if primary.get('success'):
-            return primary['daily']
+        if type(days) is not int or not 1 <= days <= 7:
+            return []
+        sources = [('QWeather', self.get_qweather_daily_forecast)]
         if self.use_openmeteo_fallback:
-            secondary = self.get_openmeteo_daily_forecast(city, days)
-            if secondary.get('success'):
-                return secondary['daily']
+            sources.append(('Open-Meteo', self.get_openmeteo_daily_forecast))
+        for source, fetch in sources:
+            result = fetch(city, days)
+            if not valid_source_flags(result, source) or result.get('success') is not True:
+                continue
+            rows = result.get('daily')
+            if (isinstance(rows, list) and len(rows) == days
+                    and forecast_provenance(rows, result.get('meta'), source, self._get_location(city), utcnow())):
+                return rows
         return []
 
     def _get_mock_forecast(self, days=7):
@@ -1182,7 +1205,7 @@ class WeatherService:
     def identify_extreme_weather(self, weather_data):
         """按站内规则独立提示气温、日预报、湿度、风和空气。每一项只使用已核验的量。"""
         data = weather_data if isinstance(weather_data, dict) else {}
-        if data.get('temperature_unit', '°C') != '°C' or data.get('data_tier') == 'unavailable':
+        if not valid_source_flags(data) or data.get('temperature_unit', '°C') != '°C':
             data = {}
         now = utcnow()
         temp = observed_temperature(data, now)

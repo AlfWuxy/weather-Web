@@ -12,6 +12,7 @@ from flask_login import current_user
 
 from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
 from core.guest import is_guest_user
+from core.provider_flags import SOURCE_FIELDS, valid_source_flags
 from core.heat_inputs import (
     daily_extremes, heat_ready, measurement, parse_stamp, recent, trusted, wind_speed_ms,
 )
@@ -33,7 +34,6 @@ _REDIS_UNAVAILABLE_KEY = 'redis_unavailable'
 _REDIS_COOLDOWN_SECONDS = 60
 _QWEATHER_FORECAST_NEGATIVE_CACHE = {}
 _QWEATHER_FORECAST_NEGATIVE_CACHE_LOCK = Lock()
-_LIVE_WEATHER_SOURCES = frozenset({'QWeather', 'Open-Meteo'})
 _WEATHER_VALUE_RANGES = {
     'temperature': (-90.0, 60.0),
     'temperature_max': (-90.0, 60.0),
@@ -314,11 +314,14 @@ def is_live_observational_weather(weather_data):
     if weather_data is None:
         return False
     if isinstance(weather_data, dict):
-        if not trusted(weather_data) or weather_data.get('is_forecast') or parse_stamp(weather_data.get('observed_at')) is None:
+        if parse_stamp(weather_data.get('observed_at')) is None:
             return False
-    if _weather_field(weather_data, 'is_mock') or _weather_field(weather_data, 'is_demo'):
-        return False
-    if weather_source_label(weather_data) not in _LIVE_WEATHER_SOURCES:
+        flags = weather_data
+    else:
+        # 旧对象与字典同样核验来源，但保留数据库时刻的独立解析规则。
+        flags = {k: getattr(weather_data, k) for k in (*SOURCE_FIELDS, 'temperature_unit', 'is_forecast')
+                 if hasattr(weather_data, k)}
+    if not trusted(flags) or flags.get('is_forecast'):
         return False
     if not is_weather_observation_fresh(weather_data, future_tolerance_minutes=0):
         return False
@@ -520,6 +523,8 @@ def _canonicalize_weather_payload(weather_data):
     """复制天气 payload，并把天气地点身份收敛到 canonical。"""
     if not isinstance(weather_data, dict):
         return weather_data
+    if not trusted(weather_data):
+        return get_fallback_weather_data()
     result = dict(weather_data)
     if has_app_context() and current_app.config.get('QWEATHER_CANONICAL_LOCATION'):
         if not point_identity(result, current_app.config['QWEATHER_CANONICAL_LOCATION']):
@@ -561,6 +566,7 @@ def _weather_payload_for_caller(weather_data, audience_location):
                  and measurement(result.get('temperature_min')) == min(v for _, v in samples)
                  and measurement(result.get('temperature_max')) == max(v for _, v in samples))
     else:
+        result.pop('temperature_range_hours', None)
         valid = scope == 'daily' and daily_extremes(result, now)[0] is not None
     if not valid:
         result.update(temperature_max=None, temperature_min=None, temperature_range_source='unavailable',
@@ -597,11 +603,8 @@ def _cached_weather_payload_usable(weather_data):
 
 def _is_mock_or_demo_weather(weather_data):
     """判断天气载荷是否属于 mock/demo 或兜底假数据。"""
-    if not isinstance(weather_data, dict) or not weather_data:
-        return True
-    if weather_data.get('is_mock') or weather_data.get('is_demo'):
-        return True
-    return weather_source_label(weather_data) in ('Mock', 'Demo')
+    return (not weather_data or not valid_source_flags(weather_data)
+            or weather_source_label(weather_data) in ('Mock', 'Demo'))
 
 
 def _weather_cache_location(location):
@@ -630,7 +633,7 @@ def get_weather_with_cache(location, ttl_minutes=None):
             WeatherCache.fetched_at.desc(),
             WeatherCache.id.desc()
         ).first()
-        if cache and cache.fetched_at:
+        if cache and cache.is_mock is False and cache.fetched_at:
             # 确保从数据库读取的 datetime 是 UTC aware 的
             if timedelta(0) <= now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
                 cached_payload = safe_json_loads(cache.payload, {})
@@ -649,9 +652,10 @@ def get_weather_with_cache(location, ttl_minutes=None):
         weather_data = None
     if not weather_data:
         weather_data = get_fallback_weather_data()
-    weather_data = _canonicalize_weather_payload(weather_data)
     if not _cached_weather_payload_usable(weather_data):
         return get_fallback_weather_data(), False
+    # 单项失效时只缓存其余已核验部分，避免保留异常小时或旧的温度摘要。
+    weather_data = _weather_payload_for_caller(weather_data, None)
     try:
         _redis_set_json(redis_client, redis_key, ttl_seconds, weather_data)
         if cache:
@@ -714,11 +718,7 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
         expected_start_date = _qweather_forecast_date(expected_start_date)
     previous_date = None
     for index, item in enumerate(forecast_data[:days or len(forecast_data)]):
-        if not isinstance(item, dict):
-            return False
-        if item.get('is_mock') or item.get('is_demo'):
-            return False
-        if item.get('data_source') != 'QWeather':
+        if not valid_source_flags(item, 'QWeather') or item.get('data_source') != 'QWeather':
             return False
         tmax = _finite_weather_value(item, 'temperature_max')
         tmin = _finite_weather_value(item, 'temperature_min')
@@ -742,7 +742,7 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
 
 
 def _parse_qweather_only_cache_payload(payload, days, expected_start_date=None):
-    if not isinstance(payload, dict):
+    if not valid_source_flags(payload, 'QWeather'):
         return None, None
     forecast_data = payload.get('daily') or payload.get('forecast')
     meta = payload.get('meta')
@@ -846,7 +846,7 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
             ForecastCache.fetched_at.desc(),
             ForecastCache.id.desc()
         ).first()
-        if cache and cache.fetched_at:
+        if cache and cache.is_mock is False and cache.fetched_at:
             if timedelta(0) <= now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
                 forecast_data, meta = _parse_qweather_only_cache_payload(
                     safe_json_loads(cache.payload, {}),
@@ -886,7 +886,7 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
                 )
                 return [], False, failure_meta
             meta = dict(raw_meta)
-            if result.get('success') is not True:
+            if not valid_source_flags(result, 'QWeather') or result.get('success') is not True:
                 failure_meta = _set_qweather_forecast_negative_cache(
                     redis_client,
                     negative_redis_key,
@@ -963,11 +963,7 @@ def _valid_openmeteo_only_forecast(forecast_data, days=None, expected_start_date
         expected_start_date = _qweather_forecast_date(expected_start_date)
     previous_date = None
     for index, item in enumerate(forecast_data[:days or len(forecast_data)]):
-        if not isinstance(item, dict):
-            return False
-        if item.get('is_mock') or item.get('is_demo'):
-            return False
-        if weather_source_label(item) != 'Open-Meteo':
+        if not valid_source_flags(item, 'Open-Meteo') or weather_source_label(item) != 'Open-Meteo':
             return False
         tmax = _finite_weather_value(item, 'temperature_max')
         tmin = _finite_weather_value(item, 'temperature_min')
@@ -988,7 +984,7 @@ def _valid_openmeteo_only_forecast(forecast_data, days=None, expected_start_date
 
 
 def _parse_openmeteo_only_cache_payload(payload, days, expected_start_date=None):
-    if not isinstance(payload, dict):
+    if not valid_source_flags(payload, 'Open-Meteo'):
         return None, None
     forecast_data = payload.get('daily') or payload.get('forecast')
     meta = payload.get('meta')
@@ -1039,7 +1035,7 @@ def get_openmeteo_forecast_with_cache(location, days=7, ttl_minutes=None):
             ForecastCache.fetched_at.desc(),
             ForecastCache.id.desc()
         ).first()
-        if cache and cache.fetched_at:
+        if cache and cache.is_mock is False and cache.fetched_at:
             if timedelta(0) <= now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
                 forecast_data, meta = _parse_openmeteo_only_cache_payload(
                     safe_json_loads(cache.payload, {}),
@@ -1065,7 +1061,7 @@ def get_openmeteo_forecast_with_cache(location, days=7, ttl_minutes=None):
             if not isinstance(raw_meta, dict):
                 return [], False, {'source': None, 'error': 'invalid_meta'}
             meta = dict(raw_meta)
-            if result.get('success') is not True:
+            if not valid_source_flags(result, 'Open-Meteo') or result.get('success') is not True:
                 meta['source'] = None
                 return [], False, meta
         else:
@@ -1145,10 +1141,11 @@ def with_care_hours(weather_data):
         return weather_data
     try:
         snapshot = fetcher.get_qweather_hourly_24h(DEFAULT_CITY_LABEL)
-        if snapshot.get('weather_point_hash') != point_hash(point) or snapshot.get('source') != 'QWeather':
+        if (not valid_source_flags(snapshot, 'QWeather') or snapshot.get('source') != 'QWeather'
+                or snapshot.get('weather_point_hash') != point_hash(point)):
             return weather_data
         rows = normalize_hourly_series(snapshot.get('hourly_series'), at=utcnow())
-        if not rows:
+        if not rows or rows[0]['data_source'] != 'QWeather':
             return weather_data
         return dict(weather_data, hourly_series=rows, hourly_mode=snapshot['hourly_mode'])
     except Exception:

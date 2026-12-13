@@ -8,6 +8,7 @@ import re
 from core.constants import DEFAULT_CITY_LABEL
 from core.hourly_reference_points import POINTS
 from core.heat_inputs import LOCAL, DAILY_LIMIT, measurement, parse_stamp, recent
+from core.provider_flags import valid_source_flags
 
 
 _OM_UNITS = {
@@ -28,16 +29,12 @@ def point_hash(location):
     return hashlib.sha256(location.strip().encode()).hexdigest()
 
 
-def point_identity(record, point, *, reference=None):
+def point_identity(record, point, *, reference=None, source=None):
     """先核对报文自己的位置与状态，不能用新标签覆盖矛盾的旧地点。"""
-    if (not isinstance(record, dict) or not point_hash(point)
-            or record.get('error') or record.get('negative_cache')
-            or record.get('success', True) is not True or record.get('available', True) is not True
-            or record.get('data_tier') in ('unavailable', 'demo', 'mock', 'stale')
+    if (not valid_source_flags(record, source) or not point_hash(point)
             or record.get('temperature_unit', '°C') != '°C'
             or record.get('reference_code', reference) != reference
-            or record.get('weather_point_hash', point_hash(point)) != point_hash(point)
-            or any(record.get(k, False) is not False for k in ('is_demo', 'is_mock', 'is_stale'))):
+            or record.get('weather_point_hash', point_hash(point)) != point_hash(point)):
         return False
     if reference is not None:
         if type(reference) is not str or reference not in POINTS:
@@ -72,13 +69,14 @@ def point_identity(record, point, *, reference=None):
 
 def om_has_units(payload, section, *fields):
     """只有响应确认所请求的本地时区和量纲才读取对应产品。"""
-    if not isinstance(payload, dict):
+    if not valid_source_flags(payload, 'Open-Meteo'):
         return False
     units = payload.get(section + '_units')
     return (
         payload.get('timezone') == 'Asia/Shanghai'
         and payload.get('utc_offset_seconds') == 28800
-        and isinstance(units, dict)
+        and valid_source_flags(payload.get(section), 'Open-Meteo')
+        and valid_source_flags(units, 'Open-Meteo')
         and units.get('time') == 'iso8601'
         and all(k in _OM_UNITS and units.get(k) == _OM_UNITS[k] for k in fields)
     )
@@ -93,13 +91,14 @@ def om_time(raw):
 
 def qweather_air(payload, at):
     """只接收本地日口径及明确观测时间。metadata.tag、响应日期、气温时间均不作观测时间。"""
-    if not isinstance(payload, dict) or not isinstance(payload.get('indexes'), list):
+    if not valid_source_flags(payload, 'QWeather') or not isinstance(payload.get('indexes'), list):
         return {}
     if payload.get('code') not in (None, '200') or not isinstance(payload.get('pollutants'), list):
         return {}
     local = [x for x in payload['indexes'] if isinstance(x, dict) and x.get('code') == 'cn-mee']
     pm = [x for x in payload['pollutants'] if isinstance(x, dict) and x.get('code') == 'pm2p5']
-    if len(local) != 1 or len(pm) != 1:
+    if (len(local) != 1 or len(pm) != 1 or not valid_source_flags(local[0], 'QWeather')
+            or not valid_source_flags(pm[0], 'QWeather')):
         return {}
     # 部分响应只提供缓存标识。这种响应不能支持“当前”空气判断。
     times = [parse_stamp(obj[k]) for obj in (payload, local[0], pm[0])
@@ -107,7 +106,7 @@ def qweather_air(payload, at):
     if not times or len(set(times)) != 1 or not recent(times[0], at):
         return {}
     concentration = pm[0].get('concentration')
-    if not isinstance(concentration, dict) or concentration.get('unit') not in (
+    if not valid_source_flags(concentration, 'QWeather') or concentration.get('unit') not in (
         'μg/m3', 'μg/m³', 'µg/m3', 'µg/m³', 'ug/m3',
     ):
         return {}
@@ -140,12 +139,12 @@ def daily_range(date_text, low, high, stamp, at, *, kind='provider'):
 
 
 def qweather_daily(payload, at):
-    if (not isinstance(payload, dict) or payload.get('code') != '200'
+    if (not valid_source_flags(payload, 'QWeather') or payload.get('code') != '200'
             or not isinstance(payload.get('daily'), list) or not payload['daily']):
         return {}
     date_text = at.astimezone(LOCAL).date().isoformat()
     rows = payload['daily']
-    if not isinstance(rows[0], dict) or rows[0].get('fxDate') != date_text:
+    if not valid_source_flags(rows[0], 'QWeather') or rows[0].get('fxDate') != date_text:
         return {}
     if any(isinstance(row, dict) and row.get('fxDate') == date_text for row in rows[1:]):
         return {}
@@ -156,9 +155,9 @@ def qweather_daily(payload, at):
 def om_daily(payload, at):
     """日预报无起报戳。标为本次取回时间，不能当成预报版本或观测时间。"""
     fields = ('temperature_2m_min', 'temperature_2m_max')
-    daily = payload.get('daily')
-    if not om_has_units(payload, 'daily', *fields) or not isinstance(daily, dict):
+    if not om_has_units(payload, 'daily', *fields):
         return {}
+    daily = payload['daily']
     dates = daily.get('time')
     if not isinstance(dates, list) or not dates or dates.count(dates[0]) != 1:
         return {}
@@ -170,18 +169,14 @@ def om_daily(payload, at):
 def _hour_records(payload, at):
     if isinstance(payload, list):
         return payload, None, None, None
-    if not isinstance(payload, dict) or any(
-        payload.get(key, False) is not False for key in ('is_mock', 'is_demo', 'is_stale')
-    ):
+    if not isinstance(payload, dict) or payload.get('temperature_unit', '°C') != '°C':
         return None
     rows = payload.get('hourly')
     if isinstance(rows, list) and payload.get('code') == '200':
-        if any(payload.get(k, 'QWeather') != 'QWeather' for k in ('data_source', 'source')):
+        if not valid_source_flags(payload, 'QWeather') or payload.get('unit', 'm') != 'm':
             return None
         return rows, 'QWeather', parse_stamp(payload.get('updateTime')), 'provider'
     if not isinstance(rows, dict) or at is None or not om_has_units(payload, 'hourly', 'temperature_2m'):
-        return None
-    if any(payload.get(k, 'Open-Meteo') != 'Open-Meteo' for k in ('data_source', 'source')):
         return None
     times = rows.get('time')
     if not isinstance(times, list) or not 1 <= len(times) <= 768:
@@ -236,15 +231,12 @@ def normalize_hours(payload, *, min_points=4, max_hours=24, at=None):
         return []
     by_time = {}
     for row in rows:
-        if (not isinstance(row, dict) or row.get('temperature_unit', '°C') != '°C'
-                or row.get('success', True) is not True or row.get('error') or row.get('negative_cache')
-                or row.get('data_tier') == 'unavailable'
-                or any(row.get(k, False) is not False for k in ('is_mock', 'is_demo', 'is_stale'))):
+        if not isinstance(row, dict):
             return []
         origin = row.get('data_source', source)
-        if origin not in ('Open-Meteo', 'QWeather') or row.get('source', origin) != origin:
-            return []
-        if source and source != origin:
+        if (origin not in ('Open-Meteo', 'QWeather') or (source and source != origin)
+                or not valid_source_flags(row, origin) or row.get('temperature_unit', '°C') != '°C'
+                or (origin == 'QWeather' and row.get('unit', 'm') != 'm')):
             return []
         source = origin
         expected_kind = 'retrieved' if source == 'Open-Meteo' else 'provider'
@@ -321,14 +313,11 @@ def forecast_provenance(rows, meta, source, point, at):
     if (not at or not digest or source not in ('QWeather', 'Open-Meteo')
             or not isinstance(meta, dict) or meta.get('source') != source
             or meta.get('location_code') != point or meta.get('forecast_point_hash') != digest
-            or meta.get('error') or meta.get('negative_cache')
-            or any(meta.get(k, False) is not False for k in ('is_demo', 'is_stale', 'is_mock'))
             or not isinstance(rows, list) or not 1 <= len(rows) <= 7):
         return False
     reference = meta.get('reference_code')
-    if (meta.get('data_source', source) != source
-            or (reference is not None and source != 'Open-Meteo')
-            or not point_identity(meta, point, reference=reference)):
+    if ((reference is not None and source != 'Open-Meteo')
+            or not point_identity(meta, point, reference=reference, source=source)):
         return False
     stamp = parse_stamp(meta.get('update_time'))
     kind = 'provider' if source == 'QWeather' else 'retrieved'
@@ -341,14 +330,12 @@ def forecast_provenance(rows, meta, source, point, at):
     for offset, row in enumerate(rows):
         day = (at.astimezone(LOCAL).date() + timedelta(days=offset)).isoformat()
         if (not isinstance(row, dict) or row.get('date') != day or row.get('forecast_date', day) != day
-                or row.get('data_source') != source or row.get('source', source) != source
+                or row.get('data_source') != source or row.get('is_mock') is not False
                 or row.get('location_code', point) != point or row.get('forecast_point_hash') != digest
-                or row.get('is_mock') is not False or row.get('is_demo', False) is not False
-                or row.get('is_stale', False) is not False or row.get('data_tier') == 'unavailable'
                 or row.get('temperature_unit') != '°C' or row.get('update_time_kind') != kind
                 or parse_stamp(row.get('update_time')) != stamp):
             return False
-        if not point_identity(row, point, reference=reference):
+        if not point_identity(row, point, reference=reference, source=source):
             return False
         if 'fetched_at' in row or 'expires_at' in row:
             if not ('fetched_at' in meta and 'expires_at' in meta
