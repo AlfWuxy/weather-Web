@@ -2,7 +2,6 @@
 """天气兜底与行动同步 fail-closed 回归测试。"""
 
 import json
-from datetime import date
 
 import pytest
 
@@ -76,7 +75,7 @@ def _install_pipeline_weather(monkeypatch, pipeline, payload):
     )
 
 
-def _create_pair(db_session, owner, code, status='active', community='同步测试社区'):
+def _create_pair(db_session, owner, code, status='active', community='都昌县'):
     pair = Pair(
         caregiver_id=owner.id,
         community_code=community,
@@ -406,11 +405,11 @@ def test_sync_daily_weather_rejects_untrusted_action_inputs(
     """日天气同步不能把兜底或不完整数据写成可信天气。"""
     pipeline = _load_pipeline(app, monkeypatch)
     _install_pipeline_weather(monkeypatch, pipeline, payload)
-    target_date = date(2026, 7, 10)
+    target_date = today_local()
 
     result = pipeline.sync_daily_weather(
         target_date=target_date,
-        location='同步测试社区',
+        location='都昌县',
     )
 
     assert result['updated'] is False
@@ -418,7 +417,7 @@ def test_sync_daily_weather_rejects_untrusted_action_inputs(
     assert result['reason'] == reason
     assert WeatherData.query.filter_by(
         date=target_date,
-        location='同步测试社区',
+        location='都昌县',
     ).count() == 0
 
 
@@ -430,11 +429,11 @@ def test_sync_daily_weather_writes_complete_qweather(
     """字段完整的真实和风天气仍能正常写入。"""
     pipeline = _load_pipeline(app, monkeypatch)
     _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
-    target_date = date(2026, 7, 11)
+    target_date = today_local()
 
     result = pipeline.sync_daily_weather(
         target_date=target_date,
-        location='同步测试社区',
+        location='都昌县',
     )
 
     assert result['updated'] is True
@@ -484,11 +483,11 @@ def test_sync_action_daily_skips_untrusted_weather_without_writes(
         'get_consecutive_hot_days',
         lambda *_args, **_kwargs: pytest.fail('非可信天气不应进入连续高温计算'),
     )
-    target_date = date(2026, 7, 12)
+    target_date = today_local()
 
     result = pipeline.sync_action_daily(target_date=target_date)
 
-    skipped = result['skipped_communities']['同步测试社区']
+    skipped = result['skipped_communities']['都昌县']
     assert result['updated'] == 0
     assert result['processed_communities'] == 0
     assert result['reason'] == 'weather_unavailable_for_all_communities'
@@ -517,12 +516,12 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
         '92000003',
         status='inactive',
     )
-    target_date = date(2026, 7, 13)
+    target_date = today_local()
     db_session.add_all([
         DailyStatus(
             pair_id=active_backup.id,
             status_date=target_date,
-            community_code='同步测试社区',
+            community_code='都昌县',
             confirmed_at=utcnow(),
             help_flag=False,
             relay_stage='backup',
@@ -530,7 +529,7 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
         DailyStatus(
             pair_id=active_caregiver.id,
             status_date=target_date,
-            community_code='同步测试社区',
+            community_code='都昌县',
             confirmed_at=None,
             help_flag=True,
             relay_stage='caregiver',
@@ -538,7 +537,7 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
         DailyStatus(
             pair_id=inactive_emergency.id,
             status_date=target_date,
-            community_code='同步测试社区',
+            community_code='都昌县',
             risk_level='极高',
             confirmed_at=utcnow(),
             help_flag=True,
@@ -557,7 +556,7 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     assert result['processed_communities'] == 1
     assert result['skipped'] is False
     record = CommunityDaily.query.filter_by(
-        community_code='同步测试社区',
+        community_code='都昌县',
         date=target_date,
     ).one()
     assert record.total_people == 2
