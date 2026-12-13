@@ -16,14 +16,14 @@
 {% else %}
     {% set effective_push_notice_state = 'ready' %}
 {% endif %}
-{% set pair_location_suggestions = location_suggestions if location_suggestions is defined else (communities or []) %}
+{% set pair_location_suggestions = location_suggestions|default([]) %}
 <div class="container my-4">
     <div class="row mb-3">
         <div class="col-12">
             <h1 class="h2"><i class="bi bi-people"></i> 家庭照护</h1>
             <p class="text-muted mb-0">
                 添加需要关注的家人，查看都昌县天气风险、复制提醒话术，并记录家人是否已经采取行动。
-                慢病类别可选填；县内地点仅作照护备注，请勿填写精确门牌信息。
+                慢病类别可选填。请选择天气参考范围，无需填写门牌。
             </p>
             {% if has_pair_cards and effective_push_notice_state == 'channel_unavailable' %}
                 <div class="alert alert-info mt-3 mb-0" role="status">
@@ -76,14 +76,24 @@
                             </div>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">县内地点备注</label>
-                            <input class="form-control" name="location_query" list="communityOptions" placeholder="例如：某乡镇或村名，请勿填写门牌">
-                            <datalist id="communityOptions">
-                                {% for location in pair_location_suggestions %}
-                                    <option value="{{ location if location is string else location.name }}"></option>
+                            <label class="form-label" for="communityOptions">天气与预警参考范围</label>
+                            <select class="form-select" id="communityOptions" name="location_query" required aria-describedby="referenceHelp">
+                                <option value="" selected disabled>请选择参考范围</option>
+                                {% for choice in family_references|default([]) %}
+                                    <option value="{{ choice }}">{{ choice }}</option>
                                 {% endfor %}
-                            </datalist>
-                            <div class="text-muted small mt-2">天气统一使用都昌县观测；此字段只用于县内照护备注，不会切换天气来源。</div>
+                                {% if pair_location_suggestions %}
+                                <optgroup label="县内村落（县级参考）">
+                                    {% for location in pair_location_suggestions %}
+                                    <option value="{{ location }}">{{ location }}</option>
+                                    {% endfor %}
+                                </optgroup>
+                                {% endif %}
+                            </select>
+                            <div class="text-muted small mt-2" id="referenceHelp">
+                                选择县内地区后，天气统一使用都昌县参考点。乡镇名只用于县内照护备注，请另查当地实况和预警。
+                                县外家人可选“暂不使用都昌县参考”。保存后推送开关不变，已开启的提醒会按新范围核对。
+                            </div>
                         </div>
                         <button class="btn btn-primary w-100" type="submit">
                             <i class="bi bi-plus-circle"></i> 添加监测对象
@@ -160,7 +170,7 @@
                                                 <div>
                                                     <div class="text-muted small">短码 {{ item.pair.short_code }}</div>
                                                     <div class="fs-5 fw-bold">{{ item.elder_name or '老人' }}</div>
-                                                    <div class="text-muted small">县内备注 {{ item.location_display or item.pair.community_code }}</div>
+                                                    <div class="text-muted small">{{ item.location_display or '请核对所在地天气' }}</div>
                                                     {% if item.weather_available %}
                                                     <div class="mt-2">
                                                         <span class="badge bg-{{ alert_badge }}">{{ item.alert_label }}</span>
@@ -181,7 +191,7 @@
                                                     </div>
                                                     {% else %}
                                                     <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small" role="status">
-                                                        <strong>天气更新中</strong><br>
+                                                        <strong>{{ '天气更新中' if item.county_reference else '请另查家人所在地的天气与预警' }}</strong><br>
                                                         风险等级暂不显示。仍可发送行动链接并记录确认结果。
                                                     </div>
                                                     {% endif %}
@@ -270,7 +280,7 @@
                     {% else %}
                         <div class="text-center py-4">
                             <div class="fw-semibold">还没有照护对象</div>
-                            <div class="text-muted small mt-1">请先填写家人的县内地点备注。添加后，这里会显示都昌县天气风险、行动话术和确认记录。</div>
+                            <div class="text-muted small mt-1">请先选择参考范围。暂不使用县点时，仍可记录家人的确认和求助。</div>
                         </div>
                     {% endif %}
                 </div>

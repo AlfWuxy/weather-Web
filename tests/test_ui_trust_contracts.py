@@ -3,6 +3,8 @@
 
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -130,11 +132,9 @@ def test_pair_push_notice_follows_capability_state(
     from core.db_models import Pair, User
     from services.user import caregiver_service
 
-    monkeypatch.setattr(
-        caregiver_service,
-        'resolve_location',
-        lambda label: {'location_code': '', 'display_name': label},
-    )
+    monkeypatch.setattr('services.location_resolver.resolve_location',
+                        lambda *_args, **_kwargs: pytest.fail('不得解析家庭地址'))
+    monkeypatch.setattr(caregiver_service, 'get_weather_with_cache', lambda _county: ({}, False))
     monkeypatch.setattr(
         caregiver_service,
         '_build_pair_action_link',
@@ -246,7 +246,8 @@ def test_ui_copy_avoids_unverified_claims_and_old_brand_titles():
     assert 'ui_version' not in history
 
     pair_template = (PROJECT_ROOT / 'templates/pair_management.html').read_text(encoding='utf-8')
-    assert '天气统一使用都昌县观测' in pair_template
+    assert '天气统一使用都昌县参考点' in pair_template
+    assert '请另查当地实况和预警' in pair_template
     assert '只用于县内照护备注' in pair_template
 
 

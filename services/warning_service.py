@@ -16,6 +16,7 @@ import requests
 from flask import current_app, has_app_context
 
 from config import COMMUNITY_COORDS_GCJ
+from core.hourly_reference_points import POINTS
 from core.constants import DEFAULT_CITY_LABEL
 from core.time_utils import utcnow
 from services.external_api import record_external_api_timing as _record_external_api_timing
@@ -33,8 +34,17 @@ logger = logging.getLogger(__name__)
 
 REFERENCE_LABEL = "都昌县参考点"
 _COUNTY_LABELS = {
-    "都昌", DEFAULT_CITY_LABEL, "九江市都昌县", "江西省九江市都昌县", "其他村庄", *COMMUNITY_COORDS_GCJ,
+    "都昌", DEFAULT_CITY_LABEL, "九江市都昌县", "江西省九江市都昌县", *COMMUNITY_COORDS_GCJ,
 }
+
+# 选择的是县点的参考范围，不改变七日页按乡镇查询的语义。两字段须为同一个封闭值。
+_FAMILY_TOWNS = frozenset(point.name for point in POINTS.values())
+_FAMILY_TAG = "（县级参考）"
+FAMILY_NO_REFERENCE = "暂不使用都昌县参考"
+FAMILY_REFERENCES = tuple(
+    f"{DEFAULT_CITY_LABEL}{town}{_FAMILY_TAG}" for town in ("", *(point.name for point in POINTS.values()))
+)
+_FAMILY_UNKNOWN = _FAMILY_TOWNS | {FAMILY_NO_REFERENCE, "其他村庄"}
 
 _LOCAL_WARNING_CACHE = {}
 _LOCAL_WARNING_CACHE_LOCK = threading.Lock()
@@ -194,13 +204,29 @@ def reference_location(location):
 
 def reference_pair(pair):
     """家庭所属区域须可核验。详细地点不外发，已知异地、位置编号或坐标冲突均停止套用。"""
-    region = (pair.community_code or "").strip()
-    query = (pair.location_query or "").strip()
+    raw_region = getattr(pair, "community_code", None)
+    raw_query = getattr(pair, "location_query", None)
+    if any(value is not None and not isinstance(value, str) for value in (raw_region, raw_query)):
+        return False
+    region, query = (raw_region or "").strip(), (raw_query or "").strip()
+    if len(region) > 100 or len(query) > 200 or region in _FAMILY_UNKNOWN or query in _FAMILY_UNKNOWN:
+        return False
+    if _FAMILY_TAG in region or _FAMILY_TAG in query:
+        return region == query and region in FAMILY_REFERENCES
+    # 历史档案中，县域标识可能与私人备注分开保存。只用已有的明确县域标识，
+    # 不从备注中猜测所处乡镇，更不把包含县名的任意新字符串视为授权。
     if not reference_location(region or query):
         return False
-    if query in (_cfg("CITY_LOCATION_MAP") or {}) or query.isdigit() or "," in query:
+    if query in (_cfg("CITY_LOCATION_MAP") or {}) or query.isdigit() or "," in query or "，" in query:
         return reference_location(query)
     return True
+
+
+def family_weather_location(pair):
+    """网站只将核对通过的有效照护关系映射到县点，不传递家庭原地点。"""
+    if pair is None or getattr(pair, "status", None) != "active" or not reference_pair(pair):
+        return None
+    return DEFAULT_CITY_LABEL
 
 
 def reference_snapshot(location, *, clock=None):

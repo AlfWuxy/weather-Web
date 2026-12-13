@@ -15,13 +15,12 @@ from core.weather import (
     get_weather_with_cache,
     is_heat_action_weather_ready,
     is_qweather_production_ready,
-    normalize_location_name,
     weather_source_label,
 )
 from core.usage import log_usage_event
 from core.heat_inputs import heat_notice, outdoor_notices
 from services.heat_action_service import HeatActionService
-from services.location_resolver import resolve_location
+from services.warning_service import FAMILY_NO_REFERENCE, FAMILY_REFERENCES, REFERENCE_LABEL, family_weather_location
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
 from utils.parsers import json_or_none, safe_json_loads
@@ -87,20 +86,23 @@ def _heat_weather_available(weather_data):
 
 def _build_weather_waiting_message(pair, action_link):
     """天气不可用时只保留行动入口，不生成风险结论或风险建议。"""
-    location = (pair.location_query or pair.community_code or '').strip()
     lines = [
-        '【天气更新中】',
+        '【天气更新中】' if family_weather_location(pair) else '【请核对所在地天气】',
         '风险等级暂不显示。仍可打开行动页完成安全确认或求助。',
     ]
-    if location:
-        lines.append(f'地点：{location}')
     lines.append(f'（可选）行动页：{action_link}  短码：{pair.short_code}')
     return '\n'.join(lines)
 
 
 def _load_heat_risk(location):
     """读取真实天气并计算热风险；任一步失败都返回不可用状态。"""
-    weather_data, _ = get_weather_with_cache(location)
+    if not location:
+        return None, None, None
+    try:
+        weather_data, _ = get_weather_with_cache(location)
+    except Exception:
+        logger.warning("暂时无法读取县级天气")
+        return None, None, None
     if not _heat_weather_available(weather_data):
         return weather_data, None, None
     try:
@@ -135,7 +137,6 @@ def _create_pair_link(community_code):
             resource_type='pair_link',
             resource_id=str(link.id),
             extra_data={
-                'community_code': community_code,
                 'short_code_hash': link.short_code_hash
             }
         )
@@ -166,7 +167,7 @@ def _create_pair(location_query, member_id=None):
         pair_id=pair.id,
         member_id=member_id,
         source='web',
-        meta={'location_query': location_query},
+        meta={'weather_scope': 'county' if family_weather_location(pair) else 'unconfirmed'},
     )
     return pair
 
@@ -206,25 +207,15 @@ def _build_pair_management_context(caregiver_mode=False):
     if created_pair:
         created_action_link = _build_pair_action_link(created_pair)
 
-    # Resolve per-location once (supports arbitrary CN input via AMap)
-    location_meta = {}
-    weather_by_code = {}
-    if pairs:
-        for pair in pairs:
-            label = (pair.location_query or pair.community_code or '').strip()
-            resolved = resolve_location(label)
-            code = resolved.get('location_code') or ''
-            if not code:
-                continue
-            if code not in location_meta:
-                location_meta[code] = resolved
-        for code in list(location_meta.keys()):
-            try:
-                weather_data, _ = get_weather_with_cache(code)
-                weather_by_code[code] = weather_data or {}
-            except Exception:
-                weather_by_code[code] = {}
-                logger.warning("加载天气缓存失败，code=%s", code, exc_info=True)
+    # 每次只取一份已选的县级天气。即使有许多家庭，也不调用地址解析服务。
+    locations = {pair.id: family_weather_location(pair) for pair in pairs}
+    county = next((code for code in locations.values() if code), None)
+    county_weather = {}
+    if county:
+        try:
+            county_weather = get_weather_with_cache(county)[0] or {}
+        except Exception:
+            logger.warning("暂时无法读取县级天气")
 
     pair_cards = []
     now = utcnow()
@@ -249,11 +240,9 @@ def _build_pair_management_context(caregiver_mode=False):
     for pair in pairs:
         status = status_map.get(pair.id)
 
-        label = (pair.location_query or pair.community_code or '').strip()
-        resolved = resolve_location(label)
-        code = resolved.get('location_code') or ''
-        display_name = resolved.get('display_name') or label or code
-        weather_data = weather_by_code.get(code, {}) if code else {}
+        code = locations[pair.id]
+        display_name = REFERENCE_LABEL if code else '未使用都昌县参考点'
+        weather_data = county_weather if code else {}
 
         weather_available = _heat_weather_available(weather_data)
         weather_share_available = is_qweather_production_ready(weather_data)
@@ -262,7 +251,7 @@ def _build_pair_management_context(caregiver_mode=False):
         if weather_available:
             try:
                 consecutive_hot_days = get_consecutive_hot_days(
-                    code or normalize_location_name(pair.community_code),
+                    code,
                     today_max=weather_data.get('temperature_max'),
                     weather_data=weather_data,
                 )
@@ -296,7 +285,7 @@ def _build_pair_management_context(caregiver_mode=False):
         member = member_map.get(pair.member_id) if getattr(pair, 'member_id', None) else None
         action_link = _build_pair_action_link(pair)
         reminder_message = (
-            _build_caregiver_message(
+            f'天气来自{REFERENCE_LABEL}，请另查家人所在地。\n' + _build_caregiver_message(
                 pair,
                 alert_kind=alert_kind,
                 weather_data=weather_data,
@@ -318,6 +307,7 @@ def _build_pair_management_context(caregiver_mode=False):
             'alert_kind': alert_kind,
             'alert_label': alert_label,
             'location_display': display_name,
+            'county_reference': bool(code),
             'temperature_max': weather_data.get('temperature_max') if weather_available else None,
             'temperature_min': weather_data.get('temperature_min') if weather_available else None,
             'elder_name': (member.name if member else None),
@@ -345,6 +335,7 @@ def _build_pair_management_context(caregiver_mode=False):
         'push_channel_ready': push_channel_ready,
         'push_notice_state': _push_notice_state(pairs, push_channel_ready),
         'location_suggestions': _configured_location_suggestions(),
+        'family_references': (FAMILY_NO_REFERENCE, *FAMILY_REFERENCES),
     }
 
     if caregiver_mode:
@@ -375,7 +366,7 @@ def pair_management():
             location_query = sanitize_input(request.form.get('community_code'), max_length=100)
         location_query = (location_query or '').strip()
         if not location_query:
-            flash('请填写老人所在地（支持任意中文地点）', 'error')
+            flash('请先选择天气与预警参考范围。', 'error')
             return redirect(url_for('user.pair_management'))
 
         member_id = request.form.get('member_id')
@@ -391,7 +382,7 @@ def pair_management():
         try:
             pair = _create_pair(location_query, member_id=member_id)
         except Exception:
-            logger.warning("创建绑定失败(location_query=%s)", location_query[:80], exc_info=True)
+            logger.warning("创建绑定失败")
             flash('创建失败，请检查输入后重试。', 'error')
             return redirect(url_for('user.pair_management'))
         return redirect(url_for('user.pair_management', created=pair.id))
@@ -424,7 +415,7 @@ def caregiver_pair_create():
         location_query = sanitize_input(request.form.get('community_code'), max_length=100)
     location_query = (location_query or '').strip()
     if not location_query:
-        flash('请填写老人所在地（支持任意中文地点）', 'error')
+        flash('请先选择天气与预警参考范围。', 'error')
         return redirect(url_for('user.pair_management'))
 
     member_id = request.form.get('member_id')
@@ -440,7 +431,7 @@ def caregiver_pair_create():
     try:
         pair = _create_pair(location_query, member_id=member_id)
     except Exception:
-        logger.warning("照护端创建绑定失败(location_query=%s)", location_query[:80], exc_info=True)
+        logger.warning("照护端创建绑定失败")
         flash('创建失败，请检查输入后重试。', 'error')
         return redirect(url_for('user.pair_management'))
     return redirect(url_for('user.pair_management', created=pair.id))
@@ -473,7 +464,7 @@ def caregiver_pair_detail(pair_id):
         'user.caregiver_wechat_template',
         short_code=pair.short_code,
         token=action_link.rsplit('/e/', 1)[-1].split('?', 1)[0] if '/e/' in action_link else None,
-        community_code=pair.community_code
+        reference='county' if family_weather_location(pair) else None,
     )
     actions_today = safe_json_loads(status_today.caregiver_actions, []) if status_today else []
     if not isinstance(actions_today, list):
@@ -575,7 +566,7 @@ def caregiver_action_log(pair_id):
     status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
     weather_waiting = False
     if not status:
-        location = normalize_location_name(pair.location_query or pair.community_code)
+        location = family_weather_location(pair)
         _weather_data, _heat_result, risk_label = _load_heat_risk(location)
         weather_waiting = risk_label is None
         status = DailyStatus(
@@ -614,15 +605,17 @@ def caregiver_wechat_template():
 
     short_code = sanitize_input(request.args.get('short_code'), max_length=12)
     token = sanitize_input(request.args.get('token'), max_length=200)
-    community_code = sanitize_input(request.args.get('community_code'), max_length=100)
+    # 兼容旧链接携带地点的情况。仅由当前有权查看的照护关系确定范围，不采用网址写入的地点。
+    requested_county = request.args.getlist('reference') == ['county'] or 'community_code' in request.args
+    pair = None
     action_link = None
 
-    if not token and short_code:
+    if short_code:
         pair_query = Pair.query.filter_by(short_code=short_code, status='active')
         if getattr(current_user, 'role', None) != 'admin':
             pair_query = pair_query.filter_by(caregiver_id=current_user.id)
         pair = pair_query.first()
-        if pair:
+        if pair and not token:
             action_link = _build_pair_action_link(pair)
             db.session.commit()
             token = action_link.rsplit('/e/', 1)[-1].split('?', 1)[0] if '/e/' in action_link else None
@@ -646,8 +639,8 @@ def caregiver_wechat_template():
     actions = []
     weather_data = None
     weather_available = False
-    if community_code:
-        location = normalize_location_name(community_code)
+    location = family_weather_location(pair) if requested_county else None
+    if location:
         weather_data, _heat_result, risk_label = _load_heat_risk(location)
         weather_available = (
             risk_label is not None
@@ -662,8 +655,7 @@ def caregiver_wechat_template():
             f'行动链接：{action_link}',
             f'短码：{short_code or "请填写"}'
         ]
-        if community_code:
-            message_lines.insert(1, f'社区：{community_code}')
+        message_lines.insert(1, f'天气来自{REFERENCE_LABEL}，请另查家人所在地。')
         message_lines.append(f'今日天气行动参考：{risk_label}')
         message_lines.append('行动建议（非医疗诊断/治疗）：')
         for item in actions:
@@ -671,7 +663,7 @@ def caregiver_wechat_template():
         message_lines.append('如需帮助请在页面内点击“我需要帮助”。')
     else:
         message_lines = [
-            '【天气更新中】',
+            '【天气更新中】' if location else '【请核对所在地天气】',
             '风险等级暂不显示。仍可打开行动页完成安全确认或求助。',
             f'行动链接：{action_link}',
             f'短码：{short_code or "请填写"}',
@@ -682,7 +674,8 @@ def caregiver_wechat_template():
         message='\n'.join(message_lines),
         action_link=action_link,
         short_code=short_code,
-        community_code=community_code,
+        community_code=location,
+        county_reference=bool(location),
         weather=weather_data,
         weather_available=weather_available,
     )
@@ -704,7 +697,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
     status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
 
     if not status:
-        location = normalize_location_name(pair.location_query or pair.community_code)
+        location = family_weather_location(pair)
         _weather_data, _heat_result, risk_label = _load_heat_risk(location)
         status = DailyStatus(
             pair_id=pair.id,

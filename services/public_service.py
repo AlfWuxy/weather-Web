@@ -49,6 +49,7 @@ from services.action_events import (
 )
 from services.cooling_service import present_cooling_cards
 from services.heat_action_service import HeatActionService
+from services.warning_service import family_weather_location
 from services.user._common import (
     _action_plan as _shared_action_plan,
     active_cooling_resources_query,
@@ -639,8 +640,14 @@ def _notify_help_requested(pair):
 
 
 def _build_action_context(pair, status_date):
-    location = normalize_location_name(pair.location_query or pair.community_code)
-    weather_data, _ = get_weather_with_cache(location)
+    location = family_weather_location(pair)
+    if not location:
+        return _get_or_create_daily_status(pair, status_date, None), [], [], None, None, None, []
+    try:
+        weather_data, _ = get_weather_with_cache(location)
+    except Exception:
+        logger.warning('行动页暂时无法读取县级天气')
+        weather_data = None
     raw_resources = active_cooling_resources_query(community_code=pair.community_code).all()
     resources = filter_and_sort_cooling_resources(raw_resources, now=utcnow())
     if not _heat_risk_weather_is_ready(weather_data):
@@ -696,6 +703,7 @@ def _render_action_page(
         'action_checkin.html',
         stage='respond',
         pair=pair,
+        county_reference=bool(family_weather_location(pair)),
         status=status,
         actions=actions,
         resources=resources,

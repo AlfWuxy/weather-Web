@@ -93,11 +93,8 @@ def _create_pair(db_session, user_id, short_code='31415926'):
 
 def _patch_caregiver_location(monkeypatch):
     monkeypatch.setattr(
-        'services.user.caregiver_service.resolve_location',
-        lambda _label: {
-            'location_code': '101240201',
-            'display_name': '都昌',
-        },
+        'services.location_resolver.resolve_location',
+        lambda *_args, **_kwargs: pytest.fail('不得把家人信息发往地理编码服务'),
     )
 
 
