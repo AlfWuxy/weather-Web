@@ -16,6 +16,14 @@
 4. 在具备地图访问权的本地环境，显式设置 `FEATURE_HEAT_EXPOSURE_GIS=1` 再打开 `/heat-exposure-gis`。先切换两张图，再选路程层，查看同一个格在缺桥涵标记情景中的差别。见[道路证据说明](../gis/route-evidence.md)。
 5. 查看[预警生命周期](../alert-lifecycle.md)。更新、撤销、已核实空结果、暂时无法查询各自显示。查询地点与预警适用区域要分别核对。家庭页、小程序和已缓存的旧端应一起做版本验收。
 
+### 先看求助能否独立处理
+
+在隔离库用合成家庭，从短码页、大字页分别求助。检查网页和小程序上的日期与轮次，先确认收到，实际处理完再结案。天气失效时仍可求助。页面已记录、外部渠道受理、有人确认收到、已实际处理是四种不同状态。如有胸部压迫感、呼吸困难等紧急表现，页面提示立即拨打 120。依据见[美国心脏协会的紧急征象](https://www.heart.org/en/about-us/heart-attack-and-stroke-symptoms)和[中国内地急救号码](https://www.gov.uk/foreign-travel-advice/china/health)。
+
+- 同一绑定一次写入按都昌日历归属。未获回应时 60 秒内重复按同一按钮只记一次。有人回应后，即便同一秒再次求助也开新一轮。首个回执或旧页面若与当前轮次不符，应重新核对。跨夜可以按原日处理，不能把昨晚的确认挪给今天。
+- 日报标记缺少原始事件时只能提醒人工复核。绑定更新社区时不转移历史日报，家属看到社区归属待核对提示后应直接确认地点和谁能接手。未获新社区归属核验的历史信息不在该社区呈现。
+- 家庭和社区只用适用地点的可核验订正。转发前看观测和日预报的截止时间。不可复制动态天气时仍可核对联系安排。普通家庭不能凭一条过期提示判定此刻可出门。
+
 ### 当天准备使用的证据
 
 - 县级七日批次先核和风，再看独立的 Open-Meteo 整组。不能把两组各取几天拼接。日雨量、最高小时降水概率和下一小时雨量是三个不同量。字段依据见[和风日预报](https://dev.qweather.com/en/docs/api/weather/weather-daily-forecast-webapi-v7/)和 [Open-Meteo](https://open-meteo.com/en/docs)。
@@ -29,6 +37,8 @@
 - 即使没有外部农事工作台，也可以比较候选时段。若另有获准适配器，`YILAO_AGRICULTURE_WORKBENCH_ENABLED` 和 `YILAO_AGRICULTURE_SOURCE_ROOT` 控制接入。只取核验的本人排程摘要。这个改动不携带外部适配器或账户资料。
 
 ## 两张地图怎样复算
+
+原站的七个公开参考点按原生格号查找。在原生几何与正交近似之间来回切换，鼠标、触摸和回车应选中同一个原生格。标注只用作定位与核对，不代表家庭住址或机构开放情况。底图或融合文件校验不通过时，对应的参考点和比较结果停止显示。
 
 `core/spatial_comparison.py` 与 `scripts/gis/aging_grid.py` 共用刻度。先核对公开文件指纹和网格键。2,593 个格中，872 格没有正人口支持，另 115 格有正人口支持但永久水域比例至少 50%。其余 1,606 格进入两张主图。待核不代表无居民，低于 50% 的混合格也仍有误差。
 
@@ -48,6 +58,8 @@
 
 `python3 -m flask --app app archive-forecast` 只检查当前库里已经存在的县点七日缓存，不会调用供应商。仅在已获写入授权的隔离环境才加 `--save`。在缓存仍有效时整批核验字段、时标、点位和来源，按内容指纹去重，订正另存版本。保存的是温度、日期和版本信息。供应商更新时间、缓存取回时间和归档入库时间含义不同。不能用更新时间推断模式起报时间或当时一定收到了某个版本。
 
+归档采用整批事务和七条记录的逐项回读。新版本与重复项分别计数。首次写入 7 条，原样重放以及只改变获取时间均新增 0 条，单日温度修订新增 1 条。重复键若关联不同内容、静默漏写、任一条报错都要回滚。PostgreSQL 使用 [RETURNING](https://www.postgresql.org/docs/17/sql-insert.html) 统计实际新增项。
+
 ### 机构日人次研究
 
 这条路径需要另一套 IFS 单次起报和日汇总。和风温度归档不能直接拿来训练。普通网页没有按人预测或启动复核的入口。
@@ -60,14 +72,20 @@
 
 在隔离目录里使用 `python3 scripts/backtest_forecast.py --help` 查看参数。`scripts/calibrate_clinical_action_thresholds.py` 复用相同输入。两者都需要完整的本地日历、文件和点位摘要、评分起止日期，至少 60 个配对日。实收复核加 `--clock received --score-as-of` 和带时区的截止时刻。模拟回放只能说明假定版本可用时会发生什么。
 
+复核时钟为都昌时间 07 时。若请求跨越决策时刻、资料先于返回失效或时钟回拨，撤下本次不能核实的估计。卡片按未经取整的值判定，并保留临界线上下的方向。
+
 ## 检验与回退
 
 先整体检出审阅分支。各模块互相引用，单独取出其中一个中间提交可能缺依赖。数据库变更由 `0016_cooling_verification` 接到 `0017_holistic_prep_and_vintage`，涉及分类字段和版本表。仅在独立测试库检验升级、重入和降级。降级会丢失新增字段或表的内容，真实切换前须另做数据备份、复原和客户端兼容演练。
 
+程序入口在同一连接上完成建表、迁移和写入版本号。SQLite 测试含内存库与写入版本失败的回退。另用独立目录编译的 PostgreSQL 17.12、psycopg 3.3.10、项目固定的 SQLAlchemy 2.0.23 做了三次本地模拟，默认时区分别为 UTC、上海、芝加哥。均核对旧版模型空库到新版、导出后另库恢复、降级再升级，以及六个任务同时归档、八个会话同时求助的结果。仅使用临时 Unix 套接字与合成记录。仓库测试命令不启动 PostgreSQL。
+
+已有无时区列按 UTC 解读。本应用为 PostgreSQL 的 psycopg 和 psycopg2 连接指定 UTC，会话以外的设置保持原样。其他驱动、连接代理、服务器权限和真实历史时间的正确性需单独核验。旧时钟无法追溯时保留未知状态，不做批量时移。
+
 ```bash
 python3 scripts/repo_lint.py --ci
 python3 -m pytest -q
-node --test tests/js/duchang-comparison.test.cjs tests/test_integrated_alert_web.js tests/test_integrated_trip_frontend.js tests/test_miniprogram_alerts.js tests/test_nowcast_history.js tests/test_forecast_expiry.js tests/test_mp_county_reference.js
+node --test tests/test_elder_actions.js tests/test_pending_rounds.js tests/js/duchang-map-ui.test.cjs tests/js/duchang-comparison.test.cjs tests/test_integrated_alert_web.js tests/test_integrated_trip_frontend.js tests/test_miniprogram_alerts.js tests/test_nowcast_history.js tests/test_forecast_expiry.js tests/test_mp_county_reference.js
 ```
 
 可选的离线路网重建需要 NetworkX。测试使用独立会话、公开汇总或合成输入。它们能验证批次、计算与展示的一致性，不能证明预报和现场相符、当地机构实时开放、家庭接收了提醒或采取了行动。留出期和实际服务检验仍需单独设计。
