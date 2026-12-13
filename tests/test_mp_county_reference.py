@@ -284,3 +284,45 @@ def test_legacy_location_is_never_a_log_field_or_shared_message(county, client, 
         reply = client.post(endpoint, data=args)
         assert reply.status_code == 302
     assert private not in caplog.text and private not in reply.text
+
+
+@pytest.mark.parametrize('change', ['withdraw', 'move', 'disabled', 'rebind', 'point'])
+@pytest.mark.parametrize('detail', [False, True])
+def test_scope_changes_during_weather_lookup(county, client, db_session, monkeypatch, app, detail, change):
+    from blueprints import mp_api
+    other = county.add(OTHER)
+    pair = county.add(TOWN)
+    method = 'get_warning_snapshot' if detail else 'get_weather_with_cache'
+    original = getattr(mp_api, method)
+
+    def delayed(*args, **kwargs):
+        value = original(*args, **kwargs)
+        if change == 'disabled':
+            pair.status = 'inactive'
+        elif change == 'rebind':
+            pair.member_id = None
+        elif change == 'point':
+            monkeypatch.setitem(app.config, 'QWEATHER_CANONICAL_LOCATION', '116.30,29.27')
+        else:
+            pair.location_query = pair.community_code = FAMILY_NO_REFERENCE if change == 'withdraw' else OTHER
+        db_session.commit()
+        return value
+
+    monkeypatch.setattr(mp_api, method, delayed)
+    path = f'/mp/api/v1/alerts?pair_id={pair.id}&snapshot=v1' if detail else LIST + '?view=summary&page=1'
+    result = client.get(path, headers=county.headers)
+    removed = change in ('disabled', 'rebind')
+    if detail:
+        if removed:
+            assert result.status_code == 404 and result.json.get('data') is None
+        else:
+            data = result.json['data']
+            assert data['status'] == 'unavailable' and data['scope'] == 'out_of_scope'
+            assert not data['weather']['weather_available'] and data['location']['query'] is None
+    else:
+        rows = {row['pair_id']: row for row in result.json['data']}
+        assert rows[other.id]['today']['weather_available'] == (change != 'point')
+        if removed:
+            assert pair.id not in rows
+        else:
+            assert not rows[pair.id]['today']['weather_available']

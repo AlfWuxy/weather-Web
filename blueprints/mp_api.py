@@ -203,7 +203,12 @@ def _owned_pairs():
 
 
 def _pair_for_user(pair_id: int):
-    return _owned_pairs().filter(Pair.id == pair_id).first()
+    return _owned_pairs().filter(Pair.id == pair_id).populate_existing().first()
+
+
+def _weather_binding(pair):
+    # 仅在本次请求中比对，不把家庭备注作为天气请求参数或缓存键。
+    return pair.member_id, pair.community_code, pair.location_query
 
 
 def _query_pair_id():
@@ -425,14 +430,24 @@ def elders_list():
         pairs = query.all()
 
     point = _reference_point()
-    in_scope = {pair.id for pair, _member in pairs if reference_pair(pair)}
-    data = _read_daily(point) if in_scope else {}
+    scopes = {pair.id: _weather_binding(pair) for pair, _member in pairs if reference_pair(pair)}
+    if scopes:
+        # 查询完成时可能已撤销授权或修改档案。只重读本页，不把后续页面挪到本页。
+        keys = {pair.id: pair.member_id for pair, _ in pairs}
+        data = _read_daily(point)
+        current = query.filter(Pair.id.in_(keys)).populate_existing().all()
+        pairs = [(pair, member) for pair, member in current if pair.member_id == keys[pair.id]]
+    else:
+        data = {}
+    if point != _reference_point():
+        data = {}
     now = utcnow()
     summary = _daily_summary(data, point, now)
     result = []
     brief = request.args.get("view") == "summary"
     for pair, member in pairs:
-        daily = summary if pair.id in in_scope else _daily_summary({}, None, now)
+        unchanged = reference_pair(pair) and scopes.get(pair.id) == _weather_binding(pair)
+        daily = summary if unchanged else _daily_summary({}, None, now)
         row = {"pair_id": pair.id, "today": daily, "member": None}
         if member:
             row["member"] = {"name": member.name, "relation": member.relation}
@@ -616,20 +631,29 @@ def alerts_list():
     if not pair:
         return jsonify({"success": False, "error": "not_found"}), 404
 
+    scope = _weather_binding(pair)
     in_scope = reference_pair(pair)
     point = _reference_point() if in_scope else None
     weather = _read_daily(point, cache_only=True)
     try:
         snapshot = get_warning_snapshot(point) if in_scope else unavailable_snapshot()
-        now = utcnow()
+    except Exception:
+        snapshot = unavailable_snapshot()
+    current = _pair_for_user(pair_id)
+    if not current or current.member_id != scope[0]:
+        return jsonify({"success": False, "error": "not_found"}), 404
+    if scope != _weather_binding(current) or not reference_pair(current) or point != _reference_point():
+        in_scope, point, weather, snapshot = False, None, None, unavailable_snapshot()
+
+    now = utcnow()
+    try:
         if snapshot.get("status") != "unavailable":
             snapshot = recheck_snapshot(snapshot, now)
         else:
             snapshot = unavailable_snapshot()
     except Exception:
-        # 即使预警响应跨过有效期或格式异常，也保留独立核验的天气和查询状态。
+        # 预警失效后仍保留同一地点下独立核验过的天气。
         snapshot = unavailable_snapshot()
-        now = utcnow()
     if request.args.getlist("snapshot") != ["v1"]:
         # 旧版只在显示层使用状态卡，订阅、计分和新版接口均使用原快照。
         snapshot = dict(snapshot, warnings=_legacy_warning_cards(snapshot))
