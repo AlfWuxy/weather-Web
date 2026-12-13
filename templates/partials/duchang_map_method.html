@@ -1,0 +1,49 @@
+{% set audit = spatial_fusion_audit %}
+{% set dual = audit.dual_axis_summary %}
+{% set loo = audit.leave_one_out_rank_stability %}
+<section class="gis-method-section dc-method" aria-labelledby="spatialFusionAuditTitle">
+    <div class="gis-section-intro">
+        <h2 id="spatialFusionAuditTitle">两张地图如何比较</h2>
+        <p>主图固定在 {{ dual.scored }} 格内。其余 {{ dual.water_review }} 格水面至少一半，{{ dual.no_population }} 格缺少正人口模型支持。它们仍可点开核查。</p>
+    </div>
+    <div class="dc-method-grid">
+        <article>
+            <h3>先看照护需求，再看物资规模</h3>
+            <p>占比图和估计量图各取前 100 格，默认有 {{ dual.overlap.get('100') }} 格重合。两图只换人口项，名单不同可以帮助发现值得补查的地方。</p>
+            <p>固定刻度下，昼夜地表温度占 40%，人口占 40%，树木和建成区占 20%。这是可调整的比较方案，不能按分数估算患病人数。</p>
+            <details>
+                <summary>查 0–1 刻度与分档</summary>
+                <p>下午 29–39°C，凌晨 23–27°C，老年人口占比 5–26%，建成区 0–50%，树木反向 100–0%。按上下界线性换算，越界值停在端点。老年人口模型量按 log(1+估计量) / log(512) 换算后取最近的 1/20，最高为 1。零档也可能含人口。</p>
+                <p>原版排名固定在同一批 1,606 格。分别求昼夜、地表两列的平均秩，再对每组的秩和排名。几何平均把热、人口和地表三项相乘后开立方，任一项为零就得到零。</p>
+            </details>
+        </article>
+        <article>
+            <h3>为什么保留湖边的灰格</h3>
+            <p>地表温度来自晴空卫星观测。水面会改变混合像元的温度，无法判断老人住在格内哪里。水面温差试算只供参考，两张主图都用原始地表温度。</p>
+            <p>昼夜可分开使用各自的有效日期，也可只用同一产品日的两次有效观测。两次均有效的天数可能很少。</p>
+            <details>
+                <summary>留一法对照</summary>
+                <p>逐一去掉分项，将其余权重按比例调回 100%。下表列出默认前百还剩几格。留一法用来定位敏感项，不能验证判断对错。</p>
+                <table class="table table-sm"><thead><tr><th>去掉</th><th>占比图</th><th>量图</th></tr></thead><tbody>
+                {% for item in loo.by_omitted_indicator %}
+                    <tr><td>{{ {'day':'白天','night':'夜间','population':'人口','tree':'树木','built':'建成'}[item.omitted_indicator] }}</td>
+                    <td>{{ item.hvi_intensity_retained100 }}</td><td>{{ item.risk_burden_retained100 }}</td></tr>
+                {% endfor %}
+                </tbody></table>
+            </details>
+        </article>
+        <article>
+            <h3>先确认桥涵，再联系卫生院</h3>
+            <p>道路试算取到同一家卫生院的最短往返。机构端须在路网 200 米内，19 个参考点中 13 个符合。路上里程不含两端接入，无法说明当天能否通车或接诊。</p>
+            <p>多个聚落用可计算点的中位数。试加路程时，原分占 80%，40 公里及以上的往返加满 20 分。无路程的格暂不参加该情景，名单范围会变。</p>
+            <details><summary>待核路段和旧版对照</summary>
+            <p>两期历史水域栅格与道路连续重合且缺少桥涵等标记的路段，分不同长度试算。30 米和 100 米是核查假设。请向当地确认实际条件。</p>
+            <p>格心估时和 E2SFCA 是另一套研究代理。它以相邻网格、地形和 7 个公开节点估算，含乡镇中心，未测真实容量。不能替代有向路网或导航。</p></details>
+        </article>
+    </div>
+    <p class="dc-credit">人口估计来自 <a href="https://doi.org/10.6084/m9.figshare.27323106.v1">Ju 等 · ASPECT 2020 v1</a>（CC BY 4.0），按 65 岁及以上重新分档。
+        昼夜温度来自 <a href="https://doi.org/10.5067/MODIS/MYD11A1.061">NASA Aqua MYD11A1.061</a>。
+        道路和聚落来自 <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors · ODbL 1.0</a>、
+        <a href="https://www.geonames.org/">GeoNames · CC BY 4.0</a>。
+        水域和地表来自 <a href="https://esa-worldcover.org/en">ESA WorldCover 2020/2021 · CC BY 4.0</a>，含经处理的 Copernicus Sentinel 数据。</p>
+</section>

@@ -8,6 +8,7 @@
 {% block extra_css %}
 <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/dist/leaflet.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/heat-exposure-gis.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/duchang-comparison.css') }}">
 {% endblock %}
 
 {% block content %}
@@ -17,12 +18,12 @@
      data-transparency-url="{{ url_for('public.transparency') }}">
     <header class="gis-hero" aria-labelledby="gisTitle">
         <div>
-            <div class="gis-eyebrow">DUCHANG COUNTY · RESEARCH PROTOTYPE 01</div>
+            <div class="gis-eyebrow">DUCHANG · 历史对照</div>
             <h1 id="gisTitle">都昌县 1 km 网格级热暴露 GIS</h1>
-            <p class="gis-lede">把晴空地表温度、老年人口空间分布、地表覆盖和高程放到同一套可追溯 MODIS 网格中，支持逐格查看与来源追溯。</p>
+            <p class="gis-lede">哪些地方老年人占比高，哪些地方可能需要更多物资？点选网格，对照昼夜地表温度、人口构成和就医路程。</p>
         </div>
         <div class="gis-status-group" aria-label="数据状态">
-            <span class="gis-status gis-status--pass"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>独立复核程序通过</span>
+            <span class="gis-status gis-status--pass"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>基础图层独立复核程序通过</span>
             <span class="gis-status"><i class="bi bi-globe2" aria-hidden="true"></i>WGS84</span>
             <span class="gis-status"><i class="bi bi-shield-lock" aria-hidden="true"></i>聚合数据</span>
         </div>
@@ -40,10 +41,28 @@
         <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
         <div>
             <strong>解释边界</strong>
-            <span>本页展示模型化人口与 Aqua 白天晴空地表温度。结果不代表个人健康风险、2 米气温、室内温度或因果效应。</span>
+            <span>本页比较模型化人口与 Aqua 白天晴空地表温度，也可核对夜间资料。结果不代表个人健康风险、2 米气温、室内温度或因果效应。出门前请另查当天预警和去回天气。</span>
         </div>
     </aside>
 
+    {% if not spatial_fusion_available %}
+    <div class="gis-fusion-fail-banner" id="gisSpatialFusionFailBanner" role="alert">
+        <i class="bi bi-shield-exclamation" aria-hidden="true"></i>
+        <div>
+            <strong>网格比较和设施图层暂不可用</strong>
+            <p class="mb-0">证据包完整性校验未通过或文件缺失（{{ spatial_fusion_error or '未通过 SHA-256 校验' }}）。可查看已核验的基础图层。缺失资料留空，绝不使用演示数据替代。</p>
+        </div>
+    </div>
+    {% endif %}
+
+    {% if spatial_fusion_available %}{% include "partials/duchang_comparison.html" %}{% endif %}
+    <noscript>
+        <style>
+            .gis-page .gis-workspace, .gis-page .gis-mobile-layer-control,
+            .gis-page .gis-data-section, .gis-page #dcScenario, #gisBuildTimestamp { display: none; }
+        </style>
+        <p class="gis-interpretation-notice">浏览器停用了脚本。交互地图和搜索需要 JavaScript，仍可在下方查看指标口径、数据来源及下载链接。</p>
+    </noscript>
     <div class="gis-mobile-layer-control">
         <label for="gisLayerSelect">地图图层</label>
         <div class="gis-mobile-layer-field">
@@ -59,6 +78,12 @@
                 <h2 id="layerRailTitle">空间图层</h2>
             </div>
             <div id="gisLayerButtons" class="gis-layer-buttons" role="list"></div>
+            {% if spatial_fusion_available %}
+            <label class="dc-markers" for="gisToggleFacilities">
+                <input type="checkbox" id="gisToggleFacilities"> 叠加 {{ public_facilities|length }} 个参考点
+                <small>公开公共设施点位，非个人家庭住址。含乡镇中心，未核开门时间。</small>
+            </label>
+            {% endif %}
             <div class="gis-layer-note">
                 <i class="bi bi-info-circle" aria-hidden="true"></i>
                 <p>色阶按当前图层的全县有效网格分布生成。灰色网格表示该指标无值。</p>
@@ -97,7 +122,7 @@
                 <p>下面的数据表和方法信息仍可正常使用。</p>
             </div>
             <div class="gis-north-arrow" aria-hidden="true"><span>N</span><i></i></div>
-            <div class="gis-coordinate-readout" id="gisCoordinateReadout" aria-live="polite">WGS84</div>
+            <div class="gis-coordinate-readout" id="gisCoordinateReadout" aria-live="off">WGS84</div>
             <div class="gis-legend" id="gisLegend" aria-label="地图图例"></div>
         </div>
 
@@ -107,39 +132,40 @@
                 <h2 id="inspectorTitle">网格详情</h2>
             </div>
             <div class="gis-cell-identity" aria-live="polite">
-                <code id="gisCellId">{{ default_cell_id }}</code>
-                <span id="gisCellPosition">116.188991°E · 29.320833°N</span>
+                <code id="gisCellId">待读取</code>
+                <span id="gisCellPosition">待读取</span>
             </div>
             <div class="gis-primary-reading">
                 <div class="gis-primary-label-row">
                     <span id="gisPrimaryLabel">65 岁及以上人口比例</span>
                     <span id="gisPrimaryInfo">{{ metric_info('gis_age65_share') }}</span>
                 </div>
-                <strong id="gisPrimaryValue">15.1%</strong>
+                <strong id="gisPrimaryValue">待读取</strong>
                 <small id="gisPrimaryRank">正在计算全县位置…</small>
             </div>
             <p class="gis-active-definition" id="gisActiveDefinition">ASPECT 模型化 65 岁及以上人口占模型化总人口的比例，仅在正人口支持网格显示。</p>
 
+            <div id="dcDetails" hidden class="dc-details" aria-live="polite"></div>
             <dl class="gis-metric-list" id="gisMetricList">
-                <div><dt><span>Aqua 晴空地表温度</span>{{ metric_info('gis_lst_mean') }}</dt><dd id="gisMetricLst">32.4 °C</dd></div>
-                <div><dt><span>Q3 合格观测</span>{{ metric_info('gis_q3_coverage') }}</dt><dd id="gisMetricCoverage">82 / 448 天</dd></div>
-                <div><dt><span>树木覆盖</span>{{ metric_info('gis_tree_cover') }}</dt><dd id="gisMetricTree">89.7%</dd></div>
-                <div><dt><span>建成区覆盖</span>{{ metric_info('gis_built_up') }}</dt><dd id="gisMetricBuilt">0.0%</dd></div>
-                <div><dt><span>近似永久水域</span>{{ metric_info('gis_permanent_water') }}</dt><dd id="gisMetricWater">6.5%</dd></div>
-                <div><dt><span>平均表面高程</span>{{ metric_info('gis_mean_elevation') }}</dt><dd id="gisMetricElevation">66.5 m</dd></div>
+                <div><dt><span>Aqua 晴空地表温度</span>{{ metric_info('gis_lst_mean') }}</dt><dd id="gisMetricLst">待读取</dd></div>
+                <div><dt><span>Q3 合格观测</span>{{ metric_info('gis_q3_coverage') }}</dt><dd id="gisMetricCoverage">待读取</dd></div>
+                <div><dt><span>树木覆盖</span>{{ metric_info('gis_tree_cover') }}</dt><dd id="gisMetricTree">待读取</dd></div>
+                <div><dt><span>建成区覆盖</span>{{ metric_info('gis_built_up') }}</dt><dd id="gisMetricBuilt">待读取</dd></div>
+                <div><dt><span>近似永久水域</span>{{ metric_info('gis_permanent_water') }}</dt><dd id="gisMetricWater">待读取</dd></div>
+                <div><dt><span>平均表面高程</span>{{ metric_info('gis_mean_elevation') }}</dt><dd id="gisMetricElevation">待读取</dd></div>
             </dl>
 
             <div class="gis-cell-provenance">
                 <h3>空间追溯</h3>
-                <p><span>MODIS tile</span><code id="gisCellTile">h28v06</code></p>
-                <p><span>0-based row / col</span><code id="gisCellRowCol">81 / 156</code></p>
+                <p><span>MODIS tile</span><code id="gisCellTile">待读取</code></p>
+                <p><span>0-based row / col</span><code id="gisCellRowCol">待读取</code></p>
                 <p><span>网格纳入规则</span><strong>中心点在县界内</strong></p>
                 <p><span>当前显示几何</span><strong id="gisCellGeometryMode">正交显示</strong></p>
             </div>
             <div class="gis-cell-actions" aria-label="切换选中网格">
-                <button type="button" id="gisPreviousCell" aria-label="上一个网格"><i class="bi bi-arrow-left"></i></button>
-                <button type="button" id="gisZoomCell"><i class="bi bi-crosshair"></i>定位此格</button>
-                <button type="button" id="gisNextCell" aria-label="下一个网格"><i class="bi bi-arrow-right"></i></button>
+                <button type="button" id="gisPreviousCell" aria-label="上一个网格"><span aria-hidden="true">←</span></button>
+                <button type="button" id="gisZoomCell">定位此格</button>
+                <button type="button" id="gisNextCell" aria-label="下一个网格"><span aria-hidden="true">→</span></button>
             </div>
         </aside>
     </section>
@@ -165,12 +191,12 @@
             <article>
                 <span class="gis-method-index">03</span>
                 <h3>人口与环境协变量 {{ metric_info('gis_age65_share') }}</h3>
-                <p>ASPECT 只展示 65+ 人口比例。WorldCover 展示源像元覆盖权重比例。Copernicus DEM 提供数字表面模型高程。网页读取冻结上游产物，不会在线重新估计这些图层。</p>
+                <p>基础图展示 ASPECT 2020 年 65 岁及以上人口比例。对照图另用估计量分档，便于区分占比高和人数多。WorldCover 展示源像元覆盖权重比例。Copernicus DEM 提供数字表面模型高程。网页读取冻结上游产物，不会在线重新估计这些图层。</p>
             </article>
             <article>
                 <span class="gis-method-index">04</span>
-                <h3>独立失败关闭复核 {{ metric_info('gis_validation') }}</h3>
-                <p>复核程序逐项核对网格全集、460 个日历日期、448 个本地场景、资产完整性及抽样面板重算；硬失败数为 0。程序复核不代表外部机构认证。</p>
+                <h3>基础图层复核 {{ metric_info('gis_validation') }}</h3>
+                <p>基础图层核对了网格全集、460 个日期、448 个本地场景和文件完整性，并抽样重算。程序复核不代表外部机构认证，也不验证路况、真实到达时间或健康结局。</p>
             </article>
         </div>
 
@@ -239,6 +265,10 @@
         </div>
     </section>
 
+    {% if spatial_fusion_available and spatial_fusion_audit %}
+        {% include "partials/duchang_map_method.html" %}
+    {% endif %}
+
     <section class="gis-data-section" aria-labelledby="dataTableTitle">
         <div class="gis-data-section-head">
             <div>
@@ -289,5 +319,8 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='vendor/leaflet/dist/leaflet.js') }}"></script>
+<script type="application/json" id="dcConfig">{{ comparison_config|tojson }}</script>
+<script src="{{ url_for('static', filename='js/duchang-comparison.js') }}"></script>
+<script src="{{ url_for('static', filename='js/duchang-map-ui.js') }}"></script>
 <script src="{{ url_for('static', filename='js/heat-exposure-gis.js') }}"></script>
 {% endblock %}

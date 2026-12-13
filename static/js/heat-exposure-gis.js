@@ -4,6 +4,7 @@
     const app = document.getElementById('heatExposureGisApp');
     if (!app) return;
 
+    const comparison = window.DuchangMapUI;
     const layerOrder = [
         'age65_share_pct',
         'q3_lst_c_mean',
@@ -104,6 +105,8 @@
         boundaryLayer: null,
         selectedLayer: null,
         cellRenderer: null,
+        drawn: new Map(),
+        hover: null,
         countyBounds: null,
         tableRows: [],
         tablePage: 1,
@@ -219,7 +222,7 @@
         const values = state.sortedValues.get(field) || [];
         if (!values.length) return '暂无全县比较值';
         const percentile = Math.max(1, Math.min(100, Math.round(upperBound(values, value) / values.length * 100)));
-        return `位于全县有效网格第 ${percentile} 百分位`;
+        return `在 ${values.length.toLocaleString('zh-CN')} 个有效格中位于第 ${percentile} 百分位`;
     }
 
     function setExpanded(button, panel, expanded, openText, closeText) {
@@ -235,6 +238,7 @@
         url.searchParams.set('layer', state.activeLayer);
         url.searchParams.set('cell', selected.properties.cell_id);
         url.searchParams.set('geometry', state.geometryMode);
+        comparison.query(url);
         window.history.replaceState({}, '', url);
     }
 
@@ -345,7 +349,8 @@
 
             const option = document.createElement('option');
             option.value = field;
-            option.textContent = `${spec.label} · ${compactLayerSources[field] || spec.source}`;
+            option.textContent = spec.short_label;
+            option.title = `${spec.label} · ${compactLayerSources[field] || spec.source}`;
             option.selected = field === state.activeLayer;
             ui.layerSelect.appendChild(option);
         });
@@ -407,6 +412,7 @@
         const spec = state.metadata.layers[state.activeLayer];
         const value = properties[state.activeLayer];
 
+        comparison.inspect(state, properties);
         ui.cellId.textContent = properties.cell_id;
         ui.cellPosition.textContent = `${properties.center_lon_wgs84.toFixed(6)}°E · ${properties.center_lat_wgs84.toFixed(6)}°N`;
         ui.primaryLabel.textContent = spec.label;
@@ -443,33 +449,47 @@
         }).addTo(state.map);
     }
 
-    function bindCellInteractions(feature, layer) {
-        layer.on({
-            click: function () {
-                const index = state.cellById.get(feature.properties.cell_id);
-                selectCell(index);
-            },
-            mouseover: function () {
-                layer.setStyle({color: '#102b49', weight: 1.4, opacity: 1});
-            },
-            mouseout: function () {
-                layer.setStyle(baseCellStyle(feature));
-            }
-        });
-        layer.bindTooltip(function () {
-            return createTooltip(feature.properties);
-        }, {sticky: true, className: 'gis-cell-tooltip', direction: 'top'});
+    function hitIndex(event) {
+        return window.DuchangComparison.indexAt(cellsForDisplay(), event.latlng);
+    }
+
+    function clearHover() {
+        if (!state.hover) return;
+        const {layer, tip} = state.hover;
+        layer.setStyle(baseCellStyle(layer.feature));
+        tip.remove();
+        state.hover = null;
+    }
+
+    function showReading(event) {
+        const index = hitIndex(event);
+        if (index === -1) return clearHover();
+        if (state.hover?.index === index) {
+            state.hover.tip.setLatLng(event.latlng);
+            return;
+        }
+        clearHover();
+        const feature = cellsForDisplay()[index];
+        const layer = state.drawn.get(feature.properties.cell_id);
+        if (!layer) return;
+        layer.setStyle({color: '#102b49', weight: 1.4, opacity: 1});
+        const tip = window.L.tooltip({className: 'gis-cell-tooltip', direction: 'top'})
+            .setLatLng(event.latlng).setContent(createTooltip(feature.properties)).addTo(state.map);
+        state.hover = {index, layer, tip};
     }
 
     function renderCellGeometry() {
         if (!state.map || !window.L) return;
+        clearHover();
+        state.drawn.clear();
         const collection = {type: 'FeatureCollection', features: cellsForDisplay()};
         if (!state.cellLayer) {
             state.cellLayer = window.L.geoJSON(collection, {
                 pane: 'cellPane',
                 renderer: state.cellRenderer,
                 style: baseCellStyle,
-                onEachFeature: bindCellInteractions
+                interactive: false,
+                onEachFeature: (feature, layer) => state.drawn.set(feature.properties.cell_id, layer)
             }).addTo(state.map);
         } else {
             state.cellLayer.clearLayers();
@@ -479,7 +499,7 @@
     }
 
     function selectCell(index, options) {
-        if (index < 0 || index >= state.cells.length) return;
+        if (!Number.isInteger(index) || index < 0 || index >= state.cells.length) return;
         state.selectedIndex = index;
         updateInspector();
         drawSelection();
@@ -490,10 +510,11 @@
     }
 
     function setActiveLayer(field) {
-        if (!state.metadata.layers[field]) return;
+        if (!layerOrder.includes(field) || !state.metadata.layers[field]) return;
         closeMetricPopovers(true);
+        clearHover();
         state.activeLayer = field;
-        ui.mapLayerTitle.textContent = state.metadata.layers[field].label;
+        ui.mapLayerTitle.textContent = state.metadata.layers[field].short_label;
         ui.layerSelect.value = field;
         ui.layerButtons.querySelectorAll('.gis-layer-button[data-layer]').forEach((button) => {
             const active = button.dataset.layer === field;
@@ -539,6 +560,10 @@
         state.map.getPane('boundaryPane').style.zIndex = 420;
         state.map.createPane('selectionPane');
         state.map.getPane('selectionPane').style.zIndex = 440;
+        // 绘制与选择分离，边界和高亮层不拦截地图点击。
+        for (const name of ['cellPane', 'selectionPane', 'boundaryPane']) {
+            state.map.getPane(name).style.pointerEvents = 'none';
+        }
 
         state.boundaryLayer = L.geoJSON(state.boundary, {
             pane: 'boundaryPane',
@@ -553,16 +578,22 @@
             }
         }).addTo(state.map);
 
-        state.cellRenderer = L.canvas({padding: .5, tolerance: 6, pane: 'cellPane'});
+        state.cellRenderer = L.canvas({padding: .5, tolerance: 0, pane: 'cellPane'});
         renderCellGeometry();
 
         state.countyBounds = state.boundaryLayer.getBounds();
         state.map.fitBounds(state.countyBounds, {padding: [28, 28]});
         state.map.setMaxBounds(state.countyBounds.pad(.35));
-        L.control.scale({position: 'bottomleft', imperial: false, maxWidth: 110}).addTo(state.map);
+        L.control.scale({position: 'bottomright', imperial: false, maxWidth: 110}).addTo(state.map);
         const attribution = L.control.attribution({position: 'bottomright', prefix: false}).addTo(state.map);
         attribution.addAttribution('NASA · ASPECT · ESA · Copernicus · geoBoundaries');
+        state.map.on('click', function (event) {
+            clearHover();
+            selectCell(hitIndex(event));
+        });
+        state.map.on('movestart zoomstart mouseout', clearHover);
         state.map.on('mousemove', function (event) {
+            showReading(event);
             ui.coordinateReadout.textContent = `${event.latlng.lng.toFixed(5)}°E · ${event.latlng.lat.toFixed(5)}°N · WGS84 · ${geometryReadoutLabel()}`;
         });
         state.map.on('mouseout', function () {
@@ -735,6 +766,7 @@
         if (state.cellById.size !== state.cells.length) {
             throw new Error('GeoJSON cell ID 存在重复');
         }
+        comparison.install(state, layerOrder, setActiveLayer, selectCell);
         state.rectifiedCells = state.cells.map(rectifiedFeature);
         state.tableRows = state.cells.slice();
 
@@ -749,7 +781,7 @@
         const requestedLayer = parameters.get('layer');
         const requestedCell = parameters.get('cell') || app.dataset.defaultCell;
         const requestedGeometry = parameters.get('geometry');
-        if (requestedLayer && state.metadata.layers[requestedLayer]) state.activeLayer = requestedLayer;
+        if (layerOrder.includes(requestedLayer) && state.metadata.layers[requestedLayer]) state.activeLayer = requestedLayer;
         if (state.cellById.has(requestedCell)) state.selectedIndex = state.cellById.get(requestedCell);
         state.geometryMode = geometryModes.has(requestedGeometry)
             ? requestedGeometry
@@ -761,7 +793,7 @@
         bindInterfaceEvents();
         updateInspector();
         syncGeometryControls();
-        ui.mapLayerTitle.textContent = state.metadata.layers[state.activeLayer].label;
+        ui.mapLayerTitle.textContent = state.metadata.layers[state.activeLayer].short_label;
         ui.statCellCount.textContent = state.metadata.spatial_definition.county_center_cells.toLocaleString('zh-CN');
         ui.statPopulationCells.textContent = state.metadata.spatial_definition.positive_population_support_cells.toLocaleString('zh-CN');
         ui.statQ3Days.textContent = state.metadata.quality_summary.q3_valid_cell_days.toLocaleString('zh-CN');
@@ -769,18 +801,17 @@
         ui.statScenes.textContent = state.metadata.study_period.local_frozen_scenes.toLocaleString('zh-CN');
         ui.buildTimestamp.textContent = `GeoJSON 构建：${state.metadata.generated_at_utc} · schema ${state.metadata.schema_version}`;
         initializeMap();
+        comparison.markerToggle(state);
         updateUrl();
     }
 
-    fetch(app.dataset.geojsonUrl, {headers: {'Accept': 'application/geo+json, application/json'}})
-        .then(function (response) {
-            if (!response.ok) throw new Error(`GeoJSON HTTP ${response.status}`);
-            return response.json();
-        })
+    Promise.resolve().then(() => comparison.load(app.dataset.geojsonUrl))
         .then(initializeData)
         .catch(function (error) {
             ui.mapLoading.hidden = true;
             ui.mapFallback.hidden = false;
+            const controls = document.getElementById('dcScenario');
+            if (controls) controls.hidden = true;
             ui.mapFallback.querySelector('strong').textContent = 'GIS 数据载入失败';
             ui.mapFallback.querySelector('p').textContent = '地图和网格数据表已停止使用，请稍后重试。';
             ui.layerSelect.disabled = true;
