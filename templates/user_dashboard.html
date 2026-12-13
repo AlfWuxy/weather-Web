@@ -152,7 +152,7 @@
                         <span>天气行动参考 {{ metric_info('heat_risk_score', heat_context) }}</span>
                         <strong class="{{ risk_score_class }}">
                             {% if risk_score is not none %}
-                                <span class="yl-count" data-target="{{ risk_score }}" data-decimals="0">{{ risk_score }}</span>
+                                <span class="yl-count" data-target="{{ risk_score }}" data-decimals="1">{{ risk_score }}</span>
                             {% else %}
                                 --
                             {% endif %}
@@ -166,13 +166,16 @@
                         <span>低</span><span>中</span><span>高</span>
                     </div>
                     {% endif %}
+                    {% if heat_result and heat_result.wind_note and risk_score is not none %}
+                    <p class="yl-risk-label">{{ heat_result.wind_note }}</p>
+                    {% endif %}
                     <div class="yl-risk-label">
                         {% if risk_level in ['high', 'extreme'] %}
                             高风险，优先执行今日行动
                         {% elif risk_level == 'medium' %}
                             中等风险，提前准备更稳
-                        {% elif not dashboard_heat_action_ready %}
-                            风险数据不足
+                        {% elif risk_score is none %}
+                            暂无可核实的综合分，请查看各项天气提示
                         {% else %}
                             当前行动分较低，请同时查看独立天气提示
                         {% endif %}

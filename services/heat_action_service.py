@@ -30,6 +30,7 @@ class HeatActionService:
         temp = observed_temperature(data, now)
         low, high = daily_extremes(data, now)
         humidity = measurement(data.get('humidity'), 0, 100) if temp is not None else None
+        speed = wind_speed_ms(data) if temp is not None else None
         streak_days = self._parse_non_negative_int(consecutive_hot_days) if high is not None else None
         notice = heat_notice(data, now)
         outdoor = outdoor_notices(data, now)
@@ -42,7 +43,7 @@ class HeatActionService:
         cold_active = bool(outdoor.get('cold'))
         missing = [
             name for name, value in (
-                ('temperature', temp), ('humidity', humidity), ('temperature_min', low),
+                ('temperature', temp), ('humidity', humidity), ('wind_speed', speed), ('temperature_min', low),
                 ('temperature_max', high), ('consecutive_hot_days', streak_days),
             ) if value is None
         ]
@@ -50,6 +51,8 @@ class HeatActionService:
             'status': 'unavailable',
             'degraded': True,
             'missing_fields': missing,
+            'wind_note': ('风速或单位未核实，不能计算无辐射体感和风寒。'
+                          + ('热指数仅供阴凉、轻风条件参考。' if hi['domain_valid'] else '')) if speed is None else None,
             'night_min_status': 'missing' if low is None else 'ok',
             'streak_status': 'missing' if streak_days is None else 'minimum' if streak_days else 'not_reached',
             'risk_level': 'unavailable',
@@ -94,7 +97,7 @@ class HeatActionService:
         # 未经按日核验的历史数组不启用 EHF 或日际变异分量。研究入口可显式计算。
         layer1 = compute_layer1_weather_hazard(
             temp_c=temp, tmax_c=high, tmin_c=low, rh_pct=humidity,
-            wind_ms=wind_speed_ms(data),
+            wind_ms=speed,
             aqi=data.get('aqi') if air_ok else None, pm25=data.get('pm25') if air_ok else None,
             air_quality_available=air_ok,
         )
@@ -131,7 +134,7 @@ class HeatActionService:
         result.update(
             status='ok' if not missing else 'degraded',
             degraded=bool(missing),
-            risk_level=self._risk_level_from_score(score),
+            risk_level=self._risk_level_from_score(hazard * 100.0),
             risk_score=score,
             risk_score_norm=round(hazard, 3),
             thermal_mode=layer1['thermal_mode'],
@@ -143,7 +146,7 @@ class HeatActionService:
 
     @staticmethod
     def _factor_scores(result, contributions, data):
-        """解释用封顶前各项分值，最高项、平均项及协同项与计算同源。"""
+        """解释用封顶前各项分值，最高项、固定权重项及协同项与计算同源。"""
         layer1 = result['layer1_hazard']
 
         def degrees(val):

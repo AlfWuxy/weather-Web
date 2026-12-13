@@ -185,6 +185,25 @@ def _hourly_peak(data, now):
     return max(peaks, default=None)
 
 
+def feels_hot_detail(t, humidity, speed):
+    """核对同一时刻的体感。只作站内提示，绝不把空气温度的预报名称套到体感上。"""
+    from core.normalization import apparent_temperature_c, rothfusz_heat_index_c
+
+    if t is None or t >= HOT_DAY_C:
+        return None
+    apparent = apparent_temperature_c(t, humidity, speed)
+    if apparent is not None:
+        if apparent >= HOT_DAY_C:
+            return f'气温 {t:g}°C，无辐射体感约 {apparent:.1f}°C'
+        return None
+    hi = rothfusz_heat_index_c(t, humidity)
+    if hi['domain_valid'] and hi['heat_index_c'] >= HOT_DAY_C:
+        return f"气温 {t:g}°C，阴凉轻风下热指数约 {hi['heat_index_c']:.1f}°C"
+    if hi['reason'] == 'outside_display_range':
+        return f'气温 {t:g}°C，温湿组合超出热指数显示范围'
+    return None
+
+
 def heat_notice(data, at=None):
     """实况、日预报、未来小时分别校验。35°C 是站内提示参考线。"""
     now = utcnow() if at is None else parse_stamp(at)
@@ -198,13 +217,18 @@ def heat_notice(data, at=None):
         signals.append(f'实况 {stamp:%m月%d日 %H:%M} 为 {t:g}°C')
     if high is not None and high >= HOT_DAY_C:
         signals.append(f'今日预报最高 {high:g}°C')
+    extra = feels_hot_detail(t, measurement(data.get('humidity'), 0, 100), wind_speed_ms(data)) if t is not None else None
+    context = ''
+    if extra:
+        stamp = parse_stamp(data['observed_at']).astimezone(LOCAL)
+        context = f'实况 {stamp:%m月%d日 %H:%M} {extra}。'
     if signals:
-        return '，'.join(signals) + '，达到站内高温参考线。出门前请核对往返时段的气温。'
+        return context + '，'.join(signals) + '，达到站内高温参考线。出门前请核对往返时段的气温。'
     peak = _hourly_peak(data, now)
     if peak:
         value, when = peak
-        return f'小时预报中，{when.astimezone(LOCAL):%m月%d日 %H:%M} 可能达到 {value:g}°C。请核对外出时段。'
-    return None
+        return context + f'小时预报中，{when.astimezone(LOCAL):%m月%d日 %H:%M} 可能达到 {value:g}°C。请核对外出时段。'
+    return context + '请核对往返时段的体感、日晒和休息条件。' if context else None
 
 
 def outdoor_notices(data, at=None):

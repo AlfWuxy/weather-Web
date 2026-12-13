@@ -49,12 +49,7 @@ EXTERNAL_GOALPOSTS: dict[str, dict[str, Any]] = {
     'air_pm25': {'low': DUCHANG_AIR_PM25_LOW, 'high': DUCHANG_AIR_PM25_HIGH, 'invert': False},
     'ehf_severity': {'low': 0.0, 'high': DUCHANG_EHF_P85, 'invert': False},
     'diurnal_dose': {'low': 0.45, 'high': 1.85, 'invert': False},
-    'spatial_lst_c': {'low': 28.0, 'high': 36.0, 'invert': False},
-    'spatial_built_up_pct': {'low': 0.0, 'high': 60.0, 'invert': False},
-    'spatial_age65_share_pct': {'low': 5.0, 'high': 30.0, 'invert': False},
-    'spatial_tree_cover_pct': {'low': 0.0, 'high': 60.0, 'invert': False},
-    'spatial_e2sfca': {'low': 0.0, 'high': 1.0, 'invert': False},
-    'spatial_pop_proxy': {'low': 0.0, 'high': 100.0, 'invert': False},
+    # 两张历史图的刻度统一维护在 core.spatial_comparison，不向旧代理提供第二组边界。
 }
 
 _PHYSICAL_BOUNDS = {
@@ -539,20 +534,25 @@ def compute_layer1_weather_hazard(
 
     vals = list(components.values())
     max_comp = max(vals)
-    mean_comp = sum(vals) / len(vals)
     synergy = 0.0
     if h_heat is not None and h_night is not None and h_heat >= 0.25 and h_night >= 0.25:
         synergy = 0.15 * min(h_heat, h_night)
 
-    h_t = _clip(0.65 * max_comp + 0.35 * mean_comp + synergy, 0.0, 1.0)
-    # 解释与计算共用系数。并列最大值均分最大项，协同项单列，封顶前单位为分量。
+    # 业务页各有四项。按已知项的固定权重计入，缺空气或日极值不可放大其余项。
+    # 研究接口可同时输入空气和日际变温。两者都在时取最强四项，边界并列均分。
+    # 不用整组可用项个数作分母，否则补一条低污染读数反而会消除高温信号。
+    limit = min(4, len(vals))
+    cutoff = sorted(vals, reverse=True)[limit - 1]
+    fraction_at_cutoff = (limit - sum(v > cutoff for v in vals)) / vals.count(cutoff)
     maxima = vals.count(max_comp)
-    contributions = {
-        k: 0.35 * val / len(vals) + (0.65 * val / maxima if val == max_comp else 0.0)
-        for k, val in components.items()
-    }
+    contributions = {}
+    for name, value in components.items():
+        weight = 1. if value > cutoff else fraction_at_cutoff if value == cutoff else 0.
+        contributions[name] = value * (.35 / 4 * weight + (.65 / maxima if value == max_comp else 0.))
     if synergy:
         contributions['synergy'] = synergy
+    before_cap = math.fsum(contributions.values())
+    h_t = _clip(before_cap, 0., 1.)
     return {
         'status': 'ok',
         'H_t': h_t,
@@ -567,6 +567,10 @@ def compute_layer1_weather_hazard(
         'cold_reference_c': t_for_cold,
         'wind_chill_c': chill,
         'contributions_before_cap': contributions,
+        'before_cap': before_cap,
+        'aggregation': 'max_plus_four_fixed_terms',
+        'unavailable_components': [key for key in ('heat', 'cold', 'night', 'variability' if is_forecast else 'air')
+                                   if key not in components],
         'radiation_mode': 'absent_in_qweather',
         'apparent_temperature_c': apt,
         'tv_0_1': tv,
@@ -621,6 +625,9 @@ def build_hourly_weights(
                 for h, val in enumerate(vals):
                     rel = (val - t_min) / span
                     shape_boost = (1.0 - rel) if season_norm == 'cold' else rel
+                    if season_norm == 'mild':
+                        # 个人作息基线同时保留两端，不在 5°C 或 8°C 切换整日权重。
+                        shape_boost = abs(2.0 * rel - 1.0)
                     raw[h] *= 0.75 + 0.50 * shape_boost
 
     total = sum(raw)
@@ -985,7 +992,8 @@ def compute_layer3_vulnerability(
     if season_norm == 'auto':
         h_h = _finite_float(h_heat, bounds=(0.0, 1.0)) or 0.0
         h_c = _finite_float(h_cold, bounds=(0.0, 1.0)) or 0.0
-        v_med_physio = cold_med if h_c > h_h else warm_med
+        # 两个方向各自受对应信号限制。加强一侧不能清除另一侧已经出现的准备项。
+        v_med_physio = max(min(warm_med, h_h), min(cold_med, h_c))
     elif season_norm == 'cold':
         v_med_physio = cold_med
     elif season_norm == 'all':
@@ -1009,6 +1017,9 @@ def compute_layer3_vulnerability(
         'phys_assessed': phys_assessed,
         'v_med': v_med,
         'v_med_physio': v_med_physio,
+        'med_warm_reference': warm_med,
+        'med_cold_reference': cold_med,
+        'med_weather_limited': season_norm == 'auto',
         'v_med_prep': 0.0,
         'med_prep_used_in_score': False,
         'med_input_needs_review': needs_review,
@@ -1092,6 +1103,8 @@ def _validate_three_weights(weights: Sequence[float]) -> tuple[float, float, flo
         raise ValueError('Layer 5 各权重必须为正有限数')
     w_vals = [float(w) for w in parsed if w is not None]
     total = sum(w_vals)
+    if not math.isfinite(total):
+        raise ValueError('Layer 5 权重总和超界')
     return (w_vals[0] / total, w_vals[1] / total, w_vals[2] / total)
 
 
@@ -1106,8 +1119,9 @@ def _compute_layer5_geometric_score(
         return None, None, None
     e_f = _finite_float(e_dim, bounds=(0.0, 1.0))
     v_f = _finite_float(v_dim, bounds=(0.0, 1.0))
-    e_val = 0.0 if e_f is None else e_f
-    v_val = 0.0 if v_f is None else v_f
+    if e_f is None or v_f is None:
+        return None, None, None
+    e_val, v_val = e_f, v_f
 
     w_h, w_e, w_v = _validate_three_weights(weights)
     g_min = (0.30 ** w_h) * (0.40 ** w_e) * (0.40 ** w_v)
@@ -1146,6 +1160,7 @@ def compute_layer5_aps(
     return {
         'status': 'ok',
         'aps_score': round(score_100, 2),
+        'aps_score_raw': score_100,
         'geometric_index': g_val,
         'geometric_min': g_min,
         'physical_floor_100': round(85.0 * float(h_t), 2),
@@ -1173,10 +1188,10 @@ def compute_layer5_sys_prep(
 ) -> dict[str, Any]:
     """Layer 5 医疗系统与社区提前备勤触发评分（SysPrep ∈ [0, 100]，严禁混入个人档案）。"""
     s_sys_val = _finite_float(s_sys, bounds=(0.0, 1.0))
-    if s_sys_val is None and p_surge is not None:
+    if s_sys is None and p_surge is not None:
         p_f = _finite_float(p_surge, bounds=(0.0, 1.0))
-        lcc_f = _finite_float(lcc, bounds=(0.0, 1.0)) or 0.0
-        if p_f is not None:
+        lcc_f = _finite_float(lcc, bounds=(0.0, 1.0))
+        if p_f is not None and lcc_f is not None:
             s_sys_val = _clip(0.70 * p_f + 0.30 * lcc_f, 0.0, 1.0)
 
     score_100, g_val, g_min = _compute_layer5_geometric_score(h_t, e_pop_tilde, s_sys_val, weights)

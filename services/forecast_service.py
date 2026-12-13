@@ -142,7 +142,8 @@ class ForecastService:
         raw = layer.get('components') or {}
         synergy = 100 * layer.get('synergy_bonus', 0)
         mode = layer['air_quality_mode']
-        level = '未知' if score is None else '高' if score >= 70 else '中' if score >= 45 else '低'
+        value = layer.get('H_t')
+        level = '未知' if value is None else '高' if value >= .70 else '中' if value >= .45 else '低'
 
         def used(value, source):
             return dict(used_value=value, imputed=False, source=source if value is not None else 'unavailable')
@@ -152,8 +153,7 @@ class ForecastService:
         return {
             'status': layer['status'], 'reason': layer.get('reason'),
             'level': level, 'score': score, 'final_score': score, 'H_t': layer.get('H_t'),
-            'pre_clip_score': (round(65 * max(raw.values()) + 35 * sum(raw.values()) / len(raw) + synergy, 2)
-                               if raw else None),
+            'pre_clip_score': round(100 * layer['before_cap'], 2) if raw else None,
             'synergy_bonus': round(synergy, 2), 'air_quality_mode': mode, 'pm25_source': mode,
             'pm25_proxy': pm25 if mode == 'observed' else None,
             'normalized_components': raw,

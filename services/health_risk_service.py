@@ -19,7 +19,7 @@ from core.constants import (
 )
 from core.db_models import Community
 from core.heat_inputs import (
-    daily_extremes, measurement, observed_temperature, parse_stamp, recent, trusted, verified_air, wind_speed_ms,
+    daily_extremes, feels_hot_detail, measurement, observed_temperature, parse_stamp, recent, trusted, verified_air, wind_speed_ms,
 )
 from core.normalization import (
     checked_medication_codes,
@@ -28,6 +28,7 @@ from core.normalization import (
     compute_layer3_vulnerability,
     compute_layer5_aps,
     evaluate_fan_safety_quadrant,
+    wind_chill_c,
 )
 from core.time_utils import utcnow
 from core.weather import (
@@ -51,6 +52,7 @@ _HOLD_MESSAGES = {
     'age_unknown': '请核对年龄后再评估。取药和储运安排仍可先核对。',
     'invalid_screening': '请核对这次筛查的每一项选择。',
     'invalid_profile': '请核对健康档案中的选项。',
+    'incomplete_components': '本次评估的资料不完整，请先核对已知的天气和准备事项。',
     'mock_weather_rejected': '当前没有可核实的实况，暂不评分。',
     'missing_or_invalid_weather': '天气正在更新，本次评估暂未完成。取药和储运安排仍可先核对。',
 }
@@ -218,12 +220,9 @@ class HealthRiskService:
         # 户外时长和净工作时长都只供安排使用，不能由分钟推定逐时劳动强度。
         agri_summary = extract_closed_agricultural_exposure_summary(user_id=profile['user_id'])
         hourly = self._hourly_exposure(weather_data)
-        layer2 = compute_layer2_exposure_modulation(
-            season=season,
-            hourly_temps=hourly['temperatures_by_hour'],
-            indoor_cooling_code=profile['indoor_cooling_code'],
-            indoor_heating_code=profile['indoor_heating_code'],
-            sleep_deficit_3d=self._map_screening_sleep_deficit(screening_data['sleep_quality']),
+        layer2 = self._exposure_layer(
+            profile, hourly['temperatures_by_hour'], screening_data['sleep_quality'],
+            heat=max(h_heat, comp.get('night', 0.)), cold=h_cold,
         )
         layer2.update(hourly)
         layer2['agriculture_duration_used_as_intensity'] = False
@@ -232,17 +231,22 @@ class HealthRiskService:
         layer2['sleep_basis'] = 'single_self_report' if screening_data['sleep_quality'] else 'unavailable'
         layer3 = self._medication_layer(
             profile, self._compute_orthogonal_v_phys(profile, screening_data),
-            season='auto', h_heat=h_heat, h_cold=h_cold,
+            season='auto', h_heat=max(h_heat, comp.get('night', 0.)), h_cold=h_cold,
         )
-        e_tilde, v_i = layer2['E_tilde'], layer3['V_i']
+        e_tilde, v_i = layer2.get('E_tilde'), layer3.get('V_i')
         layer5 = compute_layer5_aps(h_t=h_t, e_tilde=e_tilde, v_i=v_i, cap_severity=weather['cap_severity'])
+        if layer5.get('status') != 'ok':
+            return self._preparation_only(
+                profile, 'incomplete_components', screening_data, weather=weather, season=season,
+                agriculture=agri_summary, forward_peak=hourly.get('forward_peak'),
+            )
         # 沿用原始值分档后的结果，不把显示舍入后的值再送回门槛。
         cap_gate = {
             key: layer5[key] for key in
             ('status', 'score_tier', 'cap_tier', 'cap_severity', 'final_tier', 'cap_upgraded')
         }
         aps = layer5['aps_score']
-        level = self._resolve_aps_risk_level(aps, cap_gate['final_tier'])
+        level = self._resolve_aps_risk_level(layer5['aps_score_raw'], cap_gate['final_tier'])
 
         community = self._build_community_context(profile['community'])
         # 只有新鲜且通过验证的空气实况可供开窗提示、慢病参考和主评分共用。
@@ -273,8 +277,10 @@ class HealthRiskService:
             limitations.append('缺少可核实的空气质量实况，空气项未计入。')
         if hourly['hourly_status'] != 'verified_hourly':
             limitations.append('没有完整的逐时资料，时段权重按常规作息估算。')
-        if layer1.get('thermal_mode') == 'dry_bulb_only':
-            limitations.append('温湿度或风速资料不全，热暴露只参考气温。')
+        if weather['humidity'] is None:
+            limitations.append('湿度资料不全，未计算无辐射体感温度或热指数。')
+        if weather['wind_speed_ms'] is None:
+            limitations.append('风速或单位资料不全，未计算无辐射体感温度或风寒。')
         if screening is None:
             limitations.append('未提交本次自评，未使用筛查项。')
         if layer3['med_input_needs_review']:
@@ -358,6 +364,29 @@ class HealthRiskService:
             'model_version': self.model_version,
         }
 
+    def _exposure_layer(self, profile, temperatures, sleep, *, heat, cold):
+        """固定中性作息基线，按有证据的冷热条件分别核对额外准备需要。"""
+        options = dict(hourly_temps=temperatures, sleep_deficit_3d=self._map_screening_sleep_deficit(sleep))
+        baseline = compute_layer2_exposure_modulation(season='mild', **options)
+        ref = baseline.get('E_tilde')
+        if ref is None:
+            return baseline
+        extra = {}
+        for season, signal, key in (('warm', heat, 'indoor_cooling_code'), ('cold', cold, 'indoor_heating_code')):
+            if signal <= 0 or (profile.get(key) in (None, 'unknown') and temperatures is None):
+                continue
+            scenario = compute_layer2_exposure_modulation(season=season, **options, **{key: profile[key]})
+            if scenario.get('E_tilde') is None:
+                return scenario
+            # 只计超出常规基线的部分，上限是对应信号，不给未经核实的防护效果减分。
+            extra[season] = min(signal, max(0., scenario['E_tilde'] - ref))
+        adjusted = ref + max(extra.values(), default=0.)
+        result = dict(baseline, E_tilde=adjusted, exposure_score=adjusted, routine_baseline=ref,
+                      hourly_weight_basis='mild', additional_exposure=extra)
+        if adjusted > ref:
+            result['exposure_mode'] = 'personalized_modulation'
+        return result
+
     @staticmethod
     def _medication_layer(profile, v_phys, **options):
         return compute_layer3_vulnerability(
@@ -386,13 +415,16 @@ class HealthRiskService:
             reason = 'invalid_profile'
         return self._preparation_only(profile, reason, answers)
 
-    def _preparation_only(self, profile, reason, screening=None):
+    def _preparation_only(self, profile, reason, screening=None, *, weather=None, season='unknown',
+                          agriculture=None, forward_peak=None):
         """资料不全时不补年龄、天气、缺答或药物信息，保留有依据的独立安排。"""
         layer3 = self._medication_layer(profile, None, season='all')
         checklist = self.build_routine_and_medication_preparedness(
-            profile=profile, weather=None, season_mode='unknown', layer3=layer3,
+            profile=profile, weather=weather, season_mode=season, layer3=layer3,
         )
-        recommendations = self._compose_recommendations(checklist, {}, screening or {}, {})
+        recommendations = self._compose_recommendations(
+            checklist, weather or {}, screening or {}, agriculture or {}, forward_peak,
+        )
         return {
             **self._no_score('unavailable', reason, _HOLD_MESSAGES[reason]),
             'preparedness_checklist': checklist,
@@ -953,8 +985,15 @@ class HealthRiskService:
         hot_hour = forward_peak and forward_peak['temperature'] >= 35
         cold_now = weather.get('temperature') is not None and weather['temperature'] <= 5
         cold_today = weather.get('temperature_min') is not None and weather['temperature_min'] <= 5
-        if hot_now or hot_today or hot_hour:
+        current = weather.get('temperature')
+        wind = weather.get('wind_speed_ms')
+        feels_hot = feels_hot_detail(current, weather.get('humidity'), wind)
+        chill = wind_chill_c(current, wind)
+        feels_cold = chill is not None and chill <= 5 and chill < current
+        if hot_now or hot_today or hot_hour or feels_hot:
             details = []
+            if feels_hot:
+                details.append('现在' + feels_hot)
             if hot_now:
                 details.append(f"现在气温 {weather['temperature']:g}°C")
             if hot_today:
@@ -962,11 +1001,20 @@ class HealthRiskService:
             if hot_hour:
                 stamp = datetime.fromisoformat(forward_peak['time'])
                 details.append(f"{stamp:%m月%d日 %H:%M} 预报 {forward_peak['temperature']:g}°C")
-            title = '当前高温' if hot_now else '今天的高温' if hot_today else '出门时段'
+            title = '当前高温' if hot_now else '今天的高温' if hot_today else '当前体感' if feels_hot else '出门时段'
             add(title, '，'.join(details) + '。请和家人核对去程和回程，尽量避开高温时段。', 'high')
-        if cold_now or cold_today:
-            signal = f"现在气温 {weather['temperature']:g}°C" if cold_now else f"今天预报最低 {weather['temperature_min']:g}°C"
-            add('当前低温' if cold_now else '今天的低温', signal + '。请核对往返时的风力和接送安排。', 'high')
+        if cold_now or cold_today or feels_cold:
+            details = []
+            if cold_now or feels_cold:
+                details.append(f"现在气温 {current:g}°C")
+            if feels_cold:
+                details.append(f'风寒体感约 {chill:.1f}°C')
+            if cold_today:
+                details.append(f"今天预报最低 {weather['temperature_min']:g}°C")
+            title = '当前低温' if cold_now else '当前风寒' if feels_cold else '今天的低温'
+            add(title, '，'.join(details) + '。请核对往返时的风力和接送安排。', 'high')
+        if wind is not None and wind > 10:
+            add('出行风力', f'实况风速 {wind:.1f} m/s。请核对当地大风预警和沿途情况。', 'high')
         if screening.get('outdoor_exposure') == 'high':
             add('长时间在户外', '今天在户外超过 3 小时。请核对途中休息的地方，和家人约好联系时间。')
         if screening.get('medication_adherence') in ('partial', 'poor'):
@@ -980,7 +1028,9 @@ class HealthRiskService:
             add('农活安排', f'本人今天的计划净工作时间{duration} 分钟。请核对开工和结束时的天气、休息条件和换人安排。')
 
         for item in preparedness['items']:
-            if item['code'].startswith('OUTING_') and (hot_now or hot_today or hot_hour or cold_now or cold_today):
+            if item['code'].startswith('OUTING_') and (
+                hot_now or hot_today or hot_hour or cold_now or cold_today or feels_cold or feels_hot
+            ):
                 continue
             add(item['category'], item['message'], item['priority'])
 

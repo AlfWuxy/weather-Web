@@ -280,3 +280,26 @@ def test_family_form_rejects_bad_codes_without_echo_or_overwriting_previous(
     db_session.refresh(person)
     assert json.loads(FamilyMemberProfile.query.filter_by(member_id=person.id).one().medication_class_codes) == ['NONE']
     assert FamilyMemberProfile.query.filter_by(member_id=person.id).one().medications == '历史补充记录'
+
+
+@pytest.mark.parametrize('layer,key', [
+    ('compute_layer2_exposure_modulation', 'E_tilde'),
+    ('compute_layer3_vulnerability', 'V_i'),
+])
+def test_partial_component_keeps_hot_weather_and_stops_new_score(
+    authenticated_client, owner, db_session, sources, monkeypatch, layer, key,
+):
+    from services import health_risk_service
+
+    original = getattr(health_risk_service, layer)
+
+    def missing(*args, **kwargs):
+        return dict(original(*args, **kwargs), **{key: None})
+
+    monkeypatch.setattr(health_risk_service, layer, missing)
+    sources['weather'].return_value = observation(temperature=36), None
+    page = authenticated_client.post(SELF, data=ANSWERS, follow_redirects=True)
+    assert page.status_code == 200
+    assert '本次评估的资料不完整' in page.text and '现在气温 36°C' in page.text
+    assert 'id="assessment-evidence"' not in page.text
+    assert HealthRiskAssessment.query.count() == 0

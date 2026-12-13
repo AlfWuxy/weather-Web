@@ -301,7 +301,12 @@ def weather_source_label(weather_data):
 
 
 def _finite_weather_value(weather_data, field):
-    return measurement(_weather_field(weather_data, field), *_WEATHER_VALUE_RANGES[field])
+    value = _weather_field(weather_data, field)
+    low, high = _WEATHER_VALUE_RANGES[field]
+    if field == 'wind_speed' and _weather_field(weather_data, 'wind_speed_unit') == 'km/h':
+        # 单位一致再做物理范围筛查。实际体感统一用 wind_speed_ms 解析并检查双字段。
+        high *= 3.6
+    return measurement(value, low, high)
 
 
 def is_live_observational_weather(weather_data):

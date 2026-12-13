@@ -324,6 +324,18 @@ def test_layer5_aps_sys_prep_and_cap_idempotent_gate():
     assert g_high['cap_upgraded'] is False
 
 
+@pytest.mark.parametrize('missing', [None, float('nan'), True, -0.1, 1.01])
+def test_priority_does_not_impute_zero_for_invalid_components(missing):
+    for keys in ((missing, .8, .9), (.8, missing, .9), (.8, .9, missing)):
+        a = normalization.compute_layer5_aps(*keys)
+        b = normalization.compute_layer5_sys_prep(*keys)
+        assert a['status'] == b['status'] == 'unavailable'
+        assert a['aps_score'] is b['sys_prep_score'] is None
+    assert normalization.compute_layer5_sys_prep(.8, .9, p_surge=.8, lcc=missing)['status'] == 'unavailable'
+    assert normalization.compute_layer5_sys_prep(.8, .9, p_surge=.8, lcc=0.)['status'] == 'ok'
+    assert normalization.compute_layer5_sys_prep(.8, .9, s_sys=-1, p_surge=.8, lcc=.5)['status'] == 'unavailable'
+
+
 def test_spatial_water_adjustment_dual_axis_and_leave_one_out_stability():
     cells = [
         {

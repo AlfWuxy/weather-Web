@@ -52,7 +52,7 @@ def test_transparency_page_renders_formula_index(client):
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '每一个风险数字都应该能被解释' in body
-    assert 'H = min(1, 0.65×最大分量 + 0.35×平均分量 + 昼夜叠加项)' in body
+    assert 'H = min(1, 0.65×最大分量 + 0.0875×已知分量之和 + 昼夜叠加项)' in body
     assert '缺失时按 0 天' not in body
     assert 'id="aps-exploratory-score"' in body
     assert 'id="sys-prep-score"' in body

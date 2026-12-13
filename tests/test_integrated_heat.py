@@ -416,3 +416,65 @@ def test_incomplete_short_code_page_retains_notice_and_help_without_stale_grade(
     assert 'class="elder-help-form"' in body and 'id="btnShowChecklist"' in body
     assert 'data-heat-risk-score=' not in body
     assert 'id="heatRiskAdjust"' not in body
+
+
+def test_low_optional_air_or_night_does_not_dilute_the_peak():
+    for temp in range(24, 40):
+        readings = dict(temp_c=temp, tmax_c=max(28, temp), rh_pct=85., wind_ms=2.)
+        current = compute_layer1_weather_hazard(**readings)
+        day = compute_layer1_weather_hazard(**readings, tmin_c=20.)
+        clean = compute_layer1_weather_hazard(**readings, tmin_c=20., aqi=50, pm25=10, air_quality_available=True)
+        assert current['H_t'] == day['H_t'] == clean['H_t']
+        assert current['unavailable_components'] == ['night', 'air']
+        assert 'air' not in day['components']
+        assert clean['components']['air'] == 0
+    with_air = evaluate(sample(temperature=37, temperature_max=39, temperature_min=22, humidity=20, wind_speed=2))
+    no_air = evaluate(sample(temperature=37, temperature_max=39, temperature_min=22, humidity=20,
+                             wind_speed=2, air_quality_available=False))
+    assert with_air['risk_score'] == no_air['risk_score']
+    assert with_air['risk_level'] == no_air['risk_level']
+
+
+def test_four_term_budget_and_formula_alignment_even_with_five_inputs():
+    # 离线接口允许五项同时出现。四项之外不额外占用份额，同值按比例平分。
+    for high, low, before, air in product((10, 34, 40), (-5, 5, 24, 27), (10, 26, 35), (50, 90, 230)):
+        if high < low:
+            continue
+        layer = compute_layer1_weather_hazard(temp_c=33, tmax_c=high, tmin_c=low, rh_pct=70,
+                                              prev_tmax_c=before, prev_tmin_c=5,
+                                              aqi=air, pm25=12, air_quality_available=True)
+        values = sorted(layer['components'].values(), reverse=True)
+        assert len(values) == 5
+        calculated = .65 * values[0] + .0875 * sum(values[:4]) + layer['synergy_bonus']
+        assert layer['before_cap'] == pytest.approx(calculated)
+        assert layer['H_t'] == pytest.approx(min(1., calculated))
+        assert sum(layer['contributions_before_cap'].values()) == pytest.approx(calculated)
+
+
+def test_hot_feels_and_missing_wind_do_not_impersonate_air_temperature():
+    humid = sample(temperature=32, humidity=95, wind_speed=2, temperature_min=27, temperature_max=34)
+    notice = heat_notice(humid)
+    assert '气温 32°C' in notice and '无辐射体感约 41.' in notice
+    assert '达到站内高温参考线' not in notice
+    assert heat_notice(dict(humid, humidity=30)) is None
+    absent = evaluate(dict(humid, wind_speed_unit=None), 0)
+    assert '热指数' in absent['wind_note'] and '热指数' in absent['heat_notice']
+    assert 'wind_speed' in absent['missing_fields'] and absent['status'] == 'degraded'
+    assert evaluate(humid, 0)['wind_note'] is None
+
+
+def test_raw_weather_score_controls_both_daily_and_weekly_thresholds():
+    from services.forecast_service import ForecastService
+
+    # 气温是唯一非零项，展示时舍入的一位小数不能决定档位。
+    for raw, label in ((34.999, 'low'), (35.001, 'medium'), (54.999, 'medium'), (55.001, 'high')):
+        high = 28. + 11. * raw / 73.75
+        output = evaluate(sample(temperature=24, temperature_max=high), 0)
+        assert output['risk_score'] == round(raw, 1)
+        assert output['risk_level'] == label
+    for raw, label in ((44.999, '低'), (45.001, '中'), (69.999, '中'), (70.001, '高')):
+        high = 28. + 11. * raw / 73.75
+        output = ForecastService()._composite_exposure_risk((20 + high) / 2, 20., None, temp_max=high)
+        assert output['score'] == round(raw, 1)
+        assert output['pre_clip_score'] == round(raw, 2)
+        assert output['level'] == label

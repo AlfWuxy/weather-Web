@@ -193,7 +193,8 @@ def test_midnight_and_offsets_are_clock_hours_not_array_positions():
     assert layer['temperatures_by_hour'] == expected
     assert layer['hourly_times_by_hour'][14] == '2025-08-24T14:00:00+08:00'
     assert layer['hourly_times_by_hour'][6] == '2025-08-25T06:00:00+08:00'
-    assert layer['hourly_weights'] == pytest.approx(build_hourly_weights(season='warm', hourly_temps=expected))
+    assert layer['hourly_weight_basis'] == 'mild'
+    assert layer['hourly_weights'] == pytest.approx(build_hourly_weights(season='mild', hourly_temps=expected))
     assert HealthRiskService._extract_hourly_24_temps(raw) == expected
     assert HealthRiskService._extract_hourly_24_temps(observation(hourly_temps=expected)) is None
 
@@ -227,7 +228,8 @@ def test_hourly_time_gaps_or_bad_source_fall_back_to_labeled_baseline(row, statu
     assert layer['hourly_status'] == status
     assert layer['temperatures_by_hour'] is None
     assert layer['hourly_times_by_hour'] is None
-    assert layer['hourly_weights'] == pytest.approx(build_hourly_weights(season='warm'))
+    assert layer['hourly_weight_basis'] == 'mild'
+    assert layer['hourly_weights'] == pytest.approx(build_hourly_weights(season='mild'))
 
 
 @pytest.mark.parametrize(('source', 'kind'), [('QWeather', 'provider'), ('Open-Meteo', 'retrieved')])
@@ -357,3 +359,55 @@ def test_curve_outside_range_can_still_prepare(temp):
     assert population['status'] == 'unavailable'
     assert population['overall_summary']['high_risk_count'] is None
     assert population['overall_summary']['highest_rr'] is None
+
+
+@pytest.mark.parametrize("profile", [
+    {**PROFILE, 'age': 62, 'chronic_diseases': ['高血压']},
+    {**PROFILE, 'indoor_cooling_code': 'none', 'indoor_heating_code': 'central_or_ac',
+     'medication_class_codes': ['MED_INHALER', 'MED_NSAID', 'MED_DIURETIC']},
+])
+def test_colder_forecast_cannot_swap_away_a_preparation_signal(profile):
+    live = dict(temperature=9, humidity=60, temperature_max=11, aqi=125, pm25=20,
+                air_quality_available=True, air_observed_at=NOW.isoformat())
+    answers = dict(ANSWERS, hydration='normal', medication_adherence='not_applicable')
+    series = [assess(observation(**live, temperature_min=x), answers, profile) for x in (5.1, 5., 4.9, 0., -5.)]
+    values = [r['layer5_aps']['aps_score_raw'] for r in series]
+    assert values[0] == values[1]
+    assert values == sorted(values)
+    assert series[0]['risk_level'] == series[1]['risk_level']
+    assert series[1]['preparedness_checklist']['outing_window']['season_mode'] == 'cold'
+
+
+def test_no_invented_housing_effects_from_missing_or_unknown_options():
+    payload = observation(temperature=32, humidity=80, wind_speed=7.2, temperature_max=34)
+    plain = assess(payload)
+    for option in (None, 'unknown', 'invalid'):
+        other = assess(payload, profile=dict(PROFILE, indoor_cooling_code=option))
+        assert other['risk_score'] == plain['risk_score']
+        assert other['layer2_exposure_modulation']['additional_exposure'] == {}
+
+
+def test_personal_cues_share_current_humidity_wind_chill_and_unit_rules():
+    damp = assess(observation(temperature=32, humidity=95, wind_speed=7.2, temperature_max=34))
+    assert '无辐射体感约 41.' in damp['recommendations'][0]['advice']
+    strong = observation(temperature=9, humidity=60, temperature_max=11, temperature_min=6, wind_speed=54)
+    windy = assess(strong)
+    text = ' '.join(row['advice'] for row in windy['recommendations'])
+    assert '风寒体感约' in text and '实况风速 15.0 m/s' in text
+    assert not any('温湿度或风速资料不全' in v for v in windy['input_limitations'])
+    assert assess(dict(strong, wind_speed=180))['risk_score'] == assess(dict(
+        strong, wind_speed=50, wind_speed_unit='m/s'))['risk_score']
+    assert assess(dict(strong, wind_speed=180))['weather']['wind_speed_ms'] == 50
+
+
+def test_personal_tier_does_not_reuse_rounded_score(monkeypatch):
+    from core.normalization import compute_layer5_aps
+
+    for raw, expected in ((39.999, '低风险'), (40., '中风险'), (69.999, '中风险'), (70., '高风险')):
+        def at_margin(*args, **kwargs):
+            # 间隔两侧的显示相同，真实档位必须不同。
+            original = compute_layer5_aps(0, 0, 0)
+            tier = 1 if raw < 40 else 2 if raw < 60 else 3
+            return dict(original, aps_score_raw=raw, aps_score=round(raw, 2), score_tier=tier, final_tier=tier)
+        monkeypatch.setattr(service, 'compute_layer5_aps', at_margin)
+        assert assess(observation())['risk_level'] == expected
