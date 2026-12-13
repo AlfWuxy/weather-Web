@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """Community-related routes."""
 import logging
+from datetime import timedelta
 
 from flask import current_app, flash, redirect, render_template, request, url_for
 from flask_login import current_user
 
-from core.db_models import Community, CommunityDaily, CoolingResource, DailyStatus, Debrief, Pair
+from core.db_models import Community, CoolingResource, DailyStatus, Debrief, Pair
 from core.guest import is_guest_user
 from core.time_utils import now_local, today_local, utcnow
 from core.weather import (
@@ -15,18 +16,16 @@ from core.weather import (
     is_qweather_production_ready,
     weather_source_label,
 )
-from services.action_events import pair_hash
+from services.action_events import active_analysis_pair_ids, pair_hash
 from services.heat_action_service import HeatActionService
 from utils.validators import sanitize_input
 
 from ._common import (
     ANNOUNCE_DISCLAIMER_LINES,
     ANNOUNCE_SOURCE_LINES,
-    AUTO_ESCALATE_STAGE,
     HEAT_RISK_LABELS,
     _action_plan,
     _normalize_code,
-    _relay_stage_rank,
     _require_roles,
     active_cooling_resources_query,
     filter_and_sort_cooling_resources,
@@ -40,6 +39,7 @@ from ._helpers import (
     _build_risk_counts,
     _community_access_allowed,
     _notify_community_escalation,
+    _open_help_statuses,
 )
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,7 @@ def _load_heat_risk(location):
     """受众名称决定是否适用，气象输入固定为县域公共点。未识别的地点不回退。"""
     from core.constants import DEFAULT_CITY_LABEL
     from core.heat_inputs import measurement
+    from services.family_revision import family_weather, weather_window
     from services.reference_weather import validated_reference_weather
     from services.warning_service import reference_location
 
@@ -63,15 +64,23 @@ def _load_heat_risk(location):
         return {}, None, None
     try:
         raw, _ = get_weather_with_cache(DEFAULT_CITY_LABEL)
-        weather_data = validated_reference_weather(raw, utcnow())
+        # 社区实况先独立核对。仅用同源县级缓存订正日极值，不能用预报替代实况。
+        checked = utcnow()
+        observed = validated_reference_weather(raw, checked)
+        if not observed:
+            return {}, None, None
+        revised = family_weather(observed, checked)
+        weather_data = validated_reference_weather(revised, checked)
+        weather_data.pop('_community_window', None)
+        window = weather_window(weather_data, checked)
     except Exception:
         logger.warning("社区公共气象点暂不可用，暂停天气分级。")
         return {}, None, None
-    if not _heat_weather_available(weather_data):
-        return weather_data, None, None
     # 天气报文不能为整个社区代填年龄或用药信息。
     weather_data.pop('age', None)
     weather_data.pop('has_anticholinergic', None)
+    if not _heat_weather_available(weather_data):
+        return weather_data, None, None
     try:
         consecutive_hot_days = get_consecutive_hot_days(
             DEFAULT_CITY_LABEL,
@@ -84,13 +93,37 @@ def _load_heat_risk(location):
         )
     except Exception:
         logger.warning("社区天气风险计算失败，已停止输出结论。")
-        return weather_data, None, None
+        return {}, None, None
+    finished = utcnow()
+    if finished < checked or finished.timestamp() * 1000 >= window['until']:
+        return {}, None, None
     if (not isinstance(heat_result, dict) or heat_result.get('status') not in ('ok', 'degraded')
             or heat_result.get('risk_level') not in tuple(HEAT_RISK_LABELS)
             or measurement(heat_result.get('risk_score'), 0, 100) is None):
         return weather_data, None, None
     risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'])
+    weather_data['_community_window'] = window
     return weather_data, heat_result, risk_label
+
+
+def _render_community_page(template, **context):
+    """多社区读取可能耗时。进入模板前重读时钟，跨时限只收回天气和转发话术。"""
+    from math import ceil
+    from flask import make_response
+
+    now = ceil(utcnow().timestamp() * 1000)
+    for item in context.get('snapshots', [context]):
+        item['neutral_message'] = '出发前请再核对当地预警和往返天气，约好接送、联系时间。需要帮助请直接联系家人或社区。'
+        window = item.get('weather_window')
+        if item.get('weather_available') and window and window['now'] <= now < window['until']:
+            item['weather_window'] = {**window, 'now': now}
+            continue
+        item.update(weather_available=False, weather_window=None, risk_label=_WEATHER_WAITING_LABEL,
+                    weather_source_label='暂无可用来源', reference_line='', public_share_ready=False,
+                    group_message=None, message='', messages={}, actions=[], source_lines=[])
+    response = make_response(render_template(template, **context))
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 def _weather_publication_state(weather_data, risk_label):
@@ -141,42 +174,29 @@ def community_dashboard():
     community_codes = [comm.name for comm in communities]
     statuses_by_comm = {code: [] for code in community_codes}
     overnight_helps_by_comm = {code: [] for code in community_codes}
-    community_daily_by_comm = {code: None for code in community_codes}
     resources_by_comm = {code: [] for code in community_codes}
     now = utcnow()
     if community_codes:
+        active_ids = active_analysis_pair_ids(community_codes=community_codes)
         statuses = DailyStatus.query.join(
             Pair,
             Pair.id == DailyStatus.pair_id,
         ).filter(
             DailyStatus.community_code.in_(community_codes),
             DailyStatus.status_date == status_date,
-            Pair.status == 'active',
+            Pair.id.in_(active_ids),
+            Pair.community_code == DailyStatus.community_code,
         ).all()
         _auto_escalate_overdue_statuses(statuses, status_date)
         for status in statuses:
             statuses_by_comm.setdefault(status.community_code, []).append(status)
 
-        overnight_helps = DailyStatus.query.join(
-            Pair,
-            Pair.id == DailyStatus.pair_id,
-        ).filter(
-            DailyStatus.community_code.in_(community_codes),
-            DailyStatus.status_date < status_date,
-            DailyStatus.help_flag.is_(True),
-            DailyStatus.closed_at.is_(None),
-            Pair.status == 'active',
-        ).all()
+        overnight_helps = _open_help_statuses(
+            community_codes, active_ids, status_date - timedelta(days=1)
+        )
         for status in overnight_helps:
             overnight_helps_by_comm.setdefault(status.community_code, []).append(status)
         _notify_community_escalation(statuses + overnight_helps, status_date)
-
-        community_dailies = CommunityDaily.query.filter(
-            CommunityDaily.community_code.in_(community_codes),
-            CommunityDaily.date == status_date
-        ).all()
-        for record in community_dailies:
-            community_daily_by_comm[record.community_code] = record
 
         resources = active_cooling_resources_query(community_codes=community_codes).all()
         for resource in filter_and_sort_cooling_resources(resources, now=now):
@@ -189,8 +209,8 @@ def community_dashboard():
         snapshot = _build_community_snapshot(
             comm.name,
             status_date,
-            record=community_daily_by_comm.get(comm.name),
-            statuses=statuses
+            statuses=statuses,
+            overnight_helps=overnight_helps,
         )
         risk_statuses = [
             status for status in statuses
@@ -200,9 +220,7 @@ def community_dashboard():
         confirmed_total = sum(1 for status in statuses if status.confirmed_at)
         help_count = sum(1 for s in statuses if s.help_flag)
         overnight_help_count = len(overnight_helps)
-        escalation_count = sum(
-            1 for s in statuses if _relay_stage_rank(s.relay_stage) >= _relay_stage_rank(AUTO_ESCALATE_STAGE)
-        )
+        escalation_count = snapshot['flag_count']
         total_people = snapshot.get('total_people', 0)
         help_rate = (help_count / total_people) if total_people else 0
 
@@ -216,17 +234,16 @@ def community_dashboard():
         outreach_suggestions = _build_outreach_suggestions(
             snapshot.get('total_people', 0),
             confirmed_total,
-            help_count + overnight_help_count,
+            snapshot['open_help_count'],
             escalation_count,
             snapshot.get('risk_distribution', {'低风险': 0, '中风险': 0, '高风险': 0, '极高': 0})
         )
         if overnight_help_count > 0:
-            outreach_suggestions.insert(0, f'存在 {overnight_help_count} 户跨夜未闭环求助，请优先复核回访并完成闭环。')
+            outreach_suggestions.insert(0, f'存在 {overnight_help_count} 次跨夜未闭环求助，请优先复核回访并完成闭环。')
         snapshots.append({
             'community': comm,
             **snapshot,
             'overnight_help_count': overnight_help_count,
-            'open_help_count': max(snapshot.get('open_help_count', 0), sum(1 for s in statuses if s.help_flag and not s.closed_at) + overnight_help_count),
             'risk_counts': risk_counts,
             'confirmed_counts': confirmed_counts,
             'confirmed_total': confirmed_total,
@@ -236,6 +253,7 @@ def community_dashboard():
             'flag_count': escalation_count,
             'risk_label': risk_label,
             'weather_available': weather_available,
+            'weather_window': weather_data.get('_community_window'),
             'weather_source_label': source_label,
             'reference_line': reference_line,
             'public_share_ready': public_share_ready,
@@ -247,7 +265,7 @@ def community_dashboard():
             )
         })
 
-    return render_template(
+    return _render_community_page(
         'community_dashboard.html',
         snapshots=snapshots,
         status_date=status_date
@@ -268,30 +286,25 @@ def community_detail(community_code):
     status_date = today_local()
     now = utcnow()
     is_admin = getattr(current_user, 'role', None) == 'admin'
-    snapshot = _build_community_snapshot(community_code, status_date)
+    active_ids = active_analysis_pair_ids(community_codes=[community_code])
     statuses = DailyStatus.query.join(
         Pair,
         Pair.id == DailyStatus.pair_id,
     ).filter(
         DailyStatus.community_code == community_code,
         DailyStatus.status_date == status_date,
-        Pair.status == 'active',
+        Pair.id.in_(active_ids),
+        Pair.community_code == DailyStatus.community_code,
     ).order_by(DailyStatus.updated_at.desc()).all()
-    open_help_statuses = DailyStatus.query.join(
-        Pair,
-        Pair.id == DailyStatus.pair_id,
-    ).filter(
-        DailyStatus.community_code == community_code,
-        DailyStatus.status_date <= status_date,
-        DailyStatus.help_flag.is_(True),
-        DailyStatus.closed_at.is_(None),
-        Pair.status == 'active',
-    ).order_by(DailyStatus.status_date.desc(), DailyStatus.updated_at.desc()).all()
+    open_help_statuses = _open_help_statuses([community_code], active_ids, status_date)
     overnight_help_statuses = [
         item for item in open_help_statuses if item.status_date < status_date
     ]
     _auto_escalate_overdue_statuses(statuses, status_date)
-    _notify_community_escalation(statuses + open_help_statuses, status_date)
+    _notify_community_escalation(statuses + overnight_help_statuses, status_date)
+    snapshot = _build_community_snapshot(
+        community_code, status_date, statuses=statuses, overnight_helps=overnight_help_statuses,
+    )
     pair_map = {}
     if is_admin:
         pair_ids = {status.pair_id for status in (statuses + open_help_statuses)}
@@ -317,9 +330,7 @@ def community_detail(community_code):
     confirmed_total = sum(1 for status in statuses if status.confirmed_at)
     help_count = sum(1 for s in statuses if s.help_flag)
     overnight_help_count = len(overnight_help_statuses)
-    escalation_count = sum(
-        1 for s in statuses if _relay_stage_rank(s.relay_stage) >= _relay_stage_rank(AUTO_ESCALATE_STAGE)
-    )
+    escalation_count = snapshot['flag_count']
 
     weather_data, _heat_result, risk_label = _load_heat_risk(community_code)
     source_label, public_share_ready = _weather_publication_state(weather_data, risk_label)
@@ -343,14 +354,14 @@ def community_detail(community_code):
     outreach_suggestions = _build_outreach_suggestions(
         snapshot.get('total_people', 0),
         confirmed_total,
-        help_count + overnight_help_count,
+        snapshot['open_help_count'],
         escalation_count,
         snapshot.get('risk_distribution', {'低风险': 0, '中风险': 0, '高风险': 0, '极高': 0})
     )
     if overnight_help_count > 0:
-        outreach_suggestions.insert(0, f'存在 {overnight_help_count} 户跨夜未闭环求助，请优先回访确认。')
+        outreach_suggestions.insert(0, f'存在 {overnight_help_count} 次跨夜未闭环求助，请优先回访确认。')
 
-    return render_template(
+    return _render_community_page(
         'community_detail.html',
         community=community,
         snapshot=snapshot,
@@ -370,6 +381,7 @@ def community_detail(community_code):
         escalation_count=escalation_count,
         risk_label=risk_label,
         weather_available=weather_available,
+        weather_window=weather_data.get('_community_window'),
         reference_line=_reference_line(weather_data),
         weather_source_label=source_label,
         public_share_ready=public_share_ready,
@@ -423,13 +435,14 @@ def community_wechat(community_code):
         message_lines.append(f'天气来源：{source_label}实况。')
         message_lines.append('如需帮助请联系社区服务人员。')
 
-    return render_template(
+    return _render_community_page(
         'community_wechat.html',
         message='\n'.join(message_lines),
         community_code=community_code,
         reference_line=_reference_line(weather_data),
         risk_label=risk_label if weather_available else _WEATHER_WAITING_LABEL,
         weather_available=weather_available,
+        weather_window=weather_data.get('_community_window'),
         weather_source_label=source_label,
         public_share_ready=public_share_ready,
         actions=actions,
@@ -492,13 +505,14 @@ def community_announce():
             )
         }
 
-    return render_template(
+    return _render_community_page(
         'community_announce.html',
         messages=messages,
         location=display_location,
         reference_line=reference_line,
         risk_label=risk_label if weather_available else _WEATHER_WAITING_LABEL,
         weather_available=weather_available,
+        weather_window=weather_data.get('_community_window'),
         weather_source_label=source_label,
         public_share_ready=public_share_ready,
         updated_at=updated_at,

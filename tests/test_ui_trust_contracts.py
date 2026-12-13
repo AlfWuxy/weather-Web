@@ -423,11 +423,25 @@ def test_public_community_copy_requires_fresh_qweather_production_ready(
     from services.user import community_service
 
     openmeteo = dict(_fresh_publication_weather('Open-Meteo'), grid_longitude=116.2, grid_latitude=29.27)
-    monkeypatch.setattr(
-        community_service,
-        '_load_heat_risk',
-        lambda _location: (openmeteo, {'risk_level': 'high'}, '高风险'),
-    )
+    from services import warning_service
+
+    # 在采集入口给合成报文，保留地点、源、时限及对外传播的全部核验。
+    reads = []
+
+    def local_weather(location):
+        reads.append(location)
+        assert location == '都昌县'
+        return openmeteo, False
+
+    monkeypatch.setattr(community_service, 'get_weather_with_cache', local_weather)
+    monkeypatch.setattr(community_service, 'get_consecutive_hot_days', lambda *args, **kwargs: None)
+    monkeypatch.setattr(community_service.HeatActionService, 'calculate_heat_risk',
+                        lambda *args, **kwargs: {'status': 'ok', 'risk_level': 'high', 'risk_score': 70})
+    unlisted = client.get('/community/UI传播门测试村')
+    assert unlisted.status_code == 200 and not reads
+    assert 'id="detailGroupMessage"' not in unlisted.get_data(as_text=True)
+    assert '天气更新中' in unlisted.get_data(as_text=True)
+    monkeypatch.setattr(warning_service, '_COUNTY_LABELS', warning_service._COUNTY_LABELS | {community.name})
     local_only = client.get('/community/announce?community=都昌县')
     local_body = local_only.get_data(as_text=True)
     assert local_only.status_code == 200
@@ -443,14 +457,11 @@ def test_public_community_copy_requires_fresh_qweather_production_ready(
     assert '当前数据只供本页查看' in local_detail_body
 
     qweather = _fresh_publication_weather('QWeather')
-    monkeypatch.setattr(
-        community_service,
-        '_load_heat_risk',
-        lambda _location: (qweather, {'risk_level': 'high'}, '高风险'),
-    )
+    monkeypatch.setattr(community_service, 'get_weather_with_cache', lambda location: (qweather, False))
     publishable = client.get('/community/announce?community=都昌县')
     publishable_body = publishable.get_data(as_text=True)
     assert publishable.status_code == 200
+    assert 'data-deadline-ms="' in publishable_body
     assert 'id="announceElder"' in publishable_body
     assert '当前天气来源：QWeather。' in publishable_body
     assert publishable_body.count('都昌县公共参考点，观测时间') == 4
@@ -460,3 +471,11 @@ def test_public_community_copy_requires_fresh_qweather_production_ready(
     assert publishable_detail.status_code == 200
     assert 'id="detailGroupMessage"' in publishable_detail_body
     assert '天气来源：QWeather实况。' in publishable_detail_body
+
+    # 即使上游声称已算出风险，缺少可信时限也不能将文案发出去。
+    monkeypatch.setattr(community_service, '_load_heat_risk',
+                        lambda location: (qweather, {'risk_level': 'high'}, '高风险'))
+    undated = client.get('/community/announce?community=都昌县')
+    assert undated.status_code == 200
+    assert 'id="announceElder"' not in undated.get_data(as_text=True)
+    assert '公共传播内容待恢复' in undated.get_data(as_text=True)

@@ -14,8 +14,10 @@
 
 {% block title %}社区详情 · 宜老天气通{% endblock %}
 
+{% from "partials/community_clock.html" import clock_attrs, clock_notice, dated %}
 {% block content %}
-<div class="container my-4">
+<div class="container my-4" {{ clock_attrs(weather_window, neutral_message) }}>
+    {{ clock_notice(weather_window) }}
     <div class="row mb-3">
         <div class="col-12 d-flex flex-wrap justify-content-between align-items-center">
             <div>
@@ -34,7 +36,7 @@
     </div>
 
     {% if weather_available %}
-    <div class="alert alert-info" role="status">
+    <div data-family-current class="alert alert-info" role="status">
         县域天气行动参考：{{ risk_label }} · 天气来源：{{ weather_source_label }}<br>{{ reference_line }}
         {% if not public_share_ready %}当前数据只供本页查看，暂缓生成群发内容。{% endif %}
     </div>
@@ -187,8 +189,8 @@
                     {% endif %}
                     <h6 class="mt-3 mb-2">群发模板复制</h6>
                     {% if public_share_ready and group_message %}
-                    <textarea class="form-control mb-2" rows="5" id="detailGroupMessage" readonly>{{ group_message }}</textarea>
-                    <button class="btn btn-outline-primary btn-sm" id="copyDetailMessage">
+                    <textarea class="form-control mb-2" rows="5" id="detailGroupMessage" readonly data-family-message>{{ dated(weather_window, group_message) }}</textarea>
+                    <button class="btn btn-outline-primary btn-sm" id="copyDetailMessage" data-family-copy disabled data-target="detailGroupMessage">
                         <i class="bi bi-clipboard"></i> 复制群发模板
                     </button>
                     {% else %}
@@ -293,29 +295,7 @@ document.addEventListener('DOMContentLoaded', function () {
             });
         }
     }
-
-    const copyBtn = document.getElementById('copyDetailMessage');
-    const messageEl = document.getElementById('detailGroupMessage');
-    if (copyBtn && messageEl) {
-        copyBtn.addEventListener('click', async () => {
-            try {
-                const ok = window.CWClipboard && typeof window.CWClipboard.copyText === 'function'
-                    ? await window.CWClipboard.copyText(messageEl.value)
-                    : false;
-                if (!ok) {
-                    throw new Error('copy_failed');
-                }
-                copyBtn.classList.add('btn-success');
-                copyBtn.textContent = '已复制';
-                setTimeout(() => {
-                    copyBtn.classList.remove('btn-success');
-                    copyBtn.innerHTML = '<i class="bi bi-clipboard"></i> 复制群发模板';
-                }, 1200);
-            } catch (err) {
-                alert('复制失败，请手动选择文本');
-            }
-        });
-    }
 });
 </script>
+<script defer src="{{ url_for('static', filename='js/forecast_expiry.js') }}"></script>
 {% endblock %}
