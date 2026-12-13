@@ -6,10 +6,19 @@ import hashlib
 import io
 import json
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
 from scipy.stats import rankdata, spearmanr
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from core.spatial_comparison import (
+    ANCHORS, AXES, FEATURES, WEIGHTS, amount_band, components as cell_components,
+    fraction, status, weighted_score as _score,
+)
 
 GIS = Path(__file__).resolve().parents[2] / 'static' / 'data' / 'gis'
 GRID = GIS / "duchang_heat_exposure_cells.geojson"
@@ -20,13 +29,6 @@ SOURCE_HASH = {
     "paired": "40097cc0119b2dce2e5738042a41ad3d1708afcfa18b2909fe6ca0abcf4ec42e",
     "night": "fa52fa9fe2b37cfa8ca8ecbfa14973a5462ae0b296dd9492ff13282f44c2173b",
 }
-ANCHORS = {
-    "day": [29., 39.], "night": [23., 27.], "share": [5., 26.],
-    "built": [0., 50.], "tree": [0., 100.], "amount": [0., 511.],
-}
-AXES = ("hvi_intensity", "risk_burden")
-FEATURES = ("day", "night", "built", "tree", "population")
-WEIGHTS = (0.2, 0.2, 0.1, 0.1, 0.4)
 COLUMNS = ["cell_id", "age65_amount_band", "age65_amount_rank2", "night_lst_c",
            "night_dates", "paired_dates", "paired_day_dn_sum", "paired_night_dn_sum"]
 
@@ -42,25 +44,8 @@ def verified(path, digest):
     return raw
 
 
-def status(p):
-    if not p["positive_population_support"]:
-        return "no_population"
-    return "water_review" if p["permanent_water_pct"] >= 50 else "eligible"
-
-
 def pack(payload):
     return json.dumps(payload, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
-
-
-def fraction(v, key):
-    low, high = ANCHORS[key]
-    ensure(type(v) in (float, int) and math.isfinite(v), "输入必须是有限数")
-    return max(0., min(1., (v - low) / (high - low)))
-
-
-def amount_band(n):
-    ensure(math.isfinite(n) and n >= 0, "人口模型量无效")
-    return min(20, math.floor(20 * math.log1p(n) / math.log1p(ANCHORS["amount"][1]) + .5))
 
 
 def freeze(population, pairs, night):
@@ -110,13 +95,11 @@ def _pair(a, b):
     return _r(np.rint(a * 2 * len(a)) + np.rint(b * 2 * len(b)))
 
 
-def _score(components, omit=None):
-    pairs = [(v, w) for v, w, name in zip(components, WEIGHTS, FEATURES, strict=True) if name != omit]
-    return 100 * sum(v * w for v, w in pairs) / sum(w for _, w in pairs)
-
-
 def derive(properties, verified_inputs):
     """只对固定可比范围计分。路程、颜色和缩放不得改变主分数。"""
+    ensure(len(properties) == 2593 and all(status(p) != "incomplete" for p in properties.values())
+           and sum(status(p) == "water_review" for p in properties.values()) == 115,
+           "正人口支持或水面核查范围已变化")
     ids = sorted(i for i, p in properties.items() if status(p) == "eligible")
     n = len(ids)
     inputs = {row[0]: dict(zip(COLUMNS, row, strict=True)) for row in verified_inputs["rows"]}
@@ -140,10 +123,9 @@ def derive(properties, verified_inputs):
                "热环境日期或人口分档无效")
     pday = [r["paired_day_dn_sum"] * .02 / r["paired_dates"] - 273.15 for r in rows]
     pnight = [r["paired_night_dn_sum"] * .02 / r["paired_dates"] - 273.15 for r in rows]
-    d, t = term("day", day), term("night", night)
-    b, v = term("built", built), 1 - term("tree", tree)
-    a = term("share", share)
-    m = np.array([r["age65_amount_band"] / 20 for r in rows])
+    normalized = [cell_components(p, r["night_lst_c"], r["age65_amount_band"])
+                  for p, r in zip(props, rows, strict=True)]
+    d, t, b, v, a, m = np.asarray(normalized).T
     ramount = np.array([r["age65_amount_rank2"] / (2*n) for r in rows])
     rheat = _pair(_r(day), _r(night))
     rsurface = _pair(_r(built), _r(-np.asarray(tree)))

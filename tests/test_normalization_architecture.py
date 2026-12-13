@@ -369,23 +369,35 @@ def test_spatial_water_adjustment_dual_axis_and_leave_one_out_stability():
     ]
 
     adj_res = normalization.adjust_poyang_water_lst(cells)
-    assert adj_res['status'] == 'ok'
-    assert adj_res['slope'] < 0.0
+    assert adj_res['status'] == 'ok' and adj_res['used_for_primary'] is False
+    assert adj_res['slope'] < 0.0 and adj_res['fitted_count'] == 2
     shoreline_cell = next(c for c in adj_res['adjusted_cells'] if c['cell_id'] == 'c2')
     assert shoreline_cell['poyang_shoreline_flag'] is True
-    assert shoreline_cell['lst_water_adjusted_c'] > shoreline_cell['q3_lst_c_mean']
+    assert shoreline_cell['lst_water_adjusted_c'] is None
+    assert normalization.adjust_poyang_water_lst(32., 5.)['status'] == 'unavailable'
+    assert normalization.adjust_poyang_water_lst(31., 99.6, slope=-.1)['lst_water_adjusted_c'] is None
+    assert normalization.adjust_poyang_water_lst([33., 31.2, 32.4], [0., 50., 10.])[
+        'adjusted_values'] == [33., None, 33.]
 
-    scored = normalization.compute_dual_axis_spatial_scores(adj_res['adjusted_cells'])
+    with_age = [dict(row, age65_amount_band=band, night_lst_c=25.)
+                for row, band in zip(adj_res['adjusted_cells'], [12, 1, 5, 0], strict=True)]
+    scored = normalization.compute_dual_axis_spatial_scores(with_age)
     by_id = {c['cell_id']: c for c in scored}
-    assert by_id['c4']['Risk_burden'] == 0.0  # 无居住人口格 Crichton 负担量为 0
-    assert by_id['c2']['HVI_intensity'] > by_id['c1']['HVI_intensity']  # 偏远高老龄低可达村率视角更高
-
-    stab = normalization.leave_one_out_rank_stability(
-        scored[:3],
-        indicator_keys=('E_score', 'S_rate', 'A_deficit'),
-    )
+    assert by_id['c4']['Risk_burden'] is None and by_id['c4']['comparison_status'] == 'no_population'
+    assert by_id['c2']['HVI_intensity'] is None and by_id['c2']['comparison_status'] == 'water_review'
+    assert by_id['c1']['Risk_burden'] == pytest.approx(8 + 10 + 9 + 9 + 24)
+    assert by_id['c1']['HVI_intensity'] == pytest.approx(8 + 10 + 9 + 9 + 40 * 9 / 21)
+    eligible = dict(with_age[1], permanent_water_pct=49.9)
+    # 改变试算温差、岸线标签或旧的可达性代理，不影响主图。
+    variants = [eligible, dict(eligible, lst_water_adjusted_c=70., e2sfca_score=1., poyang_shoreline_flag=False)]
+    a, b = normalization.compute_dual_axis_spatial_scores(variants)
+    assert a['HVI_intensity'] == b['HVI_intensity'] > by_id['c1']['HVI_intensity']
+    assert a['Risk_burden'] == b['Risk_burden'] < by_id['c1']['Risk_burden']
+    assert a['A_deficit'] is None
+    kept = [a, by_id['c1'], by_id['c3']]
+    stab = normalization.leave_one_out_rank_stability(kept, indicator_keys=('E_score', 'S_rate', 'amount01'))
     assert stab['status'] == 'ok'
-    assert set(stab['spearman_by_excluded']) == {'E_score', 'S_rate', 'A_deficit'}
+    assert set(stab['spearman_by_excluded']) == {'E_score', 'S_rate', 'amount01'}
     assert -1.0 <= stab['min_spearman'] <= 1.0
 
 

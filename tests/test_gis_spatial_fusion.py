@@ -534,3 +534,52 @@ def test_standalone_facility_rejects_edited_explanations_even_with_fresh_local_d
     with pytest.raises(SpatialEvidenceError) as exc:
         load_public_facilities(path)
     assert exc.value.code == "unapproved_facilities"
+
+
+def test_per_cell_api_agrees_with_frozen_website_for_every_cell_and_both_ranks():
+    """单格接口与网页发布文件交叉核对，不读旧排名作输入。"""
+    from core.normalization import compute_dual_axis_spatial_scores
+
+    raw = json.loads(DEFAULT_SPATIAL_FUSION_PATH.read_bytes())
+    expected = {p["cell_id"]: p for p in raw["cells"]}
+    age = json.loads(DEFAULT_GEOJSON_PATH.with_name("duchang_aging_inputs.json").read_bytes())
+    lookup = {r[0]: dict(zip(age["columns"], r, strict=True)) for r in age["rows"]}
+    properties = [dict(f["properties"], **lookup.get(f["id"], {}))
+                  for f in json.loads(DEFAULT_GEOJSON_PATH.read_bytes())["features"]
+                  if f["properties"]["feature_type"] == "modis_cell"]
+    scored = compute_dual_axis_spatial_scores(properties[::-1])
+    assert len(scored) == len(expected) == 2593
+    assert Counter(p["comparison_status"] for p in scored) == {
+        "eligible": 1606, "water_review": 115, "no_population": 872,
+    }
+    for p in scored:
+        prior = expected[p["cell_id"]]
+        for k in ("comparison_status", "hvi_intensity_score", "risk_burden_score"):
+            assert p[k] == prior[k]
+    for axis in ("hvi_intensity", "risk_burden"):
+        ranked = sorted((p for p in scored if p["status"] == "ok"),
+                        key=lambda x: (-x[axis + "_score"], x["cell_id"]))
+        for rank, p in enumerate(ranked, 1):
+            assert rank == expected[p["cell_id"]][axis + "_rank_county"]
+
+
+def test_no_old_population_or_water_substitution_and_no_retained_rank():
+    from core.normalization import compute_dual_axis_spatial_scores as score
+    from core.normalization import leave_one_out_rank_stability as check
+
+    x = dict(positive_population_support=True, q3_lst_c_mean=33., night_lst_c=24., permanent_water_pct=0.,
+             age65_share_pct=25., age65_amount_band=0, tree_cover_pct=70., built_up_pct=2.,
+             lst_water_adjusted_c=70., population_density_proxy=1., pop_total=1200,
+             hvi_intensity_rank_county=1, risk_burden_rank_county=3)
+    assert score(x)["status"] == "ok"
+    for k, value in (("age65_amount_band", None), ("age65_amount_band", 1.5), ("age65_share_pct", -1),
+                     ("night_lst_c", None), ("q3_lst_c_mean", None), ("tree_cover_pct", float("nan")),
+                     ("positive_population_support", 1), ("permanent_water_pct", True), ("built_up_pct", 120),
+                     ("age65_amount_band", False), ("permanent_water_pct", float("inf"))):
+        row = score([dict(x, **{k: value})])[0]
+        assert row["status"] == "unavailable" and row["comparison_status"] == "incomplete"
+        assert row["risk_burden_score"] is row["hvi_intensity_score"] is None
+        assert row["risk_burden_rank_county"] is row["hvi_intensity_rank_county"] is None
+    assert check([x] * 3, ["q3_lst_c_mean", "missing"])["status"] == "unavailable"
+    assert check(baseline_scores=[1, 2, 3], perturbed_scores_by_key={"day": [1, float("nan"), 2]})[
+        "status"] == "unavailable"

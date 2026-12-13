@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """五层正交多指标归一化与空间/微环境纯计算底座。
 
-仅使用 Python 标准库与 core.constants 闭合词表，遵循以下设计原则：
-1. 外部固定目标柱归一化（Pollesch & Dale 2016; Schmidt-Traub 2017），消除在线样本漂移；
+只依赖标准库和项目内的纯计算模块，设计原则如下：
+1. 固定上下界归一化，样本增减不改变同一组输入的刻度；
 2. 物理暴露层仅使用 QWeather 实况/预报可得变量，绝不伪造 WBGT 或未来空气质量；
-3. 凸包络加昼夜协同抑制均值稀释（Liu et al. 2025），正交分层防跨层重复计权（Simpson 2021）；
+3. 最大值、均值和昼夜项的组合是待验证设计，按分层规则检查重复计权；
 4. 全程 fail-closed，缺测/越界/未评估输入显式标定状态而不填默认魔数；
 5. 全部输出保持描述性，标定为探索性行动优先级评分，不含任何禁用词或因果疗效宣称。
 """
@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Mapping, Sequence
 
+from core import spatial_comparison as spatial
 from core.constants import (
     INDOOR_COOLING_CODES,
     INDOOR_HEATING_CODES,
@@ -22,7 +23,7 @@ from core.constants import (
     MED_SUPPLY_BUFFER_CODES,
 )
 
-# 都昌县气候外部固定目标柱常量（基于都昌县 1036 日逐日气象历史分位标定）
+# 兼容旧版的候选刻度。名称中的分位数不表示已独立核实。七日研究对照在 services/heat_history.py 单列。
 DUCHANG_T95_MEAN_C = 30.2
 DUCHANG_EHF_P85 = 4.75
 DUCHANG_HEAT_APT_P50_C = 29.5
@@ -1245,197 +1246,94 @@ def adjust_poyang_water_lst(
     slope: float | None = None,
     shoreline_threshold_pct: float = 20.0,
 ) -> dict[str, Any]:
-    """扣除鄱阳湖水体混合像元对居住格 MODIS LST 的冷却偏差。
+    """保留旧水面试算作敏感性对照，只在可比范围内拟合。主图不使用它。"""
+    threshold = _finite_float(shoreline_threshold_pct, bounds=(0, 100))
+    coefficient = _finite_float(slope) if slope is not None else None
+    if threshold is None or (slope is not None and coefficient is None):
+        raise ValueError('水面试算参数无效')
+    common = {'used_for_primary': False, 'status': 'unavailable'}
+    scalar = type(records_or_lst) in (float, int)
+    if scalar:
+        # 一个像元不能拟合斜率，旧版的县域斜率也不自动外推。
+        lst = _finite_float(records_or_lst, bounds=(-50, 80))
+        water = _finite_float(water_pct, bounds=(0, 100))
+        result = dict(common, lst_raw_c=lst, lst_water_adjusted_c=None, water_correction_delta_c=None,
+                      poyang_shoreline_flag=water is not None and water >= threshold)
+        if lst is None or water is None or water >= 50 or coefficient is None:
+            return result
+        delta = -min(0., coefficient) * water
+        if not math.isfinite(delta):
+            raise ValueError('水面试算超界')
+        return dict(result, status='ok', lst_water_adjusted_c=round(lst + delta, 4),
+                    water_correction_delta_c=round(delta, 4), water_slope=coefficient,
+                    effective_slope=min(0., coefficient))
 
-    - 标量模式：传入 (lst_c, water_pct, slope=...)；
-    - 批量模式：传入 GeoJSON 网格属性列表，在居住支持格上拟合 q3_lst_c_mean ~ permanent_water_pct，
-      保留陆表热残差（lst_water_adjusted = lst_raw - min(0, slope) * water_pct）。
-    """
-    if isinstance(records_or_lst, (int, float)) and not isinstance(records_or_lst, bool):
-        lst_val = _finite_float(records_or_lst, bounds=(-50.0, 80.0))
-        w_val = _finite_float(water_pct, bounds=(0.0, 100.0))
-        slope_val = _finite_float(slope) if slope is not None else -0.02801
-        if lst_val is None or w_val is None or slope_val is None:
-            return {
-                'status': 'invalid_input',
-                'lst_raw_c': lst_val,
-                'lst_water_adjusted_c': None,
-                'water_correction_delta_c': None,
-                'poyang_shoreline_flag': False,
-            }
-        eff_slope = min(0.0, slope_val)
-        delta = -eff_slope * w_val
-        return {
-            'status': 'ok',
-            'lst_raw_c': lst_val,
-            'lst_water_adjusted_c': round(lst_val + delta, 4),
-            'water_correction_delta_c': round(delta, 4),
-            'water_slope': slope_val,
-            'effective_slope': eff_slope,
-            'poyang_shoreline_flag': w_val >= shoreline_threshold_pct,
-        }
-
-    if isinstance(records_or_lst, Sequence) and not isinstance(records_or_lst, (str, bytes)):
-        rows = list(records_or_lst)
-        if not rows:
-            return {'status': 'unavailable', 'reason': 'empty_records', 'adjusted_cells': []}
-
-        if water_pct is not None and isinstance(water_pct, Sequence) and not isinstance(water_pct, (str, bytes)):
-            lst_list = [_finite_float(v, bounds=(-50.0, 80.0)) for v in rows]
-            w_list = [_finite_float(v, bounds=(0.0, 100.0)) for v in water_pct]
-            if len(lst_list) != len(w_list):
-                raise ValueError('lst 序列与 water_pct 序列长度必须一致')
-            fit_pairs = [(w, lst) for w, lst in zip(w_list, lst_list) if w is not None and lst is not None]
-            if not fit_pairs:
-                return {'status': 'unavailable', 'reason': 'no_valid_pairs', 'adjusted_cells': []}
-            fitted_slope, intercept, eff_slope = _resolve_water_lst_fit(
-                [p[0] for p in fit_pairs], [p[1] for p in fit_pairs], slope
-            )
-            adjusted = [
-                None if (w is None or lst is None) else round(lst - eff_slope * w, 4)
-                for w, lst in zip(w_list, lst_list)
-            ]
-            return {
-                'status': 'ok',
-                'slope': fitted_slope,
-                'intercept': intercept,
-                'effective_slope': eff_slope,
-                'fitted_count': len(fit_pairs),
-                'shoreline_count': sum(1 for w in w_list if w is not None and w >= shoreline_threshold_pct),
-                'adjusted_values': adjusted,
-            }
-
-        fit_x: list[float] = []
-        fit_y: list[float] = []
-        for item in rows:
-            if not isinstance(item, Mapping) or item.get('positive_population_support') is False:
-                continue
-            lst_v = _finite_float(item.get('q3_lst_c_mean'), bounds=(-50.0, 80.0))
-            w_v = _finite_float(item.get('permanent_water_pct'), bounds=(0.0, 100.0))
-            if lst_v is not None and w_v is not None:
-                fit_x.append(w_v)
-                fit_y.append(lst_v)
-
-        if not fit_x:
-            return {'status': 'unavailable', 'reason': 'no_valid_population_cells', 'adjusted_cells': []}
-
-        fitted_slope, intercept, eff_slope = _resolve_water_lst_fit(fit_x, fit_y, slope)
-        adjusted_cells: list[dict[str, Any]] = []
-        shoreline_count = 0
-        for item in rows:
-            if not isinstance(item, Mapping):
-                continue
-            lst_v = _finite_float(item.get('q3_lst_c_mean'), bounds=(-50.0, 80.0))
-            w_v = _finite_float(item.get('permanent_water_pct'), bounds=(0.0, 100.0))
-            shoreline_flag = w_v is not None and w_v >= shoreline_threshold_pct
-            if shoreline_flag:
-                shoreline_count += 1
-            delta = None if (lst_v is None or w_v is None) else round(-eff_slope * w_v, 4)
-            lst_adj = None if (lst_v is None or delta is None) else round(lst_v + delta, 4)
-            row_out = dict(item)
-            row_out['lst_water_adjusted_c'] = lst_adj
-            row_out['water_correction_delta_c'] = delta
-            row_out['poyang_shoreline_flag'] = shoreline_flag
-            adjusted_cells.append(row_out)
-
-        return {
-            'status': 'ok',
-            'slope': fitted_slope,
-            'intercept': intercept,
-            'effective_slope': eff_slope,
-            'fitted_count': len(fit_x),
-            'shoreline_count': shoreline_count,
-            'adjusted_cells': adjusted_cells,
-        }
-
-    raise TypeError('records_or_lst 须为数值或序列')
+    if not isinstance(records_or_lst, Sequence) or isinstance(records_or_lst, (str, bytes)):
+        raise TypeError('records_or_lst 须为数值或序列')
+    rows = list(records_or_lst)
+    paired = water_pct is not None
+    if paired:
+        if not isinstance(water_pct, Sequence) or isinstance(water_pct, (str, bytes)) or len(water_pct) != len(rows):
+            raise ValueError('lst 序列与 water_pct 序列长度必须一致')
+        # 无人口信息的等长数组只计算物理量对照，不能转为评分格。
+        pairs = list(zip(water_pct, rows, strict=True))
+    else:
+        if not all(isinstance(item, Mapping) for item in rows):
+            raise TypeError('网格记录须为字典')
+        pairs = [(p.get('permanent_water_pct'), p.get('q3_lst_c_mean')) for p in rows]
+    valid = []
+    for i, (w, t) in enumerate(pairs):
+        if (not paired and spatial.status(rows[i]) != 'eligible') or not (
+                type(w) in (float, int) and 0 <= w < 50 and type(t) in (float, int) and -50 <= t <= 80):
+            continue
+        valid.append((w, t))
+    if not valid or (coefficient is None and len(set(w for w, _ in valid)) < 2):
+        return dict(common, reason='insufficient_water_variation', adjusted_cells=[], adjusted_values=[])
+    fitted, intercept, effective = _resolve_water_lst_fit([w for w, _ in valid], [t for _, t in valid], coefficient)
+    result = dict(common, status='ok', slope=fitted, intercept=intercept, effective_slope=effective,
+                  fitted_count=len(valid), shoreline_count=sum(w >= threshold for w, _ in valid))
+    trials = [adjust_poyang_water_lst(t, w, slope=fitted, shoreline_threshold_pct=threshold)
+              if type(t) in (float, int) and type(w) in (float, int) else None for w, t in pairs]
+    if paired:
+        result['adjusted_values'] = [trial['lst_water_adjusted_c'] if trial else None for trial in trials]
+    else:
+        adjusted = []
+        for row, trial in zip(rows, trials, strict=True):
+            allowed = trial and spatial.status(row) == 'eligible'
+            adjusted.append(dict(row, lst_water_adjusted_c=trial['lst_water_adjusted_c'] if allowed else None,
+                                 water_correction_delta_c=trial['water_correction_delta_c'] if allowed else None,
+                                 poyang_shoreline_flag=bool(trial and trial['poyang_shoreline_flag']),
+                                 water_trial_used_for_primary=False))
+        result['adjusted_cells'] = adjusted
+    return result
 
 
 def _score_single_spatial_cell(cell: Mapping[str, Any]) -> dict[str, Any]:
-    lst_adj = _finite_float(
-        cell.get('lst_water_adjusted_c') if cell.get('lst_water_adjusted_c') is not None else cell.get('q3_lst_c_mean'),
-        bounds=(-50.0, 80.0),
-    )
-    built_up = _finite_float(cell.get('built_up_pct'), bounds=(0.0, 100.0))
-    age65 = _finite_float(cell.get('age65_share_pct'), bounds=(0.0, 100.0))
-    tree_cover = _finite_float(cell.get('tree_cover_pct'), bounds=(0.0, 100.0))
-
-    if None in (lst_adj, built_up, age65, tree_cover):
-        return {
-            'status': 'unavailable',
-            'HVI_intensity': None,
-            'Risk_burden': None,
-            'E_score': None,
-            'S_rate': None,
-            'A_capacity': None,
-            'A_deficit': None,
-            'pop_count_is_proxy': True,
-        }
-
-    shoreline = bool(cell.get('poyang_shoreline_flag')) or (
-        (_finite_float(cell.get('permanent_water_pct'), bounds=(0.0, 100.0)) or 0.0) >= 20.0
-    )
-
-    e_lst = 100.0 * (external_goalpost_normalize(lst_adj, 28.0, 36.0) or 0.0)
-    e_built = 100.0 * (external_goalpost_normalize(built_up, 0.0, 60.0) or 0.0)
-    e_score = _clip(0.65 * e_lst + 0.30 * e_built + (5.0 if shoreline else 0.0), 0.0, 100.0)
-
-    s_rate = 100.0 * (external_goalpost_normalize(age65, 5.0, 30.0) or 0.0)
-
-    tree_norm = external_goalpost_normalize(tree_cover, 0.0, 60.0) or 0.0
-    e2sfca = _finite_float(cell.get('e2sfca_score'), bounds=(0.0, 1.0))
-    if e2sfca is not None:
-        a_capacity = 100.0 * _clip(0.50 * tree_norm + 0.50 * e2sfca, 0.0, 1.0)
-        accessibility_available = True
-    else:
-        a_capacity = 100.0 * tree_norm
-        accessibility_available = False
-    a_deficit = _clip(100.0 - a_capacity, 0.0, 100.0)
-
-    # 率视角：Zheng et al. (2020) HVI = E + S - A 重标定到 [0, 100]
-    hvi_intensity = _clip((e_score + s_rate + a_deficit) / 3.0, 0.0, 100.0)
-
-    # 量视角：Crichton 风险三角 (Hazard * Exposure_pop * Vulnerability)
-    pop_total = _finite_float(cell.get('pop_total'), bounds=(0.0, 1e8))
-    if pop_total is not None:
-        pop_norm = external_goalpost_normalize(pop_total, 0.0, 5000.0) or 0.0
-        pop_is_proxy = False
-    else:
-        pop_proxy = _finite_float(cell.get('population_density_proxy'), bounds=(0.0, 100.0))
-        if pop_proxy is None:
-            pos_support = cell.get('positive_population_support', True)
-            pop_proxy = _clip(20.0 + 1.33 * float(built_up), 0.0, 100.0) if pos_support else 0.0
-        pop_norm = external_goalpost_normalize(pop_proxy, 0.0, 100.0) or 0.0
-        pop_is_proxy = True
-
-    vuln_0_1 = _clip(0.50 * (s_rate / 100.0) + 0.50 * (a_deficit / 100.0), 0.0, 1.0)
-    risk_burden = _clip(
-        100.0 * (((e_score / 100.0) * pop_norm * vuln_0_1) ** (1.0 / 3.0)),
-        0.0,
-        100.0,
-    )
-
-    return {
-        'status': 'ok',
-        'HVI_intensity': round(hvi_intensity, 2),
-        'hvi_intensity': round(hvi_intensity, 2),
-        'Risk_burden': round(risk_burden, 2),
-        'risk_burden': round(risk_burden, 2),
-        'E_score': round(e_score, 2),
-        'S_rate': round(s_rate, 2),
-        'A_capacity': round(a_capacity, 2),
-        'A_deficit': round(a_deficit, 2),
-        'pop_density_norm': round(pop_norm, 4),
-        'pop_count_is_proxy': pop_is_proxy,
-        'accessibility_available': accessibility_available,
-    }
+    """从同一格的原始白天、经核验的夜间与 ASPECT 量档重算，禁止水温外推、人口替代和路程加分。"""
+    state = spatial.status(cell)
+    result = dict(status='unavailable', comparison_status=state, HVI_intensity=None, Risk_burden=None,
+                  hvi_intensity=None, risk_burden=None, hvi_intensity_score=None, risk_burden_score=None,
+                  E_score=None, S_rate=None, A_capacity=None, A_deficit=None, surface01=None, amount01=None,
+                  pop_count_is_proxy=None, accessibility_used=False, water_trial_used_for_primary=False)
+    if state != 'eligible':
+        return result
+    try:
+        d, t, b, v, a, m = spatial.components(cell, cell.get('night_lst_c'), cell.get('age65_amount_band'))
+    except ValueError:
+        return dict(result, comparison_status='incomplete')
+    rate, amount = (round(spatial.weighted_score((d, t, b, v, pop)), 8) for pop in (a, m))
+    # 旧的 A_capacity 和 A_deficit 没有足够证据，不能用树木比例代替。
+    return dict(result, status='ok', HVI_intensity=rate, Risk_burden=amount, hvi_intensity=rate, risk_burden=amount,
+                hvi_intensity_score=rate, risk_burden_score=amount, E_score=50 * (d + t), S_rate=100 * a,
+                surface01=.5 * (b + v), amount01=m, pop_count_is_proxy=True,
+                population_source='ASPECT_2020_65plus_band')
 
 
 def compute_dual_axis_spatial_scores(
     cell_or_cells: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
     **kwargs: Any,
 ) -> dict[str, Any] | list[dict[str, Any]]:
-    """计算率视角 HVI_intensity 与量视角 Crichton Risk_burden 双轴空间评分。"""
+    """使用和整县制图相同的固定刻度。每格另需核验过的夜温和 65 岁以上人口量档。"""
     if cell_or_cells is None:
         return _score_single_spatial_cell(kwargs)
     if isinstance(cell_or_cells, Mapping):
@@ -1443,10 +1341,13 @@ def compute_dual_axis_spatial_scores(
         merged.update(kwargs)
         return _score_single_spatial_cell(merged)
     if isinstance(cell_or_cells, Sequence) and not isinstance(cell_or_cells, (str, bytes)):
+        if kwargs:
+            raise ValueError('不能把单格字段广播到整批网格')
         results: list[dict[str, Any]] = []
         for item in cell_or_cells:
             scored = _score_single_spatial_cell(item)
-            row_out = dict(item)
+            # 单格计算不继承旧版的县域排名。
+            row_out = dict(item, hvi_intensity_rank_county=None, risk_burden_rank_county=None)
             row_out.update(scored)
             results.append(row_out)
         return results
@@ -1512,50 +1413,51 @@ def leave_one_out_rank_stability(
     baseline_scores: Sequence[float] | None = None,
     perturbed_scores_by_key: Mapping[str, Sequence[float]] | None = None,
 ) -> dict[str, Any]:
-    """计算留一指标剔除后的 Spearman 秩相关稳健性。"""
-    if baseline_scores is not None and perturbed_scores_by_key is not None:
-        base_vals = [float(v) for v in baseline_scores]
-        if len(base_vals) < 3:
-            return {'status': 'insufficient_items', 'n_items': len(base_vals), 'spearman_by_excluded': {}}
-        spearman_by_excluded, max_shift_by_excluded = _compare_rank_stability(
-            base_vals, perturbed_scores_by_key
-        )
+    """在相同样本上计算留一指标的 Spearman 秩相关。缺测、零总权重或不等长时不补零。"""
+    def incomplete(n, reason='unavailable'):
+        return {'status': reason, 'n_items': n, 'spearman_by_excluded': {}}
+
+    if baseline_scores is not None or perturbed_scores_by_key is not None:
+        if baseline_scores is None or not perturbed_scores_by_key:
+            return incomplete(0)
+        base_vals = list(baseline_scores)
         n_items = len(base_vals)
+        if n_items < 3:
+            return incomplete(n_items, 'insufficient_items')
+        perturbed_map = dict(perturbed_scores_by_key)
     else:
-        if records is None:
-            return {'status': 'insufficient_items', 'n_items': 0, 'spearman_by_excluded': {}}
-        rows = list(records)
+        rows = list(records) if records is not None else []
         n_items = len(rows)
         if n_items < 3:
-            return {'status': 'insufficient_items', 'n_items': n_items, 'spearman_by_excluded': {}}
+            return incomplete(n_items, 'insufficient_items')
         keys = list(indicator_keys or ())
-        if len(keys) < 2:
-            return {'status': 'insufficient_indicators', 'n_items': n_items, 'spearman_by_excluded': {}}
+        if len(set(keys)) != len(keys) or len(keys) < 2:
+            return incomplete(n_items, 'insufficient_indicators')
+        if score_fn is not None:
+            base_vals = list(score_fn(rows, None))
+            perturbed_map = {key: list(score_fn(rows, key)) for key in keys}
+        else:
+            by_key = {k: _finite_float(weights.get(k) if weights is not None else 1.) for k in keys}
+            if (any(v is None or v < 0 for v in by_key.values()) or sum(v > 0 for v in by_key.values()) < 2
+                    or any(_finite_float(row.get(k)) is None for row in rows for k in keys)):
+                return incomplete(n_items)
 
-        def _default_score(subset_rows: Sequence[Mapping[str, Any]], excluded: str | None) -> list[float]:
-            active = [k for k in keys if k != excluded]
-            out: list[float] = []
-            for row in subset_rows:
-                w_sum = 0.0
-                v_sum = 0.0
-                for k in active:
-                    val = _finite_float(row.get(k))
-                    w = _finite_float((weights or {}).get(k, 1.0)) or 1.0
-                    if val is not None:
-                        v_sum += w * val
-                        w_sum += w
-                out.append(v_sum / w_sum if w_sum > 0 else 0.0)
-            return out
+            def score(excluded):
+                active = [k for k in keys if k != excluded]
+                denominator = sum(by_key[k] for k in active)
+                return [sum(by_key[k] * float(row[k]) for k in active) / denominator for row in rows]
 
-        scorer = score_fn or _default_score
-        base_vals = [float(v) for v in scorer(rows, None)]
-        perturbed_map = {key: [float(v) for v in scorer(rows, key)] for key in keys}
-        spearman_by_excluded, max_shift_by_excluded = _compare_rank_stability(
-            base_vals, perturbed_map
-        )
+            base_vals = score(None)
+            perturbed_map = {key: score(key) for key in keys}
 
-    if not spearman_by_excluded:
-        return {'status': 'unavailable', 'n_items': n_items, 'spearman_by_excluded': {}}
+    if any(len(series) != n_items or any(_finite_float(value) is None for value in series)
+           for series in [base_vals, *perturbed_map.values()]):
+        return incomplete(n_items)
+    spearman_by_excluded, max_shift_by_excluded = _compare_rank_stability(
+        [float(v) for v in base_vals], perturbed_map
+    )
+    if len(spearman_by_excluded) != len(perturbed_map):
+        return incomplete(n_items)
 
     rho_values = list(spearman_by_excluded.values())
     return {
