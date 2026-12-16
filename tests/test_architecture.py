@@ -138,7 +138,7 @@ def test_operational_wrappers_lead_to_their_pipeline_modules():
     assert graph['scripts/community_risk_precompute.sh'] == {'services.pipelines.precompute_community_risk'}
 
 
-@pytest.mark.parametrize('module', ['analysis_statistics', 'community_history', 'exposure_analysis', 'forecast_summary', 'weather_alerts'])
+@pytest.mark.parametrize('module', ['analysis_statistics', 'community_history', 'community_ranking', 'exposure_analysis', 'forecast_summary', 'weather_alerts'])
 def test_numeric_and_weather_rules_do_not_import_runtime_infrastructure(module):
     import ast
     import sys
@@ -149,7 +149,7 @@ def test_numeric_and_weather_rules_do_not_import_runtime_infrastructure(module):
     for node in ast.walk(ast.parse(path.read_bytes())):
         if isinstance(node, ast.ImportFrom):
             assert not node.level and (
-                (node.module or '').split('.')[0] in allowed or node.module == 'services.analysis_statistics'
+                (node.module or '').split('.')[0] in allowed or node.module in {'services.analysis_statistics', 'services.community_history'}
             ), (module, node.lineno)
         if isinstance(node, ast.Import):
             assert all(alias.name.split('.')[0] in allowed for alias in node.names), (module, node.lineno)

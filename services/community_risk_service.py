@@ -24,7 +24,8 @@ from datetime import datetime, timedelta
 import json
 import os
 from flask import current_app, g, has_app_context
-from services.community_history import calculate_community_history, percentile_ranks
+from services.community_history import calculate_community_history
+from services.community_ranking import impact_likelihood_matrix, rank_communities
 from services.community_risk_inputs import DEFAULT_WINDOW_DAYS, clamp_window_days
 from utils.parsers import parse_finite_number
 
@@ -178,42 +179,6 @@ class CommunityRiskService:
                 lag_temps.insert(0, current_temperature)
             return lag_temps
         return None
-
-    def _to_four_level_bucket(self, score_value):
-        """把0-100连续分数映射到 low/medium/high/very_high。"""
-        score_value = float(np.clip(score_value, 0.0, 100.0))
-        if score_value >= 75:
-            return 'very_high'
-        if score_value >= 55:
-            return 'high'
-        if score_value >= 35:
-            return 'medium'
-        return 'low'
-
-    def _heatrisk_level_from_index(self, risk_index):
-        """把项目综合风险指数映射为 0-4 档位。"""
-        risk_index = float(np.clip(risk_index, 0.0, 100.0))
-        if risk_index >= 80:
-            level = 4
-            label = '极高'
-            color = '#7f1d1d'
-        elif risk_index >= 60:
-            level = 3
-            label = '高'
-            color = '#dc2626'
-        elif risk_index >= 40:
-            level = 2
-            label = '中等'
-            color = '#f59e0b'
-        elif risk_index >= 20:
-            level = 1
-            label = '轻微'
-            color = '#84cc16'
-        else:
-            level = 0
-            label = '最小'
-            color = '#16a34a'
-        return level, label, color
 
     def _collect_medical_counts(self, end_date, window_days, disease_filter='', community_scope=None):
         """拉取窗口期社区病例计数，用于 SIR 与不确定性估计。"""
@@ -614,11 +579,7 @@ class CommunityRiskService:
                     'rr': round(macro_rr, 3),
                     'lag_temperatures_used': len(lag_temperatures) if lag_temperatures else 0
                 },
-                'impact_likelihood_matrix': {
-                    'impact_levels': ['low', 'medium', 'high', 'very_high'],
-                    'likelihood_levels': ['low', 'medium', 'high', 'very_high'],
-                    'counts': {}
-                },
+                'impact_likelihood_matrix': impact_likelihood_matrix([]),
                 'layers': {
                     'risk_index': [],
                     'vulnerability': [],
@@ -629,19 +590,7 @@ class CommunityRiskService:
                 'methodology': [profile_status.get('message')]
             }
 
-        # 3) 相对指数与分位（原有字段兼容）
-        risk_scores = np.array([float(item.get('risk_score', 0.0)) for item in community_risks], dtype=float)
-        mean_score = float(np.mean(risk_scores)) if risk_scores.size else 0.0
-        raw_percentiles = percentile_ranks({
-            item['community']: float(item.get('risk_score', 0.0))
-            for item in community_risks
-        })
-        for item in community_risks:
-            score = float(item.get('risk_score', 0.0))
-            item['relative_index'] = round((score / mean_score * 100.0), 1) if mean_score > 0 else 100.0
-            item['percentile_rank'] = round(raw_percentiles.get(item['community'], 0.0), 1)
-
-        # 4) 当前范围的病例负担、分位与空间热点
+        # 3) 当前范围的病例负担、分位与空间热点
         medical_summary = self._collect_medical_counts(
             target_date, window_days, disease_filter=disease_filter, community_scope=community_scope
         )
@@ -652,116 +601,8 @@ class CommunityRiskService:
             window_days=medical_summary['window_days'],
         )
 
-        # 5) SVI-like 多主题脆弱性（灵感来自 CDC SVI）
-        sensitivity_raw = {}
-        exposure_raw = {}
-        adaptive_gap_raw = {}
-        for item in community_risks:
-            name = item['community']
-            elderly = float(item.get('elderly_ratio') or 0.0)
-            chronic = float(item.get('chronic_disease_ratio') or 0.0)
-            heat_island = float(item.get('heat_island_index') or 0.0)
-            green_space = float(item.get('green_space_ratio') or 0.0)
-            medical_access = float(item.get('medical_accessibility') or 0.0)
-            sensitivity_raw[name] = 0.6 * elderly + 0.4 * chronic
-            exposure_raw[name] = heat_island
-            adaptive_gap_raw[name] = 0.5 * (1.0 - green_space) + 0.5 * (1.0 - medical_access)
-
-        sensitivity_pct = percentile_ranks(sensitivity_raw)
-        exposure_pct = percentile_ranks(exposure_raw)
-        adaptive_gap_pct = percentile_ranks(adaptive_gap_raw)
-
-        # 6) 风险综合：天气危险度 + 脆弱性 + 历史负担
-        matrix_impact_levels = ['low', 'medium', 'high', 'very_high']
-        matrix_likelihood_levels = ['low', 'medium', 'high', 'very_high']
-        matrix_counts = {
-            impact: {likelihood: 0 for likelihood in matrix_likelihood_levels}
-            for impact in matrix_impact_levels
-        }
-        impact_rank = {name: idx + 1 for idx, name in enumerate(matrix_impact_levels)}
-        likelihood_rank = {name: idx + 1 for idx, name in enumerate(matrix_likelihood_levels)}
-
-        for item in community_risks:
-            name = item['community']
-            item.update(history.by_community[name])
-            svi_percentile = (
-                0.40 * sensitivity_pct.get(name, 0.0)
-                + 0.25 * exposure_pct.get(name, 0.0)
-                + 0.35 * adaptive_gap_pct.get(name, 0.0)
-            )
-            hazard_pct = float(item.get('normalized_score') or 0.0)
-            burden = item['burden_percentile']
-            if history.available:
-                risk_weights = {'weather': 0.45, 'svi': 0.35, 'burden': 0.20}
-                uncertainty_penalty = (
-                    0.93 if float(item.get('uncertainty_index') or 0.0) >= 70 else 1.0
-                )
-            else:
-                # 历史分量缺失时，把可用权重 0.45/0.35 重新归一化到总和 1。
-                risk_weights = {'weather': 0.5625, 'svi': 0.4375, 'burden': 0.0}
-                uncertainty_penalty = 1.0
-
-            weather_contribution = risk_weights['weather'] * hazard_pct
-            svi_contribution = risk_weights['svi'] * svi_percentile
-            burden_contribution = risk_weights['burden'] * (burden or 0.0)
-            pre_penalty_total = weather_contribution + svi_contribution + burden_contribution
-            risk_index = pre_penalty_total * uncertainty_penalty
-            risk_index = float(np.clip(risk_index, 0.0, 100.0))
-
-            heatrisk_level, heatrisk_label, heatrisk_color = self._heatrisk_level_from_index(risk_index)
-
-            impact_score = min(
-                100.0,
-                risk_index * 0.75 + float(item.get('expected_excess_visits') or 0.0) * 6.0
-            )
-            impact_bucket = self._to_four_level_bucket(impact_score)
-            if history.available:
-                likelihood_score = float(item['probability_exceed_baseline']) * 100.0
-                if item.get('certainty') == 'high':
-                    likelihood_score += 10.0
-                elif item.get('certainty') == 'low':
-                    likelihood_score -= 10.0
-                likelihood_score = float(np.clip(likelihood_score, 0.0, 100.0))
-                likelihood_bucket = self._to_four_level_bucket(likelihood_score)
-                matrix_counts[impact_bucket][likelihood_bucket] += 1
-                matrix_score = impact_rank[impact_bucket] * likelihood_rank[likelihood_bucket]
-            else:
-                likelihood_bucket = None
-                matrix_score = None
-
-            item['svi_percentile'] = round(svi_percentile, 1)
-            item['theme_scores'] = {
-                'sensitivity': round(sensitivity_pct.get(name, 0.0), 1),
-                'exposure': round(exposure_pct.get(name, 0.0), 1),
-                'adaptive_gap': round(adaptive_gap_pct.get(name, 0.0), 1)
-            }
-            item['burden_percentile'] = round(float(burden), 1) if burden is not None else None
-            item['weather_hazard_score'] = round(hazard_pct, 1)
-            item['uncertainty_penalty'] = uncertainty_penalty
-            item['risk_weights'] = risk_weights
-            item['risk_contributions'] = {
-                'weather': round(weather_contribution, 2),
-                'svi': round(svi_contribution, 2),
-                'burden': round(burden_contribution, 2),
-                'before_penalty': round(pre_penalty_total, 2),
-                'after_penalty': round(risk_index, 2),
-            }
-            item['risk_index'] = round(risk_index, 1)
-            item['heatrisk_level'] = heatrisk_level
-            item['heatrisk_label'] = heatrisk_label
-            item['heatrisk_color'] = heatrisk_color
-            item['impact_bucket'] = impact_bucket
-            item['likelihood_bucket'] = likelihood_bucket
-            item['matrix_score'] = matrix_score
-
-        # 按综合风险排序
-        rankings = sorted(
-            community_risks,
-            key=lambda row: float(row.get('risk_index') or row.get('normalized_score') or 0.0),
-            reverse=True
-        )
-        for idx, row in enumerate(rankings, start=1):
-            row['rank'] = idx
+        ranking = rank_communities(community_risks, history)
+        rankings = ranking.rows
 
         # GeoJSON
         geojson_features = []
@@ -804,11 +645,6 @@ class CommunityRiskService:
 
         management_suggestions = self._generate_management_suggestions(rankings[:5], temperature)
 
-        heatrisk_counts = {str(level): 0 for level in range(5)}
-        for row in rankings:
-            level_key = str(int(row.get('heatrisk_level', 0)))
-            heatrisk_counts[level_key] = heatrisk_counts.get(level_key, 0) + 1
-
         data_coverage_ratio = (
             medical_summary['matched_records'] / medical_summary['total_records']
             if medical_summary['total_records'] > 0 else None
@@ -832,90 +668,6 @@ class CommunityRiskService:
                 for row in rankings
             ]
         }
-
-        # 7) 公平性分层（按 SVI-like 分位分层）
-        strata_map = {'Q1': [], 'Q2': [], 'Q3': [], 'Q4': []}
-        for row in rankings:
-            svi = float(row.get('svi_percentile') or 0.0)
-            if svi >= 75:
-                stratum = 'Q4'
-            elif svi >= 50:
-                stratum = 'Q3'
-            elif svi >= 25:
-                stratum = 'Q2'
-            else:
-                stratum = 'Q1'
-            row['equity_stratum'] = stratum
-            strata_map[stratum].append(row)
-
-        quartile_defs = [
-            ('Q4', '最高脆弱'),
-            ('Q3', '较高脆弱'),
-            ('Q2', '中等脆弱'),
-            ('Q1', '较低脆弱')
-        ]
-        quartile_rows = []
-        for key, label in quartile_defs:
-            rows = strata_map.get(key, [])
-            if rows:
-                avg_risk_index = float(np.mean([float(r.get('risk_index') or 0.0) for r in rows]))
-                uncertainty_items = [
-                    float(r['uncertainty_index'])
-                    for r in rows if r.get('uncertainty_index') is not None
-                ]
-                avg_uncertainty = (
-                    float(np.mean(uncertainty_items)) if uncertainty_items else None
-                )
-                high_heatrisk = sum(1 for r in rows if int(r.get('heatrisk_level') or 0) >= 3)
-            else:
-                avg_risk_index = 0.0
-                avg_uncertainty = None
-                high_heatrisk = 0
-            quartile_rows.append({
-                'stratum': key,
-                'label': label,
-                'count': len(rows),
-                'avg_risk_index': round(avg_risk_index, 1),
-                'avg_uncertainty': round(avg_uncertainty, 1) if avg_uncertainty is not None else None,
-                'high_heatrisk_count': high_heatrisk
-            })
-
-        priority_candidates = [
-            row for row in rankings
-            if float(row.get('svi_percentile') or 0.0) >= 75.0
-            and (
-                float(row.get('risk_index') or 0.0) >= 60.0
-                or int(row.get('heatrisk_level') or 0) >= 3
-            )
-        ]
-        if not priority_candidates:
-            priority_candidates = sorted(
-                rankings,
-                key=lambda row: (
-                    float(row.get('svi_percentile') or 0.0) * 0.55
-                    + float(row.get('risk_index') or 0.0) * 0.45
-                ),
-                reverse=True
-            )[:5]
-
-        priority_rows = []
-        for row in priority_candidates[:8]:
-            if int(row.get('heatrisk_level') or 0) >= 3:
-                action = '优先安排巡访与高风险人群随访，必要时增加临时接诊能力。'
-            elif float(row.get('uncertainty_index') or 0.0) >= 70:
-                action = '优先补全数据与病例核验，避免高脆弱社区因样本不足低估风险。'
-            else:
-                action = '优先开展健康宣教与分层干预，提前准备防暑/防寒资源。'
-            priority_rows.append({
-                'community': row.get('community'),
-                'equity_stratum': row.get('equity_stratum', 'Q4'),
-                'svi_percentile': round(float(row.get('svi_percentile') or 0.0), 1),
-                'risk_index': round(float(row.get('risk_index') or 0.0), 1),
-                'heatrisk_level': int(row.get('heatrisk_level') or 0),
-                'uncertainty_index': round(float(row.get('uncertainty_index') or 0.0), 1),
-                'recommended_action': action
-            })
-        equity_priority_count = len(priority_rows)
 
         return {
             'map_data': map_data,
@@ -983,25 +735,18 @@ class CommunityRiskService:
                 'data_coverage_ratio': round(data_coverage_ratio, 4) if data_coverage_ratio is not None else None,
                 'baseline_rate_per_person_day': round(history.baseline_rate_per_person_day, 8) if history.available else None,
                 'median_uncertainty_index': history.median_uncertainty_index,
-                'heatrisk_counts': heatrisk_counts,
+                'heatrisk_counts': ranking.heatrisk_counts,
                 'hotspot_counts': history.hotspot_counts,
-                'equity_priority_count': equity_priority_count
+                'equity_priority_count': len(ranking.equity['priority_communities'])
             },
             'macro_weather': {
                 'temperature': temperature,
                 'rr': round(macro_rr, 3),
                 'lag_temperatures_used': len(lag_temperatures) if lag_temperatures else 0
             },
-            'impact_likelihood_matrix': {
-                'impact_levels': matrix_impact_levels,
-                'likelihood_levels': matrix_likelihood_levels,
-                'counts': matrix_counts
-            },
+            'impact_likelihood_matrix': ranking.matrix,
             'layers': layers,
-            'equity_stratification': {
-                'quartiles': quartile_rows,
-                'priority_communities': priority_rows
-            },
+            'equity_stratification': ranking.equity,
             'methodology': [
                 (
                     '天气危险度上游公式：Excess=max(Weather RR-1, 0)×VI×BaselineVisits；'

@@ -333,7 +333,7 @@ METRIC_EXPLANATIONS = {
         'window': '当天综合风险与所选病例窗口',
         'missing': '没有匹配病例时历史可能性与矩阵结果标记为数据不足。',
         'limitations': ['用于人工核查和行动排序', '不表示自动医疗决策'],
-        'source_file': 'services/community_risk_service.py',
+        'source_file': 'services/community_ranking.py',
     },
     'ml_class_probability': {
         'anchor': 'ml-attention-score',
@@ -390,7 +390,7 @@ METRIC_EXPLANATIONS = {
         'window': '当天气象 + 选定历史病例窗口（默认 30 天）',
         'missing': 'Community 表为空或查询失败时不生成地图与排名。没有匹配门诊记录时历史分量为 null，并将天气与 SVI 权重重新归一；单个社区结构字段缺失时使用稳定中性代理。',
         'limitations': ['用于社区排序', '代理字段仍需真实调查数据替换', '不用于比较个人'],
-        'source_file': 'services/community_risk_service.py',
+        'source_file': 'services/community_ranking.py',
     },
     'community_weather_rr': {
         'anchor': 'community-weather-rr',
@@ -429,7 +429,7 @@ METRIC_EXPLANATIONS = {
         'window': '本次参与分析的社区集合',
         'missing': '主题字段缺失时使用稳定代理值。',
         'limitations': ['SVI-like 为项目内部指标', '不能直接等同 CDC SVI', '社区集合变化会改变分位'],
-        'source_file': 'services/community_risk_service.py',
+        'source_file': 'services/community_ranking.py',
     },
     'sir': {
         'anchor': 'sir',
@@ -442,7 +442,7 @@ METRIC_EXPLANATIONS = {
         'window': '用户选择的 14/30/60/90 天病例窗口',
         'missing': '没有匹配记录时 O/E、区间、平滑值和历史负担均不可计算，综合风险降级为天气与 SVI。',
         'limitations': ['未按年龄或性别分层标准化', '不能解释为新发病人数', '小社区波动大', '依赖社区字段匹配质量'],
-        'source_file': 'services/community_risk_service.py',
+        'source_file': 'services/community_history.py',
     },
     'smoothed_sir': {
         'anchor': 'smoothed-sir',
@@ -455,7 +455,7 @@ METRIC_EXPLANATIONS = {
         'window': '与门诊记录 O/E 相同',
         'missing': 'O/E 不可计算时不输出平滑值。',
         'limitations': ['先验强度 8 为当前可审计规则参数'],
-        'source_file': 'services/community_risk_service.py',
+        'source_file': 'services/community_history.py',
     },
     'rr_probability': {
         'anchor': 'rr-probability',
@@ -468,7 +468,7 @@ METRIC_EXPLANATIONS = {
         'window': '与门诊记录 O/E 相同',
         'missing': '整个分析窗口没有匹配记录或 O/E 不可计算时不输出概率；窗口有匹配记录且某社区 Observed=0 时显示 0.05。',
         'limitations': ['近似概率', '零观察分支为固定规则', '不等于某位居民患病概率'],
-        'source_file': 'services/community_risk_service.py',
+        'source_file': 'services/community_history.py',
     },
     'uncertainty_index': {
         'anchor': 'uncertainty-index',
@@ -481,7 +481,7 @@ METRIC_EXPLANATIONS = {
         'window': '与门诊记录 O/E 相同',
         'missing': '有匹配记录但无法计算 CI 时宽度按 3；完全无匹配记录时整个指标为 null。',
         'limitations': ['用于提示谨慎解读', '不是真实误差概率'],
-        'source_file': 'services/community_risk_service.py',
+        'source_file': 'services/community_history.py',
     },
     'gistar': {
         'anchor': 'gistar',
@@ -494,7 +494,7 @@ METRIC_EXPLANATIONS = {
         'window': '本次社区风险横截面',
         'missing': '历史分量不可用时标记数据不足；有效社区少于 3 个时标记样本不足。',
         'limitations': ['点位和邻域选择会影响结果', '代理坐标不能用于精细空间推断'],
-        'source_file': 'services/community_risk_service.py',
+        'source_file': 'services/community_history.py',
     },
     'expected_excess': {
         'anchor': 'expected-excess',
