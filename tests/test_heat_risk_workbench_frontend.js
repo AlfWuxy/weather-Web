@@ -326,6 +326,42 @@ test('同名跨乡点位以稳定ID选择；未知人口不显示成0', async ()
     assert.doesNotMatch(h.ui.poiDetails.textContent, /人口0 人/);
 });
 
+test('每次刷新只遍历到第五个合格村，标题、清单和打印顺序一致', async () => {
+    const h = await page();
+    const data = payload();
+    data.villages = Array.from({length: 30}, (_, i) => ({
+        ...data.villages[0], id: 'test:' + i, name: '村点' + i,
+    }));
+    data.villages[0].potential_duplicate = true;
+    data.villages[1].static_level = null;
+    data.villages[2].priority_eligible = false;
+    data.villages[3].risk_data_status = 'no_grid_data';
+    data.villages[4].township = '外乡';
+    data.priority[0].villages = data.villages.slice(0, 5);
+    let reads = 0;
+    data.priority[0].village_ids = new Proxy(data.villages.map((v) => v.id), {
+        get(ids, key) {
+            if (typeof key === 'string' && /^[0-9]+$/.test(key)) reads++;
+            return ids[key];
+        },
+    });
+    h.applyDaily(data);
+    assert.equal(reads, 9);
+    for (const refresh of [() => h.setTownFilter('测试乡', false), () => h.setDay(0), () => h.applyDaily(data)]) {
+        reads = 0;
+        refresh();
+        assert.equal(reads, 10);
+        assert.equal(h.ui.priorityList.children.length, 5);
+        assert.match(h.ui.priorityList.children[0].textContent, /村点5/);
+        assert.match(h.ui.lede.textContent, /村点5/);
+    }
+    reads = 0;
+    h.printSheet();
+    assert.equal(reads, 10);
+    assert.match(h.ui.printSheet.textContent, /村点5.*村点9/);
+    assert.doesNotMatch(h.ui.printSheet.textContent, /村点4|村点10/);
+});
+
 test('按乡镇筛选全量排序ID，能选出县级top5之外的村点', async () => {
     const h = await page();
     const data = poiPayload();

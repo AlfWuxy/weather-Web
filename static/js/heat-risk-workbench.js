@@ -1379,7 +1379,6 @@
         renderUnmappedResources();
         buildSearchOptions();
         renderPriority();
-        updateHeader();
         updateInspector();
         drawSelection();
         updateUrl();
@@ -1432,7 +1431,6 @@
         renderPriority();
         renderLegend();
         updateInspector();
-        updateHeader();
         updateUrl();
     }
 
@@ -1442,15 +1440,20 @@
         if (!entry || !Array.isArray(entry.villages) || entry.date !== currentDay().date) return [];
         const ranked = new Map(entry.villages.map((point) => [poiId(point, 'villages'), point]));
         const ids = Array.isArray(entry.village_ids) ? entry.village_ids : Array.from(ranked.keys());
-        return ids.map((id) => {
+        const villages = [];
+        for (const id of ids) {
             const record = state.poiById.get(id);
             const point = record ? {...ranked.get(id), ...record.point} : ranked.get(id);
-            if (!point || !matchesTown(point) || !isLevel(point.static_level) || point.potential_duplicate || point.priority_eligible === false) return null;
+            if (!point || !matchesTown(point) || point.potential_duplicate || point.priority_eligible === false) continue;
+            const level = villageDailyLevel(point);
+            if (!isLevel(level)) continue;
             const reasons = [`静态风险分 ${fmt(point.static_score, 0)}`];
             if (isNum(point.nearest_medical_km)) reasons.push(`距已收录医疗机构 ${fmt(point.nearest_medical_km, 1)} km（直线）`);
             const displayReasons = Array.isArray(point.reasons) ? point.reasons.slice() : reasons;
-            return {...point, daily_level: villageDailyLevel(point), reasons: displayReasons};
-        }).filter((point) => point && isLevel(point.daily_level)).slice(0, 5);
+            villages.push({...point, daily_level: level, reasons: displayReasons});
+            if (villages.length === 5) break;
+        }
+        return villages;
     }
 
     function renderPriority() {
@@ -1475,6 +1478,8 @@
             ui.priorityList.appendChild(item);
         });
         renderActionCard(villages.length ? villages[0].daily_level : currentHazard());
+        if (state.dailyLoaded) updateHeader(villages[0]);
+        return villages;
     }
 
     function renderActionCard(level) {
@@ -1498,7 +1503,7 @@
         ui.actionCard.replaceChildren(title, el('h3', null, '医生'), doctor, el('h3', null, '家属与照护者'), caregiver);
     }
 
-    function updateHeader() {
+    function updateHeader(top) {
         const day = currentDay();
         if (ui.metaDay) ui.metaDay.textContent = day ? dayLabel(day.date) : '预报不可用';
         if (!isLevel(currentHazard())) {
@@ -1506,7 +1511,6 @@
             ui.lede.textContent = '有效天气预报暂不可用，地图显示静态综合热风险分；暂不生成当日等级和巡访顺序。';
             return;
         }
-        const top = priorityForDay()[0];
         const when = day.date === localDate() ? '今天' : dayLabel(day.date);
         ui.title.textContent = `${demoPrefix()}${when}先去哪几个村`;
         const reasons = dayReasons(day).length ? `（${dayReasons(day).join('，')}）` : '';
@@ -1614,9 +1618,8 @@
 
     function printSheet() {
         syncDailyLayer();
-        renderPriority();
+        const villages = renderPriority();
         const day = currentDay();
-        const villages = priorityForDay();
         const sheet = ui.printSheet;
         sheet.replaceChildren();
         sheet.appendChild(el('h1', null, `都昌县热风险巡访单 · ${day ? dayLabel(day.date) : '静态风险'}`));
@@ -1772,13 +1775,12 @@
         }
         renderDays();
         renderVillages();
-        renderPriority();
-        updateHeader();
+        const villages = renderPriority();
         buildSearchOptions();
         restyleCells();
         renderLegend();
         if (firstLoad && !initialParams.get('cell')) {
-            const top = priorityForDay()[0];
+            const top = villages[0];
             if (top && top.cell_id && state.cellById.has(top.cell_id)) selectCell(state.cellById.get(top.cell_id));
         }
         if (firstLoad && initialParams.get('poi')) selectPoi(initialParams.get('poi'), {pan: false});
@@ -1805,7 +1807,6 @@
         renderVillages();
         renderPriority();
         updateInspector();
-        updateHeader();
         loadDaily();
     }
 
