@@ -1477,16 +1477,17 @@
             item.appendChild(button);
             ui.priorityList.appendChild(item);
         });
-        renderActionCard(villages.length ? villages[0].daily_level : currentHazard());
+        renderActionCard(ui.actionCard, villages);
         if (state.dailyLoaded) updateHeader(villages[0]);
         return villages;
     }
 
-    function renderActionCard(level) {
+    function renderActionCard(target, villages) {
+        const level = villages.length ? villages[0].daily_level : currentHazard();
         const cards = (state.daily && state.daily.action_cards) || state.meta.action_cards || {};
         const card = isLevel(level) && isLevel(currentHazard()) ? cards[String(level)] : null;
         if (!card) {
-            ui.actionCard.replaceChildren(
+            target.replaceChildren(
                 el('div', 'hrw-action-title', UNKNOWN_RISK),
                 el('p', 'hrw-empty', '有效天气预报恢复前，暂不生成当日分级行动卡。静态风险、村点和避暑点仍可查阅。')
             );
@@ -1500,7 +1501,7 @@
         card.doctor.forEach((line) => doctor.appendChild(el('li', null, line)));
         const caregiver = el('ul');
         card.caregiver.forEach((line) => caregiver.appendChild(el('li', null, line)));
-        ui.actionCard.replaceChildren(title, el('h3', null, '医生'), doctor, el('h3', null, '家属与照护者'), caregiver);
+        target.replaceChildren(title, el('h3', null, '医生'), doctor, el('h3', null, '家属与照护者'), caregiver);
     }
 
     function updateHeader(top) {
@@ -1616,11 +1617,12 @@
         ui.searchNote.textContent = matches.length ? `找到 ${matches.length} 个同名或近似点，请从建议列表选择包含乡镇的完整名称。` : '当前范围未找到；可切换全县或查看乡镇收录表。';
     }
 
-    function printSheet() {
-        syncDailyLayer();
-        const villages = renderPriority();
-        const day = currentDay();
+    function preparePrintSheet() {
         const sheet = ui.printSheet;
+        sheet.textContent = UNKNOWN_RISK;
+        if (!state.dailyLoaded) return;
+        const villages = priorityForDay();
+        const day = currentDay();
         sheet.replaceChildren();
         sheet.appendChild(el('h1', null, `都昌县热风险巡访单 · ${day ? dayLabel(day.date) : '静态风险'}`));
         if (isLevel(currentHazard())) {
@@ -1639,9 +1641,10 @@
             table.appendChild(tr);
         });
         sheet.appendChild(table);
-        sheet.appendChild(ui.actionCard.cloneNode(true));
+        const card = el('div', 'hrw-action-card');
+        renderActionCard(card, villages);
+        sheet.appendChild(card);
         sheet.appendChild(el('p', 'hrw-print-foot', `生成于 ${new Date().toLocaleString('zh-CN')} · 宜老天气通热风险工作台 · 排序为辅助判断，需结合实地情况`));
-        window.print();
     }
 
     function updateUrl() {
@@ -1694,7 +1697,6 @@
         ui.search.addEventListener('keydown', (event) => {
             if (event.key === 'Enter') runSearch();
         });
-        ui.print.addEventListener('click', printSheet);
         ui.controlsToggle.addEventListener('click', () => {
             const open = !app.classList.contains('hrw-controls-open');
             app.classList.toggle('hrw-controls-open', open);
@@ -1824,6 +1826,10 @@
     const params = initialParams;
     const requestedLayer = params.get('layer');
     if (requestedLayer && (requestedLayer in RAW_LAYERS || requestedLayer in LAYER_TITLES)) state.layer = requestedLayer;
+
+    // 工具栏与浏览器原生打印共用当前时刻的预报和筛选结果。
+    window.addEventListener('beforeprint', preparePrintSheet);
+    ui.print.addEventListener('click', () => window.print());
 
     Promise.all([
         fetch(app.dataset.geojsonUrl, {headers: {Accept: 'application/geo+json, application/json'}}).then((r) => {

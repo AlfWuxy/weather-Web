@@ -53,13 +53,6 @@ class Element {
         return result;
     }
     scrollIntoView() {}
-    cloneNode(deep) {
-        const clone = new Element(this.tagName);
-        clone._text = this._text;
-        clone.className = this.className;
-        if (deep) clone.children = this.children.map((child) => child.cloneNode(true));
-        return clone;
-    }
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -90,11 +83,14 @@ async function page(search = '') {
     }
     const requests = [];
     const errors = [];
+    const listeners = {};
     const window = {
         location: {search, href: `https://weather.example/heat-exposure-gis${search}`},
         history: {replaceState() {}},
         matchMedia: () => ({matches: false}),
-        addEventListener() {}, setInterval() {}, setTimeout() {}, print() {}
+        addEventListener(name, callback) { listeners[name] = callback; },
+        setInterval() {}, setTimeout() {},
+        print() { listeners.beforeprint?.(); }
     };
     const context = vm.createContext({
         document, window, URL, URLSearchParams, Intl, Date: TestDate,
@@ -106,7 +102,7 @@ async function page(search = '') {
         }
     });
     // 仅测试运行时暴露闭包；业务文件不添加测试开关，也不重写风险算法。
-    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, printSheet, renderVillages, fillFor, tooltipFor, refreshAfterMidnight, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    Promise.all([');
+    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, renderVillages, fillFor, tooltipFor, refreshAfterMidnight, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    Promise.all([');
     vm.runInContext(exposed, context, {filename: 'heat-risk-workbench.js'});
     await flush();
     assert.deepEqual(errors, [], '脚本初始化不应异常');
@@ -145,7 +141,7 @@ function assertUnknown(h) {
     const cell = h.state.cells[h.state.selected];
     assert.equal(h.fillFor(cell, 'daily').nodata, true);
     assert.match(h.tooltipFor(cell, 'daily').textContent, /风险暂不可判定/);
-    h.printSheet();
+    h.ui.print.listeners.click();
     assert.match(h.ui.printSheet.textContent, /风险暂不可判定/);
     assert.doesNotMatch(h.ui.printSheet.textContent, /常规随访|热危险 0 级|无高温/);
 }
@@ -222,12 +218,12 @@ test('备用预报和演示数据在页面与打印中明确标记', async () =>
     const h = await page();
     h.applyDaily(payload({payload: {forecast_status: 'fallback', forecast_source: 'Open-Meteo（备用预报）', forecast_notice: '主预报暂不可用，已启用真实备用预报。'}}));
     assert.match(h.ui.forecastSource.textContent, /备用预报.*Open-Meteo.*主预报暂不可用/);
-    h.printSheet();
+    h.ui.print.listeners.click();
     assert.match(h.ui.printSheet.textContent, /Open-Meteo.*主预报暂不可用/);
     h.applyDaily(payload({payload: {forecast_status: 'demo', forecast_notice: '此处为演示预报'}}));
     assert.match(h.ui.forecastSource.textContent, /演示数据，仅供演示/);
     for (const node of [h.ui.title, h.ui.lede, h.ui.dailyChip, h.ui.days, h.ui.actionCard]) assert.match(node.textContent, /演示/);
-    h.printSheet();
+    h.ui.print.listeners.click();
     assert.match(h.ui.printSheet.textContent, /演示数据，仅供演示/);
 });
 
@@ -248,7 +244,7 @@ test('跨午夜先撤下昨天判断再刷新，刷新前打印也不会带出�
     const h = await page();
     h.applyDaily(payload());
     h.advance('2026-09-27T16:01:00Z');
-    h.printSheet();
+    h.ui.print.listeners.click();
     assert.doesNotMatch(h.ui.printSheet.textContent, /常规随访|热危险 0 级/);
     h.refreshAfterMidnight();
     assert.equal(h.requests.length, 2);
@@ -356,7 +352,7 @@ test('每次刷新只遍历到第五个合格村，标题、清单和打印顺�
         assert.match(h.ui.lede.textContent, /村点5/);
     }
     reads = 0;
-    h.printSheet();
+    h.ui.print.listeners.click();
     assert.equal(reads, 10);
     assert.match(h.ui.printSheet.textContent, /村点5.*村点9/);
     assert.doesNotMatch(h.ui.printSheet.textContent, /村点4|村点10/);
@@ -724,4 +720,21 @@ test('地点核验说明仍通过文字节点输出，不能注入HTML', async (
     h.selectPoi('candidate:one', {pan: false});
     assert.ok(h.ui.poiDetails.textContent.includes(malicious));
     assert.equal(descendantNodes(h.ui.poiDetails).some((node) => node.tagName === 'img'), false);
+});
+
+test('原生打印在加载前和跨日后不带出上次名单，按钮与原生内容一致', async () => {
+    const h = await page();
+    h.window.print();
+    assert.match(h.ui.printSheet.textContent, /风险暂不可判定/);
+    h.applyDaily(payload());
+    h.ui.print.listeners.click();
+    const buttonText = h.ui.printSheet.textContent;
+    assert.match(buttonText, /测试村.*行动卡/);
+    h.ui.printSheet.textContent = '';
+    h.window.print();
+    assert.equal(h.ui.printSheet.textContent, buttonText);
+    h.advance('2026-09-27T16:01:00Z');
+    h.window.print();
+    assert.match(h.ui.printSheet.textContent, /风险暂不可判定/);
+    assert.doesNotMatch(h.ui.printSheet.textContent, /测试村|常规随访|热危险 0 级/);
 });

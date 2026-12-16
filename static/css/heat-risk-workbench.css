@@ -794,10 +794,14 @@
 }
 
 @media print {
-    body.heat-risk-workbench-page * { visibility: hidden; }
-    .hrw-print-sheet,
-    .hrw-print-sheet * { visibility: visible; }
-    .hrw-print-sheet { display: block; position: absolute; inset: 0 auto auto 0; width: 100%; padding: 12mm; color: #000; }
+    /* 仅保留巡访单及其祖先，避免隐藏的地图和列表继续占用纸张。 */
+    body.heat-risk-workbench-page > :not(#main-content),
+    .heat-risk-workbench-page #main-content > :not(#heatRiskWorkbench),
+    #heatRiskWorkbench > :not(.hrw-print-sheet) { display: none !important; }
+    .heat-risk-workbench-page .page-shell { padding: 0 !important; }
+    .hrw-print-sheet { display: block; color: #000; }
+    .hrw-print-sheet tr,
+    .hrw-print-sheet .hrw-action-card { break-inside: avoid; }
     .hrw-print-sheet h1 { margin: 0 0 6pt; font-size: 18pt; }
     .hrw-print-sheet table { width: 100%; margin: 8pt 0; border-collapse: collapse; font-size: 10pt; }
     .hrw-print-sheet th,
