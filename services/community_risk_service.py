@@ -18,10 +18,8 @@ log E[Y_{c,t}] = α + cb(Temp_t, lag) + s(time) + DOW + u_c + v_c · Heat_t
 - v_c: 社区对高温（或寒冷）的额外敏感性（"天气脆弱性"）
 """
 import hashlib
-import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
-import json
 import os
 from flask import current_app, g, has_app_context
 from services.community_history import calculate_community_history

@@ -13,7 +13,6 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.app import create_app  # noqa: E402
 from core.db_models import MedicalRecord  # noqa: E402
-from core.extensions import db  # noqa: E402
 
 app = create_app(register_blueprints=False)
 

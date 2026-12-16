@@ -1,17 +1,15 @@
 # -*- coding: utf-8 -*-
 """Admin routes."""
-import json
 import logging
 from pathlib import Path
 from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
-from flask_login import current_user
 
 from core.auth import admin_page_required
 from core.extensions import db
 from core.audit import log_audit
-from core.db_models import Community, CoolingResource, HealthRiskAssessment, MedicalRecord, User, WeatherAlert
+from core.db_models import Community, CoolingResource, MedicalRecord, User, WeatherAlert
 from core.time_utils import utcnow
 from utils.parsers import parse_bool, parse_float, parse_int
 from utils.validators import (

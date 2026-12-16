@@ -18,10 +18,6 @@ log(E[Y_t]) = α + cb(Temp_t, lag) + s(time) + DOW + confounders
 """
 import pandas as pd
 import numpy as np
-from datetime import datetime, timedelta
-from scipy import stats
-from scipy.interpolate import UnivariateSpline
-from collections import defaultdict
 import json
 import os
 from pathlib import Path

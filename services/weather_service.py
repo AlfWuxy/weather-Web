@@ -8,7 +8,6 @@ import math
 import os
 import requests
 from datetime import datetime, timedelta
-import json
 import time
 from statistics import mean, pstdev
 from urllib.parse import urlsplit

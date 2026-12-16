@@ -3,7 +3,7 @@
 from datetime import datetime
 import math
 
-from flask import Blueprint, current_app, flash, render_template, request
+from flask import Blueprint, current_app, render_template, request
 from flask_login import current_user, login_required
 
 from core.db_models import FamilyMember

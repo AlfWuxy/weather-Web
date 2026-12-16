@@ -14,9 +14,6 @@ PersonalRisk = DLNMRR × Chronic-layer Age Amplifier × Comorbidity Amplifier
 触发条件（可审计）→ 建议模板（可版本化）
 """
 import math
-import pandas as pd
-import numpy as np
-from datetime import datetime, timedelta
 import json
 
 

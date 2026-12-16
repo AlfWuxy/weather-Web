@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from flask import current_app, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user
 
-from core.db_models import Community, DailyStatus, Debrief, FamilyMember, Pair, PairLink
+from core.db_models import Community, DailyStatus, Debrief, FamilyMember, Pair
 from core.extensions import db
 from core.guest import is_guest_user
 from core.time_utils import today_local, utcnow, local_datetime_to_utc
