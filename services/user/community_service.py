@@ -4,13 +4,13 @@
 from flask import current_app, flash, redirect, render_template, request, url_for
 from flask_login import current_user
 
-from core.db_models import Community, CommunityDaily, CoolingResource, DailyStatus, Debrief, MedicalRecord, Pair
+from core.db_models import Community, CoolingResource, DailyStatus, Debrief, MedicalRecord, Pair
 from core.time_utils import now_local, today_local
 from core.weather import normalize_location_name
 from services.care_activity import (
     AUTO_ESCALATE_STAGE,
-    auto_escalate_overdue_statuses,
     community_snapshot,
+    dashboard_activity,
     relay_stage_rank,
 )
 from services.care_guidance import HEAT_RISK_LABELS, WEATHER_WAITING_LABEL, action_plan, load_heat_risk
@@ -46,29 +46,9 @@ def community_dashboard():
         communities = Community.query.filter_by(name=community_code).all()
 
     community_codes = [comm.name for comm in communities]
-    statuses_by_comm = {code: [] for code in community_codes}
-    community_daily_by_comm = {code: None for code in community_codes}
+    activity = dashboard_activity(community_codes, status_date)
     resources_by_comm = {code: [] for code in community_codes}
     if community_codes:
-        statuses = DailyStatus.query.join(
-            Pair,
-            Pair.id == DailyStatus.pair_id,
-        ).filter(
-            DailyStatus.community_code.in_(community_codes),
-            DailyStatus.status_date == status_date,
-            Pair.status == 'active',
-        ).all()
-        auto_escalate_overdue_statuses(statuses, status_date)
-        for status in statuses:
-            statuses_by_comm.setdefault(status.community_code, []).append(status)
-
-        community_dailies = CommunityDaily.query.filter(
-            CommunityDaily.community_code.in_(community_codes),
-            CommunityDaily.date == status_date
-        ).all()
-        for record in community_dailies:
-            community_daily_by_comm[record.community_code] = record
-
         resources = CoolingResource.query.filter(
             CoolingResource.community_code.in_(community_codes),
             CoolingResource.is_active == True
@@ -78,13 +58,7 @@ def community_dashboard():
 
     snapshots = []
     for comm in communities:
-        statuses = statuses_by_comm.get(comm.name, [])
-        snapshot = community_snapshot(
-            comm.name,
-            status_date,
-            record=community_daily_by_comm.get(comm.name),
-            statuses=statuses
-        )
+        statuses, snapshot = activity[comm.name]
         risk_statuses = [
             status for status in statuses
             if status.risk_level in HEAT_RISK_LABELS.values()

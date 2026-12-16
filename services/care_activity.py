@@ -84,25 +84,55 @@ def recent_pair_series(pair_id, days=7):
 _MISSING = object()
 
 
-def community_snapshot(community_code, status_date, record=_MISSING, statuses=_MISSING):
+def community_snapshot(community_code, status_date, record=_MISSING):
     active_pairs = Pair.query.filter_by(status='active', community_code=community_code)
     if record is _MISSING:
         record = CommunityDaily.query.filter_by(
             community_code=community_code,
             date=status_date
         ).first()
-    if statuses is _MISSING:
-        total_people = active_pairs.count()
-        statuses = DailyStatus.query.filter(
-            DailyStatus.community_code == community_code,
-            DailyStatus.status_date == status_date,
-            DailyStatus.pair_id.in_(active_pairs.with_entities(Pair.id).statement),
-        ).all()
-    else:
-        active_ids = {row.id for row in active_pairs.with_entities(Pair.id)}
-        statuses = [status for status in statuses if status.pair_id in active_ids]
-        total_people = len(active_ids)
+    total_people = active_pairs.count()
+    statuses = DailyStatus.query.filter(
+        DailyStatus.community_code == community_code,
+        DailyStatus.status_date == status_date,
+        DailyStatus.pair_id.in_(active_pairs.with_entities(Pair.id).statement),
+    ).all()
     return _summarize_statuses(total_people, statuses, record)
+
+
+def dashboard_activity(community_codes, status_date):
+    """仅处理已授权社区。保留登记当日的跟进记录，按当前活跃成员计算快照。"""
+    if not community_codes:
+        return {}
+    statuses = DailyStatus.query.join(Pair, Pair.id == DailyStatus.pair_id).filter(
+        DailyStatus.community_code.in_(community_codes),
+        DailyStatus.status_date == status_date,
+        Pair.status == 'active',
+    ).all()
+    auto_escalate_overdue_statuses(statuses, status_date)
+    by_code: dict[str, list[DailyStatus]] = {code: [] for code in community_codes}
+    for status in statuses:
+        by_code[status.community_code].append(status)
+
+    # 升级可能刷新日报，必须在升级后读取。转出成员的旧记录仍归登记社区展示。
+    records = {row.community_code: row for row in CommunityDaily.query.filter(
+        CommunityDaily.community_code.in_(community_codes),
+        CommunityDaily.date == status_date,
+    )}
+    members: dict[str, set[int]] = {code: set() for code in community_codes}
+    for code, pair_id in Pair.query.with_entities(Pair.community_code, Pair.id).filter(
+        Pair.community_code.in_(community_codes), Pair.status == 'active',
+    ):
+        members[code].add(pair_id)
+    return {
+        code: (rows, _member_snapshot(members[code], rows, records.get(code)))
+        for code, rows in by_code.items()
+    }
+
+
+def _member_snapshot(member_ids, rows, record=None):
+    statuses = [row for row in rows if row.pair_id in member_ids]
+    return _summarize_statuses(len(member_ids), statuses, record)
 
 
 def _summarize_statuses(total_people, statuses, record=None):
@@ -155,7 +185,7 @@ def refresh_community_daily(community_code, status_date, *, member_ids=None, com
         snapshot = community_snapshot(community_code, status_date, record=None)
     else:
         rows = DailyStatus.query.filter_by(community_code=community_code, status_date=status_date)
-        snapshot = _summarize_statuses(len(member_ids), [row for row in rows if row.pair_id in member_ids])
+        snapshot = _member_snapshot(member_ids, rows)
     record = CommunityDaily.query.filter_by(
         community_code=community_code,
         date=status_date
