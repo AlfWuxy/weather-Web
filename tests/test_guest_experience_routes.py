@@ -345,7 +345,7 @@ def test_guest_profile_age_and_diseases_reach_tools_and_prediction_apis(experien
                'quality_version': 1, 'data_source': 'QWeather', 'is_mock': False}
     predictor = Predictor()
     monkeypatch.setattr('blueprints.tools.get_weather_with_cache', lambda _location: (dict(weather), False))
-    monkeypatch.setattr('services.api_service.get_weather_with_cache', lambda _location: (dict(weather), False))
+    monkeypatch.setattr('blueprints.api.prediction.get_weather_with_cache', lambda _location: (dict(weather), False))
     monkeypatch.setattr('blueprints.tools.get_ml_service', lambda: predictor)
     monkeypatch.setattr('services.ml_prediction_service.get_ml_service', lambda: predictor)
     monkeypatch.setattr('services.chronic_risk_service.get_chronic_service', lambda: predictor)

@@ -7,22 +7,20 @@
   'use strict';
 
   function fallbackCopy(text) {
+    const textarea = document.createElement('textarea');
+    textarea.value = String(text ?? '');
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
     try {
-      const textarea = document.createElement('textarea');
-      textarea.value = String(text ?? '');
-      textarea.setAttribute('readonly', '');
-      textarea.style.position = 'fixed';
-      textarea.style.top = '-9999px';
-      textarea.style.left = '-9999px';
-      textarea.style.opacity = '0';
       document.body.appendChild(textarea);
       textarea.focus();
       textarea.select();
-      const ok = document.execCommand('copy');
-      document.body.removeChild(textarea);
-      return !!ok;
-    } catch (e) {
+      return Boolean(document.execCommand('copy'));
+    } catch {
       return false;
+    } finally {
+      textarea.remove();
     }
   }
 
@@ -33,11 +31,30 @@
         await navigator.clipboard.writeText(value);
         return true;
       } catch (e) {
-        // fall through
+        // 浏览器未授予剪贴板权限时尝试传统复制。
       }
     }
     return fallbackCopy(value);
   }
+
+  document.addEventListener('click', async event => {
+    const button = event.target.closest('[data-copy-target]');
+    if (!button || button.disabled) return;
+    const source = document.getElementById(button.dataset.copyTarget);
+    if (!source) return;
+
+    const original = button.innerHTML;
+    button.disabled = true;
+    const copied = await copyText(source.value ?? source.textContent);
+    if (!copied && source.select) source.select();
+    button.classList.toggle('btn-success', copied);
+    button.textContent = copied ? '已复制' : '请手动复制选中文字';
+    window.setTimeout(() => {
+      button.disabled = false;
+      button.classList.remove('btn-success');
+      button.innerHTML = original;
+    }, 1200);
+  });
 
   window.CWClipboard = window.CWClipboard || {};
   window.CWClipboard.copyText = copyText;

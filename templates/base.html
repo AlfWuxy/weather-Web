@@ -95,7 +95,7 @@
     {% elif current_user.role == 'community' %}
         {% set nav_care_url = url_for('user.community_dashboard') %}
         {% set nav_care_label = '社区工作台' %}
-        {% set nav_care_primary_active = nav_endpoint in ['user.community_dashboard', 'user.community_detail', 'user.community_wechat', 'user.community_announce'] %}
+        {% set nav_care_primary_active = nav_community_workspace_active %}
     {% elif current_user.role in ['caregiver', 'admin'] %}
         {% set nav_care_url = url_for('user.caregiver_dashboard') %}
         {% set nav_care_label = '照护' %}

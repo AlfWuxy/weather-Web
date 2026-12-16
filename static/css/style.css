@@ -6,8 +6,6 @@
 /* ----- 1. 设计令牌 ------------------------------------------------- */
 :root {
   /* 品牌橙 */
-  --brand:        #EE7E2D;   /* logo 主色 */
-  --brand-deep:   #C25F14;   /* 悬停 / 深色 */
   --brand-soft:   #F5A25C;   /* 琥珀辅色 */
   --brand-cream:  #FEF6EC;   /* 奶油底 */
   --brand-wash:   #FFF1E0;   /* 更浅的橙纱 */
@@ -15,7 +13,6 @@
   /* 中性 */
   --ink:          #1C1A17;
   --ink-2:        #4C463E;
-  --ink-3:        #8A8274;
   --bg:           #FBFAF7;   /* 奶油白底 */
   --bg-2:         #F3EEE4;   /* 浅灰橙 */
   --surface:      #FFFFFF;
@@ -23,7 +20,6 @@
   --line-soft:    #EFE8DA;
 
   /* 语义色 */
-  --ok:    #4E8B49;
   --warn:  #D88A2C;
   --risk:  #C63E2C;
   --info:  #2E7BB0;
@@ -53,14 +49,7 @@
   --ease: cubic-bezier(.2,.7,.2,1);
 
   /* Bootstrap 变量覆盖 — 让所有 .btn-primary / .text-primary 自动换色 */
-  --bs-primary: var(--brand);
-  --bs-primary-rgb: 238,126,45;
-  --bs-link-color: var(--brand-deep);
-  --bs-link-hover-color: var(--ink);
   --bs-body-font-family: var(--font-sans);
-  --bs-body-color: var(--ink);
-  --bs-body-bg: var(--bg);
-  --bs-border-color: var(--line);
   --bs-border-radius: var(--r-m);
   --bs-border-radius-sm: var(--r-s);
   --bs-border-radius-lg: var(--r-l);
@@ -82,7 +71,6 @@
   --background-tertiary: var(--bg-2);
   --text-primary: var(--ink);
   --text-secondary: var(--ink-2);
-  --text-tertiary: var(--ink-3);
   --border-color: var(--line);
   --border-color-dark: var(--line-soft);
   --shadow-sm: var(--shadow-s);

@@ -5,6 +5,7 @@
 """
 import logging
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from dotenv import load_dotenv
 import click
@@ -59,7 +60,6 @@ load_dotenv()
 
 # 创建Flask应用
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_DB_BOOTSTRAPPED = False
 
 
 def create_app(register_blueprints=True):
@@ -120,38 +120,70 @@ def register_cli(app):
 # ======================== 初始化 ========================
 
 
+def ensure_sqlite_ddl_transaction(connection):
+    """sqlite3 传统模式不会为建表发出 BEGIN，需要补上调用方已开启的事务。"""
+    if (connection.dialect.name == 'sqlite'
+            and not connection.connection.driver_connection.in_transaction):
+        connection.exec_driver_sql('BEGIN')
+
+
+@contextmanager
+def migration_context(app):
+    """让结构、数据和版本更新共用 Flask 已绑定的数据库事务。"""
+    from alembic.config import Config
+
+    config = Config(str(PROJECT_ROOT / 'alembic.ini'))
+    config.set_main_option('script_location', str(PROJECT_ROOT / 'migrations').replace('%', '%%'))
+    with app.app_context(), db.engine.begin() as connection:
+        ensure_sqlite_ddl_transaction(connection)
+        config.attributes['connection'] = connection
+        yield connection, config
+
+
+def upgrade_existing_database(connection, config, *, ensure_tables=False):
+    """旧数据库升级到 head。无版本行时先补齐表，再让 0002 修复历史列和数据。"""
+    from alembic import command
+    from alembic.runtime.migration import MigrationContext
+
+    unversioned = not MigrationContext.configure(connection).get_current_heads()
+    if ensure_tables or unversioned:
+        db.metadata.create_all(bind=connection)
+    if unversioned:
+        # 0001 的表已由现行模型建立；0002 能识别旧列并保留其中的审计数据。
+        command.stamp(config, '0001_feature_extensions')
+    command.upgrade(config, 'head')
+    inspector = inspect(connection)
+    for table in db.metadata.sorted_tables:
+        actual = {column['name'] for column in inspector.get_columns(table.name)}
+        missing = set(table.columns.keys()) - actual
+        if missing:
+            raise RuntimeError(f"旧库 {table.name} 缺少必要列：{', '.join(sorted(missing))}")
+    return unversioned
+
+
 def run_migrations(app):
     """Run Alembic migrations."""
     try:
         from alembic import command
-        from alembic.config import Config
     except ImportError as exc:
         logger.error("Alembic is not installed; cannot run migrations: %s", exc)
         raise
-    config_path = PROJECT_ROOT / 'alembic.ini'
-    alembic_config = Config(str(config_path))
-    db_url = app.config.get('SQLALCHEMY_DATABASE_URI')
-    if db_url:
-        alembic_config.set_main_option('sqlalchemy.url', db_url)
-    alembic_config.set_main_option('script_location', str(PROJECT_ROOT / 'migrations'))
 
     # 历史首个迁移依赖早期业务表，无法直接作用于完全空白的数据库。
     # 空库使用当前模型创建完整结构后标记到最新版本；已有数据库仍走标准升级链。
-    with app.app_context():
-        table_names = set(inspect(db.engine).get_table_names())
+    with migration_context(app) as (connection, alembic_config):
+        table_names = set(inspect(connection).get_table_names())
         is_empty_database = not (table_names - {'alembic_version'})
         if is_empty_database:
-            db.create_all()
+            db.metadata.create_all(bind=connection)
             command.stamp(alembic_config, 'head', purge=True)
-            return
-
-    command.upgrade(alembic_config, 'head')
+        else:
+            upgrade_existing_database(connection, alembic_config)
 
 
 def init_db(app=None):
     """初始化数据库"""
     # 数据库结构变更请通过 Alembic 迁移：alembic upgrade head
-    global _DB_BOOTSTRAPPED
     target_app = app if app is not None else current_app._get_current_object()
     with target_app.app_context():
         # 创建默认管理员（仅在配置了环境变量时）
@@ -176,20 +208,20 @@ def init_db(app=None):
             logger.info("默认管理员创建成功：%s", admin_username)
         else:
             logger.warning("未设置默认管理员账号/密码，已跳过创建。")
-    _DB_BOOTSTRAPPED = True
+    target_app.extensions['database_bootstrapped'] = True
 
 
 def ensure_db_ready(app=None):
     """Ensure database schema is ready for runtime queries."""
-    if _DB_BOOTSTRAPPED:
-        return
     target_app = app if app is not None else current_app._get_current_object()
+    if target_app.extensions.get('database_bootstrapped'):
+        return
     with target_app.app_context():
         table_names = set(inspect(db.engine).get_table_names())
         if 'users' not in table_names:
             logger.warning("数据库尚未初始化，请运行 flask init-db 或 alembic upgrade head。")
             return
-    init_db(app)
+    init_db(target_app)
 
 
 def main():

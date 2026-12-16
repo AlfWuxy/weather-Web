@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import pytest
 
 
 def test_mp_api_requires_token(client):
@@ -158,7 +159,12 @@ def test_mp_api_events_rejects_large_meta(app, client, db_session):
     assert resp.get_json()["error"] == "meta_too_large"
 
 
-def test_mp_elders_does_not_create_trigger_from_mock_weather(app, client, db_session, monkeypatch):
+@pytest.mark.parametrize('weather', [
+    pytest.param({'data_source': 'Demo', 'is_mock': True, 'temperature_max': 39}, id='demo'),
+    pytest.param({'data_source': 'QWeather', 'temperature_max': 10**400}, id='overflow'),
+    pytest.param(None, id='unavailable'),
+])
+def test_mp_elders_rejects_unusable_weather(app, client, db_session, monkeypatch, weather):
     from core.db_models import Pair, User
     from core.security import hash_short_code
     from core.time_utils import utcnow
@@ -192,11 +198,9 @@ def test_mp_elders_does_not_create_trigger_from_mock_weather(app, client, db_ses
         'blueprints.mp_api.get_weather_with_cache',
         lambda _location: ({
             'temperature': 37,
-            'temperature_max': 39,
             'temperature_min': 29,
-            'data_source': 'Demo',
-            'is_mock': True,
-        }, False),
+            **weather,
+        } if weather else None, False),
     )
 
     response = client.get(
@@ -210,7 +214,7 @@ def test_mp_elders_does_not_create_trigger_from_mock_weather(app, client, db_ses
     assert today['weather_available'] is False
     assert today['temperature_max'] is None
     assert today['temperature_min'] is None
-    assert today['is_mock'] is True
+    assert today['is_mock'] is bool(weather and weather.get('is_mock'))
 
     monkeypatch.setattr('blueprints.mp_api.get_qweather_warnings', lambda _code: [])
     alerts_response = client.get(

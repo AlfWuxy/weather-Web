@@ -42,8 +42,7 @@ class User(UserMixin, db.Model):
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
         if self.id is not None:
-            from core.usage import revoke_api_tokens
-            revoke_api_tokens(self.id)
+            ApiToken.revoke_for_user(self.id)
 
     def check_password(self, password):
         return check_password_hash(self.password_hash, password)
@@ -463,6 +462,14 @@ class ApiToken(db.Model):
         db.Index('ix_api_tokens_user_id', 'user_id'),
         db.Index('ix_api_tokens_token_hash', 'token_hash'),
     )
+
+    @classmethod
+    def revoke_for_user(cls, user_id, token_id=None):
+        """只修改该用户的有效令牌，由调用方和账号变更一起提交。"""
+        query = cls.query.filter_by(user_id=user_id, revoked_at=None)
+        if token_id is not None:
+            query = query.filter_by(id=token_id)
+        return query.update({'revoked_at': utcnow()}, synchronize_session='fetch')
 
     @property
     def is_active(self):

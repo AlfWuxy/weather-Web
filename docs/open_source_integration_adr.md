@@ -37,7 +37,7 @@
 ## Verification
 
 - `conda run -n case-weather-py312 python -m pytest -q`
-- `conda run -n case-weather-py312 python -m pytest -q -m manual`
+- `conda run -n case-weather-py312 python -m pytest -q -m "manual and not network"`
 - `conda run -n case-weather-py312 python -m pytest tests/test_open_source_contracts.py -q`
 - `conda run -n case-weather-py312 python -m pytest -q -W error::DeprecationWarning -W ignore::DeprecationWarning:flask_login.login_manager`
 - 线上 smoke 只允许匿名 GET `/`、`/robots.txt`、`/login`、`/admin`、`/register`。

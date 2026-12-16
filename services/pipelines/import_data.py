@@ -20,6 +20,7 @@ from core.app import create_app  # noqa: E402
 from core.db_models import MedicalRecord, Community, WeatherData  # noqa: E402
 from core.extensions import db  # noqa: E402
 from core.time_utils import local_datetime_to_utc, today_local  # noqa: E402
+from services.weather_alerts import identify_extreme_weather  # noqa: E402
 
 app = create_app(register_blueprints=False)
 
@@ -417,8 +418,6 @@ def import_sample_weather_data():
         communities = Community.query.all()
         today = today_local()
         
-        from services.weather_service import WeatherService
-        weather_service = WeatherService()
         
         # 为每个社区生成最近7天的天气数据
         from datetime import timedelta
@@ -445,7 +444,7 @@ def import_sample_weather_data():
                 }
                 
                 # 检测是否极端天气
-                extreme_result = weather_service.identify_extreme_weather(weather_data)
+                extreme_result = identify_extreme_weather(weather_data)
                 
                 weather = WeatherData(
                     date=date,

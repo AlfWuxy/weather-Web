@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from services import heat_risk_poi_service as poi
+from services import heat_risk_grid as grid
 from services import heat_risk_workbench_service as workbench
 
 
@@ -47,7 +48,7 @@ def test_imported_wgs84_is_not_converted_again(catalogs, monkeypatch):
     legacy = _legacy()
     feature = _feature("settlement:1", "新收录聚落", legacy[0])
     catalogs([feature])
-    monkeypatch.setattr(workbench, "gcj02_to_wgs84", lambda *a: pytest.fail("WGS84 不应重复纠偏"))
+    monkeypatch.setattr(grid, "gcj02_to_wgs84", lambda *a: pytest.fail("WGS84 不应重复纠偏"))
     payload = poi.build_poi_payload(legacy)
     actual = next(v for v in payload["villages"] if v["id"] == "settlement:1")
     assert [actual["lon_wgs84"], actual["lat_wgs84"]] == feature["geometry"]["coordinates"]
@@ -178,7 +179,7 @@ def test_cached_static_catalog_does_not_repeat_polygon_matching(catalogs, monkey
     point = _legacy()[0]
     catalogs([_feature("cached:1", "缓存聚落", point)])
     first = poi.build_poi_payload([])
-    monkeypatch.setattr(workbench, "_geometry_covers", lambda *a: pytest.fail("静态目录不应每请求重新落界"))
+    monkeypatch.setattr(grid, "geometry_covers", lambda *a: pytest.fail("静态目录不应每请求重新落界"))
     second = poi.build_poi_payload([])
     assert first == second
 
@@ -200,7 +201,7 @@ def test_cooling_rows_respect_crs_and_valid_verification():
     rows = [_cooling_row(point), _cooling_row(point, id=2, coordinate_system="GCJ-02", longitude=gcj[0], latitude=gcj[1]),
             _cooling_row(point, id=3, coordinate_system=None), _cooling_row(point, id=4, coordinate_source=None),
             _cooling_row(point, id=5, coordinate_verified_at=utcnow() - timedelta(days=366))]
-    actual = workbench._cooling_points(rows)
+    actual = poi.cooling_row_points(rows)
     assert len(actual) == 2
     assert actual[0]["lon_wgs84"] == point["lon_wgs84"]
     assert abs(actual[1]["lon_wgs84"] - point["lon_wgs84"]) < 1e-6

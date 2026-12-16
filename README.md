@@ -35,5 +35,7 @@ docs/                 架构、流程与治理文档
 scripts/              部署与维护脚本
 ```
 
+工程分工、状态所有权和依赖图见[架构地图](docs/ARCHITECTURE.md)。每批迁移、兼容性验证和待决事项见[治理记录](docs/REFACTOR_PLAN.md)。
+
 如果你要启用 QWeather，请在本地 `.env` 中显式设置 `QWEATHER_KEY` 和 `QWEATHER_API_BASE`。公开仓库默认不再内置 QWeather Host；未配置时系统会走 Open-Meteo / 阈值规则兜底。
 

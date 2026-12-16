@@ -17,7 +17,9 @@ from collections import defaultdict
 from datetime import timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
-from flask import current_app, has_app_context
+from flask import has_app_context
+
+from core.config import app_setting
 
 from core.db_models import AlertDelivery, FamilyMemberProfile, Pair, User, WeatherAlert
 from core.extensions import db
@@ -31,12 +33,6 @@ from services.push.wxpusher import send as wxpusher_send
 logger = logging.getLogger(__name__)
 
 
-def _cfg(key: str, default=None):
-    if has_app_context():
-        return current_app.config.get(key, default)
-    return default
-
-
 def _generate_delivery_token() -> str:
     # 32~43 chars; URL-safe.
     for _ in range(5):
@@ -48,7 +44,7 @@ def _generate_delivery_token() -> str:
 
 
 def _build_tracking_url(delivery_token: str) -> str:
-    base = (_cfg("PUBLIC_BASE_URL") or "").strip()
+    base = (app_setting("PUBLIC_BASE_URL") or "").strip()
     if not base:
         return ""
     return f"{base.rstrip('/')}/t/{delivery_token}"

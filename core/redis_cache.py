@@ -1,0 +1,100 @@
+"""应用内 Redis 缓存连接、故障冷却与 JSON 编解码。"""
+import json
+import logging
+import time
+
+from flask import current_app, has_app_context
+
+from utils.parsers import safe_json_loads
+
+# 沿用原有日志分类，方便连续查询迁移前后的缓存故障。
+logger = logging.getLogger('core.weather')
+_REDIS_CLIENT_KEY = 'redis_client'
+_REDIS_UNAVAILABLE_KEY = 'redis_unavailable'
+_REDIS_COOLDOWN_SECONDS = 60
+
+
+def _redis_in_cooldown():
+    if not has_app_context():
+        return True
+    unavailable_until = current_app.extensions.get(_REDIS_UNAVAILABLE_KEY)
+    if not unavailable_until:
+        return False
+    if isinstance(unavailable_until, (int, float)):
+        if time.time() < unavailable_until:
+            return True
+        current_app.extensions.pop(_REDIS_UNAVAILABLE_KEY, None)
+        return False
+    current_app.extensions[_REDIS_UNAVAILABLE_KEY] = time.time() + _REDIS_COOLDOWN_SECONDS
+    return True
+
+
+def _mark_redis_unavailable():
+    if has_app_context():
+        current_app.extensions[_REDIS_UNAVAILABLE_KEY] = time.time() + _REDIS_COOLDOWN_SECONDS
+
+
+def _mark_redis_available():
+    if has_app_context():
+        current_app.extensions.pop(_REDIS_UNAVAILABLE_KEY, None)
+
+
+def get_client():
+    """获取本应用可用的连接，未配置或冷却期间返回 None。"""
+    if not has_app_context():
+        return None
+    if _redis_in_cooldown():
+        return None
+    if _REDIS_CLIENT_KEY in current_app.extensions:
+        return current_app.extensions.get(_REDIS_CLIENT_KEY)
+    redis_url = (
+        current_app.config.get('WEATHER_CACHE_REDIS_URL')
+        or current_app.config.get('REDIS_URL')
+        or ''
+    )
+    redis_url = redis_url.strip() if isinstance(redis_url, str) else redis_url
+    if not redis_url:
+        _mark_redis_unavailable()
+        return None
+    try:
+        import redis  # type: ignore
+    except ImportError:
+        logger.warning("redis 未安装，跳过 Redis 缓存。")
+        _mark_redis_unavailable()
+        return None
+    try:
+        client = redis.Redis.from_url(redis_url, decode_responses=True)
+    except Exception as exc:
+        logger.warning("Redis 初始化失败: %s", exc)
+        _mark_redis_unavailable()
+        return None
+    current_app.extensions[_REDIS_CLIENT_KEY] = client
+    _mark_redis_available()
+    return client
+
+
+def read_json(client, key, default):
+    """未命中或读取失败返回 None，已有值格式无效时返回调用方的默认值。"""
+    if client is None:
+        return None
+    try:
+        payload = client.get(key)
+        _mark_redis_available()
+    except Exception as exc:
+        logger.warning("Redis 读取失败，已跳过: %s", exc)
+        _mark_redis_unavailable()
+        return None
+    if not payload:
+        return None
+    return safe_json_loads(payload, default)
+
+
+def write_json(client, key, ttl_seconds, payload):
+    if client is None:
+        return
+    try:
+        client.setex(key, ttl_seconds, json.dumps(payload, ensure_ascii=False))
+        _mark_redis_available()
+    except Exception as exc:
+        logger.warning("Redis 写入失败，已忽略: %s", exc)
+        _mark_redis_unavailable()

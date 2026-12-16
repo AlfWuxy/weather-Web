@@ -1,0 +1,28 @@
+[tool.ruff]
+target-version = "py312"
+extend-exclude = [".worktrees"]
+
+[tool.ruff.lint]
+select = ["E9", "F821", "F822", "F823", "B006", "F401"]
+
+[tool.ruff.lint.per-file-ignores]
+# 旧模块的兼容导出需随调用方逐项核对。
+"!{services/{alert_evaluation,analysis_statistics,care_activity,care_guidance,community_history,forecast_summary,heat_risk_grid,weather_alerts},utils/parsers}.py" = ["F401"]
+
+[tool.mypy]
+python_version = "3.12"
+files = [
+    "services/alert_evaluation.py",
+    "services/analysis_statistics.py",
+    "services/care_activity.py",
+    "services/care_guidance.py",
+    "services/community_history.py",
+    "services/forecast_summary.py",
+    "services/heat_risk_grid.py",
+    "services/weather_alerts.py",
+    "utils/parsers.py",
+]
+follow_imports = "skip"
+check_untyped_defs = true
+disallow_incomplete_defs = true
+warn_unused_ignores = true

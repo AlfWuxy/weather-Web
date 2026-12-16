@@ -2,6 +2,8 @@
 
 import math
 
+import pytest
+
 from services.community_risk_service import CommunityRiskService
 
 
@@ -159,7 +161,17 @@ def test_community_query_failure_fails_closed_in_flask_app_context(
     assert result["summary"]["total_communities"] == 0
 
 
-def test_generate_map_passes_lag_temperatures_to_dlnm(monkeypatch):
+@pytest.mark.parametrize('weather', [{}, {'temperature': False}, {'temperature': 'NaN'}])
+def test_generate_map_requires_measured_temperature(monkeypatch, weather):
+    service = _build_service_with_fixed_profile()
+    monkeypatch.setattr('services.dlnm_risk_service.get_dlnm_service',
+                        lambda: pytest.fail('无有效气温时不应加载模型'))
+    with pytest.raises(ValueError, match='气温'):
+        service.generate_community_risk_map(weather)
+
+
+@pytest.mark.parametrize('observed', [10, '0'])
+def test_generate_map_passes_lag_temperatures_to_dlnm(monkeypatch, observed):
     service = _build_service_with_fixed_profile()
     captured = {}
 
@@ -175,12 +187,14 @@ def test_generate_map_passes_lag_temperatures_to_dlnm(monkeypatch):
     )
 
     result = service.generate_community_risk_map(
-        {"temperature": 10, "lag_temperatures": [9, 8, 7]}
+        {"temperature": observed, "lag_temperatures": [9, 8, 7]}
     )
 
-    assert captured["temperature"] == 10.0
-    assert captured["lag_temperatures"] == [10.0, 9.0, 8.0, 7.0]
+    assert captured["temperature"] == float(observed)
+    assert captured["lag_temperatures"] == [float(observed), 9.0, 8.0, 7.0]
     assert result["macro_weather"]["lag_temperatures_used"] == 4
+    categories = [item['category'] for item in result['management_suggestions']]
+    assert ('防寒措施' in categories) == (float(observed) < 5)
 
 
 def test_no_records_keep_historical_metrics_null_and_renormalize_weights(monkeypatch):
@@ -240,3 +254,58 @@ def test_no_records_keep_historical_metrics_null_and_renormalize_weights(monkeyp
         row["risk_contributions"]["svi"]
         - row["risk_weights"]["svi"] * row["svi_percentile"]
     ) <= 0.02
+
+
+def test_nested_app_contexts_only_read_their_database():
+    from flask import Flask
+    from core.db_models import Community
+    from core.extensions import db
+    from services.community_risk_service import get_community_service
+
+    def app_for(name):
+        app = Flask(name)
+        app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite://'
+        db.init_app(app)
+        with app.app_context():
+            db.create_all()
+            db.session.add(Community(name=name))
+            db.session.commit()
+        return app
+
+    first, second = app_for('甲村'), app_for('乙村')
+    with first.app_context():
+        service = get_community_service()
+        assert set(service.community_profiles) == {'甲村'}
+        with second.app_context():
+            assert set(get_community_service().community_profiles) == {'乙村'}
+        assert get_community_service() is service
+        assert set(service.community_profiles) == {'甲村'}
+    assert get_community_service().community_profile_status['code'] == 'offline_demo'
+
+
+def test_single_community_endpoints_only_query_the_requested_name(app, db_session):
+    from sqlalchemy import event
+    from core.db_models import Community
+    from core.extensions import db
+    from services.health_risk_service import HealthRiskService
+
+    db_session.add_all(Community(name=f'社区{i}', population=1000) for i in range(50))
+    db_session.commit()
+    queries = []
+
+    def record_select(_conn, _cursor, statement, parameters, *_args):
+        if 'FROM communities' in statement:
+            queries.append((statement, parameters))
+
+    engine = db.engine
+    event.listen(engine, 'before_cursor_execute', record_select)
+    try:
+        response = app.test_client().get('/api/v1/community/vulnerability/社区7')
+        assert response.get_json()['community']['name'] == '社区7'
+        assert len(queries) == 1 and '社区7' in queries[0][1]
+        queries.clear()
+        with app.app_context():
+            assert HealthRiskService()._build_community_context('社区8')['population'] == 1000
+        assert len(queries) == 1 and '社区8' in queries[0][1]
+    finally:
+        event.remove(engine, 'before_cursor_execute', record_select)

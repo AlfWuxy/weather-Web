@@ -46,9 +46,6 @@ class _PipelineWeatherService:
     def get_current_weather(self, _location):
         return dict(self.payload) if isinstance(self.payload, dict) else self.payload
 
-    def identify_extreme_weather(self, _weather_data):
-        return {'is_extreme': False, 'conditions': []}
-
 
 def _load_pipeline(app, monkeypatch):
     from services.pipelines import sync_weather_data as pipeline
@@ -87,11 +84,12 @@ def _create_pair(db_session, owner, code, status='active', community='同步测�
         _Response(503, {'code': '503'}),
         _Response(200, json_error=ValueError('invalid json')),
         _Response(200, {'code': '401'}),
+        _Response(200, {'code': '200', 'now': {'temp': '30', 'humidity': True}}),
     ],
-    ids=['http-error', 'invalid-json', 'business-error'],
+    ids=['http-error', 'invalid-json', 'business-error', 'boolean-humidity'],
 )
 def test_qweather_failures_try_openmeteo_before_mock(monkeypatch, response):
-    """和风三类失败都必须先进入 Open-Meteo。"""
+    """和风请求失败或实况无效时先尝试 Open-Meteo。"""
     from services import weather_service as weather_module
 
     service = weather_module.WeatherService()
@@ -343,8 +341,10 @@ def test_qweather_air_quality_invalid_payload_stays_unknown(monkeypatch, respons
         ({**VALID_QWEATHER, 'is_mock': True, 'data_source': 'Mock'}, 'mock_weather'),
         ({**VALID_QWEATHER, 'data_source': 'Open-Meteo'}, 'untrusted_weather_source'),
         ({**VALID_QWEATHER, 'temperature_max': None}, 'incomplete_weather'),
+        ({**VALID_QWEATHER, 'temperature': 10**400}, 'incomplete_weather'),
+        ({**VALID_QWEATHER, 'humidity': False}, 'incomplete_weather'),
     ],
-    ids=['mock', 'openmeteo', 'incomplete-qweather'],
+    ids=['mock', 'openmeteo', 'incomplete-qweather', 'overflow', 'boolean'],
 )
 def test_sync_daily_weather_rejects_untrusted_action_inputs(
     app,
@@ -372,14 +372,16 @@ def test_sync_daily_weather_rejects_untrusted_action_inputs(
     ).count() == 0
 
 
+@pytest.mark.parametrize('humidity', [70.0, 0, '0'])
 def test_sync_daily_weather_writes_complete_qweather(
     app,
     db_session,
     monkeypatch,
+    humidity,
 ):
     """字段完整的真实和风天气仍能正常写入。"""
     pipeline = _load_pipeline(app, monkeypatch)
-    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
+    _install_pipeline_weather(monkeypatch, pipeline, {**VALID_QWEATHER, 'humidity': humidity})
     target_date = date(2026, 7, 11)
 
     result = pipeline.sync_daily_weather(
@@ -396,6 +398,7 @@ def test_sync_daily_weather_writes_complete_qweather(
     ).one()
     assert record.temperature_max == 40.0
     assert record.temperature_min == 29.0
+    assert record.humidity == float(humidity)
 
 
 @pytest.mark.parametrize(
@@ -404,8 +407,9 @@ def test_sync_daily_weather_writes_complete_qweather(
         ({**VALID_QWEATHER, 'is_mock': True, 'data_source': 'Mock'}, 'mock_weather'),
         ({**VALID_QWEATHER, 'data_source': 'Open-Meteo'}, 'untrusted_weather_source'),
         ({**VALID_QWEATHER, 'humidity': None}, 'incomplete_weather'),
+        ({**VALID_QWEATHER, 'temperature_min': True}, 'incomplete_weather'),
     ],
-    ids=['mock', 'openmeteo', 'incomplete-qweather'],
+    ids=['mock', 'openmeteo', 'incomplete-qweather', 'boolean'],
 )
 def test_sync_action_daily_skips_untrusted_weather_without_writes(
     app,
@@ -425,8 +429,7 @@ def test_sync_action_daily_skips_untrusted_weather_without_writes(
     pipeline = _load_pipeline(app, monkeypatch)
     _install_pipeline_weather(monkeypatch, pipeline, payload)
     monkeypatch.setattr(
-        pipeline,
-        'get_consecutive_hot_days',
+        'services.care_guidance.get_consecutive_hot_days',
         lambda *_args, **_kwargs: pytest.fail('非可信天气不应进入连续高温计算'),
     )
     target_date = date(2026, 7, 12)
@@ -494,7 +497,12 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
 
     pipeline = _load_pipeline(app, monkeypatch)
     _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
-    monkeypatch.setattr(pipeline, 'get_consecutive_hot_days', lambda *_args, **_kwargs: 3)
+    def historical_streak(location, target_date=None, today_max=None):
+        assert target_date == status_day and location == '同步测试社区'
+        return 3
+
+    status_day = target_date
+    monkeypatch.setattr('services.care_guidance.get_consecutive_hot_days', historical_streak)
 
     result = pipeline.sync_action_daily(target_date=target_date)
 
@@ -510,3 +518,35 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     assert record.escalation_rate == 0.5
     assert sum(json.loads(record.risk_distribution).values()) == 2
     assert record.outreach_summary == '已有1个家庭进入升级链，优先安排社区跟进。'
+
+
+@pytest.mark.parametrize('entry', ['daily', 'action', 'cache'])
+def test_daily_writers_agree_on_extreme_weather_and_clear_old_labels(app, db_session, monkeypatch, entry):
+    from services.pipelines import sync_weather_cache as cache
+    from core.time_utils import today_local
+
+    pipeline = _load_pipeline(app, monkeypatch)
+    monkeypatch.setattr(cache, 'app', app)
+    label, day = app.config['DEFAULT_CITY'], today_local()
+    owner = User(username='daily-writer', role='caregiver')
+    owner.set_password('synthetic-test')
+    db_session.add(owner)
+    db_session.flush()
+    _create_pair(db_session, owner, '92000999', community=label)
+    db_session.commit()
+
+    for weather, expected in [
+        (VALID_QWEATHER, (True, '高温')),
+        ({**VALID_QWEATHER, 'temperature': 24, 'temperature_max': 27, 'temperature_min': 20}, (False, None)),
+    ]:
+        _install_pipeline_weather(monkeypatch, cache if entry == 'cache' else pipeline, weather)
+        if entry == 'daily':
+            assert pipeline.sync_daily_weather(day, label)['updated']
+        elif entry == 'action':
+            pipeline.sync_action_daily(day, label, overwrite=True)
+        else:
+            assert cache.sync_weather_cache([label])['updated'] == 1
+        db_session.expire_all()
+        observation = WeatherData.query.filter_by(date=day, location=label).one()
+        assert observation.temperature == weather['temperature']
+        assert (observation.is_extreme, observation.extreme_type) == expected

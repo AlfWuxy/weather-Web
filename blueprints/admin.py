@@ -6,8 +6,9 @@ from pathlib import Path
 from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
-from flask_login import current_user, login_required
+from flask_login import current_user
 
+from core.auth import admin_page_required
 from core.extensions import db
 from core.audit import log_audit
 from core.db_models import Community, CoolingResource, HealthRiskAssessment, MedicalRecord, User, WeatherAlert
@@ -31,13 +32,9 @@ def _load_cooling_candidates():
 
 
 @bp.route('/admin', endpoint='admin_dashboard')
-@login_required
+@admin_page_required
 def admin_dashboard():
     """管理员仪表板"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     # 统计数据
     total_users = User.query.count()
     total_records = MedicalRecord.query.count()
@@ -95,26 +92,18 @@ def admin_dashboard():
 
 
 @bp.route('/admin/users', endpoint='admin_users')
-@login_required
+@admin_page_required
 def admin_users():
     """用户管理"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     page = request.args.get('page', 1, type=int)
     users = User.query.paginate(page=page, per_page=20)
     return render_template('admin_users.html', users=users)
 
 
 @bp.route('/admin/records', endpoint='admin_records')
-@login_required
+@admin_page_required
 def admin_records():
     """病历记录管理"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     # 获取筛选参数
     search_query = request.args.get('search', '')
     department_filter = request.args.get('department', '')
@@ -192,25 +181,17 @@ def admin_records():
 
 
 @bp.route('/admin/communities', endpoint='admin_communities')
-@login_required
+@admin_page_required
 def admin_communities():
     """社区管理"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     communities = Community.query.all()
     return render_template('admin_communities.html', communities=communities)
 
 
 @bp.route('/admin/communities/sync-coordinates', methods=['POST'], endpoint='admin_sync_community_coordinates')
-@login_required
+@admin_page_required
 def admin_sync_community_coordinates():
     """同步社区经纬度到数据库"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     coords_map = current_app.config.get('COMMUNITY_COORDS_GCJ', {}) or {}
     if not coords_map:
         flash('坐标映射为空，无法同步', 'error')
@@ -247,13 +228,9 @@ def admin_sync_community_coordinates():
 
 
 @bp.route('/admin/statistics', endpoint='admin_statistics')
-@login_required
+@admin_page_required
 def admin_statistics():
     """统计分析"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     # 获取筛选参数
     start_date_str = request.args.get('start_date', '')
     end_date_str = request.args.get('end_date', '')
@@ -467,13 +444,9 @@ def admin_statistics():
 
 
 @bp.route('/admin/user/<int:user_id>/delete', methods=['POST'], endpoint='admin_delete_user')
-@login_required
+@admin_page_required
 def admin_delete_user(user_id):
     """删除用户"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     user = db.get_or_404(User, user_id)
     if user.role == 'admin':
         flash('不能删除管理员账户', 'error')
@@ -494,13 +467,9 @@ def admin_delete_user(user_id):
 
 
 @bp.route('/admin/user/<int:user_id>/edit', methods=['GET', 'POST'], endpoint='admin_edit_user')
-@login_required
+@admin_page_required
 def admin_edit_user(user_id):
     """编辑用户"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     user = db.get_or_404(User, user_id)
 
     if request.method == 'POST':
@@ -577,13 +546,9 @@ def admin_edit_user(user_id):
 
 
 @bp.route('/admin/user/add', methods=['GET', 'POST'], endpoint='admin_add_user')
-@login_required
+@admin_page_required
 def admin_add_user():
     """添加用户"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     if request.method == 'POST':
         # 验证用户名
         valid, result = validate_username(request.form.get('username'))
@@ -659,13 +624,9 @@ def admin_add_user():
 
 
 @bp.route('/admin/community/add', methods=['GET', 'POST'], endpoint='admin_add_community')
-@login_required
+@admin_page_required
 def admin_add_community():
     """添加社区"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     if request.method == 'POST':
         name = sanitize_input(request.form.get('name'), max_length=100)
         if not name:
@@ -710,13 +671,9 @@ def admin_add_community():
 
 
 @bp.route('/admin/community/<int:community_id>/edit', methods=['GET', 'POST'], endpoint='admin_edit_community')
-@login_required
+@admin_page_required
 def admin_edit_community(community_id):
     """编辑社区"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     community = Community.query.get_or_404(community_id)
 
     if request.method == 'POST':
@@ -756,13 +713,9 @@ def admin_edit_community(community_id):
 
 
 @bp.route('/admin/cooling', endpoint='admin_cooling_resources')
-@login_required
+@admin_page_required
 def admin_cooling_resources():
     """避暑资源管理"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     community = sanitize_input(request.args.get('community'), max_length=100)
     query = CoolingResource.query
     if community:
@@ -781,13 +734,9 @@ def admin_cooling_resources():
 
 
 @bp.route('/admin/cooling/candidates', endpoint='admin_cooling_candidates')
-@login_required
+@admin_page_required
 def admin_cooling_candidates():
     """展示公开资料候选点，必须人工核验后再转录到正式资源表。"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     payload = _load_cooling_candidates()
     return render_template(
         'admin_cooling_candidates.html',
@@ -797,13 +746,9 @@ def admin_cooling_candidates():
 
 
 @bp.route('/admin/cooling/add', methods=['GET', 'POST'], endpoint='admin_add_cooling_resource')
-@login_required
+@admin_page_required
 def admin_add_cooling_resource():
     """添加避暑资源"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     if request.method == 'POST':
         community_code = sanitize_input(request.form.get('community_code'), max_length=100)
         name = sanitize_input(request.form.get('name'), max_length=120)
@@ -850,13 +795,9 @@ def admin_add_cooling_resource():
 
 
 @bp.route('/admin/cooling/<int:resource_id>/edit', methods=['GET', 'POST'], endpoint='admin_edit_cooling_resource')
-@login_required
+@admin_page_required
 def admin_edit_cooling_resource(resource_id):
     """编辑避暑资源"""
-    if current_user.role != 'admin':
-        flash('权限不足', 'error')
-        return redirect(url_for('user.user_dashboard'))
-
     resource = db.get_or_404(CoolingResource, resource_id)
     if request.method == 'POST':
         community_code = sanitize_input(request.form.get('community_code'), max_length=100)

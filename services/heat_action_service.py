@@ -3,6 +3,17 @@
 from utils.parsers import parse_float
 
 
+# 归一化分数的阈值，同时用于正式分级和页面本机偏好展示。
+HEAT_RISK_THRESHOLDS = (('extreme', 0.75), ('high', 0.55), ('medium', 0.35))
+
+
+def heat_level_from_score(score, adjustment=0):
+    for level, threshold in HEAT_RISK_THRESHOLDS:
+        if score / 100 >= threshold + adjustment:
+            return level
+    return 'low'
+
+
 class HeatActionService:
     """Compute heat risk level from heat index, night min, and hot-day streak."""
 
@@ -55,7 +66,7 @@ class HeatActionService:
 
         weighted_sum = sum(item['score'] * item['weight'] for item in factors)
         risk_score = round(max(0, min(weighted_sum * 100, 100)), 1)
-        risk_level = self._risk_level_from_score(risk_score)
+        risk_level = heat_level_from_score(risk_score)
 
         return {
             'risk_level': risk_level,
@@ -124,15 +135,6 @@ class HeatActionService:
         if days is None:
             return 0
         return self._clamp((days - 1) / 4, 0, 1)
-
-    def _risk_level_from_score(self, score):
-        if score >= 75:
-            return 'extreme'
-        if score >= 55:
-            return 'high'
-        if score >= 35:
-            return 'medium'
-        return 'low'
 
     @staticmethod
     def _format_temp_value(value):

@@ -6,25 +6,13 @@ Pytest 配置文件 - 测试隔离与环境设置
 - 确保测试使用临时数据库，避免污染生产数据
 - 在导入 app 之前设置环境变量
 """
-import os
-import tempfile
 import pytest
-from pathlib import Path
 
 
-@pytest.fixture(scope='session', autouse=True)
-def setup_test_environment():
-    """自动设置测试环境变量（在所有测试之前执行）。"""
-    # 创建临时数据库文件
-    temp_db = tempfile.NamedTemporaryFile(
-        prefix='test_health_weather_',
-        suffix='.db',
-        delete=False
-    )
-    temp_db_path = temp_db.name
-    temp_db.close()
-
-    # 设置测试环境变量（仅在未设置时）
+@pytest.fixture(autouse=True)
+def setup_test_environment(monkeypatch, tmp_path, request):
+    """同一用例中的 Flask 实例共享临时库，用例结束时恢复进程环境。"""
+    temp_db_path = tmp_path / 'health_weather.db'
     test_env = {
         'DATABASE_URI': f'sqlite:///{temp_db_path}',
         'SECRET_KEY': 'test-secret-key-for-pytest',
@@ -43,18 +31,16 @@ def setup_test_environment():
         # 测试必须隔离生产 Redis 限流状态，避免远端 .env 影响登录/API 用例。
         'RATE_LIMIT_STORAGE_URI': 'memory://',
         'REDIS_URL': '',
+        'WEATHER_CACHE_REDIS_URL': '',
+        'SENTRY_DSN': '',
     }
 
+    # 只有明确选择 network 的供应商诊断使用本机认证。
+    network = request.node.get_closest_marker('network') is not None
     for key, value in test_env.items():
-        os.environ[key] = value
-
-    yield temp_db_path
-
-    # 清理临时数据库
-    try:
-        Path(temp_db_path).unlink(missing_ok=True)
-    except Exception:
-        pass
+        if network and (key.startswith('QWEATHER_') or key == 'DEMO_MODE'):
+            continue
+        monkeypatch.setenv(key, value)
 
 
 @pytest.fixture(scope='function')
@@ -169,3 +155,36 @@ def admin_client(client, db_session):
     yield client
 
     client.post('/logout', data={'csrf_token': csrf_token}, follow_redirects=False)
+
+
+@pytest.fixture
+def isolated_redis_client(tmp_path):
+    import shutil
+    import subprocess
+    import time
+
+    binary = shutil.which('redis-server')
+    if binary is None:
+        pytest.skip('未安装 redis-server，真实 Redis 原子脚本需在有该工具的环境执行')
+    redis = pytest.importorskip('redis')
+    # 仅启动本用例专用进程，不读取宿主配置，也不监听 TCP 或写入持久化文件。
+    socket_path = str(tmp_path / 'redis.sock')
+    process = subprocess.Popen([
+        binary, '--port', '0', '--save', '', '--appendonly', 'no',
+        '--unixsocket', socket_path, '--unixsocketperm', '700',
+    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    client = redis.Redis(unix_socket_path=socket_path, decode_responses=True, socket_timeout=1)
+    try:
+        for _ in range(100):
+            try:
+                if client.ping():
+                    break
+            except redis.RedisError:
+                time.sleep(0.02)
+        else:
+            pytest.fail('测试专用 Redis 未就绪')
+        yield client
+    finally:
+        client.close()
+        process.terminate()
+        process.wait(timeout=5)

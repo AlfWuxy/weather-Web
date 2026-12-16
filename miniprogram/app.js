@@ -1,6 +1,1 @@
-App({
-  globalData: {
-    apiToken: null,
-  },
-});
-
+App({});

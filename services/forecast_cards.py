@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Shared helpers for rendering QWeather-based 7-day health forecasts."""
-from datetime import datetime
 import math
 
+from core.time_utils import forecast_date
 from utils.parsers import parse_float
 
 
@@ -22,14 +22,6 @@ def level_bucket(score):
     if score >= 45:
         return 'mid'
     return 'low'
-
-
-def forecast_date(value):
-    """解析和风日期字段。"""
-    try:
-        return datetime.strptime(str(value), '%Y-%m-%d').date()
-    except Exception:
-        return None
 
 
 def forecast_temp(value):

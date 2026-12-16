@@ -222,7 +222,7 @@ def test_qweather_only_forecast_ignores_stale_date_cache(app, db_session):
 
 
 def test_short_code_action_resolve_pair(app, db_session):
-    from services import public_service
+    from services import public_actions
     from core.db_models import PairLink, User
     from core.extensions import db
     from core.security import hash_pair_token, hash_short_code
@@ -249,7 +249,7 @@ def test_short_code_action_resolve_pair(app, db_session):
         db_session.commit()
 
         with app.test_request_context('/'):
-            pair, error = public_service._resolve_pair(short_code, token)
+            pair, error = public_actions._resolve_pair(short_code, token)
         assert error is None
         assert pair is not None
         assert pair.short_code == short_code
@@ -307,3 +307,22 @@ def test_api_forecast_structure(authenticated_client):
     assert 'role_action_cards' in summary
     assert 'scenario_totals' in summary
     assert 'probability_products' in summary
+
+
+def test_weather_provider_registration_belongs_to_its_app(monkeypatch):
+    from flask import Flask
+    from core import weather
+
+    monkeypatch.setattr(weather, '_weather_fetcher', None)
+    default, local = object(), object()
+    weather.register_weather_fetcher(default)
+    first, second = Flask('first'), Flask('second')
+    with first.app_context():
+        assert weather.register_weather_fetcher(local) is local
+        with second.app_context():
+            assert weather.get_weather_fetcher() is default
+        assert weather.get_weather_fetcher() is local
+        for override in (None, False):
+            weather.register_weather_fetcher(override)
+            assert weather.get_weather_fetcher() is override
+    assert weather.get_weather_fetcher() is default

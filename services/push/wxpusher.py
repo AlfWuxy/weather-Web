@@ -12,17 +12,11 @@ import time
 from typing import Any, Dict, Optional
 
 import requests
-from flask import current_app, has_app_context
+from core.config import WXPUSHER_API_BASE_DEFAULT, app_setting
 
 from services.external_api import record_external_api_timing as _record_external_api_timing
 
 logger = logging.getLogger(__name__)
-
-
-def _cfg(key: str, default=None):
-    if has_app_context():
-        return current_app.config.get(key, default)
-    return default
 
 
 def send(uid: str, title: str, content: str, url: Optional[str] = None) -> Dict[str, Any]:
@@ -35,8 +29,8 @@ def send(uid: str, title: str, content: str, url: Optional[str] = None) -> Dict[
     if not uid:
         return {"ok": False, "error": "missing uid"}
 
-    app_token = (_cfg("WXPUSHER_APP_TOKEN") or "").strip()
-    api_base = (_cfg("WXPUSHER_API_BASE") or "").strip() or "https://wxpusher.zjiecode.com/api"
+    app_token = (app_setting("WXPUSHER_APP_TOKEN") or "").strip()
+    api_base = (app_setting("WXPUSHER_API_BASE") or "").strip() or WXPUSHER_API_BASE_DEFAULT
     if not app_token:
         return {"ok": False, "error": "missing WXPUSHER_APP_TOKEN"}
 

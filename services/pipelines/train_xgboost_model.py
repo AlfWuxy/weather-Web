@@ -22,6 +22,17 @@ print("=" * 70)
 start_time = time.time()
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+if __name__ == '__main__' and not __package__:
+    # 保留从任意目录按文件路径执行训练脚本的入口。
+    import sys
+    sys.path.insert(0, str(ROOT_DIR))
+
+from services.model_features import (
+    season_code as get_season,
+    three_disease_categories as get_disease_category,
+)
+from utils.parsers import numeric_age_group as get_age_group, parse_age
+
 DATA_PATH = ROOT_DIR / 'data' / 'research' / '数据.xlsx'
 MODELS_DIR = ROOT_DIR / 'models'
 
@@ -34,66 +45,18 @@ df.columns = ['序号', '医保', '姓名', '性别', '年龄', '就诊时间',
 print(f"数据量: {len(df)} 条")
 
 # 特征工程
-def parse_age(age_str):
-    age_str = str(age_str)
-    if '岁' in age_str:
-        try:
-            return float(age_str.replace('岁', ''))
-        except (ValueError, TypeError):
-            return None
-    elif '月' in age_str or '天' in age_str:
-        return 0
-    else:
-        try:
-            return float(age_str)
-        except (ValueError, TypeError):
-            return None
-
 df['年龄数值'] = df['年龄'].apply(parse_age)
 df['就诊时间'] = pd.to_datetime(df['就诊时间'])
 df['月份'] = df['就诊时间'].dt.month
 df['星期'] = df['就诊时间'].dt.dayofweek
 df['小时'] = df['就诊时间'].dt.hour
 
-def get_season(month):
-    if month in [12, 1, 2]:
-        return 0
-    elif month in [3, 4, 5]:
-        return 1
-    elif month in [6, 7, 8]:
-        return 2
-    else:
-        return 3
-
 df['季节'] = df['月份'].apply(get_season)
 df['性别编码'] = (df['性别'] == '男性').astype(int)
-
-def get_age_group(age):
-    if age is None:
-        return 2
-    if age < 18:
-        return 0
-    elif age < 40:
-        return 1
-    elif age < 60:
-        return 2
-    elif age < 80:
-        return 3
-    else:
-        return 4
 
 df['年龄段'] = df['年龄数值'].apply(get_age_group)
 
 # 疾病分类
-def get_disease_category(disease):
-    disease = str(disease)
-    if '呼吸' in disease or '支气管' in disease or '肺' in disease or '咳' in disease:
-        return '呼吸系统疾病'
-    elif '胃' in disease or '肠' in disease or '消化' in disease:
-        return '消化系统疾病'
-    else:
-        return '其他疾病'
-
 df['疾病大类'] = df['疾病分类'].apply(get_disease_category)
 
 print("\n疾病分布:")

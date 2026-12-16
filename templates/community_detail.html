@@ -140,7 +140,7 @@
                     <h6 class="mt-3 mb-2">群发模板复制</h6>
                     {% if weather_available %}
                     <textarea class="form-control mb-2" rows="5" id="detailGroupMessage" readonly>{{ group_message }}</textarea>
-                    <button class="btn btn-outline-primary btn-sm" id="copyDetailMessage">
+                    <button class="btn btn-outline-primary btn-sm" id="copyDetailMessage" aria-live="polite" data-copy-target="detailGroupMessage">
                         <i class="bi bi-clipboard"></i> 复制群发模板
                     </button>
                     {% else %}
@@ -224,29 +224,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 }
             });
         }
-    }
-
-    const copyBtn = document.getElementById('copyDetailMessage');
-    const messageEl = document.getElementById('detailGroupMessage');
-    if (copyBtn && messageEl) {
-        copyBtn.addEventListener('click', async () => {
-            try {
-                const ok = window.CWClipboard && typeof window.CWClipboard.copyText === 'function'
-                    ? await window.CWClipboard.copyText(messageEl.value)
-                    : false;
-                if (!ok) {
-                    throw new Error('copy_failed');
-                }
-                copyBtn.classList.add('btn-success');
-                copyBtn.textContent = '已复制';
-                setTimeout(() => {
-                    copyBtn.classList.remove('btn-success');
-                    copyBtn.innerHTML = '<i class="bi bi-clipboard"></i> 复制群发模板';
-                }, 1200);
-            } catch (err) {
-                alert('复制失败，请手动选择文本');
-            }
-        });
     }
 });
 </script>

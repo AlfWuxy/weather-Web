@@ -145,6 +145,15 @@ def test_qweather_production_guard_rejects_non_finite_temperature():
     assert is_qweather_online_weather(missing_provenance) is False
 
 
+def test_current_weather_allows_unknown_daily_range_and_zero_humidity():
+    from core.weather import is_qweather_online_weather
+
+    assert is_qweather_online_weather({
+        'temperature': 0, 'humidity': '0', 'temperature_max': None,
+        'temperature_min': None, 'data_source': 'QWeather',
+    })
+
+
 def test_dlnm_profile_contract_is_frozen_json_artifact():
     profile_path = Path('data/models/final_single_model_ar1_profile.json')
     assert profile_path.exists()

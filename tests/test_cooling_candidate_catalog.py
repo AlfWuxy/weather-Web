@@ -76,7 +76,7 @@ def test_all_ten_historical_candidates_work_without_legacy_json(candidate_catalo
 
 
 def test_only_linked_wgs84_point_is_converted_for_admin(candidate_catalog):
-    from services.heat_risk_workbench_service import wgs84_to_gcj02
+    from services.heat_risk_grid import wgs84_to_gcj02
 
     payload = catalog.load_cooling_candidate_catalog()
     items = {item["source_id"]: item for item in payload["items"]}

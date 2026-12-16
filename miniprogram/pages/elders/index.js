@@ -1,3 +1,4 @@
+const { boundToken, clearCurrentToken } = require('../../utils/binding');
 const { api } = require('../../utils/request');
 
 Page({
@@ -12,13 +13,9 @@ Page({
     await this.loadElders();
   },
 
-  getToken() {
-    return (wx.getStorageSync('api_token') || '').trim();
-  },
-
   async loadElders(reset = true) {
     if (this.data.loading) return;
-    const token = this.getToken();
+    const token = boundToken();
     if (!token) {
       wx.reLaunch({ url: '/pages/bind-token/index' });
       return;
@@ -37,8 +34,7 @@ Page({
       });
     } catch (e) {
       if (String(e && e.message) === 'unauthorized') {
-        wx.removeStorageSync('api_token');
-        wx.reLaunch({ url: '/pages/bind-token/index' });
+        if (clearCurrentToken(token)) wx.reLaunch({ url: '/pages/bind-token/index' });
         return;
       }
       wx.showToast({ title: '加载失败', icon: 'none' });

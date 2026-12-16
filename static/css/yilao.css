@@ -1,14 +1,11 @@
 /* ============================================================
    宜老天气通 · 客户端视觉系统 (双橙 · 温柔医疗暖)
-   用法:  在 templates/base.html 的 <head> 里以最后一条 CSS 引入,
-          它会覆盖 Bootstrap 与旧版 style.css 的关键类。
+   全局样式顺序由 templates/base.html 管理，主题末层位于 apple-polish.css。
    ============================================================ */
 
 /* ----- 设计 tokens ----- */
 :root {
     /* 品牌双橙 */
-    --yl-orange-600: #D66A1E;
-    --yl-orange-500: #EE7E2D;   /* 主色 */
     --yl-orange-400: #F5A25C;   /* 辅色 / 琥珀 */
     --yl-orange-200: #FBDCC0;
     --yl-orange-100: #FBF1DC;   /* 奶油底 */
@@ -17,14 +14,12 @@
     /* 中性 */
     --yl-ink:        #2A2620;
     --yl-ink-soft:   #57504A;
-    --yl-muted:      #8A837C;
     --yl-line:       #ECE3D6;
     --yl-line-soft:  #F4EDDF;
     --yl-surface:    #FFFFFF;
     --yl-bg:         #FBF7EE;
 
     /* 语义色 */
-    --yl-success:    #4E8B49;
     --yl-success-50: #E7F1E4;
     --yl-warn:       #D98B1E;
     --yl-warn-50:    #FBEFD5;
@@ -50,16 +45,11 @@
     --yl-shadow-lg:  0 18px 48px rgba(66, 48, 28, .12);
 
     /* 字体 */
-    --yl-font:       "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "HarmonyOS Sans SC", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 
     /* Bootstrap 覆盖 */
-    --bs-primary: var(--yl-orange-500);
-    --bs-primary-rgb: 238, 126, 45;
     --bs-body-color: var(--yl-ink);
     --bs-body-bg: var(--yl-bg);
     --bs-border-color: var(--yl-line);
-    --bs-link-color: var(--yl-orange-600);
-    --bs-link-hover-color: var(--yl-orange-500);
 }
 
 /* ----- 基础 ----- */

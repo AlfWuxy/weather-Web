@@ -157,33 +157,23 @@ def test_timezone_aware_utcnow():
 
 
 def test_timezone_model_default():
-    """测试数据库模型使用 timezone-aware 默认值"""
-    # 这个测试需要实际的数据库环境，这里仅做概念验证
-    # 在实际环境中，应该检查 User.created_at 的默认值
+    """检查实际模型声明的默认值，SQLite 回读的 naive 时间另按存储契约处理。"""
+    from core.db_models import User
 
-    # 模拟检查
-    from datetime import datetime, timezone
-
-    # 正确的做法：使用 timezone-aware
-    correct_default = lambda: datetime.now(timezone.utc)
-    ts = correct_default()
-    assert ts.tzinfo is not None
-
-    # 错误的做法（已修复）：使用 naive datetime
-    # wrong_default = datetime.utcnow  # 返回 naive datetime
+    assert User.__table__.c.created_at.default.arg(None).utcoffset() == timezone.utc.utcoffset(None)
 
 
 def test_api_error_handler_debug_mode():
     """测试 API 错误处理器在 DEBUG 模式下返回详细信息"""
     from flask import Flask
-    from services.api_service import _handle_api_error
+    from utils.error_handlers import handle_api_exception
 
     app = Flask(__name__)
     app.config['DEBUG'] = True
 
     with app.app_context():
         exc = ValueError("Test error")
-        response = _handle_api_error(exc, "Test context")
+        response = handle_api_exception(exc, "Test context")
         data = response.get_json()
 
         # DEBUG 模式应该包含详细错误
@@ -195,14 +185,14 @@ def test_api_error_handler_debug_mode():
 def test_api_error_handler_production_mode():
     """测试 API 错误处理器在生产模式下隐藏详细信息"""
     from flask import Flask
-    from services.api_service import _handle_api_error
+    from utils.error_handlers import handle_api_exception
 
     app = Flask(__name__)
     app.config['DEBUG'] = False
 
     with app.app_context():
         exc = ValueError("Sensitive error details")
-        response = _handle_api_error(exc, "Test context")
+        response = handle_api_exception(exc, "Test context")
         data = response.get_json()
 
         # 生产模式不应包含详细错误

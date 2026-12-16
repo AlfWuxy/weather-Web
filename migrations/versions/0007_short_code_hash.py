@@ -9,6 +9,7 @@ import os
 import hashlib
 
 from alembic import op
+from flask import current_app, has_app_context
 import sqlalchemy as sa
 from sqlalchemy import inspect
 
@@ -17,9 +18,6 @@ revision = '0007_short_code_hash'
 down_revision = '0006_cooling_resource_fields'
 branch_labels = None
 depends_on = None
-
-
-_PAIR_TOKEN_PEPPER = os.getenv('PAIR_TOKEN_PEPPER', '') or ''
 
 
 def _table_exists(inspector, table_name):
@@ -42,11 +40,15 @@ def _index_exists(inspector, table_name, index_name):
     return any(index.get('name') == index_name for index in indexes)
 
 
-def _hash_short_code(value):
-    if not value:
-        return None
-    payload = f"{value}{_PAIR_TOKEN_PEPPER}".encode('utf-8')
-    return hashlib.sha256(payload).hexdigest()
+def _migration_pepper():
+    if has_app_context():
+        pepper = current_app.config.get('PAIR_TOKEN_PEPPER')
+    else:
+        # 裸连接没有 Flask 实例，只能使用调用环境中明确指定的持久密钥。
+        pepper = (os.getenv('PAIR_TOKEN_PEPPER') or '').strip() or (os.getenv('SECRET_KEY') or '').strip()
+    if not pepper:
+        raise RuntimeError('回填旧短码需要应用上下文或显式配置的持久密钥')
+    return pepper
 
 
 def _backfill_short_code_hash(bind, table_name):
@@ -57,12 +59,16 @@ def _backfill_short_code_hash(bind, table_name):
         sa.column('short_code_hash', sa.String)
     )
     rows = bind.execute(
-        sa.select(table.c.id, table.c.short_code).where(table.c.short_code_hash.is_(None))
+        sa.select(table.c.id, table.c.short_code).where(
+            table.c.short_code_hash.is_(None), table.c.short_code.is_not(None), table.c.short_code != ''
+        )
     ).fetchall()
+    if not rows:
+        return
+    pepper = _migration_pepper()
     for row in rows:
-        digest = _hash_short_code(row.short_code)
-        if not digest:
-            continue
+        # 历史版本固定使用 SHA-256，已存在的哈希不参与回填。
+        digest = hashlib.sha256(f"{row.short_code}{pepper}".encode('utf-8')).hexdigest()
         bind.execute(
             table.update()
             .where(table.c.id == row.id)

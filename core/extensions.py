@@ -7,6 +7,8 @@ from sqlite3 import Connection as SQLiteConnection
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
+from core.security import rate_limit_key
+
 
 @event.listens_for(Engine, 'connect')
 def _enable_sqlite_foreign_keys(connection, _record):
@@ -30,13 +32,7 @@ db = SQLAlchemy()
 login_manager = LoginManager()
 
 
-def _limiter_key_func():
-    """默认 Limiter 复用 security.rate_limit_key；函数内 import 避免模块级环依赖。"""
-    from core.security import rate_limit_key
-    return rate_limit_key()
-
-
-limiter = Limiter(_limiter_key_func)
+limiter = Limiter(rate_limit_key)
 
 
 def init_extensions(app):

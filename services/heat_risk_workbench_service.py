@@ -17,17 +17,23 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
 import math
 from datetime import date, datetime, timedelta, timezone
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-CELLS_GEOJSON_FILENAME = "data/gis/duchang_heat_exposure_cells.geojson"
-WORKBENCH_FILENAME = "data/gis/duchang_heat_risk_workbench.json"
+if __name__ == "__main__" and not __package__:
+    # 兼容从其他目录按文件路径运行的离线构建命令。
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from services.heat_risk_grid import (
+    CELLS_GEOJSON_FILENAME, PROJECT_ROOT, WORKBENCH_FILENAME, file_sha256,
+    gcj02_to_wgs84, haversine_km, load_workbench, locate_cell, locate_township,
+    static_asset_path, wgs84_to_gcj02,
+)
+
 TOWNSHIPS_SOURCE_PATH = PROJECT_ROOT / "data/gis/duchang_townships_osm.geojson"
 CLIMATE_SOURCE_PATH = PROJECT_ROOT / "data/raw/逐日数据.csv"
 
@@ -40,7 +46,6 @@ STABILITY_SEED = 20260926
 STABLE_RANK_SPAN_PCT = 20.0
 GI_FDR_Q = 0.05
 GI_FDR_Q_STRONG = 0.01
-EARTH_RADIUS_KM = 6371.0088
 
 # 五级配色沿用站内风险色（yilao.css --yl-risk-*），顺序与 NWS HeatRisk 一致：绿、黄、橙、红、深红。
 RISK_LEVELS = [
@@ -124,64 +129,8 @@ SOURCE_NOTES = [
 
 
 # ---------------------------------------------------------------------------
-# 坐标：WGS84 与 GCJ-02 互转（站内高德坐标为 GCJ-02）
-# ---------------------------------------------------------------------------
-
-_GCJ_A = 6378245.0
-_GCJ_EE = 0.00669342162296594323
-
-
-def _gcj_delta(lon: float, lat: float) -> tuple[float, float]:
-    x, y = lon - 105.0, lat - 35.0
-    d_lat = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * math.sqrt(abs(x))
-    d_lat += (20.0 * math.sin(6.0 * x * math.pi) + 20.0 * math.sin(2.0 * x * math.pi)) * 2.0 / 3.0
-    d_lat += (20.0 * math.sin(y * math.pi) + 40.0 * math.sin(y / 3.0 * math.pi)) * 2.0 / 3.0
-    d_lat += (160.0 * math.sin(y / 12.0 * math.pi) + 320.0 * math.sin(y * math.pi / 30.0)) * 2.0 / 3.0
-    d_lon = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * math.sqrt(abs(x))
-    d_lon += (20.0 * math.sin(6.0 * x * math.pi) + 20.0 * math.sin(2.0 * x * math.pi)) * 2.0 / 3.0
-    d_lon += (20.0 * math.sin(x * math.pi) + 40.0 * math.sin(x / 3.0 * math.pi)) * 2.0 / 3.0
-    d_lon += (150.0 * math.sin(x / 12.0 * math.pi) + 300.0 * math.sin(x / 30.0 * math.pi)) * 2.0 / 3.0
-    rad_lat = lat / 180.0 * math.pi
-    magic = 1 - _GCJ_EE * math.sin(rad_lat) ** 2
-    sqrt_magic = math.sqrt(magic)
-    d_lat = (d_lat * 180.0) / ((_GCJ_A * (1 - _GCJ_EE)) / (magic * sqrt_magic) * math.pi)
-    d_lon = (d_lon * 180.0) / (_GCJ_A / sqrt_magic * math.cos(rad_lat) * math.pi)
-    return d_lon, d_lat
-
-
-def wgs84_to_gcj02(lon: float, lat: float) -> tuple[float, float]:
-    """WGS84 → GCJ-02（国测局加偏公式）。"""
-    d_lon, d_lat = _gcj_delta(lon, lat)
-    return lon + d_lon, lat + d_lat
-
-
-def gcj02_to_wgs84(lon: float, lat: float) -> tuple[float, float]:
-    """GCJ-02 → WGS84，迭代反解，残差约 0.01 m。"""
-    w_lon, w_lat = lon, lat
-    for _ in range(12):
-        g_lon, g_lat = wgs84_to_gcj02(w_lon, w_lat)
-        w_lon -= g_lon - lon
-        w_lat -= g_lat - lat
-    return w_lon, w_lat
-
-
-def haversine_km(lon_a: float, lat_a: float, lon_b: float, lat_b: float) -> float:
-    lon_a, lat_a, lon_b, lat_b = map(math.radians, (lon_a, lat_a, lon_b, lat_b))
-    h = math.sin((lat_b - lat_a) / 2) ** 2 + math.cos(lat_a) * math.cos(lat_b) * math.sin((lon_b - lon_a) / 2) ** 2
-    return 2 * EARTH_RADIUS_KM * math.asin(min(1.0, math.sqrt(h)))
-
-
-# ---------------------------------------------------------------------------
 # 构建：综合风险分
 # ---------------------------------------------------------------------------
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
 
 def _percentile_rank(values):
     """平均秩百分位，取值 (0, 1]，并列值共享同一秩。"""
@@ -548,9 +497,9 @@ def build_workbench_data(
         "action_cards": ACTION_CARDS,
         "sources": SOURCE_NOTES,
         "input_fingerprints": [
-            {"logical_name": Path(CELLS_GEOJSON_FILENAME).name, "sha256": _sha256(cells_path)},
-            {"logical_name": townships_path.name, "sha256": _sha256(townships_path)},
-            {"logical_name": climate_path.name, "sha256": _sha256(climate_path)},
+            {"logical_name": Path(CELLS_GEOJSON_FILENAME).name, "sha256": file_sha256(cells_path)},
+            {"logical_name": townships_path.name, "sha256": file_sha256(townships_path)},
+            {"logical_name": climate_path.name, "sha256": file_sha256(climate_path)},
         ],
     }
 
@@ -666,93 +615,6 @@ def combine_daily_level(hazard_level: int | None, static_level: int | None) -> i
     return max(1, min(4, hazard_level + adjust))
 
 
-def static_asset_path(filename: str) -> Path:
-    return PROJECT_ROOT / "static" / filename
-
-
-@lru_cache(maxsize=4)
-def _load_workbench(mtime: float) -> dict[str, Any]:
-    return json.loads(static_asset_path(WORKBENCH_FILENAME).read_text(encoding="utf-8"))
-
-
-def load_workbench() -> dict[str, Any]:
-    path = static_asset_path(WORKBENCH_FILENAME)
-    return _load_workbench(path.stat().st_mtime)
-
-
-@lru_cache(maxsize=4)
-def _cell_centers(mtime: float) -> dict[str, Any]:
-    collection = json.loads(static_asset_path(CELLS_GEOJSON_FILENAME).read_text(encoding="utf-8"))
-    centers = {}
-    for feature in collection["features"]:
-        props = feature["properties"]
-        if props.get("feature_type") == "modis_cell":
-            centers[props["cell_id"]] = (props["center_lon_wgs84"], props["center_lat_wgs84"])
-    return centers
-
-
-def cell_centers() -> dict[str, Any]:
-    path = static_asset_path(CELLS_GEOJSON_FILENAME)
-    return _cell_centers(path.stat().st_mtime)
-
-
-def _ring_relation(lon, lat, ring):
-    """返回点与环的位置：边界为 0，内部为 1，外部为 -1。"""
-    inside = False
-    for start, end in zip(ring, ring[1:] + ring[:1]):
-        ax, ay = start[:2]
-        bx, by = end[:2]
-        cross = (lon - ax) * (by - ay) - (lat - ay) * (bx - ax)
-        if abs(cross) <= 1e-12 and min(ax, bx) - 1e-10 <= lon <= max(ax, bx) + 1e-10 and min(ay, by) - 1e-10 <= lat <= max(ay, by) + 1e-10:
-            return 0
-        if (ay > lat) != (by > lat) and lon < (bx - ax) * (lat - ay) / (by - ay) + ax:
-            inside = not inside
-    return 1 if inside else -1
-
-
-def _geometry_covers(lon, lat, geometry):
-    """多边形包含边界，排除孔洞内部；同时支持 MultiPolygon。"""
-    polygons = [geometry["coordinates"]] if geometry["type"] == "Polygon" else geometry["coordinates"]
-    for polygon in polygons:
-        if _ring_relation(lon, lat, polygon[0]) >= 0 and not any(
-            _ring_relation(lon, lat, hole) > 0 for hole in polygon[1:]
-        ):
-            return True
-    return False
-
-
-@lru_cache(maxsize=4)
-def _cell_polygons(mtime):
-    collection = json.loads(static_asset_path(CELLS_GEOJSON_FILENAME).read_text(encoding="utf-8"))
-    cells = []
-    for feature in collection["features"]:
-        if feature["properties"].get("feature_type") != "modis_cell":
-            continue
-        geometry = feature["geometry"]
-        polygons = [geometry["coordinates"]] if geometry["type"] == "Polygon" else geometry["coordinates"]
-        points = [point for polygon in polygons for point in polygon[0]]
-        bounds = (min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points))
-        cells.append((feature["properties"]["cell_id"], bounds, geometry))
-    return sorted(cells, key=lambda cell: cell[0])
-
-
-def locate_cell(lon: float, lat: float) -> str | None:
-    """按发布网格实际多边形落格；共边点取字典序首格，范围外返回空。"""
-    path = static_asset_path(CELLS_GEOJSON_FILENAME)
-    for cell_id, (west, south, east, north), geometry in _cell_polygons(path.stat().st_mtime):
-        if west - 1e-10 <= lon <= east + 1e-10 and south - 1e-10 <= lat <= north + 1e-10 and _geometry_covers(lon, lat, geometry):
-            return cell_id
-    return None
-
-
-def locate_township(lon, lat, townships):
-    """村乡镇按村点落界；边界按名称确定，缝隙不猜测行政归属。"""
-    for feature in sorted(townships, key=lambda item: item["properties"]["name_zh"]):
-        if _geometry_covers(lon, lat, feature["geometry"]):
-            return feature["properties"]["name_zh"]
-    return None
-
-
 def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = ()) -> list[dict[str, Any]]:
     """把站内高德坐标（GCJ-02）村点换算为 WGS84，并挂接网格风险与村档案。"""
     from services.heat_risk_poi_service import stable_legacy_id
@@ -851,12 +713,6 @@ def build_daily_payload(forecast: list[dict[str, Any]], prior_hot_days: int, vil
         "cooling_resources": cooling,
         "action_cards": workbench["metadata"]["action_cards"],
     }
-
-
-def _cooling_points(rows) -> list[dict[str, Any]]:
-    from services.heat_risk_poi_service import cooling_row_points
-
-    return cooling_row_points(rows)
 
 
 def daily_payload_for_request():

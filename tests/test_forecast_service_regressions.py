@@ -99,6 +99,9 @@ def test_composite_exposure_returns_score_stages_and_input_trace():
         ('temperature_min', float('nan')),
         ('temperature_mean', float('inf')),
         ('humidity', 'invalid'),
+        ('humidity', False),
+        ('temperature_max', 10**400),
+        ('is_demo', True),
     ],
 )
 def test_qweather_forecast_contract_rejects_missing_or_nonfinite_fields(field, value):
@@ -133,6 +136,19 @@ def test_qweather_normalizer_does_not_insert_temperature_or_humidity_defaults():
     assert normalized['temperature_min'] is None
     assert normalized['temperature_mean'] is None
     assert normalized['humidity'] is None
+
+
+def test_qweather_extremes_count_only_valid_temperature_samples():
+    from services.weather_service import WeatherService
+
+    service = WeatherService.__new__(WeatherService)
+    partial = service._normalize_qweather_daily_entry({'tempMax': True, 'tempMin': '0', 'humidity': False})
+    assert partial['temperature_max'] is None and partial['temperature_mean'] is None
+    assert partial['temperature_min'] == 0
+    assert partial['humidity'] is None
+    samples = [False, 'nan', 'inf', 10**400, 26, 28, 30]
+    assert service._derive_temperature_range(samples) == (None, None, 'none')
+    assert service._derive_temperature_range([*samples, '0']) == (30.0, 0.0, 'low')
 
 
 def test_predict_daily_visits_exposes_raw_probability_inputs(monkeypatch):
@@ -435,3 +451,14 @@ def test_forecast_page_embeds_recalculation_context(authenticated_client, monkey
     assert visit_context['历史P90阈值'] == 38.0
     assert predictability_context['计算分支'] == '上游外部分数'
     assert predictability_context['外部分数输入'] == 88.0
+
+
+def test_cache_and_forecast_cards_share_date_compatibility():
+    from datetime import date, datetime
+    from core.time_utils import forecast_date
+    from services import forecast_cards
+
+    assert forecast_cards.forecast_date is forecast_date
+    assert forecast_date(date(2024, 2, 29)) == forecast_date('2024-02-29')
+    assert forecast_date('2025-02-29') is None
+    assert forecast_date(datetime(2024, 2, 29, 12)) is None

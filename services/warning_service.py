@@ -15,7 +15,7 @@ import time
 from typing import Any, Dict, List
 
 import requests
-from flask import current_app, has_app_context
+from core.config import app_setting
 
 from services.external_api import record_external_api_timing as _record_external_api_timing
 from services.qweather_auth import (
@@ -45,15 +45,9 @@ _LEVEL_TO_CAP_SEVERITY = {
 }
 
 
-def _cfg(key: str, default=None):
-    if has_app_context():
-        return current_app.config.get(key, default)
-    return default
-
-
 def _warning_cache_ttl_seconds():
     minutes = max(
-        parse_int(_cfg("QWEATHER_WARNING_CACHE_TTL_MINUTES", 30), default=30),
+        parse_int(app_setting("QWEATHER_WARNING_CACHE_TTL_MINUTES", 30), default=30),
         10,
     )
     return minutes * 60
@@ -61,7 +55,7 @@ def _warning_cache_ttl_seconds():
 
 def _canonical_location(location_code):
     """当前产品只提供都昌县天气，所有村庄共用县级预警。"""
-    canonical = _cfg("QWEATHER_CANONICAL_LOCATION") or _cfg("DEFAULT_LOCATION")
+    canonical = app_setting("QWEATHER_CANONICAL_LOCATION") or app_setting("DEFAULT_LOCATION")
     return str(canonical or location_code or "").strip()
 
 
@@ -153,7 +147,7 @@ def get_qweather_warnings(location_code: str) -> List[Dict[str, Any]]:
 
     location_code = _canonical_location(location_code)
 
-    api_base = (_cfg("QWEATHER_API_BASE") or "").strip()
+    api_base = (app_setting("QWEATHER_API_BASE") or "").strip()
     if not api_base or not is_qweather_configured():
         return []
 

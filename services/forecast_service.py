@@ -18,6 +18,7 @@ from pathlib import Path
 import os
 import logging
 from core.time_utils import today_local, now_local
+from services.forecast_summary import build_forecast_summary, finite_float
 
 
 class ForecastService:
@@ -144,12 +145,7 @@ class ForecastService:
             self.visit_std = 5
             self.max_observed_daily_visits = 30
 
-    def _safe_float(self, value, default=None):
-        try:
-            parsed = float(value)
-        except Exception:
-            return default
-        return parsed if np.isfinite(parsed) else default
+    _safe_float = staticmethod(finite_float)
 
     def _normalize_forecast_entry(self, entry):
         """
@@ -399,62 +395,6 @@ class ForecastService:
             'urgency': urgency
         }
 
-    def _build_role_action_cards(self, forecasts, summary):
-        """按角色输出行动卡：居民 / 村医 / 社区干部。"""
-        high_days = [row for row in forecasts if (self._safe_float(row.get('probability_high_visits'), 0.0) or 0.0) >= 50]
-        composite_high_days = [row for row in forecasts if (row.get('composite_exposure') or {}).get('level') == '高']
-        scenario = summary.get('scenario_totals') or {}
-        baseline_total = self._safe_float(scenario.get('baseline_total'), 0.0) or 0.0
-        worst_total = self._safe_float(scenario.get('worst_case_total'), baseline_total) or baseline_total
-        extra = max(0.0, worst_total - baseline_total)
-
-        resident_cards = [
-            {
-                'priority': 'high' if high_days else 'medium',
-                'title': '居民日常行动',
-                'action': '根据预警概率调整外出时段，优先早晚活动，午后减少户外暴露。'
-            }
-        ]
-        if composite_high_days:
-            resident_cards.append({
-                'priority': 'high',
-                'title': '复合暴露防护',
-                'action': '出现“高温+污染/湿度”叠加风险，建议补水、降温并减少高强度活动。'
-            })
-
-        doctor_cards = [
-            {
-                'priority': 'high' if high_days else 'medium',
-                'title': '村医排班准备',
-                'action': f'未来7天最坏情景较基线多约 {round(extra, 1)} 人次，建议提前安排门急诊与随访。'
-            }
-        ]
-        if any((row.get('cap_semantics') or {}).get('urgency') == 'immediate' for row in forecasts):
-            doctor_cards.append({
-                'priority': 'high',
-                'title': '高危人群追踪',
-                'action': '对老年慢病与近期不适人群进行电话回访，必要时上门复核。'
-            })
-
-        community_cards = [
-            {
-                'priority': 'high' if len(high_days) >= 2 else 'medium',
-                'title': '社区资源调度',
-                'action': '根据高风险日分布，动态调整避暑点开放时段和宣传频次。'
-            },
-            {
-                'priority': 'medium',
-                'title': '公众信息发布',
-                'action': '同步发布“开始降雨时间/结束时间”和分时段行动建议，减少信息摩擦。'
-            }
-        ]
-
-        return {
-            'resident': resident_cards,
-            'doctor': doctor_cards,
-            'community': community_cards
-        }
-
     def _calculate_predictability(self, lead_day, model_spread=None, model_count=1, external_score=None):
         """
         计算可预报性分数（0-100）并分级。
@@ -494,45 +434,6 @@ class ForecastService:
                 'lead_penalty': round(lead_penalty, 1) if branch == 'derived' else None,
                 'model_bonus': round(model_bonus, 1) if branch == 'derived' else None,
             },
-        }
-
-    def _build_impact_likelihood_matrix(self, forecasts):
-        """
-        影响×可能性矩阵（类似英气象部门 impact-likelihood 风格）。
-        返回 3x3 计数，供前端可视化。
-        """
-        matrix = {
-            'high': {'high': 0, 'medium': 0, 'low': 0},
-            'medium': {'high': 0, 'medium': 0, 'low': 0},
-            'low': {'high': 0, 'medium': 0, 'low': 0}
-        }
-        for item in forecasts or []:
-            visits = (item.get('visits') or {})
-            point_estimate = self._safe_float(visits.get('point_estimate'), 0.0) or 0.0
-            baseline = self._safe_float(visits.get('baseline'), self.visit_mean or 1.0) or 1.0
-            ratio = point_estimate / baseline if baseline > 0 else 1.0
-
-            if ratio >= 1.4:
-                impact = 'high'
-            elif ratio >= 1.1:
-                impact = 'medium'
-            else:
-                impact = 'low'
-
-            prob = self._safe_float(item.get('probability_high_visits'), 0.0) or 0.0
-            if prob >= 50:
-                likelihood = 'high'
-            elif prob >= 20:
-                likelihood = 'medium'
-            else:
-                likelihood = 'low'
-
-            matrix[impact][likelihood] += 1
-
-        return {
-            'impact_levels': ['low', 'medium', 'high'],
-            'likelihood_levels': ['low', 'medium', 'high'],
-            'cells': matrix
         }
 
     def quantile_mapping(self, forecast_temp, lead_day=1, model_spread=None):
@@ -812,14 +713,7 @@ class ForecastService:
             raise ValueError("forecast_temps must be a list or dict")
         
         forecasts = []
-        total_expected_visits = 0
-        high_risk_days = 0
-        predictability_scores = []
         model_sources = set()
-        total_worst_case_visits = 0.0
-        total_optimistic_visits = 0.0
-        composite_scores = []
-        composite_high_days = 0
 
         # 获取温度列表用于备选
         temp_values = [entry.get('temp', 15.0) for entry in forecast_temps_dict.values()]
@@ -902,9 +796,6 @@ class ForecastService:
                 risk_level = '正常'
                 risk_color = 'success'
             
-            if prob_high > 0.3:
-                high_risk_days += 1
-            
             # 识别极端天气
             from services.dlnm_risk_service import get_dlnm_service
             dlnm = get_dlnm_service()
@@ -916,7 +807,6 @@ class ForecastService:
                 model_count=model_count,
                 external_score=selected_entry.get('predictability_score')
             )
-            predictability_scores.append(predictability['score'])
             confidence = 'high' if predictability['score'] >= 75 else 'medium' if predictability['score'] >= 50 else 'low'
 
             # 复合暴露风险（热 + PM2.5 + 湿度 + 热夜）
@@ -930,9 +820,6 @@ class ForecastService:
                 pm25_origin=pm25_origin,
                 aqi_origin=aqi_origin,
             )
-            composite_scores.append(self._safe_float(composite_exposure.get('score'), 0.0) or 0.0)
-            if composite_exposure.get('level') == '高':
-                composite_high_days += 1
 
             cap_semantics = self._cap_semantics_for_forecast(
                 prob_high_percent=prob_high * 100.0,
@@ -987,102 +874,12 @@ class ForecastService:
             }
             
             forecasts.append(forecast)
-            total_expected_visits += self._safe_float(prediction.get('point_estimate'), 0.0) or 0.0
-            total_optimistic_visits += self._safe_float(prediction.get('p10'), 0.0) or 0.0
-            total_worst_case_visits += self._safe_float(prediction.get('p90'), 0.0) or 0.0
-        
-        # 生成建议
-        recommendations = self._generate_forecast_recommendations(forecasts, high_risk_days)
-        avg_predictability = round(sum(predictability_scores) / len(predictability_scores), 1) if predictability_scores else None
-        low_predictability_days = sum(1 for s in predictability_scores if s < 50)
-        
-        summary = {
-            'forecast_period': {
-                'start': start_date.strftime('%Y-%m-%d'),
-                'end': (start_date + timedelta(days=6)).strftime('%Y-%m-%d')
-            },
-            'total_expected_visits': round(total_expected_visits, 0),
-            'high_risk_days': high_risk_days,
-            'average_daily_visits': round(total_expected_visits / 7, 1),
-            'overall_risk': 'high' if high_risk_days >= 3 else 'medium' if high_risk_days >= 1 else 'low',
-            'recommendations': recommendations,
-            'scenario_totals': {
-                'optimistic_total': round(total_optimistic_visits, 1),
-                'baseline_total': round(total_expected_visits, 1),
-                'worst_case_total': round(total_worst_case_visits, 1),
-                'worst_case_extra': round(max(0.0, total_worst_case_visits - total_expected_visits), 1)
-            },
-            'probability_products': {
-                'days_prob_exceed_p90_ge50': int(sum(1 for f in forecasts if (self._safe_float(f.get('probability_high_visits'), 0.0) or 0.0) >= 50.0)),
-                'days_prob_exceed_p90_ge30': int(sum(1 for f in forecasts if (self._safe_float(f.get('probability_high_visits'), 0.0) or 0.0) >= 30.0)),
-                'days_prob_exceed_p75_ge50': int(sum(1 for f in forecasts if (self._safe_float((f.get('visits') or {}).get('probability_exceed_p75'), 0.0) or 0.0) * 100.0 >= 50.0))
-            },
-            'predictability': {
-                'average_score': avg_predictability,
-                'low_predictability_days': low_predictability_days
-            },
-            'composite_exposure': {
-                'average_score': round(float(np.mean(composite_scores)) if composite_scores else 0.0, 1),
-                'high_risk_days': composite_high_days
-            },
-            'impact_likelihood_matrix': self._build_impact_likelihood_matrix(forecasts),
-            'model_sources': sorted(model_sources),
-            'generated_at': now_local().strftime('%Y-%m-%d %H:%M:%S')
-        }
-        summary['role_action_cards'] = self._build_role_action_cards(forecasts, summary)
-        
+
+        summary = build_forecast_summary(
+            forecasts, model_sources=model_sources, generated_at=now_local(), visit_mean=self.visit_mean,
+        )
         return forecasts, summary
-    
-    def _generate_forecast_recommendations(self, forecasts, high_risk_days):
-        """生成预测建议"""
-        recommendations = []
-        
-        # 分析高风险天数
-        if high_risk_days >= 3:
-            recommendations.append({
-                'priority': 'high',
-                'category': '资源调配',
-                'advice': f'未来一周有{high_risk_days}天门诊量预计较高，建议提前增派医护人员'
-            })
-        
-        # 分析极端天气
-        extreme_days = [f for f in forecasts if f['extreme_events']]
-        if extreme_days:
-            for day in extreme_days:
-                for event in day['extreme_events']:
-                    recommendations.append({
-                        'priority': 'high' if event['severity'] == 'extreme' else 'medium',
-                        'category': '极端天气',
-                        'advice': f"{day['date']}: {event['description']}"
-                    })
-        
-        # 温度趋势分析
-        temps = [f['temperature']['corrected'] for f in forecasts]
-        if max(temps) - min(temps) > 10:
-            recommendations.append({
-                'priority': 'medium',
-                'category': '温差预警',
-                'advice': f'未来一周温差较大({min(temps):.0f}°C ~ {max(temps):.0f}°C)，注意防范温度骤变影响'
-            })
-        
-        # 周末高峰预警
-        weekend_high = [f for f in forecasts if f['day_of_week'] in ['周六', '周日'] and f['risk_level'] in ['红色预警', '橙色预警']]
-        if weekend_high:
-            recommendations.append({
-                'priority': 'medium',
-                'category': '周末安排',
-                'advice': '周末预计有就诊高峰，建议安排值班人员'
-            })
-        
-        if not recommendations:
-            recommendations.append({
-                'priority': 'low',
-                'category': '常规管理',
-                'advice': '未来一周天气和就诊量预计正常，保持常规医疗资源配置'
-            })
-        
-        return recommendations
-    
+
     def calculate_forecast_accuracy(self, forecast_date, actual_visits):
         """
         回测：计算预报准确性

@@ -114,11 +114,22 @@ def acquire_lease(key, seconds=20):
         raise ResourceBudgetUnavailable('资源预算暂不可用') from exc
 
 
+def lock_lease_for_publish(conn, lease):
+    """在缓存写入事务内锁住当前持有者的槽位，直至提交或回滚。"""
+    key, owner = lease
+    table = ResourceLease.__table__
+    # 条件写在 SQLite 和 PostgreSQL 都会持锁。自然到期但无人接管时仍可发布。
+    result = conn.execute(update(table).where(
+        table.c.key == key, table.c.owner == owner,
+    ).values(owner=owner))
+    return result.rowcount == 1
+
+
 def release_lease(lease):
     table = ResourceLease.__table__
     try:
         with db.engine.begin() as conn:
             conn.execute(update(table).where(table.c.key == lease[0], table.c.owner == lease[1])
-                         .values(expires_at=utcnow() - timedelta(seconds=1)))
+                         .values(owner='', expires_at=utcnow() - timedelta(seconds=1)))
     except SQLAlchemyError:
         pass

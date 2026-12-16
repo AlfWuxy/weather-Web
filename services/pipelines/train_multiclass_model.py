@@ -14,51 +14,19 @@ import json
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
+if __name__ == '__main__' and not __package__:
+    # 保留从任意目录按文件路径执行训练脚本的入口。
+    import sys
+    sys.path.insert(0, str(ROOT_DIR))
+
+from services.model_features import (
+    season_code as get_season,
+)
+from utils.parsers import numeric_age_group as get_age_group, parse_age
+
 DATA_PATH = ROOT_DIR / 'data' / 'research' / '数据.xlsx'
 WEATHER_PATH = ROOT_DIR / 'data' / 'raw' / '逐日数据.csv'
 MODELS_DIR = ROOT_DIR / 'models'
-
-def parse_age(age_str):
-    """解析年龄字符串"""
-    age_str = str(age_str)
-    if '岁' in age_str:
-        try:
-            return float(age_str.replace('岁', ''))
-        except (ValueError, TypeError):
-            return None
-    elif '月' in age_str or '天' in age_str:
-        return 0
-    else:
-        try:
-            return float(age_str)
-        except (ValueError, TypeError):
-            return None
-
-def get_season(month):
-    """获取季节"""
-    if month in [12, 1, 2]:
-        return 0  # 冬季
-    elif month in [3, 4, 5]:
-        return 1  # 春季
-    elif month in [6, 7, 8]:
-        return 2  # 夏季
-    else:
-        return 3  # 秋季
-
-def get_age_group(age):
-    """获取年龄段"""
-    if age is None:
-        return 2
-    if age < 18:
-        return 0
-    elif age < 40:
-        return 1
-    elif age < 60:
-        return 2
-    elif age < 80:
-        return 3
-    else:
-        return 4
 
 def train_model():
     print("=" * 60)

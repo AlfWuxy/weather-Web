@@ -117,7 +117,7 @@ def _legacy_items(payload):
 
 
 def _mapped_inventory_points(payload):
-    from services.heat_risk_workbench_service import wgs84_to_gcj02
+    from services.heat_risk_grid import wgs84_to_gcj02
 
     points = {}
     for feature in _rows(payload, "features"):

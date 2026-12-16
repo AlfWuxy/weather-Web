@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from 'partials/heat_adjust.html' import heat_adjust with context %}
 {% from "partials/metric_info.html" import metric_info with context %}
 
 {% block title %}热风险与行动建议 · 宜老天气通{% endblock %}
@@ -34,21 +35,7 @@
                         <span class="badge bg-light text-dark">夜间最低 {{ heat_result.night_min if heat_result and heat_result.night_min is not none else '--' }}°C</span>
                         <span class="badge bg-light text-dark">连续高温 {{ heat_result.consecutive_hot_days if heat_result and heat_result.consecutive_hot_days is not none else 0 }}天</span>
                     </div>
-                    <div class="mb-3" id="heatRiskAdjust" data-heat-risk-score="{{ heat_result.risk_score if heat_result and heat_result.risk_score is not none else 0 }}">
-                        <div class="d-flex flex-wrap align-items-center gap-2">
-                            <span class="text-muted small">个人阈值 {{ metric_info('personal_threshold') }}</span>
-                            <div class="btn-group btn-group-sm" role="group" aria-label="Heat threshold adjust">
-                                <input type="radio" class="btn-check" name="heatAdjustRisk" id="heatAdjustRiskLow" value="-0.1" data-heat-adjust>
-                                <label class="btn btn-outline-secondary" for="heatAdjustRiskLow">-0.1</label>
-                                <input type="radio" class="btn-check" name="heatAdjustRisk" id="heatAdjustRiskMid" value="0" data-heat-adjust>
-                                <label class="btn btn-outline-secondary" for="heatAdjustRiskMid">0</label>
-                                <input type="radio" class="btn-check" name="heatAdjustRisk" id="heatAdjustRiskHigh" value="0.1" data-heat-adjust>
-                                <label class="btn btn-outline-secondary" for="heatAdjustRiskHigh">+0.1</label>
-                            </div>
-                            <span class="badge bg-secondary" id="heatAdjustedBadge">--</span>
-                            <span class="text-muted small">仅保存在本机</span>
-                        </div>
-                    </div>
+                    {{ heat_adjust(heat_result.risk_score, adjusted_levels, 'heatAdjustRisk', 'mb-3') }}
                     <h6 class="mb-2">为什么危险 {{ metric_info('heat_risk_score', heat_context) }}</h6>
                     {% if risk_reasons and risk_reasons|length > 0 %}
                         {% for reason in risk_reasons %}
@@ -107,55 +94,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
-document.addEventListener('DOMContentLoaded', function () {
-    const adjustContainer = document.getElementById('heatRiskAdjust');
-    if (!adjustContainer) {
-        return;
-    }
-    const storageKey = 'heat_threshold_adjust';
-    const score = parseFloat(adjustContainer.dataset.heatRiskScore || '0');
-    const badge = document.getElementById('heatAdjustedBadge');
-    const inputs = adjustContainer.querySelectorAll('[data-heat-adjust]');
-    const badgeClass = {
-        '低风险': 'bg-success',
-        '中风险': 'bg-warning text-dark',
-        '高风险': 'bg-danger',
-        '极高': 'bg-dark'
-    };
-    const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
-    const computeLevel = (scoreValue, adjust) => {
-        const norm = scoreValue / 100;
-        const t1 = clamp(0.35 + adjust, 0.05, 0.9);
-        const t2 = clamp(0.55 + adjust, t1 + 0.05, 0.95);
-        const t3 = clamp(0.75 + adjust, t2 + 0.05, 0.98);
-        if (norm >= t3) return '极高';
-        if (norm >= t2) return '高风险';
-        if (norm >= t1) return '中风险';
-        return '低风险';
-    };
-    const applyAdjust = (adjust) => {
-        const level = computeLevel(score, adjust);
-        if (badge) {
-            badge.textContent = level;
-            badge.className = `badge ${badgeClass[level] || 'bg-secondary'}`;
-        }
-    };
-    let storedAdjust = parseFloat(localStorage.getItem(storageKey) || '0');
-    if (![-0.1, 0, 0.1].includes(storedAdjust)) {
-        storedAdjust = 0;
-    }
-    inputs.forEach(input => {
-        if (parseFloat(input.value) === storedAdjust) {
-            input.checked = true;
-        }
-        input.addEventListener('change', () => {
-            const value = parseFloat(input.value);
-            localStorage.setItem(storageKey, value);
-            applyAdjust(value);
-        });
-    });
-    applyAdjust(storedAdjust);
-});
-</script>
+<script defer src="{{ url_for('static', filename='js/heat-adjust.js') }}"></script>
 {% endblock %}

@@ -5,12 +5,18 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
 import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+
+if __name__ == "__main__" and not __package__:
+    # 兼容从其他目录按文件路径运行的离线构建命令。
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from services.heat_risk_grid import CELLS_GEOJSON_FILENAME as PUBLIC_GEOJSON_FILENAME, file_sha256
 
 MODIS_RADIUS_M = 6_371_007.181
 MODIS_X_ORIGIN_M = 11_119_505.197665
@@ -18,7 +24,6 @@ MODIS_Y_ORIGIN_M = 3_335_851.5593
 MODIS_PIXEL_WIDTH_M = 926.6254331391661
 MODIS_PIXEL_HEIGHT_M = -926.6254331391666
 DEFAULT_CELL_ID = "h28v06-r0081-c0156"
-PUBLIC_GEOJSON_FILENAME = "data/gis/duchang_heat_exposure_cells.geojson"
 
 
 LAYER_DEFINITIONS = {
@@ -100,15 +105,6 @@ LAYER_DEFINITIONS = {
         "palette": ["#f4f2e9", "#e5ddc4", "#cec29b", "#aa9d70", "#7d724d", "#51492f"],
     },
 }
-
-
-def _sha256(path: Path) -> str:
-    """计算输入文件 SHA-256，形成可追溯指纹。"""
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _read_csv(path: Path) -> list[dict[str, str]]:
@@ -405,10 +401,10 @@ def build_public_geojson(
             {"dataset": "geoBoundaries", "version": "ADM3 research boundary", "doi": "10.1371/journal.pone.0231866"},
         ],
         "input_fingerprints": [
-            {"logical_name": "cell_universe.csv", "sha256": _sha256(universe_path)},
-            {"logical_name": "cell_observation_summary.csv", "sha256": _sha256(observation_path)},
-            {"logical_name": "duchang_boundary.geojson", "sha256": _sha256(boundary_path)},
-            {"logical_name": "independent_validation_report.json", "sha256": _sha256(validation_path)},
+            {"logical_name": "cell_universe.csv", "sha256": file_sha256(universe_path)},
+            {"logical_name": "cell_observation_summary.csv", "sha256": file_sha256(observation_path)},
+            {"logical_name": "duchang_boundary.geojson", "sha256": file_sha256(boundary_path)},
+            {"logical_name": "independent_validation_report.json", "sha256": file_sha256(validation_path)},
         ],
         "layers": layer_statistics,
     }

@@ -142,33 +142,6 @@
         });
     }
 
-    function initCopyFeedback() {
-        if (!navigator.clipboard) return;
-
-        document.body.addEventListener('click', function(event) {
-            const button = event.target.closest('[data-copy-target]');
-            if (!button) return;
-
-            const target = document.querySelector(button.dataset.copyTarget);
-            if (!target) return;
-
-            const originalHtml = button.innerHTML;
-            navigator.clipboard.writeText((target.innerText || '').trim()).then(function() {
-                button.innerHTML = '<i class="bi bi-check2-circle copy-ok"></i> 已复制';
-                button.classList.add('text-success');
-                window.setTimeout(function() {
-                    button.innerHTML = originalHtml;
-                    button.classList.remove('text-success');
-                }, 1400);
-            }).catch(function() {
-                button.classList.add('shake');
-                window.setTimeout(function() {
-                    button.classList.remove('shake');
-                }, 500);
-            });
-        });
-    }
-
     onReady(function () {
         const body = document.body;
         if (!body) return;
@@ -177,6 +150,5 @@
         initWordMotion();
         initEntranceMotion(body);
         initCountUp();
-        initCopyFeedback();
     });
 })();

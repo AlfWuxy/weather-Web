@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 from datetime import date, datetime, timedelta, timezone
 
+import pytest
+from flask import template_rendered
+
 from core.db_models import Community, MedicalRecord, WeatherAlert
 
 
@@ -56,19 +59,26 @@ def test_alerts_accuracy_get_shows_academic_sections(admin_client):
 def test_alerts_accuracy_post_renders_verification_metrics(admin_client, db_session):
     _seed_alerts_accuracy_data(db_session)
 
-    response = admin_client.post(
-        '/alerts/accuracy',
-        data={
-            'start_date': '2025-10-01',
-            'end_date': '2025-11-30',
-            'location': '测试社区',
-            'follow_days': '3',
-            'threshold_q': '0.95',
-            'min_days': '5',
-            'csrf_token': 'test-csrf-token'
-        },
-        follow_redirects=True
-    )
+    report = {}
+
+    def capture_report(sender, template, context, **extra):
+        report['summary'] = context['data_summary']
+        report['weeks'] = context['weekly_calibration_rows']
+
+    with template_rendered.connected_to(capture_report, admin_client.application):
+        response = admin_client.post(
+            '/alerts/accuracy',
+            data={
+                'start_date': '2025-10-01',
+                'end_date': '2025-11-30',
+                'location': '测试社区',
+                'follow_days': '3',
+                'threshold_q': '0.95',
+                'min_days': '5',
+                'csrf_token': 'test-csrf-token'
+            },
+            follow_redirects=True
+        )
 
     assert response.status_code == 200
     html = response.get_data(as_text=True)
@@ -79,3 +89,16 @@ def test_alerts_accuracy_post_renders_verification_metrics(admin_client, db_sess
     assert 'ROC AUC' in html
     assert '周度校准跟踪（自动）' in html
     assert 'CAP certainty 校准表' in html
+
+    # 固定的 60 天观测中有 5 条预警，末周有两条，各周样本数不同。
+    summary = report['summary']
+    assert summary['reliability_n'] == 5
+    for key, expected in {
+        'brier_score': 0.2165, 'brier_skill': 0.09791666666666667,
+        'sharpness': 0.0485, 'roc_auc': 5 / 6, 'pod': 75.0, 'far': 85.0,
+    }.items():
+        assert summary[key] == pytest.approx(expected), key
+    weeks = report['weeks']
+    assert [row['sample_count'] for row in weeks] == [1, 1, 1, 2]
+    assert [row['brier_score'] for row in weeks] == pytest.approx([0.04, 0.04, 0.36, 0.32125])
+    assert [row['sharpness'] for row in weeks] == pytest.approx([0, 0, 0, 0.005625])

@@ -177,7 +177,6 @@ def test_community_risk_api_returns_extended_fields(admin_client, db_session):
 def test_all_unmatched_records_keep_historical_component_unavailable(
     admin_client,
     db_session,
-    monkeypatch,
 ):
     communities = [
         Community(name='甲村', population=900, elderly_ratio=0.36, chronic_disease_ratio=0.14),
@@ -194,11 +193,8 @@ def test_all_unmatched_records_keep_historical_component_unavailable(
     ))
     db_session.commit()
 
-    import services.community_risk_service as risk_module
     from services.community_risk_cache import clear_local_community_risk_cache
 
-    # 强制本次请求重新读取当前测试数据库中的社区与病例。
-    monkeypatch.setattr(risk_module, '_community_service', None)
     clear_local_community_risk_cache()
 
     response = admin_client.post(

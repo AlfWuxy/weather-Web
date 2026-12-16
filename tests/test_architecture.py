@@ -1,0 +1,153 @@
+"""约束运行模块的显式依赖，包括函数体内的延迟导入。"""
+import pytest
+
+from scripts.architecture_graph import ROOT, RUNTIME, TOOLING, change_impact, cycle_edges, dependency_graph
+
+
+@pytest.fixture(scope='module')
+def graph():
+    return dependency_graph()
+
+
+def test_dependency_reader_resolves_package_and_deferred_imports(tmp_path):
+    package = tmp_path / 'services'
+    package.mkdir()
+    (package / '__init__.py').write_text('')
+    (package / 'a.py').write_text('def load():\n    from . import b\n')
+    (package / 'b.py').write_text('from services.a import load\nimport json\n')
+    graph = dependency_graph(tmp_path)
+    assert graph == {'services': set(), 'services.a': {'services.b'}, 'services.b': {'services.a'}}
+    assert cycle_edges(graph) == {('services.a', 'services.b'), ('services.b', 'services.a')}
+
+
+def test_runtime_cycles(graph):
+    assert not cycle_edges(graph)
+
+
+def test_only_factory_outside_routes_imports_blueprints(graph):
+    for origin, targets in graph.items():
+        if origin == 'core.app' or origin.split('.')[0] == 'blueprints':
+            continue
+        assert not {t for t in targets if t.split('.')[0] == 'blueprints'}, origin
+
+
+def test_upward_imports_match_reviewed_edges(graph):
+    # 工厂装配服务，游客身份由体验服务恢复，统计函数仍有历史导入者。
+    # 两个工具入口分别共享审计落库和调用方事务，既有调用方依赖其导入路径。
+    reviewed = {
+        ('core.app', 'services'),
+        ('core.guest', 'services.guest_experience'),
+        ('core.analytics', 'services.analysis_statistics'),
+        ('utils.audit_log', 'core.audit'),
+        ('utils.database', 'core.extensions'),
+    }
+    actual = {
+        (source, target)
+        for source, targets in graph.items()
+        for target in targets
+        if (source.partition('.')[0], target.partition('.')[0]) in {('core', 'services'), ('utils', 'core')}
+    }
+    assert not actual - reviewed, f'新增跨层依赖：{sorted(actual - reviewed)}'
+    assert not reviewed - actual, f'可删除的历史例外：{sorted(reviewed - actual)}'
+
+
+def test_request_services_do_not_boot_an_application(graph):
+    for origin, targets in graph.items():
+        if origin.startswith('services.') and not origin.startswith('services.pipelines.'):
+            assert not targets.intersection({'core.app', 'app'}), origin
+
+
+def test_legacy_config_shares_the_application_defaults():
+    import config
+    from core import config as application
+    from core import constants
+
+    assert config.validate_production_config is application.validate_production_config
+    assert config.CITY_LOCATION_MAP is constants.CITY_LOCATION_MAP
+    assert config.COMMUNITY_COORDS_GCJ is constants.COMMUNITY_COORDS_GCJ
+
+
+def test_user_package_internals_are_private(graph):
+    for origin, targets in graph.items():
+        if origin.startswith('services.user.') or origin == 'services.user':
+            continue
+        assert not any(name.startswith('services.user._') for name in targets), origin
+
+
+def test_legacy_user_service_exports_the_same_callable_objects():
+    from services import user, user_service
+
+    assert user_service.__all__ is user.__all__
+    assert all(getattr(user_service, name) is getattr(user, name) for name in user.__all__)
+
+
+def test_versioned_python_directories_have_an_architectural_role():
+    import subprocess
+
+    # CI 与开发工作树检查已纳入版本管理的代码，跳过本机虚拟环境与构建缓存。
+    files = subprocess.check_output(['git', 'ls-files', '-z', '--', '*.py'], cwd=ROOT)
+    directories = {file.split('/', 1)[0] for file in files.decode().split('\0') if '/' in file}
+    assert directories <= set(RUNTIME + TOOLING), directories - set(RUNTIME + TOOLING)
+
+
+def test_runtime_modules_do_not_import_tools_or_tests():
+    for origin, targets in dependency_graph(include_tooling=True).items():
+        if origin.split('.')[0] not in TOOLING:
+            assert not {target for target in targets if target.split('.')[0] in TOOLING}, origin
+
+
+def test_ui_graph_connects_real_entry_points_and_resolves_all_files():
+    graph = dependency_graph(include_ui=True)
+    assert 'templates/analysis_heatmap.html' in graph['blueprints.analysis_exposure']
+    assert {'templates/base.html', 'templates/partials/heat_adjust.html',
+            'static/js/heat-adjust.js'} <= graph['templates/risk.html']
+    assert 'static/js/clipboard.js' in graph['templates/base.html']
+    assert 'miniprogram/pages/settings/index.wxml' in graph['miniprogram/app.json']
+    assert 'miniprogram/utils/binding.js' in graph['miniprogram/pages/settings/index.js']
+    assert 'miniprogram/config.js' in graph['miniprogram/utils/request.js']
+    missing = [name for name in graph if '/' in name and not (ROOT / name).is_file()]
+    assert not missing, missing
+
+
+def test_change_impact_groups_callers_at_their_nearest_distance():
+    graph = {'a': {'b'}, 'b': {'a'}, 'entry': {'b', 'a'}, 'other': set(), 'test': {'entry'}}
+    assert change_impact(graph, {'a'}) == [['b', 'entry'], ['test']]
+    assert change_impact(graph, {'a', 'b'}) == [['entry'], ['test']]
+    assert change_impact(graph, {'other'}) == []
+
+
+def test_impact_cli_resolves_python_and_frontend_paths_and_rejects_typos():
+    import subprocess
+    import sys
+
+    command = [sys.executable, 'scripts/architecture_graph.py', '--impact']
+    result = subprocess.run(command + ['blueprints/api/__init__.py', 'templates/partials/heat_adjust.html'],
+                            cwd=ROOT, check=True, capture_output=True, text=True)
+    assert 'blueprints.api' in result.stdout
+    assert 'core.app' in result.stdout
+    assert 'templates/risk.html' in result.stdout
+    missing = subprocess.run(command + ['services/not_a_real_module.py'], cwd=ROOT, capture_output=True)
+    assert missing.returncode == 2
+
+
+def test_operational_wrappers_lead_to_their_pipeline_modules():
+    graph = dependency_graph(include_tooling=True, include_ui=True)
+    assert graph['scripts/weather_sync.sh'] == {'services.pipelines.sync_weather_data'}
+    assert graph['scripts/weather_cache_sync.sh'] == {'services.pipelines.sync_weather_cache'}
+    assert graph['scripts/dispatch_alerts.sh'] == {'services.pipelines.dispatch_alerts'}
+    assert graph['scripts/community_risk_precompute.sh'] == {'services.pipelines.precompute_community_risk'}
+
+
+@pytest.mark.parametrize('module', ['analysis_statistics', 'community_history', 'forecast_summary', 'weather_alerts'])
+def test_numeric_and_weather_rules_do_not_import_runtime_infrastructure(module):
+    import ast
+    import sys
+
+    # 这些计算模块可在没有 Flask、数据库或供应商 SDK 的进程中运行，含函数内导入。
+    path = ROOT / 'services' / f'{module}.py'
+    allowed = sys.stdlib_module_names | {'numpy'}
+    for node in ast.walk(ast.parse(path.read_bytes())):
+        if isinstance(node, ast.ImportFrom):
+            assert not node.level and (node.module or '').split('.')[0] in allowed, (module, node.lineno)
+        if isinstance(node, ast.Import):
+            assert all(alias.name.split('.')[0] in allowed for alias in node.names), (module, node.lineno)

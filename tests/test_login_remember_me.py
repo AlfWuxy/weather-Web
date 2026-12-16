@@ -186,7 +186,7 @@ def test_login_lockout_uses_normalized_username_key(client, db_session, monkeypa
     def _fake_get_redis_client():
         return fake_redis
 
-    monkeypatch.setattr('core.weather._get_redis_client', _fake_get_redis_client)
+    monkeypatch.setattr('core.redis_cache.get_client', _fake_get_redis_client)
 
     csrf = 'test-csrf-token'
     with client.session_transaction() as session:
