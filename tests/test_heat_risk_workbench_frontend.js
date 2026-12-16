@@ -90,6 +90,7 @@ async function page(search = '') {
         matchMedia: () => ({matches: false}),
         addEventListener(name, callback) { listeners[name] = callback; },
         setInterval() {}, setTimeout() {},
+        focus() { listeners.focus(); },
         print() { listeners.beforeprint?.(); }
     };
     const context = vm.createContext({
@@ -102,7 +103,7 @@ async function page(search = '') {
         }
     });
     // 仅测试运行时暴露闭包；业务文件不添加测试开关，也不重写风险算法。
-    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, renderVillages, fillFor, tooltipFor, refreshAfterMidnight, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    Promise.all([');
+    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, renderVillages, fillFor, tooltipFor, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    Promise.all([');
     vm.runInContext(exposed, context, {filename: 'heat-risk-workbench.js'});
     await flush();
     assert.deepEqual(errors, [], '脚本初始化不应异常');
@@ -246,7 +247,9 @@ test('跨午夜先撤下昨天判断再刷新，刷新前打印也不会带出�
     h.advance('2026-09-27T16:01:00Z');
     h.ui.print.listeners.click();
     assert.doesNotMatch(h.ui.printSheet.textContent, /常规随访|热危险 0 级/);
-    h.refreshAfterMidnight();
+    assert.equal(h.ui.layerTabs[0].disabled, true);
+    assert.doesNotMatch(h.ui.priorityList.textContent, /测试村/);
+    h.window.focus();
     assert.equal(h.requests.length, 2);
     assertUnknown(h);
     assert.doesNotMatch(h.ui.days.textContent, /今天/);
@@ -534,8 +537,11 @@ test('坐标核验不代表开放，跨午夜断网后过期资源降为候选',
     assert.match(h.ui.poiDetails.textContent, /已发布避暑资源/);
     assert.match(h.ui.poiDetails.textContent, /来源记录时段：08:00–18:00；当前开放情况待核实/);
     h.advance('2026-09-27T16:05:00Z');
-    h.refreshAfterMidnight();
+    h.window.focus();
     assert.equal(h.state.poiById.get('cooling:verified').kind, 'candidates');
+    const label = h.ui.searchOptions.children.find((item) => item.dataset.poiId === 'cooling:verified').value;
+    assert.match(label, /避暑候选/);
+    assert.doesNotMatch(label, /已发布/);
     h.applyDaily(null);
     assert.equal(h.state.poiById.get('cooling:verified').kind, 'candidates');
     assert.match(h.ui.poiDetails.textContent, /核验已过期，已降为候选/);
@@ -737,4 +743,57 @@ test('原生打印在加载前和跨日后不带出上次名单，按钮与原�
     h.window.print();
     assert.match(h.ui.printSheet.textContent, /风险暂不可判定/);
     assert.doesNotMatch(h.ui.printSheet.textContent, /测试村|常规随访|热危险 0 级/);
+});
+
+test('首包跨午夜到达时重新请求当日预报，同一天不会重复请求', async () => {
+    const h = await page();
+    h.advance('2026-09-27T16:01:00Z');
+    h.requests[0].resolve({ok: true, json: async () => payload()});
+    await flush();
+    assert.equal(h.requests.length, 2);
+    assert.equal(h.currentHazard(), null);
+    h.window.focus();
+    assert.equal(h.requests.length, 2);
+    h.requests[1].resolve({ok: true, json: async () => payload({day: {date: '2026-09-28', level: 2}})});
+    await flush();
+    assert.equal(h.currentHazard(), 2);
+});
+
+test('跨日刷新乱序返回时，较早的失败响应不能覆盖新预报', async () => {
+    const h = await page();
+    h.requests[0].resolve({ok: true, json: async () => payload()});
+    await flush();
+    h.advance('2026-09-27T16:01:00Z');
+    h.window.focus();
+    h.advance('2026-09-28T16:01:00Z');
+    h.window.focus();
+    h.requests[2].resolve({ok: true, json: async () => payload({day: {date: '2026-09-29', level: 3}})});
+    await flush();
+    h.requests[1].reject(new Error('offline'));
+    await flush();
+    assert.equal(h.currentHazard(), 3);
+    assert.equal(h.requests.length, 3);
+    h.window.print();
+    assert.match(h.ui.printSheet.textContent, /热危险 3 级.*测试村/);
+});
+
+test('预选次日后跨午夜，旧批次在新请求前和等待期间都不能参与判断', async () => {
+    const h = await page();
+    const data = payload();
+    const next = payload({day: {date: '2026-09-28', level: 3}});
+    data.days.push(next.days[0]);
+    data.priority.push(next.priority[0]);
+    h.applyDaily(data);
+    h.setDay(1);
+    assert.equal(h.currentHazard(), 3);
+    h.advance('2026-09-27T16:00:00Z');
+    h.window.print();
+    assert.doesNotMatch(h.ui.printSheet.textContent, /测试村|热危险 3 级|和风天气/);
+    assert.doesNotMatch(h.ui.days.textContent, /今天|30°|22°/);
+    assert.match(h.ui.forecastSource.textContent, /正在读取天气预报/);
+    h.window.focus();
+    assertUnknown(h);
+    h.requests[1].resolve({ok: true, json: async () => next});
+    await flush();
+    assert.equal(h.currentHazard(), 3);
 });
