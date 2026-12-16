@@ -14,6 +14,7 @@ files = [
     "services/care_guidance.py",
     "services/community_history.py",
     "services/community_ranking.py",
+    "services/community_risk_inputs.py",
     "services/exposure_analysis.py",
     "services/forecast_summary.py",
     "services/heat_risk_grid.py",

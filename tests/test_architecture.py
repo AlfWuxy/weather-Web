@@ -1,4 +1,6 @@
 """约束运行模块的显式依赖，包括函数体内的延迟导入。"""
+import ast
+
 import pytest
 
 from scripts.architecture_graph import ROOT, RUNTIME, TOOLING, change_impact, cycle_edges, dependency_graph
@@ -138,18 +140,74 @@ def test_operational_wrappers_lead_to_their_pipeline_modules():
     assert graph['scripts/community_risk_precompute.sh'] == {'services.pipelines.precompute_community_risk'}
 
 
-@pytest.mark.parametrize('module', ['analysis_statistics', 'community_history', 'community_ranking', 'exposure_analysis', 'forecast_summary', 'weather_alerts'])
-def test_numeric_and_weather_rules_do_not_import_runtime_infrastructure(module):
-    import ast
-    import sys
+# 纯计算只依赖数值库和明确列出的同层计算。不能放行整个标准库中的数据库、网络和进程模块。
+CALCULATION_DEPENDENCIES = {
+    'analysis_statistics': set(),
+    'community_history': set(),
+    'community_ranking': {'services.community_history'},
+    'community_risk_inputs': set(),
+    'exposure_analysis': {'services.analysis_statistics'},
+    'forecast_summary': set(),
+    'weather_alerts': set(),
+}
 
-    # 这些计算模块可在没有 Flask、数据库或供应商 SDK 的进程中运行，含函数内导入。
-    path = ROOT / 'services' / f'{module}.py'
-    allowed = sys.stdlib_module_names | {'numpy'}
-    for node in ast.walk(ast.parse(path.read_bytes())):
-        if isinstance(node, ast.ImportFrom):
-            assert not node.level and (
-                (node.module or '').split('.')[0] in allowed or node.module in {'services.analysis_statistics', 'services.community_history'}
-            ), (module, node.lineno)
+
+# 仅检查源码里的显式依赖和直接调用，不推断反射或运行时对象类型。
+NUMERIC_IMPORTS = {
+    '__future__': {'annotations'},
+    'collections.abc': {'Sequence'},
+    'dataclasses': {'dataclass'},
+    'datetime': {'date', 'timedelta'},
+    'typing': {'TypedDict'},
+    'numpy': {'array', 'clip', 'count_nonzero', 'dot', 'isfinite', 'mean', 'median', 'std'},
+}
+
+
+def _calculation_violations(source, dependencies):
+    tree = ast.parse(source)
+    allowed = set(NUMERIC_IMPORTS) | {'math'} | dependencies
+    imports = {item.asname or item.name: item.name for node in ast.walk(tree)
+               if isinstance(node, ast.Import) for item in node.names}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            assert all(alias.name.split('.')[0] in allowed for alias in node.names), (module, node.lineno)
+            if all(item.name in allowed for item in node.names):
+                continue
+        elif isinstance(node, ast.ImportFrom):
+            members = NUMERIC_IMPORTS.get(node.module)
+            if not node.level and node.module in allowed and (
+                members is None or all(item.name in members for item in node.names)
+            ):
+                continue
+        elif isinstance(node, ast.Attribute):
+            module = imports.get(node.value.id) if isinstance(node.value, ast.Name) else None
+            if node.attr != 'tofile' and (module not in NUMERIC_IMPORTS or node.attr in NUMERIC_IMPORTS[module]):
+                continue
+        elif not isinstance(node, ast.Name) or node.id not in {'open', '__import__', 'input'}:
+            continue
+        yield node.lineno, ast.unparse(node)
+
+
+@pytest.mark.parametrize('module', CALCULATION_DEPENDENCIES)
+def test_numeric_and_weather_rules_do_not_import_runtime_infrastructure(module):
+    path = ROOT / 'services' / f'{module}.py'
+    assert not list(_calculation_violations(path.read_bytes(), CALCULATION_DEPENDENCIES[module]))
+
+
+@pytest.mark.parametrize('source', [
+    'def query():\n    import sqlite3',
+    'from . import weather_service',
+    'from services.community_history import percentile_ranks',
+    'from dataclasses import sys',
+    'from numpy import genfromtxt as load',
+    'import numpy as n\nn.savez("data")',
+    'open("data")',
+    '__import__("flask")',
+    'import numpy as n\nn.load("data")',
+])
+def test_calculations_reject_io_and_undeclared_dependencies(source):
+    assert list(_calculation_violations(source, set()))
+
+
+def test_calculations_accept_numeric_imports_and_aliases():
+    source = 'import numpy as n\nfrom numpy import mean as average\naverage(n.array([1, 2]))'
+    assert not list(_calculation_violations(source, set()))
