@@ -24,8 +24,8 @@ def percentile_ranks(values_by_community):
     ranks = {}
     for name, value in values_by_community.items():
         value = float(value)
-        below = np.sum(values < value)
-        equal = np.sum(values == value)
+        below = np.count_nonzero(values < value)
+        equal = np.count_nonzero(values == value)
         ranks[name] = float((below + 0.5 * equal) / values.size * 100)
     return ranks
 

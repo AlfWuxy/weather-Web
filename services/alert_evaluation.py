@@ -39,8 +39,8 @@ class VisitBaseline:
     key: str
     label: str
     is_global: bool
-    daily: dict
-    positive_counts: list
+    daily: dict[date, int]
+    positive_counts: list[int]
     window_days: int
 
     @property
@@ -82,8 +82,8 @@ class VisitBaselines:
     """一次读取就诊窗口，为两种报表提供同一份本地与县域对照样本。"""
 
     def __init__(self, records, start, end):
-        by_location = {}
-        county = {}
+        by_location: dict[str, dict[date, int]] = {}
+        county: dict[date, int] = {}
         for record in records:
             day = utc_to_local_date(record.visit_time)
             if day is None:
