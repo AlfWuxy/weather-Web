@@ -6,7 +6,7 @@ from flask import url_for
 from flask_login import current_user
 
 from core.extensions import db
-from core.time_utils import now_local, today_local, utcnow
+from core.time_utils import now_local, utcnow
 from core.weather import is_demo_mode
 from core.db_models import DailyStatus, Pair
 from utils.parsers import safe_json_loads

@@ -39,6 +39,10 @@ def test_metric_catalog_is_complete_and_has_unique_anchors():
         assert required_fields <= set(metric)
         assert metric['formula']
         assert metric['limitations']
+        for source in metric['source_file'].split('; '):
+            path = ROOT / source
+            assert not Path(source).is_absolute() and path.resolve().is_relative_to(ROOT), source
+            assert path.is_file(), source
 
 
 def test_transparency_page_renders_formula_index(client):

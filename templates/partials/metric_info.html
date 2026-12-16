@@ -12,3 +12,10 @@
     </button>
     {% endif %}
 {%- endmacro %}
+
+{% macro action_rate_info(metric, summary) -%}
+    {{ metric_info('action_' ~ metric ~ '_rate', {
+        '当前有效绑定数': summary.total_people,
+        '本项计入记录数': summary.rate_counts[metric]
+    }) }}
+{%- endmacro %}

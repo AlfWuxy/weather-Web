@@ -14,37 +14,11 @@ from sqlalchemy import inspect
 
 from core.auth import register_user_loader
 from core.config import configure_app
-from core.constants import CHRONIC_OPTIONS, DEFAULT_CITY_LABEL, GUEST_ID_PREFIX, RISK_TAG_OPTIONS
 from core.extensions import db, init_extensions, login_manager
 from core.hooks import register_hooks
 from core.input_limits import SafeJSONProvider
-from core.resource_budget import ResourceBudget, ResourceLease
-from core.db_models import (
-    AlertDelivery,
-    AuditLog,
-    ApiToken,
-    Community,
-    CommunityDaily,
-    CoolingResource,
-    DailyStatus,
-    Debrief,
-    FamilyMember,
-    FamilyMemberProfile,
-    ForecastCache,
-    HealthDiary,
-    HealthRiskAssessment,
-    MedicalRecord,
-    MedicationReminder,
-    LocationCache,
-    Notification,
-    Pair,
-    PairLink,
-    User,
-    UsageEvent,
-    WeatherAlert,
-    WeatherCache,
-    WeatherData
-)
+from core import resource_budget  # noqa: F401  注册额度与租约两张表
+from core.db_models import User
 from utils.parsers import parse_int
 from services import init_services
 

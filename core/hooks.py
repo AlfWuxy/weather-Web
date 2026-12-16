@@ -7,7 +7,7 @@ import secrets
 import time
 from datetime import datetime
 
-from flask import g, jsonify, request, session, url_for as flask_url_for
+from flask import g, jsonify, request, url_for as flask_url_for
 from flask_login import current_user
 
 from core.metric_explanations import (

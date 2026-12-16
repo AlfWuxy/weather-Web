@@ -277,3 +277,67 @@ def test_weather_service_uses_jwt_for_seven_day_forecast(jwt_material, monkeypat
     assert kwargs["params"] == {"location": "116.20,29.27"}
     assert set(kwargs["headers"]) == {"Authorization"}
     assert kwargs["headers"]["Authorization"].startswith("Bearer ")
+
+
+@pytest.mark.parametrize('status, code, error', [
+    (200, '200', 'qweather_data_incomplete'),
+    (401, None, 'http_401'),
+    (200, 401, 'qweather_401'),
+    (200, 'bad-json', 'invalid_json'),
+    (200, 'too-deep', 'invalid_json'),
+    (None, None, 'qweather_budget_exhausted'),
+])
+def test_daily_request_preserves_consumer_policies(monkeypatch, status, code, error):
+    from services import weather_service as weather
+
+    service = weather.WeatherService()
+    service.api_base_url = 'https://weather.invalid/v7'
+    service.canonical_location = '101'
+    service.use_openmeteo_fallback = False
+    calls = []
+    monkeypatch.setattr(service, '_qweather_is_configured', lambda: True)
+    monkeypatch.setattr(service, '_qweather_headers', lambda: calls.append('auth') or {})
+    monkeypatch.setattr(weather, 'reserve_qweather_request', lambda key: calls.append(key) or status is not None)
+    monkeypatch.setattr(weather, 'invalidate_qweather_token', lambda: calls.append('invalidate'))
+    monkeypatch.setattr(weather, '_record_external_api_timing', lambda name, ms, http: calls.append((name, http)))
+    monkeypatch.setattr(service, '_get_mock_forecast', lambda days: ['fallback'])
+
+    class Response:
+        status_code = status
+
+        def json(self):
+            if code == 'too-deep':
+                raise RecursionError
+            if code == 'bad-json':
+                raise ValueError
+            return {'code': code, 'daily': [{'fxDate': '2026-01-01', 'tempMin': '0', 'tempMax': '9'}]}
+
+    def request_daily(url, *, params, headers, timeout):
+        calls.append((url, params, timeout))
+        return Response()
+
+    monkeypatch.setattr(weather.requests, 'get', request_daily)
+    for method, timing, budget in (
+        (service._get_qweather_today_extremes, 'qweather_daily_for_now', 'weather_7d_current_range'),
+        (service.get_qweather_daily_forecast, 'qweather_forecast_only', 'weather_7d_forecast'),
+        (service.get_weather_forecast, 'qweather_forecast', 'weather_7d_forecast'),
+    ):
+        calls.clear()
+        result = method('101')
+        expected = ['auth', budget]
+        if status:
+            expected.extend([('https://weather.invalid/v7/weather/7d', {'location': '101'}, 10), (timing, status)])
+        if status == 401 or code == 401:
+            expected.append('invalidate')
+        assert calls == expected
+        if method == service._get_qweather_today_extremes:
+            assert result == ((9.0, 0.0) if code == '200' else (None, None))
+        elif method == service.get_qweather_daily_forecast:
+            assert result['success'] is False and result['daily'] == []
+            assert result['meta']['error'] == error
+            if code == 401:
+                assert result['meta']['error_message'] == 'API认证无效或过期'
+        elif code == '200':
+            assert result[0]['model_names'] == ['QWeather']
+        else:
+            assert result == ['fallback']

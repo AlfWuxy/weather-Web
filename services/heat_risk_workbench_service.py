@@ -31,7 +31,7 @@ if __name__ == "__main__" and not __package__:
 from services.heat_risk_grid import (
     CELLS_GEOJSON_FILENAME, PROJECT_ROOT, WORKBENCH_FILENAME, file_sha256,
     gcj02_to_wgs84, haversine_km, load_workbench, locate_cell, locate_township,
-    static_asset_path, wgs84_to_gcj02,
+    static_asset_path, wgs84_to_gcj02 as wgs84_to_gcj02,
 )
 
 TOWNSHIPS_SOURCE_PATH = PROJECT_ROOT / "data/gis/duchang_townships_osm.geojson"

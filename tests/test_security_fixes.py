@@ -10,7 +10,7 @@
 """
 import os
 import pytest
-from datetime import datetime, timezone
+from datetime import timezone
 
 
 def test_sanitize_input_basic():

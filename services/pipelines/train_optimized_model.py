@@ -10,7 +10,6 @@ from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier,
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import classification_report, accuracy_score, f1_score
 from imblearn.over_sampling import SMOTE
-from imblearn.combine import SMOTETomek
 import joblib
 import json
 import time
