@@ -68,7 +68,7 @@ def _latest_visit_date(community_filter=None, disease_filter=None):
     if disease_filter:
         query = query.filter(MedicalRecord.disease_category == disease_filter)
     latest = query.with_entities(db.func.max(MedicalRecord.visit_time)).scalar()
-    return latest.date() if latest else None
+    return utc_to_local_date(latest)
 
 
 def _latest_weather_date(location):
