@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 import json
 
+import pytest
+
 
 def _dummy_weather_payload():
     return {
@@ -179,7 +181,8 @@ def test_qweather_only_forecast_ignores_legacy_mock_cache(app, db_session):
         assert meta['source'] == 'QWeather'
 
 
-def test_qweather_only_forecast_ignores_stale_date_cache(app, db_session):
+@pytest.mark.parametrize('offset, cache_hit', [(-1, False), (0, True)])
+def test_qweather_cache_requires_today_as_first_date(app, db_session, offset, cache_hit):
     from datetime import timedelta
 
     from core.db_models import ForecastCache
@@ -190,22 +193,24 @@ def test_qweather_only_forecast_ignores_stale_date_cache(app, db_session):
     with app.app_context():
         app.config['DEMO_MODE'] = False
         app.extensions['redis_client'] = None
-        stale_start = today_local() - timedelta(days=1)
-        stale_daily = [
+        first_day = today_local() + timedelta(days=offset)
+        daily = [
             {
-                'date': (stale_start + timedelta(days=idx)).strftime('%Y-%m-%d'),
+                'date': (first_day + timedelta(days=idx)).strftime('%Y-%m-%d'),
                 'temperature_max': 31,
                 'temperature_min': 24,
+                'temperature_mean': 27.5,
+                'humidity': 65,
                 'data_source': 'QWeather',
                 'is_mock': False,
             }
             for idx in range(7)
         ]
         db.session.add(ForecastCache(
-            location='qweather-only:都昌',
+            location='qweather-only:都昌县',
             days=7,
             fetched_at=utcnow(),
-            payload=json.dumps({'daily': stale_daily, 'meta': {'source': 'QWeather'}}, ensure_ascii=False),
+            payload=json.dumps({'daily': daily, 'meta': {'source': 'QWeather'}}, ensure_ascii=False),
             is_mock=False,
         ))
         db.session.commit()
@@ -215,8 +220,8 @@ def test_qweather_only_forecast_ignores_stale_date_cache(app, db_session):
 
         data, from_cache, meta = get_qweather_forecast_with_cache('都昌', days=7)
 
-        assert from_cache is False
-        assert fetcher.qweather_forecast_calls == 1
+        assert from_cache is cache_hit
+        assert fetcher.qweather_forecast_calls == (0 if cache_hit else 1)
         assert data[0]['date'] == today_local().strftime('%Y-%m-%d')
         assert meta['source'] == 'QWeather'
 

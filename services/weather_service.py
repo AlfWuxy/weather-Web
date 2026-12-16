@@ -613,39 +613,49 @@ class WeatherService:
             return tmax_hourly, tmin_hourly, 'hourly', confidence
         return None, None, 'unavailable', 'none'
 
+    def _request_qweather_daily(self, location, purpose):
+        """三种用途共用一次签名、额度预占与请求。各入口自行判断字段完整性。"""
+        budget, timing = {
+            'current_range': ('weather_7d_current_range', 'qweather_daily_for_now'),
+            'forecast_only': ('weather_7d_forecast', 'qweather_forecast_only'),
+            'ensemble': ('weather_7d_forecast', 'qweather_forecast'),
+        }[purpose]
+        headers = self._qweather_headers()
+        if not reserve_qweather_request(budget):
+            return None, {'error': 'qweather_budget_exhausted'}
+
+        start_ts = time.perf_counter()
+        response = requests.get(
+            f"{self.api_base_url}/weather/7d", params={'location': location}, headers=headers, timeout=10,
+        )
+        _record_external_api_timing(timing, (time.perf_counter() - start_ts) * 1000, response.status_code)
+        if response.status_code != 200:
+            if response.status_code == 401:
+                invalidate_qweather_token()
+            return None, {'error': f'http_{response.status_code}'}
+        try:
+            payload = response.json()
+        except Exception:
+            # 解码器也可能抛出递归深度异常，严格预报统一报告原有错误码。
+            return None, {'error': 'invalid_json'}
+        code = payload.get('code')
+        if code != '200':
+            if str(code) == '401':
+                invalidate_qweather_token()
+            return None, {
+                'error': f'qweather_{code or "unknown"}',
+                'error_message': self._get_error_message(code or 'unknown'),
+            }
+        return payload, None
+
     def _get_qweather_today_extremes(self, location):
         """获取和风当日最高/最低温（用于修正实况无日温差的问题）。"""
         logger = logging.getLogger(__name__)
         if not self._qweather_is_configured():
             return None, None
         try:
-            forecast_url = f"{self.api_base_url}/weather/7d"
-            forecast_params = {
-                'location': location
-            }
-            headers = self._qweather_headers()
-            if not reserve_qweather_request('weather_7d_current_range'):
-                return None, None
-            start_ts = time.perf_counter()
-            response = requests.get(
-                forecast_url,
-                params=forecast_params,
-                headers=headers,
-                timeout=10,
-            )
-            _record_external_api_timing(
-                'qweather_daily_for_now',
-                (time.perf_counter() - start_ts) * 1000,
-                response.status_code
-            )
-            if response.status_code != 200:
-                if response.status_code == 401:
-                    invalidate_qweather_token()
-                return None, None
-            payload = response.json()
-            if payload.get('code') != '200':
-                if str(payload.get('code')) == '401':
-                    invalidate_qweather_token()
+            payload, error = self._request_qweather_daily(location, 'current_range')
+            if error:
                 return None, None
             daily = payload.get('daily') or []
             if not daily:
@@ -721,47 +731,10 @@ class WeatherService:
         meta['location'] = city
         meta['location_code'] = location
         try:
-            forecast_url = f"{self.api_base_url}/weather/7d"
-            forecast_params = {
-                'location': location
-            }
-            headers = self._qweather_headers()
-            if not reserve_qweather_request('weather_7d_forecast'):
-                meta['error'] = 'qweather_budget_exhausted'
-                return {'success': False, 'daily': [], 'meta': meta}
-            start_ts = time.perf_counter()
-            response = requests.get(
-                forecast_url,
-                params=forecast_params,
-                headers=headers,
-                timeout=10,
-            )
-            _record_external_api_timing(
-                'qweather_forecast_only',
-                (time.perf_counter() - start_ts) * 1000,
-                response.status_code
-            )
-            if response.status_code != 200:
-                if response.status_code == 401:
-                    invalidate_qweather_token()
-                meta['error'] = f'http_{response.status_code}'
-                logger.warning("和风-only预报HTTP状态码: %s", response.status_code)
-                return {'success': False, 'daily': [], 'meta': meta}
-
-            try:
-                payload = response.json()
-            except Exception as exc:
-                meta['error'] = 'invalid_json'
-                logger.warning("和风-only预报JSON解析失败: %s", exc)
-                return {'success': False, 'daily': [], 'meta': meta}
-
-            code = payload.get('code')
-            if code != '200':
-                if str(code) == '401':
-                    invalidate_qweather_token()
-                meta['error'] = f'qweather_{code or "unknown"}'
-                meta['error_message'] = self._get_error_message(code or 'unknown')
-                logger.warning("和风-only预报返回错误[%s]: %s", code, meta['error_message'])
+            payload, error = self._request_qweather_daily(location, 'forecast_only')
+            if error:
+                meta.update(error)
+                logger.warning("和风独立预报获取失败: %s", error['error'])
                 return {'success': False, 'daily': [], 'meta': meta}
 
             daily = [
@@ -1088,44 +1061,17 @@ class WeatherService:
             try:
                 location = self._get_location(city)
 
-                # 调用7天预报API
-                forecast_url = f"{self.api_base_url}/weather/7d"
-                forecast_params = {
-                    'location': location
-                }
-
-                headers = self._qweather_headers()
-                if not reserve_qweather_request('weather_7d_forecast'):
-                    raise RuntimeError('qweather_budget_exhausted')
-                start_ts = time.perf_counter()
-                response = requests.get(
-                    forecast_url,
-                    params=forecast_params,
-                    headers=headers,
-                    timeout=10,
-                )
-                _record_external_api_timing(
-                    'qweather_forecast',
-                    (time.perf_counter() - start_ts) * 1000,
-                    response.status_code
-                )
-                if response.status_code == 200:
-                    data = response.json()
-                    if data.get('code') == '200' and 'daily' in data:
-                        qweather_forecast = [
-                            self._normalize_qweather_daily_entry(day)
-                            for day in data['daily'][:days]
-                        ]
-                        logger.info("成功获取%s的和风%s天预报数据", city, len(qweather_forecast))
-                    else:
-                        if str(data.get('code')) == '401':
-                            invalidate_qweather_token()
-                        error_msg = self._get_error_message(data.get('code', 'unknown'))
-                        logger.warning("和风预报获取失败: %s", error_msg)
+                data, error = self._request_qweather_daily(location, 'ensemble')
+                if error:
+                    logger.warning("和风预报获取失败: %s", error['error'])
+                elif 'daily' in data:
+                    qweather_forecast = [
+                        self._normalize_qweather_daily_entry(day)
+                        for day in data['daily'][:days]
+                    ]
+                    logger.info("成功获取%s的和风%s天预报数据", city, len(qweather_forecast))
                 else:
-                    if response.status_code == 401:
-                        invalidate_qweather_token()
-                    logger.warning("和风预报HTTP状态码: %s", response.status_code)
+                    logger.warning("和风预报缺少逐日数据")
             except QWeatherAuthError as auth_error:
                 logger.warning("和风预报认证失败: %s", auth_error)
             except requests.exceptions.Timeout:
