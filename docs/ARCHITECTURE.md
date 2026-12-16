@@ -50,7 +50,7 @@ flowchart LR
 | 七日预测与周报 | `services/forecast_service.py` 拥有逐日预测、情景和来源。`services/forecast_summary.py:build_forecast_summary` 从每日条目、来源、生成时刻及缺失日的基线生成周总量、风险矩阵和角色行动卡 | 由 `tests/test_forecast_week_summary.py` 验证点预测与 P50 选择、30% 和 50% 边界、空来源、显示舍入及真实七日入口 |
 | 数据库启动与升级 | `core/app.py:migration_context` 把 Flask 实际绑定的连接交给 Alembic。`migrations/env.py` 也支持独立命令。`scripts/server_migrate.sh` 在同一事务校验版本和业务表 | `tests/test_database_bootstrap.py` 覆盖相对路径、内存库、独立实例、中断重试及已有数据。从 `flask init-db` 或部署脚本接管时，无版本旧库先补齐表，再从 0001 执行后续数据迁移。两入口在提交前核验模型所需列，已标记最新版的旧库也需通过。0007 以应用实际密钥回填 SQL NULL 的短码哈希 |
 | 照护配对、短码和行动链接 | `services/pairing.py` 的 `create_pair_record`、`build_pair_action_link`、`create_pair_link_record` | 公开入口、照护人后台与小程序。调用方决定事务何时提交，令牌、旧链接、撤销和访问范围都有回归 |
-| 热风险级别和行动建议 | `services/heat_action_service.py` 计算分级，`services/care_guidance.py` 负责天气准入、连续热日、可展示行动 | 风险页和签到页通过同一个 Jinja 组件渲染三个个人阈值。浏览器只保存选择，日报使用正式分级 |
+| 热风险级别和行动建议 | `services/heat_action_service.py` 计算分级，`services/care_guidance.py` 负责天气准入、连续热日、可展示行动 | 和风实况及预报的必填温湿度由 `utils/parsers.py:parse_finite_number` 校验。拒绝布尔值、溢出和非有限值，保留数值及字符串形式的零。实况来源、照护所需字段和预报时效由各入口判定。风险页和签到页共用个人阈值组件，浏览器只保存选择，日报使用正式分级 |
 | 日报、逾期升级和七日序列 | `services/care_activity.py` 的 `community_snapshot`、`refresh_community_daily`、`recent_pair_series` | 公开行动、照护人详情、社区工作台与天气同步定时任务。任务可传入明确的成员批次和日期 |
 | 社区地图与个人风险 | `community_risk_inputs.py` 定义疾病筛选和窗口边界，`community_risk_service.py` 生成档案和风险图，`community_risk_cache.py` 管结果复用 | HTTP 和预热使用相同的计算输入与键。单社区读取命中时走名称索引。个人评估保留社区实测字段及缺失标记 |
 | 研究窗口、百分位和预警核验 | `services/analysis_statistics.py` 提供数值函数，`services/alert_evaluation.py` 的 `VisitBaselines` 定义有效天数、无就诊日和命中口径 | `blueprints/analysis.py` 集中注册 URL，暴露分析、预警核验、报表视图分别归 `analysis_exposure.py`、`analysis_alerts.py`、`analysis_reports.py` |

@@ -3,7 +3,6 @@
 from datetime import timedelta
 import json
 import logging
-import math
 
 from flask import current_app, session, has_app_context, has_request_context, request
 from flask_login import current_user
@@ -14,7 +13,7 @@ from core.guest import is_guest_user
 from core.extensions import db
 from core.db_models import Community, ForecastCache, WeatherCache, WeatherData
 from core.time_utils import ensure_utc_aware, forecast_date, today_local, utcnow
-from utils.parsers import parse_bool, safe_json_loads
+from utils.parsers import parse_bool, parse_finite_number, safe_json_loads
 
 logger = logging.getLogger(__name__)
 _weather_fetcher = None
@@ -101,18 +100,16 @@ def is_qweather_online_weather(weather_data):
         return False
     if weather_data.get('is_mock') or weather_data.get('is_demo'):
         return False
-    if weather_data.get('temperature') is None:
+    if parse_finite_number(weather_data.get('temperature')) is None:
         return False
-    try:
-        temperature = float(weather_data.get('temperature'))
-    except (TypeError, ValueError):
+    # 旧实况可以只有气温，日极值获取失败时允许为空。已提供的观测仍须有效。
+    if 'humidity' in weather_data and parse_finite_number(weather_data['humidity']) is None:
         return False
-    if not math.isfinite(temperature):
-        return False
-    source = str(weather_data.get('data_source') or weather_data.get('source') or '').strip()
-    if source != 'QWeather':
-        return False
-    return True
+    for field in ('temperature_max', 'temperature_min'):
+        value = weather_data.get(field)
+        if value is not None and parse_finite_number(value) is None:
+            return False
+    return weather_source_label(weather_data) == 'QWeather'
 
 
 def get_demo_forecast_data(days=7):
@@ -402,16 +399,12 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
     for index, item in enumerate(forecast_data[:days or len(forecast_data)]):
         if not isinstance(item, dict):
             return False
-        if item.get('is_mock'):
+        if item.get('is_mock') or item.get('is_demo'):
             return False
         if item.get('data_source') != 'QWeather':
             return False
         for field in ('temperature_max', 'temperature_min', 'temperature_mean', 'humidity'):
-            try:
-                value = float(item.get(field))
-            except (TypeError, ValueError):
-                return False
-            if not math.isfinite(value):
+            if parse_finite_number(item.get(field)) is None:
                 return False
         if expected_start_date is not None:
             item_date = forecast_date(item.get('date') or item.get('forecast_date'))

@@ -1,9 +1,9 @@
 """照护页面与定时任务共用的热风险计算入口与行动建议。"""
 import logging
-import math
 
 from core.weather import get_consecutive_hot_days, get_weather_with_cache, is_qweather_online_weather
 from services.heat_action_service import HeatActionService, heat_level_from_score
+from utils.parsers import parse_finite_number
 
 logger = logging.getLogger(__name__)
 
@@ -92,15 +92,10 @@ def validate_action_weather(weather_data):
             'missing_fields': [],
         }
 
-    missing_fields = []
-    for field in _REQUIRED_HEAT_WEATHER_FIELDS:
-        try:
-            value = float(weather_data.get(field))
-        except (TypeError, ValueError):
-            missing_fields.append(field)
-            continue
-        if not math.isfinite(value):
-            missing_fields.append(field)
+    missing_fields = [
+        field for field in _REQUIRED_HEAT_WEATHER_FIELDS
+        if parse_finite_number(weather_data.get(field)) is None
+    ]
 
     if missing_fields:
         return {

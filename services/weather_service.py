@@ -23,6 +23,7 @@ from services.qweather_auth import (
 from services.qweather_budget import reserve_qweather_request
 from services.weather_alerts import generate_weather_alert, identify_extreme_weather, parse_weather_number
 from core.time_utils import today_local
+from utils.parsers import parse_finite_number
 
 class WeatherService:
     """天气服务类"""
@@ -222,14 +223,9 @@ class WeatherService:
                 if not isinstance(now, dict):
                     logger.warning("和风天气API缺少实况字段，尝试备用API")
                     return self._get_fallback_weather(city, logger)
-                temp_val = parse_weather_number(now.get('temp'))
-                humidity_val = parse_weather_number(now.get('humidity'))
-                if (
-                    temp_val is None
-                    or humidity_val is None
-                    or not math.isfinite(temp_val)
-                    or not math.isfinite(humidity_val)
-                ):
+                temp_val = parse_finite_number(now.get('temp'))
+                humidity_val = parse_finite_number(now.get('humidity'))
+                if temp_val is None or humidity_val is None:
                     logger.warning("和风天气API关键实况字段不完整，尝试备用API")
                     return self._get_fallback_weather(city, logger)
                 result = {
@@ -517,7 +513,7 @@ class WeatherService:
         """从温度样本推导 tmax/tmin（样本过少时返回 unavailable）。"""
         temps = []
         for value in samples or []:
-            parsed = parse_weather_number(value)
+            parsed = parse_finite_number(value)
             if parsed is not None:
                 temps.append(parsed)
         if len(temps) < 4:
@@ -655,8 +651,8 @@ class WeatherService:
             if not daily:
                 return None, None
             today = daily[0]
-            tmax = parse_weather_number(today.get('tempMax'))
-            tmin = parse_weather_number(today.get('tempMin'))
+            tmax = parse_finite_number(today.get('tempMax'))
+            tmin = parse_finite_number(today.get('tempMin'))
             if tmax is None or tmin is None:
                 return None, None
             return round(tmax, 1), round(tmin, 1)
@@ -685,12 +681,9 @@ class WeatherService:
 
     def _normalize_qweather_daily_entry(self, day):
         """将和风天气 daily 条目标准化为统一结构"""
-        tmax = parse_weather_number(day.get('tempMax'))
-        tmin = parse_weather_number(day.get('tempMin'))
-        humidity = parse_weather_number(day.get('humidity'))
-        tmax = tmax if tmax is not None and math.isfinite(tmax) else None
-        tmin = tmin if tmin is not None and math.isfinite(tmin) else None
-        humidity = humidity if humidity is not None and math.isfinite(humidity) else None
+        tmax = parse_finite_number(day.get('tempMax'))
+        tmin = parse_finite_number(day.get('tempMin'))
+        humidity = parse_finite_number(day.get('humidity'))
         temperature_mean = round((tmax + tmin) / 2, 2) if tmax is not None and tmin is not None else None
         return {
             'date': day.get('fxDate', ''),

@@ -84,11 +84,12 @@ def _create_pair(db_session, owner, code, status='active', community='同步测�
         _Response(503, {'code': '503'}),
         _Response(200, json_error=ValueError('invalid json')),
         _Response(200, {'code': '401'}),
+        _Response(200, {'code': '200', 'now': {'temp': '30', 'humidity': True}}),
     ],
-    ids=['http-error', 'invalid-json', 'business-error'],
+    ids=['http-error', 'invalid-json', 'business-error', 'boolean-humidity'],
 )
 def test_qweather_failures_try_openmeteo_before_mock(monkeypatch, response):
-    """和风三类失败都必须先进入 Open-Meteo。"""
+    """和风请求失败或实况无效时先尝试 Open-Meteo。"""
     from services import weather_service as weather_module
 
     service = weather_module.WeatherService()
@@ -340,8 +341,10 @@ def test_qweather_air_quality_invalid_payload_stays_unknown(monkeypatch, respons
         ({**VALID_QWEATHER, 'is_mock': True, 'data_source': 'Mock'}, 'mock_weather'),
         ({**VALID_QWEATHER, 'data_source': 'Open-Meteo'}, 'untrusted_weather_source'),
         ({**VALID_QWEATHER, 'temperature_max': None}, 'incomplete_weather'),
+        ({**VALID_QWEATHER, 'temperature': 10**400}, 'incomplete_weather'),
+        ({**VALID_QWEATHER, 'humidity': False}, 'incomplete_weather'),
     ],
-    ids=['mock', 'openmeteo', 'incomplete-qweather'],
+    ids=['mock', 'openmeteo', 'incomplete-qweather', 'overflow', 'boolean'],
 )
 def test_sync_daily_weather_rejects_untrusted_action_inputs(
     app,
@@ -369,14 +372,16 @@ def test_sync_daily_weather_rejects_untrusted_action_inputs(
     ).count() == 0
 
 
+@pytest.mark.parametrize('humidity', [70.0, 0, '0'])
 def test_sync_daily_weather_writes_complete_qweather(
     app,
     db_session,
     monkeypatch,
+    humidity,
 ):
     """字段完整的真实和风天气仍能正常写入。"""
     pipeline = _load_pipeline(app, monkeypatch)
-    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
+    _install_pipeline_weather(monkeypatch, pipeline, {**VALID_QWEATHER, 'humidity': humidity})
     target_date = date(2026, 7, 11)
 
     result = pipeline.sync_daily_weather(
@@ -393,6 +398,7 @@ def test_sync_daily_weather_writes_complete_qweather(
     ).one()
     assert record.temperature_max == 40.0
     assert record.temperature_min == 29.0
+    assert record.humidity == float(humidity)
 
 
 @pytest.mark.parametrize(
@@ -401,8 +407,9 @@ def test_sync_daily_weather_writes_complete_qweather(
         ({**VALID_QWEATHER, 'is_mock': True, 'data_source': 'Mock'}, 'mock_weather'),
         ({**VALID_QWEATHER, 'data_source': 'Open-Meteo'}, 'untrusted_weather_source'),
         ({**VALID_QWEATHER, 'humidity': None}, 'incomplete_weather'),
+        ({**VALID_QWEATHER, 'temperature_min': True}, 'incomplete_weather'),
     ],
-    ids=['mock', 'openmeteo', 'incomplete-qweather'],
+    ids=['mock', 'openmeteo', 'incomplete-qweather', 'boolean'],
 )
 def test_sync_action_daily_skips_untrusted_weather_without_writes(
     app,

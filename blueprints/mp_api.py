@@ -29,7 +29,7 @@ from core.weather import get_weather_with_cache, is_qweather_online_weather
 from services.location_resolver import resolve_location
 from services.warning_service import get_qweather_warnings
 from services.pairing import create_pair_record
-from utils.parsers import safe_json_loads
+from utils.parsers import parse_finite_number, safe_json_loads
 from utils.validators import sanitize_input
 
 bp = Blueprint("mp_api", __name__, url_prefix="/mp/api/v1")
@@ -164,18 +164,11 @@ def elders_list():
         resolved = resolve_location(label)
         code = resolved.get("location_code") or ""
         weather_data, _ = get_weather_with_cache(code or label)
-        # Lightweight summary; detailed warnings via /alerts
+        if not isinstance(weather_data, dict):
+            weather_data = {}
         trigger = None
-        tmax_value = None
-        tmin_value = None
-        try:
-            tmax = weather_data.get("temperature_max")
-            tmin = weather_data.get("temperature_min")
-            tmax_value = float(tmax) if tmax is not None else None
-            tmin_value = float(tmin) if tmin is not None else None
-        except (AttributeError, TypeError, ValueError):
-            tmax_value = None
-            tmin_value = None
+        tmax_value = parse_finite_number(weather_data.get("temperature_max"))
+        tmin_value = parse_finite_number(weather_data.get("temperature_min"))
         weather_available = (
             is_qweather_online_weather(weather_data)
             and tmax_value is not None
@@ -341,6 +334,8 @@ def alerts_list():
     code = resolved.get("location_code") or ""
     warnings = get_qweather_warnings(code) if code else []
     weather_data, _ = get_weather_with_cache(code or label)
+    if not isinstance(weather_data, dict):
+        weather_data = {}
     weather_available = is_qweather_online_weather(weather_data)
 
     return jsonify(

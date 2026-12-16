@@ -6,6 +6,7 @@
 所有函数保持原有行为不变。
 """
 import json
+import math
 from datetime import datetime
 
 
@@ -37,6 +38,17 @@ def parse_float(value, default=None):
         return float(value)
     except (TypeError, ValueError):
         return default
+
+
+def parse_finite_number(value: float | str | None) -> float | None:
+    """解析必填测量值。JSON 布尔量不能充当 0 或 1。"""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def parse_bool(value, default=False):

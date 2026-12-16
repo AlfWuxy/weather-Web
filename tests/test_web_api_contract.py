@@ -70,3 +70,33 @@ def test_risk_api_reports_unknown_source_when_observation_has_no_provenance(
         assert payload['error'] == 'weather_unavailable'
         assert payload['weather_source'] == 'unknown'
         assert payload['is_mock'] is expected_mock
+
+
+@pytest.mark.parametrize('field, value', [
+    ('temperature', False), ('temperature', 10**400), ('humidity', True),
+    ('humidity', 'NaN'), ('temperature_min', False), ('temperature_max', 10**400),
+])
+def test_risk_api_rejects_malformed_observation(monkeypatch, admin_client, field, value):
+    weather = {'temperature': 30, 'data_source': 'QWeather', field: value}
+    monkeypatch.setattr('blueprints.api.community.get_weather_with_cache', lambda _city: (weather, False))
+    for prefix in ('/api', '/api/v1'):
+        response = admin_client.post(prefix + '/community/risk-map-v2', json={'city': '都昌'},
+                                     headers={'X-CSRF-Token': 'test-csrf-token'})
+        assert response.status_code == 503
+        assert response.get_json()['error'] == 'weather_unavailable'
+
+
+def test_risk_api_rejects_submitted_weather_without_temperature(admin_client, monkeypatch):
+    def unexpected_cache_access(*args, **kwargs):
+        pytest.fail('缺少气温的请求不能读取或生成风险地图')
+
+    monkeypatch.setattr('services.community_risk_cache.get_or_build_community_risk_result',
+                        unexpected_cache_access)
+    for prefix in ('/api', '/api/v1'):
+        response = admin_client.post(
+            prefix + '/community/risk-map-v2',
+            json={'weather': {'data_source': 'QWeather', 'humidity': 55}},
+            headers={'X-CSRF-Token': 'test-csrf-token'},
+        )
+        assert response.status_code == 503
+        assert response.get_json()['error'] == 'weather_unavailable'
