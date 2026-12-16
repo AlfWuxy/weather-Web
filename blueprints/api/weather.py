@@ -228,7 +228,7 @@ def comprehensive_alert():
         invalid_weather_response = validate_risk_weather(current_weather, 'comprehensive_alert')
         if invalid_weather_response:
             return invalid_weather_response
-        temperature = current_weather.get('temperature', 20)
+        temperature = float(current_weather['temperature'])
 
         # 计算当前风险
         rr, _ = dlnm.calculate_rr(temperature)

@@ -2,6 +2,8 @@
 
 import math
 
+import pytest
+
 from services.community_risk_service import CommunityRiskService
 
 
@@ -159,7 +161,17 @@ def test_community_query_failure_fails_closed_in_flask_app_context(
     assert result["summary"]["total_communities"] == 0
 
 
-def test_generate_map_passes_lag_temperatures_to_dlnm(monkeypatch):
+@pytest.mark.parametrize('weather', [{}, {'temperature': False}, {'temperature': 'NaN'}])
+def test_generate_map_requires_measured_temperature(monkeypatch, weather):
+    service = _build_service_with_fixed_profile()
+    monkeypatch.setattr('services.dlnm_risk_service.get_dlnm_service',
+                        lambda: pytest.fail('无有效气温时不应加载模型'))
+    with pytest.raises(ValueError, match='气温'):
+        service.generate_community_risk_map(weather)
+
+
+@pytest.mark.parametrize('observed', [10, '0'])
+def test_generate_map_passes_lag_temperatures_to_dlnm(monkeypatch, observed):
     service = _build_service_with_fixed_profile()
     captured = {}
 
@@ -175,12 +187,14 @@ def test_generate_map_passes_lag_temperatures_to_dlnm(monkeypatch):
     )
 
     result = service.generate_community_risk_map(
-        {"temperature": 10, "lag_temperatures": [9, 8, 7]}
+        {"temperature": observed, "lag_temperatures": [9, 8, 7]}
     )
 
-    assert captured["temperature"] == 10.0
-    assert captured["lag_temperatures"] == [10.0, 9.0, 8.0, 7.0]
+    assert captured["temperature"] == float(observed)
+    assert captured["lag_temperatures"] == [float(observed), 9.0, 8.0, 7.0]
     assert result["macro_weather"]["lag_temperatures_used"] == 4
+    categories = [item['category'] for item in result['management_suggestions']]
+    assert ('防寒措施' in categories) == (float(observed) < 5)
 
 
 def test_no_records_keep_historical_metrics_null_and_renormalize_weights(monkeypatch):

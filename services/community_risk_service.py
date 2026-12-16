@@ -26,6 +26,7 @@ import os
 from flask import current_app, g, has_app_context
 from services.community_history import calculate_community_history, percentile_ranks
 from services.community_risk_inputs import DEFAULT_WINDOW_DAYS, clamp_window_days
+from utils.parsers import parse_finite_number
 
 
 class CommunityRiskService:
@@ -542,6 +543,10 @@ class CommunityRiskService:
         """
         from services.dlnm_risk_service import get_dlnm_service
 
+        temperature = parse_finite_number(weather_data.get('temperature')) if isinstance(weather_data, dict) else None
+        if temperature is None:
+            raise ValueError('社区风险评估需要有效气温')
+
         # 命令或请求期间仍可增改社区，每次计算前刷新档案，
         # 避免新社区病历被旧内存清单误判为“未匹配”。
         if has_app_context():
@@ -558,10 +563,6 @@ class CommunityRiskService:
             target_date = today_local()
 
         # 1) 天气宏观风险（DLNM）
-        try:
-            temperature = float(weather_data.get('temperature', 20))
-        except (TypeError, ValueError):
-            temperature = 20.0
         lag_temperatures = self._extract_lag_temperatures(weather_data, temperature)
         if lag_temperatures:
             macro_rr, _ = dlnm.calculate_rr(temperature, lag_temperatures=lag_temperatures)
@@ -801,7 +802,7 @@ class CommunityRiskService:
             'features': geojson_features
         }
 
-        management_suggestions = self._generate_management_suggestions(rankings[:5], weather_data)
+        management_suggestions = self._generate_management_suggestions(rankings[:5], temperature)
 
         heatrisk_counts = {str(level): 0 for level in range(5)}
         for row in rankings:
@@ -1035,11 +1036,9 @@ class CommunityRiskService:
             'management_suggestions': management_suggestions
         }
     
-    def _generate_management_suggestions(self, high_risk_communities, weather_data):
+    def _generate_management_suggestions(self, high_risk_communities, temp):
         """生成管控建议（医生端）"""
         suggestions = []
-        
-        temp = weather_data.get('temperature', 20)
         
         # 资源调度建议
         if len(high_risk_communities) >= 3:

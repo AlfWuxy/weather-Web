@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """工具页与用户端导航回归测试。"""
+import pytest
 
 
 def _login_as(client, user_id: int, csrf_token='test-csrf-token'):
@@ -255,7 +256,8 @@ def test_comprehensive_alert_rejects_incomplete_qweather_forecast(client, db_ses
     assert payload['error'] == 'forecast_data_incomplete'
 
 
-def test_comprehensive_alert_uses_qweather_forecast_with_today_start(client, db_session, monkeypatch):
+@pytest.mark.parametrize('observed', [24, '0'])
+def test_comprehensive_alert_uses_qweather_forecast_with_today_start(client, db_session, monkeypatch, observed):
     from datetime import timedelta
 
     from core.time_utils import today_local
@@ -281,9 +283,11 @@ def test_comprehensive_alert_uses_qweather_forecast_with_today_start(client, db_
 
     class FakeDlnmService:
         def calculate_rr(self, temperature):
+            assert temperature == float(observed)
             return 1.0, {}
 
         def identify_extreme_weather_events(self, temperature):
+            assert temperature == float(observed)
             return []
 
     class FakeForecastService:
@@ -305,7 +309,7 @@ def test_comprehensive_alert_uses_qweather_forecast_with_today_start(client, db_
 
     monkeypatch.setattr(
         'blueprints.api.weather.get_weather_with_cache',
-        lambda location: ({'temperature': 24, 'aqi': 38, 'pm25': 14, 'data_source': 'QWeather', 'is_mock': False}, False),
+        lambda location: ({'temperature': observed, 'aqi': 38, 'pm25': 14, 'data_source': 'QWeather', 'is_mock': False}, False),
         raising=False,
     )
     monkeypatch.setattr(
@@ -330,6 +334,7 @@ def test_comprehensive_alert_uses_qweather_forecast_with_today_start(client, db_
     payload = response.get_json()
     assert payload['success'] is True
     assert payload['alert']['text'] == '蓝色预警'
+    assert payload['current_weather']['temperature'] == observed
     assert captured['forecast_temps'] == qweather_days
     assert captured['start_date'] == start
     assert captured['context'] == {'aqi': 38, 'pm25': 14}
