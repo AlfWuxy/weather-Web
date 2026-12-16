@@ -2,6 +2,7 @@
 """社区行动率只统计 active Pair 的回归测试。"""
 
 import json
+import re
 from datetime import timedelta
 
 from core.db_models import Community, CommunityDaily, DailyStatus, Pair, User
@@ -207,6 +208,27 @@ def test_dashboard_batches_current_members_but_keeps_status_community(admin_clie
     assert rows[old]['confirm_rate'] == rows[old]['escalation_rate'] == 0
     assert rows[new]['confirmed_total'] == rows[empty]['help_count'] == 0
     assert len(queries) == 1
+    assert rows[old]['help_rate'] == 1
+
+    detail = {}
+
+    def capture_detail(sender, template, context, **extra):
+        detail.update(context['snapshot'])
+
+    with template_rendered.connected_to(capture_detail, admin_client.application):
+        detail_page = admin_client.get(f'/community/{old}')
+    assert detail_page.status_code == 200
+    assert detail['help_rate'] == 0
+
+    def contexts(page, metric):
+        pattern = rf"""data-metric-info="action_{metric}_rate"\s+data-metric-context='([^']+)'"""
+        return [json.loads(value) for value in re.findall(pattern, page.get_data(as_text=True))]
+
+    for metric in ('confirmation', 'escalation', 'help'):
+        # 列表的求助分子按登记社区计算。其余各项均要求当前归属。
+        counts = [row['本项计入记录数'] for row in contexts(response, metric)]
+        assert sorted(counts) == ([0, 0, 1] if metric == 'help' else [0, 0, 0])
+        assert contexts(detail_page, metric) == [{'当前有效绑定数': 1, '本项计入记录数': 0}]
 
 
 def test_dashboard_only_escalates_authorized_active_statuses(client, db_session, monkeypatch):

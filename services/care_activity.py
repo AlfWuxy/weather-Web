@@ -170,6 +170,7 @@ def _summarize_statuses(total_people, statuses, record=None):
     help_rate = (help_count / total_people) if total_people else 0
     return {
         'total_people': total_people,
+        'rate_counts': {'confirmation': confirmed_count, 'escalation': flag_count, 'help': help_count},
         'confirm_rate': round(confirm_rate, 4),
         'escalation_rate': round(escalation_rate, 4),
         'risk_distribution': risk_dist,

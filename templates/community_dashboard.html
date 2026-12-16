@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "partials/metric_info.html" import metric_info with context %}
+{% from "partials/metric_info.html" import action_rate_info with context %}
 {% set needs_chartjs = true %}
 
 {% block title %}社区工作台 · 宜老天气通{% endblock %}
@@ -43,12 +43,6 @@
                             {% endif %}
                             <div class="row g-3">
                                 <div class="col-lg-4">
-                                    {% set action_context = {
-                                        '有效监测对象': item.total_people,
-                                        '当天已确认': item.confirmed_total,
-                                        '当天已升级': item.escalation_count,
-                                        '当天已求助': item.help_count
-                                    } %}
                                     <div class="mb-2">
                                         <span class="badge bg-success">低 {{ item.risk_counts['低风险'] }}</span>
                                         <span class="badge bg-warning text-dark">中 {{ item.risk_counts['中风险'] }}</span>
@@ -58,7 +52,7 @@
                                     <div class="text-muted small mb-2">{{ item.outreach_summary }}</div>
                                     <div class="mb-3">
                                         <div class="d-flex justify-content-between small">
-                                            <span>确认覆盖率 {{ metric_info('action_confirmation_rate', action_context) }}</span>
+                                            <span>确认覆盖率 {{ action_rate_info('confirmation', item) }}</span>
                                             <span>{% if item.total_people %}{{ (item.confirm_rate * 100)|round(1) }}%{% else %}--{% endif %}</span>
                                         </div>
                                         <div class="progress" style="height: 6px;">
@@ -67,7 +61,7 @@
                                     </div>
                                     <div class="mb-3">
                                         <div class="d-flex justify-content-between small">
-                                            <span>升级触发率 {{ metric_info('action_escalation_rate', action_context) }}</span>
+                                            <span>升级触发率 {{ action_rate_info('escalation', item) }}</span>
                                             <span>{% if item.total_people %}{{ (item.escalation_rate * 100)|round(1) }}%{% else %}--{% endif %}</span>
                                         </div>
                                         <div class="progress" style="height: 6px;">
@@ -76,7 +70,7 @@
                                     </div>
                                     <div class="mb-3">
                                         <div class="d-flex justify-content-between small">
-                                            <span>求助率 {{ metric_info('action_help_rate', action_context) }}</span>
+                                            <span>求助率 {{ action_rate_info('help', item) }}</span>
                                             <span>{% if item.total_people %}{{ (item.help_rate * 100)|round(1) }}%{% else %}--{% endif %}</span>
                                         </div>
                                         <div class="progress" style="height: 6px;">

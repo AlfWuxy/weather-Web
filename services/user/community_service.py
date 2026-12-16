@@ -93,6 +93,8 @@ def community_dashboard():
             'confirmed_total': confirmed_total,
             'help_count': help_count,
             'escalation_count': escalation_count,
+            # 工作台沿用登记社区求助数，详情页则取当前成员的求助数。
+            'rate_counts': {**snapshot['rate_counts'], 'help': help_count},
             'help_rate': round(help_rate, 4),
             'flag_count': escalation_count,
             'risk_label': risk_label,
