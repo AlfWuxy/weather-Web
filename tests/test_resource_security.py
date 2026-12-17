@@ -41,6 +41,96 @@ def test_oversize_body_rejected_before_auth_or_parsing(app, client, db_session):
     assert UsageEvent.query.count() == 0
 
 
+def test_sanitizer_discards_unclosed_active_content():
+    from utils.validators import sanitize_input
+
+    malicious = '<script>' + ('<style>' * 2000) + 'alert(1)'
+    assert sanitize_input(malicious, max_length=100) == ''
+    assert sanitize_input('<p>朝阳社区</p>', max_length=100) == '朝阳社区'
+
+
+def test_registration_limits_body_and_raw_community(app, client, db_session, monkeypatch):
+    from core.db_models import User
+    from core.extensions import limiter
+
+    limiter.reset()
+    app.config.update(REGISTER_MAX_CONTENT_LENGTH=512, RATE_LIMIT_REGISTER='100 per minute')
+    oversized = client.post(
+        '/register',
+        data=b'x' * 513,
+        content_type='application/x-www-form-urlencoded',
+    )
+    assert oversized.status_code == 413
+
+    csrf = 'registration-limit-csrf'
+    with client.session_transaction() as session:
+        session['_csrf_token'] = csrf
+    sanitizer_calls = []
+    monkeypatch.setattr(
+        'services.public_service.sanitize_input',
+        lambda value, max_length: sanitizer_calls.append(value) or value[:max_length],
+    )
+    rejected = client.post('/register', data={
+        'username': 'bounded_user',
+        'password': 'correct-horse',
+        'email': '',
+        'age': '',
+        'gender': '',
+        'community': '社' * 101,
+        'csrf_token': csrf,
+    })
+    assert rejected.status_code == 302
+    assert sanitizer_calls == []
+    assert User.query.filter_by(username='bounded_user').first() is None
+    limiter.reset()
+
+
+def test_registration_preserves_bounded_community(app, client, db_session):
+    from core.db_models import User
+    from core.extensions import limiter
+
+    limiter.reset()
+    app.config['RATE_LIMIT_REGISTER'] = '100 per minute'
+    csrf = 'registration-control-csrf'
+    with client.session_transaction() as session:
+        session['_csrf_token'] = csrf
+    community = '社' * 100
+    accepted = client.post('/register', data={
+        'username': 'accepted_user',
+        'password': 'correct-horse',
+        'email': '',
+        'age': '',
+        'gender': '',
+        'community': community,
+        'csrf_token': csrf,
+    })
+    assert accepted.status_code == 302
+    assert User.query.filter_by(username='accepted_user').one().community == community
+    limiter.reset()
+
+
+def test_registration_has_dedicated_rate_limit(app, client, db_session):
+    from core.extensions import limiter
+
+    limiter.reset()
+    app.config['RATE_LIMIT_REGISTER'] = '1 per minute'
+    csrf = 'registration-rate-csrf'
+    with client.session_transaction() as session:
+        session['_csrf_token'] = csrf
+    payload = {
+        'username': 'rate_limited_user',
+        'password': 'correct-horse',
+        'email': '',
+        'age': '',
+        'gender': '',
+        'community': '社' * 101,
+        'csrf_token': csrf,
+    }
+    assert client.post('/register', data=payload).status_code == 302
+    assert client.post('/register', data=payload).status_code == 429
+    limiter.reset()
+
+
 def test_chunked_body_and_deep_json_are_bounded(app, authenticated_client, db_session):
     import io
     from core.db_models import UsageEvent

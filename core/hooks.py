@@ -70,6 +70,8 @@ def register_hooks(app):
     def enforce_request_body_limit():
         # 先检查长度，CSRF 或业务代码不得先解析超大请求体。
         maximum = app.config.get('MAX_CONTENT_LENGTH', 1024 * 1024)
+        if request.method == 'POST' and request.endpoint == 'public.register':
+            maximum = min(maximum, app.config.get('REGISTER_MAX_CONTENT_LENGTH', 8 * 1024))
         if request.content_length is not None and request.content_length > maximum:
             from werkzeug.exceptions import RequestEntityTooLarge
             raise RequestEntityTooLarge()
