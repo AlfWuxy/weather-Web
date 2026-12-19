@@ -120,39 +120,42 @@ class VisitBaselines:
 
 def alert_cap_semantics(alert_level, alert_type, description):
     level_text = str(alert_level or '')
+    level_low = level_text.lower()
     type_text = str(alert_type or '')
     desc_text = str(description or '')
     merged_cn = f"{level_text}{type_text}{desc_text}"
     merged_low = merged_cn.lower()
 
-    if any(token in merged_cn for token in ['红', '极端', '特别严重']) or 'extreme' in merged_low:
-        severity = 'Extreme'
-    elif any(token in merged_cn for token in ['橙', '严重']) or 'severe' in merged_low:
-        severity = 'Severe'
-    elif any(token in merged_cn for token in ['黄', '中度']) or 'moderate' in merged_low:
-        severity = 'Moderate'
-    elif any(token in merged_cn for token in ['蓝', '阈值', '提醒']) or 'minor' in merged_low:
-        severity = 'Minor'
-    else:
-        severity = 'Unknown'
+    def _match_severity(cn_text, low_text):
+        if any(token in cn_text for token in ['红', '极端', '特别严重']) or 'extreme' in low_text:
+            return 'Extreme'
+        if any(token in cn_text for token in ['橙', '严重']) or 'severe' in low_text:
+            return 'Severe'
+        if any(token in cn_text for token in ['黄', '中度']) or 'moderate' in low_text:
+            return 'Moderate'
+        if any(token in cn_text for token in ['蓝', '阈值', '提醒']) or 'minor' in low_text:
+            return 'Minor'
+        return None
+
+    severity = _match_severity(level_text, level_low) or _match_severity(merged_cn, merged_low) or 'Unknown'
 
     if any(token in merged_cn for token in ['已发生', '正在', '实况']) or 'observed' in merged_low:
         certainty = 'Observed'
+    elif any(token in merged_cn for token in ['不太可能', '不大可能', '几乎不可能']) or 'unlikely' in merged_low:
+        certainty = 'Unlikely'
     elif any(token in merged_cn for token in ['预计', '将', '可能出现']) or 'likely' in merged_low:
         certainty = 'Likely'
     elif 'possible' in merged_low or '可能' in merged_cn:
         certainty = 'Possible'
-    elif 'unlikely' in merged_low or '不太可能' in merged_cn:
-        certainty = 'Unlikely'
     else:
         certainty = 'Possible' if severity != 'Unknown' else 'Unknown'
 
-    if severity in {'Extreme', 'Severe'}:
+    if certainty == 'Unlikely' or severity == 'Unknown':
+        urgency = 'Future'
+    elif severity in {'Extreme', 'Severe'}:
         urgency = 'Immediate'
     elif certainty in {'Observed', 'Likely'}:
         urgency = 'Expected'
-    elif severity == 'Unknown':
-        urgency = 'Future'
     else:
         urgency = 'Future'
 

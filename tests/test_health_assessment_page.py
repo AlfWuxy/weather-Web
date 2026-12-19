@@ -250,16 +250,33 @@ def test_community_context_marks_default_vi_and_unavailable_burden(db_session):
     assert missing_population['vulnerability_index'] == 45.0
     assert missing_population['population_available'] is False
     assert missing_population['population_source'] == 'missing'
-    assert missing_population['cases_30d'] == 0
+    assert missing_population['cases_30d'] is None
     assert missing_population['burden_available'] is False
     assert missing_population['burden_per_1000'] is None
-    assert missing_population['burden_source'] == 'unavailable_missing_population'
+    assert missing_population['burden_source'] == 'unavailable_no_recent_records'
     assert set(missing_population['imputed_fields']) == {
         'population',
         'vulnerability_index',
         'burden_score'
     }
-    assert any('每千人负担无法计算' in item for item in missing_population['warnings'])
+    assert any('全库无门诊记录' in item for item in missing_population['warnings'])
+
+    # 当全库已有近期病历时，人口缺失社区返回真实 0 例且仍标记负担不可计算。
+    db_session.add(MedicalRecord(
+        patient_name='其他社区样本',
+        gender='女',
+        age=70,
+        visit_time=utcnow(),
+        disease_category='呼吸系统',
+        community='其他社区',
+    ))
+    db_session.commit()
+    missing_population_with_records = service._build_community_context('人口缺失社区')
+    assert missing_population_with_records['cases_30d'] == 0
+    assert missing_population_with_records['burden_available'] is False
+    assert missing_population_with_records['burden_per_1000'] is None
+    assert missing_population_with_records['burden_source'] == 'unavailable_missing_population'
+    assert any('每千人负担无法计算' in item for item in missing_population_with_records['warnings'])
 
 
 def test_legacy_assessment_without_matrix_does_not_render_false_low_bucket(

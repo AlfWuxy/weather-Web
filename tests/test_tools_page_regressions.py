@@ -536,7 +536,7 @@ def test_chronic_risk_post_no_longer_returns_405(client, db_session, monkeypatch
     assert '慢病层年龄修正 ×1.1' in body
     assert '共病修正 ×1.4' in body
     assert 'Personal RR 2.643' in body
-    assert 'DLNM内层：1.2 × 1.1 × 1.3，上限 3.5 未触发，得 1.716' in body
+    assert 'DLNM超额风险：1 + max(1.2 − 1, 0) × 1.1 × 1.3，上限 3.5 未触发，得 1.716' in body
     assert '生命体征修正 +8.0' in body
     assert '近7天最高收缩压142mmHg' in body
     assert captured['user_info']['vitals'] == {'sbp': 142.0, 'fbg': 7.8}

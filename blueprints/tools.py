@@ -165,6 +165,13 @@ def _build_chronic_breakdown(result, adherence, symptoms):
             cap_note = f"，触发上限 {_display_number(cap_value)} 后得 {_display_number(dlnm_adjusted_rr)}"
         else:
             cap_note = f"，上限 {_display_number(cap_value)} 未触发，得 {_display_number(dlnm_adjusted_rr)}"
+        baseline_score = payload.get('baseline_score')
+        weather_score = payload.get('weather_score')
+        score_detail = (
+            f"基础分 {_display_number(baseline_score, 1)} + 天气增量 {_display_number(weather_score, 1)}"
+            if baseline_score is not None and weather_score is not None
+            else f"分值 {risk_score}"
+        )
         breakdown.append({
             'name': DISEASE_BREAKDOWN_LABELS.get(disease_key, disease_key),
             'value': risk_score,
@@ -179,11 +186,11 @@ def _build_chronic_breakdown(result, adherence, symptoms):
                 {'label': 'Personal RR', 'value': _display_number(personal_rr)},
             ],
             'calculation': (
-                f"DLNM内层：{_display_number(raw_dlnm_rr)} × {_display_number(dlnm_disease_modifier)} "
+                f"DLNM超额风险：1 + max({_display_number(raw_dlnm_rr)} − 1, 0) × {_display_number(dlnm_disease_modifier)} "
                 f"× {_display_number(dlnm_age_modifier)}{cap_note}；"
-                f"慢病层：{_display_number(dlnm_adjusted_rr)} × {_display_number(chronic_age_amplifier)} "
+                f"慢病层超额放大：1 + max({_display_number(dlnm_adjusted_rr)} − 1, 0) × {_display_number(chronic_age_amplifier)} "
                 f"× {_display_number(comorbidity_amplifier)} = Personal RR {_display_number(personal_rr)}；"
-                f"分数：min(100, Personal RR × 30 + 生命体征修正 {vital_contribution:+.1f}) = {risk_score}"
+                f"分数：min(100, {score_detail} + 生命体征修正 {vital_contribution:+.1f}) = {risk_score}"
             ),
         })
 

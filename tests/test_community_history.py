@@ -46,16 +46,16 @@ def test_observed_zero_and_rank_ties_use_rounded_burdens():
     assert communities == original
     assert result.available and result.window_days == 17
     assert result.baseline_rate_per_person_day == 17 / (41001 * 17)
-    assert result.median_uncertainty_index == 74.2
+    assert result.median_uncertainty_index == 74.3
     zero, first, second, last = result.by_community.values()
     assert (zero['observed_cases'], zero['expected_cases'], zero['sir'], zero['ci_low'], zero['ci_high']) == (
         0, 3.317, 0.0, 0.0, 0.904,
     )
-    assert (zero['smoothed_sir'], zero['probability_exceed_baseline'], zero['uncertainty_index']) == (0.707, 0.05, 35.1)
+    assert (zero['smoothed_sir'], zero['probability_exceed_baseline'], zero['uncertainty_index']) == (0.746, 0.0363, 35.1)
     assert (first['expected_cases'], second['expected_cases']) == (4.146, 4.147)
-    assert first['smoothed_sir'] == second['smoothed_sir'] == 0.988
+    assert first['smoothed_sir'] == second['smoothed_sir'] == 0.989
     assert [row['burden_percentile'] for row in (zero, first, second, last)] == [12.5, 50.0, 50.0, 87.5]
-    assert (last['ci_low'], last['ci_high'], last['probability_exceed_baseline']) == (0.869, 3.209, 0.938)
+    assert (last['ci_low'], last['ci_high'], last['probability_exceed_baseline']) == (0.762, 3.17, 0.938)
 
 
 def test_one_community_without_population_keeps_observations_and_neutral_rank():
@@ -92,8 +92,10 @@ def test_hotspot_cluster_and_isolated_nearest_neighbor():
     for i in range(4):
         row = result.by_community[str(i)]
         assert (row['hotspot_category'], row['hotspot_z'], row['hotspot_p']) == ('热点(99%)', 3.866, 0.0001)
+        assert row['hotspot_q'] <= 0.01
     isolated = result.by_community['15']
-    assert (isolated['hotspot_category'], isolated['hotspot_z'], isolated['hotspot_p']) == ('无显著', -0.777, 0.4375)
+    assert (isolated['hotspot_category'], isolated['hotspot_z'], isolated['hotspot_p']) == ('无显著', -0.777, 0.4374)
+    assert isolated['hotspot_q'] > 0.05
 
 
 def test_equidistant_neighbors_follow_input_order():
@@ -134,9 +136,15 @@ def test_map_weights_scoped_percentiles_before_rounding(db_session, monkeypatch)
     assert all(row['expected_cases'] == 3.0 and row['certainty'] == 'medium' for row in rows.values())
     assert (rows['甲村']['burden_percentile'], rows['甲村']['risk_contributions']['burden']) == (16.7, 3.33)
     assert (rows['丙村']['burden_percentile'], rows['丙村']['risk_contributions']['burden']) == (83.3, 16.67)
-    # 历史地图的慢病率投影为空，档案慢病率仍参与 VI 计算。
+    # 慢病率现已透传，且无坐标社区使用统一中性空间默认值，SVI 权重自动归一至敏感性主题。
+    assert rows['甲村']['chronic_disease_ratio'] == pytest.approx(0.1)
+    assert rows['乙村']['chronic_disease_ratio'] == pytest.approx(0.2)
+    assert rows['丙村']['chronic_disease_ratio'] == pytest.approx(0.3)
+    assert rows['甲村']['theme_scores']['sensitivity'] == pytest.approx(16.7)
+    assert rows['乙村']['theme_scores']['sensitivity'] == pytest.approx(50.0)
+    assert rows['丙村']['theme_scores']['sensitivity'] == pytest.approx(83.3)
     assert all(
-        row['chronic_disease_ratio'] is None and row['theme_scores']['sensitivity'] == 50.0
+        row['svi_weights'] == {'sensitivity': 1.0, 'exposure': 0.0, 'adaptive_gap': 0.0}
         for row in rows.values()
     )
     assert rows['甲村']['vulnerability_index'] != rows['丙村']['vulnerability_index']

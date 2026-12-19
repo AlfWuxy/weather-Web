@@ -470,12 +470,12 @@
             <details>
             <summary class="fw-semibold"><i class="bi bi-journal-text"></i> 查看计算说明</summary>
             <ul class="mb-0 text-muted" id="methodologyList">
-                <li>天气危险度上游 {{ metric_info('community_weather_hazard') }}：Excess=max(Weather RR-1, 0)×VI×BaselineVisits；Hazard=clip((1-exp(-Excess/Efold))×100, 0, 100)，本次实际输入可在地图弹窗查看。</li>
-                <li>历史分量可用时：社区风险 = 45% 天气危险度 + 35% SVI-like 脆弱性 + 20% 历史负担；高不确定性时乘 0.93。</li>
+                <li>天气危险度上游 {{ metric_info('community_weather_hazard') }}：Intensity=max(Weather RR-1, 0)×VI；Hazard=clip((1-exp(-Intensity/Efold))×100, 0, 100)；ExcessVisits=Intensity×BaselineVisits（默认 Efold=1.2，与人口规模解耦）。</li>
+                <li>历史分量可用时：社区风险 = 45% 天气危险度 + 35% SVI-like 脆弱性 + 20% 历史负担；高不确定性不再乘 0.93 折减，改为显式标记供核查。</li>
                 <li>历史分量缺失时：天气与 SVI 权重归一化为 56.25% 和 43.75%，历史统计保持为空且不使用不确定性惩罚。</li>
-                <li>历史分量可用时展示门诊记录 O/E 及 95%CI，并在小样本场景进行平滑。</li>
-                <li>历史分量可用时展示不确定性与热点图层；缺失时显示数据不足。</li>
-                <li>缺少实测绿地、热岛或医疗可达性时使用稳定的中性代理值，相关排序需谨慎解读。</li>
+                <li>历史分量可用时展示门诊记录 O/E 及 Byar Poisson 95%CI，并按矩估计经验贝叶斯平滑小样本。</li>
+                <li>历史分量可用时展示不确定性与经 Benjamini-Hochberg FDR 校正的 Gi* 热点图层；缺失时显示数据不足。</li>
+                <li>绿地、热岛与可达性优先从都昌县 1 km GIS 网格匹配，未命中或缺少坐标时使用固定中性常量并自动重归一 SVI 权重。</li>
             </ul>
             </details>
         </div>

@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Heat action helpers (risk scoring only, no UI text)."""
-from utils.parsers import parse_float
+import math
+
+from utils.parsers import parse_finite_number
 
 
 # 归一化分数的阈值，同时用于正式分级和页面本机偏好展示。
@@ -18,11 +20,11 @@ class HeatActionService:
     """Compute heat risk level from heat index, night min, and hot-day streak."""
 
     def calculate_heat_risk(self, weather_data, consecutive_hot_days=None):
-        temp = parse_float(weather_data.get('temperature'))
-        humidity = parse_float(weather_data.get('humidity'))
+        temp = parse_finite_number(weather_data.get('temperature'))
+        humidity = parse_finite_number(weather_data.get('humidity'))
         heat_index = self._heat_index_c(temp, humidity)
 
-        night_min = parse_float(weather_data.get('temperature_min'))
+        night_min = parse_finite_number(weather_data.get('temperature_min'))
         if night_min is None:
             night_min = temp
 
@@ -85,12 +87,15 @@ class HeatActionService:
             return []
 
         weighted_values = [item['score'] * item['weight'] for item in factors]
-        total = sum(weighted_values) or 1
-        weights = [max(0, round(value / total * 100)) for value in weighted_values]
-        diff = 100 - sum(weights)
-        if weights:
-            max_idx = max(range(len(weights)), key=lambda i: weights[i])
-            weights[max_idx] = max(0, weights[max_idx] + diff)
+        total = sum(weighted_values)
+        if total <= 0:
+            weights = [0 for _ in weighted_values]
+        else:
+            weights = [max(0, round(value / total * 100)) for value in weighted_values]
+            diff = 100 - sum(weights)
+            if weights:
+                max_idx = max(range(len(weights)), key=lambda i: weights[i])
+                weights[max_idx] = max(0, weights[max_idx] + diff)
 
         normalized = []
         for item, weight in zip(factors, weights):
@@ -107,7 +112,14 @@ class HeatActionService:
         if humidity is None:
             return temp
         t = float(temp)
-        r = float(humidity)
+        r = max(0.0, min(100.0, float(humidity)))
+        if t < 20.0:
+            return round(t, 1)
+        tf = t * 9.0 / 5.0 + 32.0
+        simple_f = 0.5 * (tf + 61.0 + ((tf - 68.0) * 1.2) + (r * 0.094))
+        avg_f = 0.5 * (simple_f + tf)
+        if avg_f < 80.0:
+            return round((avg_f - 32.0) * 5.0 / 9.0, 1)
         hi = (
             -8.784695
             + 1.61139411 * t
@@ -119,6 +131,10 @@ class HeatActionService:
             + 0.00072546 * t * r * r
             - 0.000003582 * t * t * r * r
         )
+        if r < 13.0 and 80.0 <= tf <= 112.0:
+            hi -= ((13.0 - r) / 4.0) * math.sqrt(max(0.0, (17.0 - abs(tf - 95.0)) / 17.0)) * (5.0 / 9.0)
+        elif r > 85.0 and 80.0 <= tf <= 87.0:
+            hi += ((r - 85.0) / 10.0) * ((87.0 - tf) / 5.0) * (5.0 / 9.0)
         return round(hi, 1)
 
     def _normalize_heat_index(self, heat_index):

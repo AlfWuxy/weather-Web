@@ -8,7 +8,14 @@ from flask import current_app, session, has_app_context, has_request_context, re
 from flask_login import current_user
 
 from core import redis_cache
-from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
+from core.constants import (
+    CITY_LOCATION_MAP,
+    COMMUNITY_COORDS_GCJ,
+    DEFAULT_CITY,
+    DEFAULT_CITY_LABEL,
+    DEFAULT_LOCATION,
+    WEATHER_CACHE_TTL_MINUTES,
+)
 from core.guest import is_guest_user
 from core.extensions import db
 from core.db_models import Community, ForecastCache, WeatherCache, WeatherData
@@ -276,8 +283,9 @@ def get_weather_with_cache(location, ttl_minutes=None):
             WeatherCache.id.desc()
         ).first()
         if cache and cache.fetched_at:
-            # 确保从数据库读取的 datetime 是 UTC aware 的
-            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
+            # 确保从数据库读取的 datetime 是 UTC aware 的；mock 缓存只保留 1 分钟短重试窗口。
+            effective_ttl = min(float(ttl_minutes), 1.0) if cache.is_mock else float(ttl_minutes)
+            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=effective_ttl):
                 return safe_json_loads(cache.payload, {}), True
     except Exception as exc:
         logger.warning("天气缓存不可用，已跳过缓存: %s", exc)
@@ -290,14 +298,18 @@ def get_weather_with_cache(location, ttl_minutes=None):
     except Exception as exc:
         logger.warning("获取天气失败，使用默认数据: %s", exc)
         weather_data = None
+    used_fallback = False
     if not weather_data:
         weather_data = get_fallback_weather_data()
+        used_fallback = True
     try:
-        redis_cache.write_json(redis_client, redis_key, ttl_seconds, weather_data)
+        write_ttl = min(ttl_seconds, 60) if weather_data.get('is_mock') else ttl_seconds
+        redis_cache.write_json(redis_client, redis_key, write_ttl, weather_data)
         if cache:
-            cache.payload = json.dumps(weather_data, ensure_ascii=False)
-            cache.fetched_at = now
-            cache.is_mock = bool(weather_data.get('is_mock'))
+            if not (used_fallback and not cache.is_mock):
+                cache.payload = json.dumps(weather_data, ensure_ascii=False)
+                cache.fetched_at = now
+                cache.is_mock = bool(weather_data.get('is_mock'))
         else:
             cache = WeatherCache(
                 location=location,
@@ -525,6 +537,30 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
     return forecast_data[:days], False, meta
 
 
+def _hot_day_candidate_locations(location):
+    loc = str(location).strip()
+    candidates = [loc]
+    in_app = has_app_context()
+    default_city = current_app.config.get('DEFAULT_CITY', DEFAULT_CITY) if in_app else DEFAULT_CITY
+    default_loc = current_app.config.get('DEFAULT_LOCATION', DEFAULT_LOCATION) if in_app else DEFAULT_LOCATION
+    city_map = current_app.config.get('CITY_LOCATION_MAP', CITY_LOCATION_MAP) if in_app else CITY_LOCATION_MAP
+    coords_map = current_app.config.get('COMMUNITY_COORDS_GCJ', COMMUNITY_COORDS_GCJ) if in_app else COMMUNITY_COORDS_GCJ
+    canonical_only = bool(current_app.config.get('QWEATHER_CANONICAL_LOCATION')) if in_app else False
+    if (
+        canonical_only
+        or loc in {default_city, DEFAULT_CITY, DEFAULT_CITY_LABEL}
+        or loc in coords_map
+        or city_map.get(loc) == default_loc
+    ):
+        extras = [DEFAULT_CITY_LABEL, default_city, DEFAULT_CITY]
+        if in_app:
+            extras.insert(0, _weather_cache_location(loc))
+        for item in extras:
+            if item and item not in candidates:
+                candidates.append(item)
+    return candidates
+
+
 def get_consecutive_hot_days(location, target_date=None, today_max=None, threshold=None, max_days=7):
     """Count consecutive hot days up to target_date."""
     if is_demo_mode():
@@ -536,42 +572,55 @@ def get_consecutive_hot_days(location, target_date=None, today_max=None, thresho
             threshold = current_app.config.get('HEAT_HOT_DAY_THRESHOLD', 35)
         else:
             threshold = 35
-    try:
-        threshold = float(threshold)
-    except (TypeError, ValueError):
-        threshold = 35
+    threshold = parse_finite_number(threshold)
+    if threshold is None:
+        threshold = 35.0
     if target_date is None:
         target_date = today_local()
 
+    candidates = _hot_day_candidate_locations(location)
+    priority = {name: idx for idx, name in enumerate(candidates)}
+
     if today_max is None:
-        record = WeatherData.query.filter_by(
-            date=target_date,
-            location=location
-        ).first()
-        if record and record.temperature_max is not None:
-            today_max = record.temperature_max
-    if today_max is None:
-        return 0
-    try:
-        today_max = float(today_max)
-    except (TypeError, ValueError):
-        return 0
-    if today_max < threshold:
+        today_records = WeatherData.query.filter(
+            WeatherData.date == target_date,
+            WeatherData.location.in_(candidates),
+        ).all()
+        today_records.sort(key=lambda r: priority.get(r.location, len(candidates)))
+        for record in today_records:
+            parsed = parse_finite_number(record.temperature_max)
+            if parsed is not None:
+                today_max = parsed
+                break
+    today_max = parse_finite_number(today_max)
+    if today_max is None or today_max < threshold:
         return 0
 
     count = 1
     if max_days is None or max_days <= 1:
         return count
     lookback = max_days - 1
+    start_day = target_date - timedelta(days=lookback)
     records = WeatherData.query.filter(
-        WeatherData.location == location,
-        WeatherData.date < target_date
-    ).order_by(WeatherData.date.desc()).limit(lookback).all()
-    expected = target_date - timedelta(days=1)
+        WeatherData.location.in_(candidates),
+        WeatherData.date >= start_day,
+        WeatherData.date < target_date,
+    ).all()
+    tmax_by_date = {}
+    prio_by_date = {}
     for record in records:
-        if record.date != expected:
-            break
-        if record.temperature_max is None or record.temperature_max < threshold:
+        parsed = parse_finite_number(record.temperature_max)
+        if parsed is None:
+            continue
+        rec_prio = priority.get(record.location, len(candidates))
+        if record.date not in prio_by_date or rec_prio < prio_by_date[record.date]:
+            prio_by_date[record.date] = rec_prio
+            tmax_by_date[record.date] = parsed
+
+    expected = target_date - timedelta(days=1)
+    while expected >= start_day:
+        day_max = tmax_by_date.get(expected)
+        if day_max is None or day_max < threshold:
             break
         count += 1
         expected = expected - timedelta(days=1)

@@ -21,6 +21,9 @@ import json
 
 
 from core.time_utils import utcnow
+from utils.parsers import parse_finite_number
+
+
 class ChronicRiskService:
     """慢病风险预测服务"""
     
@@ -41,10 +44,12 @@ class ChronicRiskService:
             '糖尿病': {'cardiovascular': 1.3, 'general': 1.2, 'heat_sensitive': True},
             '冠心病': {'cardiovascular': 1.6, 'general': 1.3, 'cold_sensitive': True, 'heat_sensitive': True},
             'COPD': {'respiratory': 1.5, 'general': 1.3, 'cold_sensitive': True},
+            '慢阻肺': {'respiratory': 1.5, 'general': 1.3, 'cold_sensitive': True},
             '慢性阻塞性肺病': {'respiratory': 1.5, 'general': 1.3, 'cold_sensitive': True},
             '哮喘': {'respiratory': 1.4, 'general': 1.2, 'aqi_sensitive': True},
             '慢性支气管炎': {'respiratory': 1.3, 'general': 1.1, 'cold_sensitive': True},
             '心力衰竭': {'cardiovascular': 1.8, 'general': 1.5, 'heat_sensitive': True},
+            '脑卒中': {'cardiovascular': 1.5, 'general': 1.3, 'cold_sensitive': True},
             '脑卒中史': {'cardiovascular': 1.5, 'general': 1.3, 'cold_sensitive': True},
             '肾病': {'cardiovascular': 1.3, 'general': 1.2},
             '关节炎': {'musculoskeletal': 1.4, 'humidity_sensitive': True, 'cold_sensitive': True}
@@ -294,6 +299,22 @@ class ChronicRiskService:
                 return value
         return None
 
+    @staticmethod
+    def _extract_lag_temperatures(weather_data, current_temp):
+        if not isinstance(weather_data, dict):
+            return None
+        for key in ('lag_temperatures', 'temperature_lags', 'temperature_history', 'historical_temperatures'):
+            values = weather_data.get(key)
+            if not isinstance(values, (list, tuple)) or not values:
+                continue
+            lag_temps = [v for item in values if (v := parse_finite_number(item)) is not None]
+            if not lag_temps:
+                continue
+            if abs(lag_temps[0] - float(current_temp)) > 0.01:
+                lag_temps.insert(0, float(current_temp))
+            return lag_temps
+        return None
+
     def predict_individual_risk(self, user_info, weather_data, target_diseases=None):
         """
         预测个体慢病风险
@@ -337,10 +358,9 @@ class ChronicRiskService:
             chronic_diseases = [str(chronic_diseases)] if chronic_diseases else []
         
         # 安全获取温度
-        try:
-            temperature = float(weather_data.get('temperature', 20))
-        except (TypeError, ValueError):
-            temperature = 20.0
+        parsed_temp = parse_finite_number(weather_data.get('temperature')) if isinstance(weather_data, dict) else None
+        temperature = 20.0 if parsed_temp is None else parsed_temp
+        lag_temps = self._extract_lag_temperatures(weather_data, temperature)
         
         # 确定目标疾病类型
         if target_diseases is None:
@@ -351,14 +371,14 @@ class ChronicRiskService:
         vital_adjustment = self._analyze_submitted_vitals(user_info)
         
         for disease_type in target_diseases:
-            # 获取病种专项RR
+            # 传 age=None，避免与慢病层 6 档 age_amplifiers 双重放大年龄效应。
             dlnm_adjusted_rr, dlnm_breakdown = dlnm.calculate_rr(
-                temperature, 
+                temperature,
+                lag_temperatures=lag_temps,
                 disease_type=disease_type,
-                age=age
+                age=None
             )
 
-            # DLNM 内部已经包含病种与年龄修正，这里拆开保存，避免和慢病层修正混在一起。
             raw_dlnm_rr = float(
                 dlnm_breakdown.get('raw_dlnm_rr', dlnm_breakdown.get('base_rr', dlnm_adjusted_rr))
             )
@@ -370,15 +390,21 @@ class ChronicRiskService:
             )
             dlnm_adjusted_rr = float(dlnm_adjusted_rr)
             
-            # 年龄放大
+            # 年龄放大（慢病层单次计入）
             age_amp = self.get_age_amplifier(age, disease_type)
             
             # 共病放大
             comorbidity_amp = self.get_comorbidity_amplifier(chronic_diseases, disease_type)
             
-            # 最终风险
-            personal_rr = dlnm_adjusted_rr * age_amp * comorbidity_amp
-            risk_score_before_vitals = min(100, round(personal_rr * 30, 1))
+            # 仅对天气超额风险 (RR - 1) 施加易感放大，并拆解基础脆弱分与天气增量分。
+            weather_excess = max(dlnm_adjusted_rr - 1.0, 0.0)
+            personal_rr = 1.0 + weather_excess * age_amp * comorbidity_amp
+            baseline_score = min(
+                35.0,
+                15.0 + max(age_amp - 1.0, 0.0) * 18.0 + max(comorbidity_amp - 1.0, 0.0) * 20.0,
+            )
+            weather_score = min(65.0, max(personal_rr - 1.0, 0.0) * 28.0)
+            risk_score_before_vitals = min(100.0, round(baseline_score + weather_score, 1))
             
             risks[disease_type] = {
                 # base_rr 保留旧接口含义：DLNM 内层修正并限幅后的 RR。
@@ -389,7 +415,8 @@ class ChronicRiskService:
                 'dlnm_uncapped_rr': round(
                     float(dlnm_breakdown.get(
                         'uncapped_final_rr',
-                        raw_dlnm_rr * dlnm_disease_modifier * dlnm_age_modifier
+                        1.0 + max(raw_dlnm_rr - 1.0, 0.0) * dlnm_disease_modifier * dlnm_age_modifier
+                        if raw_dlnm_rr > 1.0 else raw_dlnm_rr
                     )),
                     4
                 ),
@@ -401,7 +428,10 @@ class ChronicRiskService:
                 'chronic_age_amplifier': round(age_amp, 2),
                 'comorbidity_amplifier': round(comorbidity_amp, 2),
                 'personal_rr': round(personal_rr, 3),
-                'risk_level': self._get_risk_level(personal_rr),
+                'baseline_score': round(baseline_score, 1),
+                'weather_score': round(weather_score, 1),
+                # 统一按得分分档，避免加入生命体征修正后反而因口径切换而降级。
+                'risk_level': self._get_score_risk_level(risk_score_before_vitals),
                 'risk_score_before_vitals': risk_score_before_vitals,
                 'risk_score': risk_score_before_vitals,
             }
@@ -409,7 +439,7 @@ class ChronicRiskService:
             if vital_adjustment['score_adjustment']:
                 relevance = 1.0 if disease_type in ('cardiovascular', 'general') else 0.4
                 adjusted_score = min(
-                    100,
+                    100.0,
                     risks[disease_type]['risk_score'] + vital_adjustment['score_adjustment'] * relevance
                 )
                 risks[disease_type]['risk_score'] = round(adjusted_score, 1)
@@ -422,6 +452,8 @@ class ChronicRiskService:
         
         # 生成个性化建议
         night_temp = self._parse_night_temperature(weather_data)
+        aqi_parsed = parse_finite_number(weather_data.get('aqi')) if isinstance(weather_data, dict) else None
+        aqi_value = 50.0 if aqi_parsed is None else aqi_parsed
         context = {
             'age': age,
             'temperature': temperature,
@@ -430,11 +462,11 @@ class ChronicRiskService:
             'chronic_diseases': chronic_diseases,
             'has_chronic_disease': len(chronic_diseases) > 0,
             'disease_count': len(chronic_diseases),
-            'aqi': weather_data.get('aqi', 50),
+            'aqi': aqi_value,
             'hot_night': night_temp is not None and night_temp >= 22.0,
             'hot_night_temp': night_temp,
-            'heat_wave_days': weather_data.get('heat_wave_days', 0),
-            'cold_wave_days': weather_data.get('cold_wave_days', 0)
+            'heat_wave_days': weather_data.get('heat_wave_days', 0) if isinstance(weather_data, dict) else 0,
+            'cold_wave_days': weather_data.get('cold_wave_days', 0) if isinstance(weather_data, dict) else 0
         }
         
         recommendations = self._generate_recommendations(context, risks)
@@ -459,7 +491,7 @@ class ChronicRiskService:
         
         # 确定总体风险等级
         overall_rr = max(r['personal_rr'] for r in risks.values()) if risks else 1.0
-        overall_score = max((r.get('risk_score', 0) for r in risks.values()), default=round(overall_rr * 30, 1))
+        overall_score = max((r.get('risk_score', 0) for r in risks.values()), default=0.0)
         overall_level = self._get_score_risk_level(overall_score)
         
         return {
@@ -475,8 +507,8 @@ class ChronicRiskService:
             },
             'weather': {
                 'temperature': temperature,
-                'aqi': weather_data.get('aqi'),
-                'humidity': weather_data.get('humidity')
+                'aqi': weather_data.get('aqi') if isinstance(weather_data, dict) else None,
+                'humidity': weather_data.get('humidity') if isinstance(weather_data, dict) else None
             },
             'disease_risks': risks,
             'overall_risk': {
@@ -500,10 +532,10 @@ class ChronicRiskService:
         for disease in chronic_diseases:
             disease_lower = disease.lower() if isinstance(disease, str) else ''
             
-            if any(kw in disease_lower for kw in ['心', '血压', '冠心', '心力', '心脏']):
+            if any(kw in disease_lower for kw in ['心', '血压', '冠心', '心力', '心脏', '卒中', '中风', '脑梗', '脑出血', '糖尿', '房颤', '动脉']):
                 types.add('cardiovascular')
             
-            if any(kw in disease_lower for kw in ['呼吸', '肺', '支气管', '哮喘']):
+            if any(kw in disease_lower for kw in ['呼吸', '肺', '支气管', '哮喘', 'copd', '慢阻肺', '气喘', '肺气肿']):
                 types.add('respiratory')
             
             if any(kw in disease_lower for kw in ['消化', '胃', '肠']):
@@ -529,6 +561,7 @@ class ChronicRiskService:
 
     def _build_safe_context(self, context):
         """构建安全上下文"""
+        aqi_parsed = parse_finite_number(context.get('aqi'))
         return {
             'age': context.get('age', 50),
             'temperature': context.get('temperature', 20),
@@ -537,7 +570,7 @@ class ChronicRiskService:
             'chronic_diseases': context.get('chronic_diseases', []),
             'has_chronic_disease': context.get('has_chronic_disease', False),
             'disease_count': context.get('disease_count', 0),
-            'aqi': context.get('aqi', 50),
+            'aqi': 50.0 if aqi_parsed is None else aqi_parsed,
             'hot_night': context.get('hot_night', False),
             'hot_night_temp': context.get('hot_night_temp'),
             'heat_wave_days': context.get('heat_wave_days', 0),
@@ -680,35 +713,35 @@ class ChronicRiskService:
         dlnm = get_dlnm_service()
         temperature = weather_data.get('temperature', 20)
         
-        # 定义人群分层
+        # 定义人群分层（显式代表年龄，避免 (65+120)//2=92 高估老年组风险）
         strata = {
             'elderly_respiratory': {
                 'description': '老年呼吸系统疾病患者',
-                'age_range': (65, 120),
+                'rep_age': 72,
                 'disease_type': 'respiratory',
                 'chronic_diseases': ['COPD', '慢性支气管炎']
             },
             'elderly_cardiovascular': {
                 'description': '老年心血管疾病患者',
-                'age_range': (65, 120),
+                'rep_age': 72,
                 'disease_type': 'cardiovascular',
                 'chronic_diseases': ['高血压', '冠心病']
             },
             'middle_aged_chronic': {
                 'description': '中年慢病患者',
-                'age_range': (45, 65),
+                'rep_age': 55,
                 'disease_type': 'general',
                 'chronic_diseases': ['高血压', '糖尿病']
             },
             'general_elderly': {
                 'description': '一般老年人群',
-                'age_range': (60, 120),
+                'rep_age': 68,
                 'disease_type': 'general',
                 'chronic_diseases': []
             },
             'general_population': {
                 'description': '一般人群',
-                'age_range': (18, 60),
+                'rep_age': 38,
                 'disease_type': 'general',
                 'chronic_diseases': []
             }
@@ -718,11 +751,8 @@ class ChronicRiskService:
         high_risk_groups = []
         
         for stratum_id, stratum in strata.items():
-            # 代表性年龄
-            rep_age = (stratum['age_range'][0] + stratum['age_range'][1]) // 2
-            
             user_info = {
-                'age': rep_age,
+                'age': stratum['rep_age'],
                 'chronic_diseases': stratum['chronic_diseases']
             }
             

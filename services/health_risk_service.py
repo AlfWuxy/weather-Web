@@ -17,7 +17,7 @@ from statistics import pstdev
 from core.db_models import Community, MedicalRecord
 from core.time_utils import utcnow
 from services.weather_alerts import identify_extreme_weather
-from utils.parsers import safe_json_loads
+from utils.parsers import parse_finite_number, safe_json_loads
 
 
 class HealthRiskService:
@@ -78,49 +78,58 @@ class HealthRiskService:
         weather = self._normalize_weather_data(weather_data)
         screening_data = self._normalize_screening(screening or {})
 
-        # 路径 A：DLNM 温度风险 + 个人易感性
+        # 路径 A：DLNM 纯气象温度暴露 + 湿度/空气质量
         dlnm = get_dlnm_service()
         lag_temps = self._extract_lag_temperatures(weather_data, weather['temperature'])
         base_rr, rr_breakdown = dlnm.calculate_rr(
             weather['temperature'],
             lag_temperatures=lag_temps,
-            disease_type='general',
-            age=profile['age']
+            disease_type=None,
+            age=None
         )
-        temp_score = self._clamp((float(base_rr) - 1.0) / 1.2 * 100.0, 0.0, 100.0)
-        personal_susceptibility = self._calc_personal_susceptibility_score(profile)
-        model_a_score = self._clamp(
-            0.50 * temp_score + 0.28 * personal_susceptibility + 0.22 * self._aqi_score(weather['aqi']),
-            0.0,
-            100.0
-        )
+        temp_score = self._clamp((float(base_rr) - 1.0) / 1.5 * 100.0, 0.0, 100.0)
+        humidity_score = self._humidity_score(weather['humidity'])
+        aqi_raw = parse_finite_number(weather_data.get('aqi'))
+        aqi_missing = (aqi_raw is None) or bool(weather_data.get('aqi_estimated'))
+        aqi_score = self._aqi_score(weather['aqi'])
+        if aqi_missing:
+            model_a_score = self._clamp(0.76 * temp_score + 0.24 * humidity_score, 0.0, 100.0)
+        else:
+            model_a_score = self._clamp(
+                0.65 * temp_score + 0.20 * humidity_score + 0.15 * aqi_score,
+                0.0,
+                100.0
+            )
 
-        # 路径 B：规则暴露（空气/湿度/极端天气）+ 即时筛查
+        # 路径 B：即时筛查 + 极端天气暴露（与空气质量仅在有效观测时计入）
         extreme = identify_extreme_weather(weather_data)
         extreme_score = self._clamp(len(extreme.get('conditions', [])) * 25.0, 0.0, 100.0)
-        humidity_score = self._humidity_score(weather['humidity'])
-        aqi_score = self._aqi_score(weather['aqi'])
         screening_score = self._screening_score(screening_data)
-        model_b_score = self._clamp(
-            0.30 * extreme_score + 0.30 * aqi_score + 0.15 * humidity_score + 0.25 * screening_score,
-            0.0,
-            100.0
-        )
+        if aqi_missing:
+            model_b_score = self._clamp(0.69 * screening_score + 0.31 * extreme_score, 0.0, 100.0)
+        else:
+            model_b_score = self._clamp(
+                0.55 * screening_score + 0.25 * extreme_score + 0.20 * aqi_score,
+                0.0,
+                100.0
+            )
 
-        # 路径 C：社区脆弱性 + 社区近期负担 + 个体基础敏感性
+        # 路径 C：社区脆弱性背景（不重复叠入个体年龄与温度）
         community_context = self._build_community_context(profile.get('community'))
-        community_score = self._clamp(
-            0.65 * community_context['vulnerability_index'] + 0.35 * community_context['burden_score'],
-            0.0,
-            100.0
-        )
-        model_c_score = self._clamp(
-            0.40 * community_score + 0.35 * personal_susceptibility + 0.25 * temp_score,
-            0.0,
-            100.0
-        )
+        if community_context['burden_available']:
+            community_score = self._clamp(
+                0.65 * community_context['vulnerability_index'] + 0.35 * community_context['burden_score'],
+                0.0,
+                100.0
+            )
+        else:
+            community_score = self._clamp(community_context['vulnerability_index'], 0.0, 100.0)
+        model_c_score = community_score
 
-        # 慢病专项（用于病种风险与解释）
+        # 个人易感性保留作组件展示与解释（正式年龄/共病交互仅由慢病专项单次计入）
+        personal_susceptibility = self._calc_personal_susceptibility_score(profile)
+
+        # 路径 D：慢病专项（单次计入年龄、共病与天气交互）
         chronic_service = get_chronic_service()
         chronic_result = chronic_service.predict_individual_risk(
             {
@@ -135,47 +144,58 @@ class HealthRiskService:
             30.0
         )
 
-        # 模型融合 + 不确定性
+        # 正交四路径融合（权重严格之和 = 1.0）
         path_fused_score = (
             model_a_score * 0.45
-            + model_b_score * 0.30
-            + model_c_score * 0.25
+            + model_b_score * 0.35
+            + model_c_score * 0.20
         )
         model_paths = [
             {
-                'name': 'DLNM个体模型',
+                'name': 'DLNM气象暴露模型',
                 'score': round(model_a_score, 1),
                 'path_weight': 0.45,
-                'weight': 0.85 * 0.45,
-                'contribution': round(model_a_score * 0.85 * 0.45, 2),
+                'weight': 0.75 * 0.45,
+                'contribution': round(model_a_score * 0.75 * 0.45, 2),
             },
             {
-                'name': '规则暴露模型',
+                'name': '即时筛查与极端暴露',
                 'score': round(model_b_score, 1),
-                'path_weight': 0.30,
-                'weight': 0.85 * 0.30,
-                'contribution': round(model_b_score * 0.85 * 0.30, 2),
+                'path_weight': 0.35,
+                'weight': 0.75 * 0.35,
+                'contribution': round(model_b_score * 0.75 * 0.35, 2),
             },
             {
-                'name': '社区脆弱性模型',
+                'name': '社区脆弱性背景',
                 'score': round(model_c_score, 1),
-                'path_weight': 0.25,
-                'weight': 0.85 * 0.25,
-                'contribution': round(model_c_score * 0.85 * 0.25, 2),
+                'path_weight': 0.20,
+                'weight': 0.75 * 0.20,
+                'contribution': round(model_c_score * 0.75 * 0.20, 2),
             },
             {
                 'name': '慢病专项模型',
                 'score': round(chronic_overall_score, 1),
                 'path_weight': 1.0,
-                'weight': 0.15,
-                'contribution': round(chronic_overall_score * 0.15, 2),
+                'weight': 0.25,
+                'contribution': round(chronic_overall_score * 0.25, 2),
             },
         ]
-        fused_score = 0.85 * path_fused_score + 0.15 * chronic_overall_score
+        fused_score = 0.75 * path_fused_score + 0.25 * chronic_overall_score
         fused_score = self._clamp(fused_score, 0.0, 100.0)
 
-        spread = pstdev([model_a_score, model_b_score, model_c_score]) if len(model_paths) > 1 else 0.0
-        spread = max(spread, 4.0)
+        # 以数据完整度为主、轻量分歧为辅估计不确定性（避免把跨维度差异误当作模型误差）
+        data_uncertainty = (
+            4.0
+            + (3.0 if community_context['imputed'] else 0.0)
+            + (2.5 if aqi_missing else 0.0)
+            + (2.0 if not lag_temps else 0.0)
+            + (1.5 if weather_data.get('temperature_estimated') else 0.0)
+        )
+        path_dispersion = min(
+            5.0,
+            0.20 * pstdev([model_a_score, model_b_score, model_c_score, chronic_overall_score])
+        )
+        spread = round(data_uncertainty + path_dispersion, 2)
         interval_half = self._clamp(spread * 1.45, 6.0, 22.0)
         score_low = self._clamp(fused_score - interval_half, 0.0, 100.0)
         score_high = self._clamp(fused_score + interval_half, 0.0, 100.0)
@@ -270,27 +290,16 @@ class HealthRiskService:
             'rule_version': chronic_result.get('rule_version'),
             'triggered_rules': chronic_result.get('triggered_rules', []),
             'methodology': [
-                '路径A: DLNM温度风险 + 年龄/慢病敏感性',
-                '路径B: 规则暴露(空气质量/湿度/极端天气) + 即时筛查',
-                '路径C: 社区脆弱性指数 + 30天病例负担',
-                '融合分数 = 0.45*A + 0.30*B + 0.25*C，并与慢病专项结果做轻量校准',
-                '概率化输出基于分数分布计算低/中/高风险概率，并给出区间与不确定性等级',
-                '行动优先级采用 Impact × Likelihood 四级矩阵（1-16分）'
+                '路径A: DLNM纯气象暴露（温度/湿度/空气质量），缺失AQI时自动重归一',
+                '路径B: 即时状态筛查 + 极端天气暴露（避免重复叠加年龄与温度）',
+                '路径C: 社区脆弱性指数 + 有效30天病例负担（无近期病历时退回VI）',
+                '路径D: 慢病专项模型（单次计入年龄、共病与天气交互）',
+                '融合分数 = 0.75×(0.45×A + 0.35×B + 0.20×C) + 0.25×D',
+                '不确定性以数据完整度为主、轻量分歧为辅，行动优先级采用 Impact × Likelihood 四级矩阵'
             ],
             'model_version': self.model_version,
             'rr_breakdown': rr_breakdown
         }
-
-    # ---------------------------
-    # 兼容旧接口（已废弃）
-    # ---------------------------
-    def assess_user_risk(self, user_id):
-        """旧接口：保留兼容。"""
-        return None
-
-    def generate_community_risk_map_data(self):
-        """旧接口：保留兼容。"""
-        return []
 
     # ---------------------------
     # 内部工具函数
@@ -513,6 +522,8 @@ class HealthRiskService:
             imputed_fields.append('burden_score')
             if burden['reason'] == 'unavailable_query_failed':
                 warnings.append('30 日门诊记录查询失败，模型使用 30 分中性负担代理值。')
+            elif burden['reason'] == 'unavailable_no_recent_records':
+                warnings.append('近 30 日全库无门诊记录，社区负担暂不可用，不按 0 例计入。')
             else:
                 warnings.append('因人口数缺失，30 日每千人负担无法计算，模型使用 30 分中性负担代理值。')
 
@@ -546,9 +557,20 @@ class HealthRiskService:
     def _community_recent_burden(self, community_name, population, window_days=30):
         try:
             start_time = utcnow() - timedelta(days=max(7, int(window_days or 30)))
-            query = MedicalRecord.query.filter(MedicalRecord.community == community_name)
-            query = query.filter(MedicalRecord.visit_time >= start_time)
-            cases = int(query.count())
+            total_recent = int(MedicalRecord.query.filter(MedicalRecord.visit_time >= start_time).count())
+            if total_recent == 0:
+                return {
+                    'cases': None,
+                    'per_1000': None,
+                    'available': False,
+                    'reason': 'unavailable_no_recent_records'
+                }
+            cases = int(
+                MedicalRecord.query.filter(
+                    MedicalRecord.community == community_name,
+                    MedicalRecord.visit_time >= start_time,
+                ).count()
+            )
         except Exception:
             return {
                 'cases': None,
@@ -631,15 +653,16 @@ class HealthRiskService:
         else:
             certainty = 'unlikely'
 
+        # 先按不确定性降级 certainty，再据此计算 urgency。
+        if uncertainty_label == '高' and certainty == 'likely':
+            certainty = 'possible'
+
         if severity in ('extreme', 'severe') and certainty == 'likely':
             urgency = 'immediate'
         elif severity in ('severe', 'moderate'):
             urgency = 'expected'
         else:
             urgency = 'future'
-
-        if uncertainty_label == '高' and certainty == 'likely':
-            certainty = 'possible'
 
         return {
             'severity': severity,

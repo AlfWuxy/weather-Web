@@ -126,28 +126,28 @@ def test_community_risk_api_returns_extended_fields(admin_client, db_session):
     assert abs(contributions['svi'] - weights['svi'] * first['svi_percentile']) <= 0.02
     assert abs(contributions['burden'] - weights['burden'] * first['burden_percentile']) <= 0.02
 
+    assert first['uncertainty_penalty'] == 1.0
     hazard_formula = first['hazard_formula']
     assert set(hazard_formula) == {
         'expression',
         'weather_rr',
         'vi',
         'baseline_visits',
+        'excess_intensity',
         'excess',
         'efold',
         'hazard',
     }
-    recomputed_excess = (
-        max(hazard_formula['weather_rr'] - 1.0, 0.0)
-        * hazard_formula['vi']
-        * hazard_formula['baseline_visits']
-    )
+    recomputed_intensity = max(hazard_formula['weather_rr'] - 1.0, 0.0) * hazard_formula['vi']
+    recomputed_excess = recomputed_intensity * hazard_formula['baseline_visits']
     recomputed_hazard = min(
         100.0,
         max(
             0.0,
-            (1.0 - math.exp(-recomputed_excess / hazard_formula['efold'])) * 100.0,
+            (1.0 - math.exp(-recomputed_intensity / hazard_formula['efold'])) * 100.0,
         ),
     )
+    assert math.isclose(hazard_formula['excess_intensity'], recomputed_intensity, rel_tol=0, abs_tol=1e-12)
     assert math.isclose(hazard_formula['excess'], recomputed_excess, rel_tol=0, abs_tol=1e-12)
     assert math.isclose(hazard_formula['hazard'], recomputed_hazard, rel_tol=0, abs_tol=1e-12)
     assert abs(hazard_formula['hazard'] - first['weather_hazard_score']) <= 0.05
