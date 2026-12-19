@@ -17,16 +17,149 @@ log E[Y_{c,t}] = α + cb(Temp_t, lag) + s(time) + DOW + u_c + v_c · Heat_t
 - u_c: 社区基线就诊水平差异
 - v_c: 社区对高温（或寒冷）的额外敏感性（"天气脆弱性"）
 """
-import hashlib
+from functools import lru_cache
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
 import json
 import os
 from flask import current_app, g, has_app_context
+from core.constants import COMMUNITY_COORDS_GCJ
 from services.community_history import calculate_community_history, percentile_ranks
 from services.community_risk_inputs import DEFAULT_WINDOW_DAYS, clamp_window_days
+from services.heat_risk_grid import (
+    CELLS_GEOJSON_FILENAME,
+    WORKBENCH_FILENAME,
+    gcj02_to_wgs84,
+    load_workbench,
+    locate_cell,
+    static_asset_path,
+)
 from utils.parsers import parse_finite_number
+
+NEUTRAL_SPATIAL_DEFAULTS = {
+    'green_space_ratio': 0.10,
+    'heat_island_index': 0.50,
+    'medical_accessibility': 0.60,
+    'spatial_source': 'neutral_default',
+    'gis_cell_id': None,
+}
+
+
+@lru_cache(maxsize=4)
+def _load_gis_cell_metrics_cached(cells_mtime, wb_mtime):
+    del cells_mtime, wb_mtime
+    metrics_by_id = {}
+    lst_values = []
+    cells_path = static_asset_path(CELLS_GEOJSON_FILENAME)
+    collection = json.loads(cells_path.read_text(encoding='utf-8'))
+    for feature in collection.get('features', []):
+        props = feature.get('properties') or {}
+        if props.get('feature_type') != 'modis_cell':
+            continue
+        cell_id = props.get('cell_id')
+        if not cell_id:
+            continue
+        lst_mean = parse_finite_number(props.get('q3_lst_c_mean'))
+        if lst_mean is not None:
+            lst_values.append(lst_mean)
+        metrics_by_id[cell_id] = {
+            'tree_cover_pct': parse_finite_number(props.get('tree_cover_pct')),
+            'built_up_pct': parse_finite_number(props.get('built_up_pct')),
+            'q3_lst_c_mean': lst_mean,
+            'hazard_pct': None,
+            'facility_km': None,
+        }
+
+    workbench = load_workbench()
+    wb_cells = workbench.get('cells') or {}
+    if isinstance(wb_cells, dict):
+        cell_ids = wb_cells.get('cell_id') or []
+        hazard_pcts = wb_cells.get('hazard_pct') or []
+        facility_kms = wb_cells.get('facility_km') or []
+        for idx, cell_id in enumerate(cell_ids):
+            entry = metrics_by_id.get(cell_id)
+            if entry is None:
+                continue
+            if idx < len(hazard_pcts):
+                entry['hazard_pct'] = parse_finite_number(hazard_pcts[idx])
+            if idx < len(facility_kms):
+                entry['facility_km'] = parse_finite_number(facility_kms[idx])
+
+    lst_min = min(lst_values) if lst_values else None
+    lst_max = max(lst_values) if lst_values else None
+    return metrics_by_id, lst_min, lst_max
+
+
+def _gis_cell_metrics():
+    try:
+        cells_mtime = static_asset_path(CELLS_GEOJSON_FILENAME).stat().st_mtime
+        wb_mtime = static_asset_path(WORKBENCH_FILENAME).stat().st_mtime
+        return _load_gis_cell_metrics_cached(cells_mtime, wb_mtime)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}, None, None
+
+
+def _lookup_gis_spatial_attributes(longitude, latitude, *, is_gcj02=False):
+    lon = parse_finite_number(longitude)
+    lat = parse_finite_number(latitude)
+    if lon is None or lat is None:
+        return dict(NEUTRAL_SPATIAL_DEFAULTS)
+
+    metrics_by_id, lst_min, lst_max = _gis_cell_metrics()
+    if not metrics_by_id:
+        return dict(NEUTRAL_SPATIAL_DEFAULTS)
+
+    cell_id = None
+    try:
+        if is_gcj02:
+            w_lon, w_lat = gcj02_to_wgs84(lon, lat)
+            cell_id = locate_cell(w_lon, w_lat)
+            if cell_id is None:
+                cell_id = locate_cell(lon, lat)
+        else:
+            cell_id = locate_cell(lon, lat)
+            if cell_id is None:
+                w_lon, w_lat = gcj02_to_wgs84(lon, lat)
+                cell_id = locate_cell(w_lon, w_lat)
+    except (OSError, ValueError, KeyError, TypeError):
+        return dict(NEUTRAL_SPATIAL_DEFAULTS)
+
+    entry = metrics_by_id.get(cell_id) if cell_id else None
+    if entry is None:
+        return dict(NEUTRAL_SPATIAL_DEFAULTS)
+
+    tree_pct = entry.get('tree_cover_pct')
+    green_space = (
+        round(float(np.clip(tree_pct / 100.0, 0.0, 1.0)), 4)
+        if tree_pct is not None else NEUTRAL_SPATIAL_DEFAULTS['green_space_ratio']
+    )
+
+    hazard_pct = entry.get('hazard_pct')
+    lst_mean = entry.get('q3_lst_c_mean')
+    built_pct = entry.get('built_up_pct')
+    if hazard_pct is not None:
+        heat_island = round(float(np.clip(hazard_pct / 100.0, 0.0, 1.0)), 4)
+    elif lst_mean is not None and lst_min is not None and lst_max is not None and lst_max > lst_min:
+        heat_island = round(float(np.clip((lst_mean - lst_min) / (lst_max - lst_min), 0.0, 1.0)), 4)
+    elif built_pct is not None:
+        heat_island = round(float(np.clip(built_pct / 100.0, 0.0, 1.0)), 4)
+    else:
+        heat_island = NEUTRAL_SPATIAL_DEFAULTS['heat_island_index']
+
+    facility_km = entry.get('facility_km')
+    medical_access = (
+        round(float(np.clip(1.0 - facility_km / 15.0, 0.1, 1.0)), 4)
+        if facility_km is not None else NEUTRAL_SPATIAL_DEFAULTS['medical_accessibility']
+    )
+
+    return {
+        'green_space_ratio': green_space,
+        'heat_island_index': heat_island,
+        'medical_accessibility': medical_access,
+        'spatial_source': 'gis_1km_grid',
+        'gis_cell_id': cell_id,
+    }
 
 
 class CommunityRiskService:
@@ -36,7 +169,7 @@ class CommunityRiskService:
         # 风险分数归一化参数（使用“超额风险”避免全量顶格）
         self.excess_score_efold = self._read_float_env(
             'COMMUNITY_RISK_EXCESS_EFOLD',
-            default=10.0,
+            default=1.2,
             min_value=0.1
         )
         self.baseline_visit_rate = self._read_float_env(
@@ -66,9 +199,6 @@ class CommunityRiskService:
             'heat_island_index': 0.5,   # 热岛效应权重
             'medical_accessibility': -0.3  # 医疗可达性权重（负向）
         }
-        
-        # 社区敏感性参数（v_c）
-        self.community_sensitivity = {}
         
         self._profiles = None
         self._profile_status = None
@@ -107,31 +237,6 @@ class CommunityRiskService:
         if min_value is not None:
             value = max(float(min_value), value)
         return value
-
-    @staticmethod
-    def _stable_unit_value(community_name, field_name):
-        """按社区标识生成稳定的 0-1 数值，避免进程重启后代理值漂移。"""
-        seed = f'{community_name or "未命名社区"}:{field_name}'.encode('utf-8')
-        digest = hashlib.sha256(seed).digest()
-        return int.from_bytes(digest[:8], byteorder='big') / float((1 << 64) - 1)
-
-    def _stable_proxy_profile(self, community_name):
-        """生成窄范围、中性且可复现的社区代理字段。
-
-        这些值只用于真实字段缺失时维持页面与计算链可用，不能视为实测数据。
-        各范围围绕现有中性默认值轻微变化，既保留社区区分，也避免代理值主导风险排序。
-        """
-        def around(field_name, center, half_width, digits=4):
-            unit = self._stable_unit_value(community_name, field_name)
-            return round(center + (unit - 0.5) * half_width * 2.0, digits)
-
-        return {
-            'latitude': around('latitude', 29.35, 0.035, digits=6),
-            'longitude': around('longitude', 116.37, 0.035, digits=6),
-            'green_space_ratio': around('green_space_ratio', 0.10, 0.02),
-            'heat_island_index': around('heat_island_index', 0.50, 0.05),
-            'medical_accessibility': around('medical_accessibility', 0.60, 0.05),
-        }
 
     def _estimate_baseline_visits(self, population):
         """按人口估算社区日基线门诊，替代固定常数。"""
@@ -321,34 +426,43 @@ class CommunityRiskService:
 
     def _profile_from_row(self, comm):
         population = comm.population or 100
-        proxy = self._stable_proxy_profile(comm.name)
+        longitude = comm.longitude
+        latitude = comm.latitude
+        is_gcj02 = False
+        if longitude is None or latitude is None:
+            coords = COMMUNITY_COORDS_GCJ.get(comm.name)
+            if coords and len(coords) == 2:
+                longitude, latitude = coords[0], coords[1]
+                is_gcj02 = True
+        spatial = _lookup_gis_spatial_attributes(longitude, latitude, is_gcj02=is_gcj02)
         return {
             'id': comm.id,
             'name': comm.name,
             'location': comm.location,
-            'latitude': comm.latitude if comm.latitude is not None else proxy['latitude'],
-            'longitude': comm.longitude if comm.longitude is not None else proxy['longitude'],
+            'latitude': latitude,
+            'longitude': longitude,
             'population': population,
             'elderly_ratio': comm.elderly_ratio or 0.2,
             'chronic_disease_ratio': comm.chronic_disease_ratio or 0.15,
             'vulnerability_index': comm.vulnerability_index,
             'risk_level': comm.risk_level,
-
-            # 数据库尚无这些实测字段，暂用稳定中性代理；接入真实数据后应直接替换。
-            'green_space_ratio': proxy['green_space_ratio'],
-            'heat_island_index': proxy['heat_island_index'],
-            'medical_accessibility': proxy['medical_accessibility'],
+            'green_space_ratio': spatial['green_space_ratio'],
+            'heat_island_index': spatial['heat_island_index'],
+            'medical_accessibility': spatial['medical_accessibility'],
+            'spatial_source': spatial['spatial_source'],
+            'gis_cell_id': spatial['gis_cell_id'],
             'baseline_visits': self._estimate_baseline_visits(population)
         }
 
     def _setup_default_communities(self):
         """设置默认社区配置"""
-        coords_map = {}
+        coords_map = dict(COMMUNITY_COORDS_GCJ)
         if has_app_context():
             try:
-                coords_map = current_app.config.get('COMMUNITY_COORDS_GCJ') or {}
+                app_coords = current_app.config.get('COMMUNITY_COORDS_GCJ') or {}
+                coords_map.update(app_coords)
             except Exception:
-                coords_map = {}
+                pass
 
         default_communities = [
             {'name': '牛家垄周村', 'population': 132, 'elderly_ratio': 0.67, 'chronic_disease_ratio': 0.1},
@@ -362,14 +476,12 @@ class CommunityRiskService:
         ]
         
         for i, comm in enumerate(default_communities):
-            coords = coords_map.get(comm['name']) if coords_map else None
-            proxy = self._stable_proxy_profile(comm['name'])
+            coords = coords_map.get(comm['name'])
             if coords and len(coords) == 2:
                 longitude, latitude = coords[0], coords[1]
             else:
-                # 坐标缺失时使用按社区标识固定的都昌县附近坐标，避免每次启动位置变化。
-                latitude = proxy['latitude']
-                longitude = proxy['longitude']
+                longitude, latitude = None, None
+            spatial = _lookup_gis_spatial_attributes(longitude, latitude, is_gcj02=True)
             self._profiles[comm['name']] = {
                 'id': i + 1,
                 'name': comm['name'],
@@ -379,10 +491,11 @@ class CommunityRiskService:
                 'population': comm['population'],
                 'elderly_ratio': comm['elderly_ratio'],
                 'chronic_disease_ratio': comm['chronic_disease_ratio'],
-                # 以下字段为稳定中性代理，不能替代社区实测绿地、热岛和医疗可达性数据。
-                'green_space_ratio': proxy['green_space_ratio'],
-                'heat_island_index': proxy['heat_island_index'],
-                'medical_accessibility': proxy['medical_accessibility'],
+                'green_space_ratio': spatial['green_space_ratio'],
+                'heat_island_index': spatial['heat_island_index'],
+                'medical_accessibility': spatial['medical_accessibility'],
+                'spatial_source': spatial['spatial_source'],
+                'gis_cell_id': spatial['gis_cell_id'],
                 'baseline_visits': self._estimate_baseline_visits(comm['population'])
             }
     
@@ -478,24 +591,27 @@ class CommunityRiskService:
             weather_rr = 1.0
         weather_rr = max(0.01, weather_rr)
 
-        # 计算风险得分（总量）与超额风险（天气导致增量）
+        # 计算风险得分（总量）、人均超额风险强度（与人口规模解耦）与预期额外就诊人次
         risk_score = weather_rr * vi * baseline_rate
-        excess_risk_score = max(weather_rr - 1.0, 0.0) * vi * baseline_rate
+        excess_intensity = max(weather_rr - 1.0, 0.0) * vi
+        expected_excess_visits = excess_intensity * baseline_rate
 
-        # 标准化到0-100（超额风险映射，保留跨天可比性）
-        normalized_score = self._normalize_excess_risk(excess_risk_score)
+        # 标准化到0-100（按人均超额风险强度映射，避免小村天然低分、大村顶格）
+        normalized_score = self._normalize_excess_risk(excess_intensity)
 
         # 保留本次计算使用的原始浮点值，供 API 使用者独立回算。
         # 页面展示时可以四舍五入，计算对象本身不做提前截断。
         hazard_formula = {
             'expression': (
-                'Excess=max(WeatherRR-1,0)×VI×BaselineVisits; '
-                'Hazard=clip((1-exp(-Excess/Efold))×100,0,100)'
+                'Intensity=max(WeatherRR-1,0)×VI; '
+                'Hazard=clip((1-exp(-Intensity/Efold))×100,0,100); '
+                'ExcessVisits=Intensity×BaselineVisits'
             ),
             'weather_rr': weather_rr,
             'vi': vi,
             'baseline_visits': baseline_rate,
-            'excess': excess_risk_score,
+            'excess_intensity': excess_intensity,
+            'excess': expected_excess_visits,
             'efold': self.excess_score_efold,
             'hazard': normalized_score,
         }
@@ -510,7 +626,7 @@ class CommunityRiskService:
         else:
             risk_level = '低风险'
             color = 'success'
-        
+
         return {
             'community': community_name,
             'risk_score': round(risk_score, 2),
@@ -521,13 +637,17 @@ class CommunityRiskService:
                 'weather_rr': round(weather_rr, 3),
                 'vulnerability_index': vi,
                 'baseline_rate': baseline_rate,
-                'excess_risk_score': round(excess_risk_score, 2)
+                'excess_intensity': round(excess_intensity, 3),
+                'excess_risk_score': round(expected_excess_visits, 2)
             },
             'hazard_formula': hazard_formula,
             'vi_details': vi_result,
             'population': profile.get('population', 0),
             'elderly_ratio': profile.get('elderly_ratio', 0),
-            'expected_excess_visits': round(excess_risk_score, 1)
+            'chronic_disease_ratio': profile.get('chronic_disease_ratio', 0),
+            'spatial_source': profile.get('spatial_source', 'neutral_default'),
+            'gis_cell_id': profile.get('gis_cell_id'),
+            'expected_excess_visits': round(expected_excess_visits, 1)
         }
     
     def generate_community_risk_map(self, weather_data, target_date=None, window_days=DEFAULT_WINDOW_DAYS, disease_filter='', community_scope=None):
@@ -575,11 +695,13 @@ class CommunityRiskService:
             if community_scope is not None and name not in community_scope:
                 continue
             risk = self.calculate_community_risk_score(name, macro_rr, target_date)
-            risk['latitude'] = profile.get('latitude', 29.35)
-            risk['longitude'] = profile.get('longitude', 116.37)
-            risk['green_space_ratio'] = profile.get('green_space_ratio', 0.1)
-            risk['heat_island_index'] = profile.get('heat_island_index', 0.5)
-            risk['medical_accessibility'] = profile.get('medical_accessibility', 0.6)
+            risk['latitude'] = profile.get('latitude')
+            risk['longitude'] = profile.get('longitude')
+            risk['green_space_ratio'] = profile.get('green_space_ratio', NEUTRAL_SPATIAL_DEFAULTS['green_space_ratio'])
+            risk['heat_island_index'] = profile.get('heat_island_index', NEUTRAL_SPATIAL_DEFAULTS['heat_island_index'])
+            risk['medical_accessibility'] = profile.get('medical_accessibility', NEUTRAL_SPATIAL_DEFAULTS['medical_accessibility'])
+            risk['spatial_source'] = profile.get('spatial_source', NEUTRAL_SPATIAL_DEFAULTS['spatial_source'])
+            risk['gis_cell_id'] = profile.get('gis_cell_id')
             community_risks.append(risk)
 
         if not community_risks:
@@ -670,6 +792,15 @@ class CommunityRiskService:
         sensitivity_pct = percentile_ranks(sensitivity_raw)
         exposure_pct = percentile_ranks(exposure_raw)
         adaptive_gap_pct = percentile_ranks(adaptive_gap_raw)
+        spatial_uniform = (
+            len(set(exposure_raw.values())) <= 1
+            and len(set(adaptive_gap_raw.values())) <= 1
+        )
+        svi_weights = (
+            {'sensitivity': 1.0, 'exposure': 0.0, 'adaptive_gap': 0.0}
+            if spatial_uniform
+            else {'sensitivity': 0.40, 'exposure': 0.25, 'adaptive_gap': 0.35}
+        )
 
         # 6) 风险综合：天气危险度 + 脆弱性 + 历史负担
         matrix_impact_levels = ['low', 'medium', 'high', 'very_high']
@@ -685,21 +816,23 @@ class CommunityRiskService:
             name = item['community']
             item.update(history.by_community[name])
             svi_percentile = (
-                0.40 * sensitivity_pct.get(name, 0.0)
-                + 0.25 * exposure_pct.get(name, 0.0)
-                + 0.35 * adaptive_gap_pct.get(name, 0.0)
+                svi_weights['sensitivity'] * sensitivity_pct.get(name, 0.0)
+                + svi_weights['exposure'] * exposure_pct.get(name, 0.0)
+                + svi_weights['adaptive_gap'] * adaptive_gap_pct.get(name, 0.0)
             )
             hazard_pct = float(item.get('normalized_score') or 0.0)
             burden = item['burden_percentile']
             if history.available:
                 risk_weights = {'weather': 0.45, 'svi': 0.35, 'burden': 0.20}
-                uncertainty_penalty = (
-                    0.93 if float(item.get('uncertainty_index') or 0.0) >= 70 else 1.0
-                )
             else:
                 # 历史分量缺失时，把可用权重 0.45/0.35 重新归一化到总和 1。
                 risk_weights = {'weather': 0.5625, 'svi': 0.4375, 'burden': 0.0}
-                uncertainty_penalty = 1.0
+            # 不再用 0.93 折减高不确定性小社区风险分，改为显式标记供核查。
+            uncertainty_penalty = 1.0
+            high_uncertainty_flag = bool(
+                item.get('uncertainty_index') is not None
+                and float(item['uncertainty_index']) >= 70
+            )
 
             weather_contribution = risk_weights['weather'] * hazard_pct
             svi_contribution = risk_weights['svi'] * svi_percentile
@@ -738,6 +871,8 @@ class CommunityRiskService:
             item['burden_percentile'] = round(float(burden), 1) if burden is not None else None
             item['weather_hazard_score'] = round(hazard_pct, 1)
             item['uncertainty_penalty'] = uncertainty_penalty
+            item['high_uncertainty_flag'] = high_uncertainty_flag
+            item['svi_weights'] = svi_weights
             item['risk_weights'] = risk_weights
             item['risk_contributions'] = {
                 'weather': round(weather_contribution, 2),
@@ -768,10 +903,14 @@ class CommunityRiskService:
         for row in rankings:
             feature = {
                 'type': 'Feature',
-                'geometry': {
-                    'type': 'Point',
-                    'coordinates': [row['longitude'], row['latitude']]
-                },
+                'geometry': (
+                    {
+                        'type': 'Point',
+                        'coordinates': [row['longitude'], row['latitude']]
+                    }
+                    if row.get('longitude') is not None and row.get('latitude') is not None
+                    else None
+                ),
                 'properties': {
                     'name': row['community'],
                     'risk_score': row['normalized_score'],
@@ -787,12 +926,16 @@ class CommunityRiskService:
                     'historical_component_available': row.get('historical_component_available', False),
                     'burden_percentile': row.get('burden_percentile'),
                     'uncertainty_penalty': row.get('uncertainty_penalty', 1.0),
+                    'high_uncertainty_flag': row.get('high_uncertainty_flag', False),
+                    'spatial_source': row.get('spatial_source', NEUTRAL_SPATIAL_DEFAULTS['spatial_source']),
+                    'gis_cell_id': row.get('gis_cell_id'),
                     'risk_weights': row.get('risk_weights', {}),
                     'risk_contributions': row.get('risk_contributions', {}),
                     'hazard_formula': row.get('hazard_formula', {}),
                     'heatrisk_level': row.get('heatrisk_level', 0),
                     'uncertainty_index': row.get('uncertainty_index'),
-                    'hotspot_category': row.get('hotspot_category', '数据不足')
+                    'hotspot_category': row.get('hotspot_category', '数据不足'),
+                    'hotspot_q': row.get('hotspot_q')
                 }
             }
             geojson_features.append(feature)
@@ -828,7 +971,11 @@ class CommunityRiskService:
                 for row in rankings
             ],
             'hotspot': [
-                {'community': row['community'], 'category': row.get('hotspot_category', '数据不足')}
+                {
+                    'community': row['community'],
+                    'category': row.get('hotspot_category', '数据不足'),
+                    'q_value': row.get('hotspot_q')
+                }
                 for row in rankings
             ]
         }
@@ -912,7 +1059,10 @@ class CommunityRiskService:
                 'svi_percentile': round(float(row.get('svi_percentile') or 0.0), 1),
                 'risk_index': round(float(row.get('risk_index') or 0.0), 1),
                 'heatrisk_level': int(row.get('heatrisk_level') or 0),
-                'uncertainty_index': round(float(row.get('uncertainty_index') or 0.0), 1),
+                'uncertainty_index': (
+                    round(float(row['uncertainty_index']), 1)
+                    if row.get('uncertainty_index') is not None else None
+                ),
                 'recommended_action': action
             })
         equity_priority_count = len(priority_rows)
@@ -939,6 +1089,10 @@ class CommunityRiskService:
                     'historical_component_available': row.get('historical_component_available', False),
                     'burden_percentile': row.get('burden_percentile'),
                     'uncertainty_penalty': row.get('uncertainty_penalty', 1.0),
+                    'high_uncertainty_flag': row.get('high_uncertainty_flag', False),
+                    'spatial_source': row.get('spatial_source', NEUTRAL_SPATIAL_DEFAULTS['spatial_source']),
+                    'gis_cell_id': row.get('gis_cell_id'),
+                    'svi_weights': row.get('svi_weights', {}),
                     'risk_weights': row.get('risk_weights', {}),
                     'risk_contributions': row.get('risk_contributions', {}),
                     'hazard_formula': row.get('hazard_formula', {}),
@@ -959,6 +1113,7 @@ class CommunityRiskService:
                     'hotspot_category': row.get('hotspot_category', '数据不足'),
                     'hotspot_z': row.get('hotspot_z'),
                     'hotspot_p': row.get('hotspot_p'),
+                    'hotspot_q': row.get('hotspot_q'),
                     'impact_bucket': row.get('impact_bucket', 'low'),
                     'likelihood_bucket': row.get('likelihood_bucket', 'low'),
                     'matrix_score': row.get('matrix_score', 1),
@@ -1004,25 +1159,30 @@ class CommunityRiskService:
             },
             'methodology': [
                 (
-                    '天气危险度上游公式：Excess=max(Weather RR-1, 0)×VI×BaselineVisits；'
-                    'Hazard=clip((1-exp(-Excess/Efold))×100, 0, 100)。'
-                    '每个社区的本次输入与结果在地图弹窗中展示。'
+                    '天气危险度上游公式：Intensity=max(Weather RR-1, 0)×VI；'
+                    'Hazard=clip((1-exp(-Intensity/Efold))×100, 0, 100)；'
+                    'ExcessVisits=Intensity×BaselineVisits。'
+                    '危险度按人均超额强度计算，与人口规模解耦；默认 Efold=1.2。'
                 ),
                 (
-                    '社区风险=天气危险度(45%)+SVI-like脆弱性(35%)+历史负担(20%)，'
-                    '并对高不确定性样本执行惩罚。'
+                    '社区风险=天气危险度(45%)+SVI-like脆弱性(35%)+历史负担(20%)；'
+                    '高不确定性样本不再乘以折减系数，改为标记 high_uncertainty_flag 提示人工核查。'
                     if history.available else
                     '本次没有可匹配的历史病例分量；社区风险使用天气危险度(56.25%)+'
                     'SVI-like脆弱性(43.75%)，不使用历史不确定性惩罚。'
                 ),
                 (
-                    '历史负担采用门诊记录 O/E + 95%CI，并使用经验贝叶斯平滑抑制小样本波动。'
+                    '空间属性优先按坐标匹配都昌县 1km MODIS/工作台网格，未命中时使用固定中性常量；'
+                    '当所有社区暴露与适应缺口相同时，SVI 权重自动归一到敏感性主题。'
+                ),
+                (
+                    '历史负担采用门诊记录 O/E + Byar Poisson 95%CI，并使用 Marshall/Clayton-Kaldor 矩估计经验贝叶斯平滑。'
                     if history.available else
                     '门诊记录 O/E、95%CI、平滑 O/E、P(O/E>1)、历史负担与不确定性保持为空，等待可匹配病例数据。'
                 ),
-                '有历史分量时同时展示 CI 宽度与 P(O/E>1) 概率，避免仅给单点值。',
+                '有历史分量时同时展示 CI 宽度与 P(O/E>1) 概率，零观察采用 Gamma(1,1) 后验上界。',
                 (
-                    '空间热点采用 Getis-Ord Gi* 思路给出显著性分级（95%/99%）。'
+                    '空间热点采用 Getis-Ord Gi* 并经 Benjamini-Hochberg FDR 校正（q≤0.05/0.01）。'
                     if history.available else
                     '历史病例分量缺失时不计算空间热点显著性，相关字段显示数据不足。'
                 ),
@@ -1094,24 +1254,6 @@ class CommunityRiskService:
             })
         
         return suggestions
-    
-    def update_community_sensitivity(self, community_name, heat_sensitivity=None, cold_sensitivity=None):
-        """
-        更新社区天气敏感性参数 (v_c)
-        
-        这是模型中的关键参数，表示社区对高温/寒冷的额外敏感性
-        """
-        if community_name not in self.community_sensitivity:
-            self.community_sensitivity[community_name] = {
-                'heat_sensitivity': 1.0,
-                'cold_sensitivity': 1.0
-            }
-        
-        if heat_sensitivity is not None:
-            self.community_sensitivity[community_name]['heat_sensitivity'] = heat_sensitivity
-        
-        if cold_sensitivity is not None:
-            self.community_sensitivity[community_name]['cold_sensitivity'] = cold_sensitivity
     
     def get_community_profile(self, community_name):
         """按名称获取一个档案，已加载全表时复用同一批数据。"""

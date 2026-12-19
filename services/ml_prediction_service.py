@@ -10,7 +10,7 @@ import os
 import threading
 from core.time_utils import now_local
 from services.model_features import AGE_GROUP_NAMES, SEASON_NAMES, season_code
-from utils.parsers import numeric_age_group
+from utils.parsers import numeric_age_group, parse_finite_number
 
 logger = logging.getLogger(__name__)
 
@@ -67,10 +67,13 @@ class MLPredictionService:
         self.disease_weather_sensitivity = {
             '上呼吸道疾病': {'low_temp': 1.5, 'high_humidity': 1.2, 'low_humidity': 1.3},
             '支气管炎': {'low_temp': 1.4, 'high_humidity': 1.3},
+            '急性支气管炎': {'low_temp': 1.4, 'high_humidity': 1.3},
             '肺气肿': {'low_temp': 1.6, 'low_humidity': 1.2},
+            '阻塞性肺气肿': {'low_temp': 1.6, 'low_humidity': 1.2},
             '高血压': {'low_temp': 1.4, 'high_temp': 1.3, 'temp_change': 1.5},
             '胃肠炎': {'high_temp': 1.4, 'high_humidity': 1.3},
             '慢性胃炎': {'high_temp': 1.2, 'stress': 1.3},
+            '慢性胃窦炎': {'high_temp': 1.2, 'stress': 1.3},
             '心血管疾病': {'low_temp': 1.5, 'high_temp': 1.4, 'temp_change': 1.6}
         }
         
@@ -122,18 +125,89 @@ class MLPredictionService:
             self.model_info['error'] = str(e)
             self.model_loaded = False
     
+    def _normalize_wind_speed_ms(self, weather_info):
+        """将风速统一转换为 m/s（兼容 QWeather/Open-Meteo km/h 字段）。"""
+        default_wind = self.weather_defaults['wind_speed']
+        if not isinstance(weather_info, dict):
+            return default_wind
+        explicit_ms = parse_finite_number(weather_info.get('wind_speed_ms'))
+        if explicit_ms is not None:
+            return max(0.0, explicit_ms)
+        raw_wind = parse_finite_number(weather_info.get('wind_speed'))
+        if raw_wind is None:
+            return default_wind
+        unit = str(weather_info.get('wind_speed_unit') or '').strip().lower()
+        source = str(weather_info.get('data_source') or '').strip()
+        if unit == 'km/h' or (source in {'QWeather', 'Open-Meteo'} and unit != 'm/s'):
+            raw_wind /= 3.6
+        return max(0.0, raw_wind)
+
+    def _extract_weather_scalars(self, weather_info):
+        """统一解析天气数值，避免 0°C 等合法值被 or 默认值覆盖。"""
+        info = weather_info if isinstance(weather_info, dict) else {}
+        tmean = parse_finite_number(info.get('tmean'))
+        if tmean is None:
+            tmean = parse_finite_number(info.get('temperature'))
+        if tmean is None:
+            tmean = self.weather_defaults['tmean']
+        tmin = parse_finite_number(info.get('tmin'))
+        if tmin is None:
+            tmin = parse_finite_number(info.get('temperature_min'))
+        if tmin is None:
+            tmin = tmean - 5.0 if weather_info else self.weather_defaults['tmin']
+        tmax = parse_finite_number(info.get('tmax'))
+        if tmax is None:
+            tmax = parse_finite_number(info.get('temperature_max'))
+        if tmax is None:
+            tmax = tmean + 5.0 if weather_info else self.weather_defaults['tmax']
+        humidity = parse_finite_number(info.get('humidity'))
+        if humidity is None:
+            humidity = self.weather_defaults['humidity']
+        wind_speed = self._normalize_wind_speed_ms(weather_info)
+        precipitation = parse_finite_number(info.get('precipitation'))
+        if precipitation is None:
+            precipitation = self.weather_defaults['precipitation']
+        aqi = parse_finite_number(info.get('aqi'))
+        if aqi is None:
+            aqi = 50.0
+        feels_like = parse_finite_number(info.get('feels_like'))
+        if feels_like is None:
+            feels_like = (
+                self._calculate_feels_like(tmean, humidity, wind_speed)
+                if weather_info else self.weather_defaults['feels_like']
+            )
+        return {
+            'tmean': float(tmean),
+            'tmin': float(tmin),
+            'tmax': float(tmax),
+            'feels_like': float(feels_like),
+            'humidity': float(humidity),
+            'wind_speed': float(wind_speed),
+            'precipitation': float(precipitation),
+            'aqi': float(aqi),
+        }
+
     def _calculate_feels_like(self, temp, humidity, wind_speed):
-        """计算体感温度"""
-        # 简化的体感温度计算
-        if temp <= 10:
-            # 风寒指数 (适用于低温)
-            feels_like = 13.12 + 0.6215 * temp - 11.37 * (wind_speed ** 0.16) + 0.3965 * temp * (wind_speed ** 0.16)
-        elif temp >= 27:
-            # 热指数 (适用于高温)
-            feels_like = temp + 0.33 * (humidity / 100.0 * 6.105 * np.exp(17.27 * temp / (237.7 + temp))) - 4.0
-        else:
-            feels_like = temp
-        return feels_like
+        """计算体感温度（wind_speed 单位为 m/s）。"""
+        temp = float(temp)
+        humidity = float(humidity)
+        wind_ms = max(0.0, float(wind_speed))
+        wind_kmh = wind_ms * 3.6
+        if temp <= 10.0:
+            # 加拿大风寒指数仅在风速 ≥ 4.8 km/h 时适用，静风保持实际气温。
+            if wind_kmh < 4.8:
+                return temp
+            return (
+                13.12
+                + 0.6215 * temp
+                - 11.37 * (wind_kmh ** 0.16)
+                + 0.3965 * temp * (wind_kmh ** 0.16)
+            )
+        if temp >= 27.0:
+            # Steadman 体感温度（含风速散热项）。
+            vapor_pressure = (humidity / 100.0) * 6.105 * np.exp(17.27 * temp / (237.7 + temp))
+            return temp + 0.33 * vapor_pressure - 0.70 * wind_ms - 4.0
+        return temp
     
     def predict_disease_risk(self, user_info, weather_info=None):
         """
@@ -162,56 +236,40 @@ class MLPredictionService:
             age = user_info.get('age', 40)
             gender = user_info.get('gender', '男')
             
-            # 时间特征
+            # 时间特征（优先显式小时，否则夜间请求回退到常规门诊时段 10 点）
             now = now_local()
-            month = int(weather_info.get('month', now.month)) if weather_info else now.month
+            raw_month = parse_finite_number(weather_info.get('month')) if isinstance(weather_info, dict) else None
+            month = int(min(12, max(1, raw_month))) if raw_month is not None else now.month
             weekday = now.weekday()
-            hour = now.hour
+            raw_hour = parse_finite_number(weather_info.get('hour')) if isinstance(weather_info, dict) else None
+            if raw_hour is not None:
+                hour = int(min(23, max(0, raw_hour)))
+            else:
+                hour = now.hour if 8 <= now.hour <= 17 else 10
             
             # 计算派生特征
             season = season_code(month)
             age_group = numeric_age_group(age)
             gender_code = 1 if gender in ['男', '男性'] else 0
             
-            # 提取天气特征
-            if weather_info:
-                # 温度 - 支持多种参数名
-                tmean = weather_info.get('tmean', weather_info.get('temperature', self.weather_defaults['tmean']))
-                tmin = weather_info.get('tmin', weather_info.get('temperature_min', tmean - 5))
-                tmax = weather_info.get('tmax', weather_info.get('temperature_max', tmean + 5))
-                
-                # 湿度
-                humidity = weather_info.get('humidity', self.weather_defaults['humidity'])
-                
-                # 风速
-                wind_speed = weather_info.get('wind_speed', self.weather_defaults['wind_speed'])
-                
-                # 体感温度 - 如果没提供则计算
-                feels_like = weather_info.get('feels_like')
-                if feels_like is None:
-                    feels_like = self._calculate_feels_like(tmean, humidity, wind_speed)
-                
-                # 降水量
-                precipitation = weather_info.get('precipitation', self.weather_defaults['precipitation'])
-
-                # 日照时长（统一为秒）
-                sunshine_hours = self._normalize_sunshine_seconds(weather_info)
-            else:
-                tmean = self.weather_defaults['tmean']
-                tmin = self.weather_defaults['tmin']
-                tmax = self.weather_defaults['tmax']
-                feels_like = self.weather_defaults['feels_like']
-                humidity = self.weather_defaults['humidity']
-                wind_speed = self.weather_defaults['wind_speed']
-                precipitation = self.weather_defaults['precipitation']
-                sunshine_hours = self._normalize_sunshine_seconds(None)
+            # 统一提取天气特征
+            scalars = self._extract_weather_scalars(weather_info)
+            tmean = scalars['tmean']
+            tmin = scalars['tmin']
+            tmax = scalars['tmax']
+            feels_like = scalars['feels_like']
+            humidity = scalars['humidity']
+            wind_speed = scalars['wind_speed']
+            precipitation = scalars['precipitation']
+            sunshine_hours = self._normalize_sunshine_seconds(weather_info)
             
             # 检查模型特征列
             feature_cols = self.model_info.get('feature_cols', [])
+            has_weather_features = 'tmean' in feature_cols
             
             # 根据模型配置构建特征向量
-            if 'tmean' in feature_cols:
-                # 新模型（包含天气特征）
+            if has_weather_features:
+                # 新模型（包含天气特征，不再叠加二次天气倍率）
                 features = np.array([[
                     age, gender_code, month, season, age_group, weekday, hour,
                     tmean, tmin, tmax, feels_like, humidity,
@@ -226,21 +284,27 @@ class MLPredictionService:
             
             # 预测概率
             probabilities = self.model.predict_proba(features_scaled)[0]
-            
-            # 获取所有疾病的预测概率
-            predictions = []
-            for idx, prob in enumerate(probabilities):
-                disease_name = self.label_encoder.classes_[idx]
-                
-                # 应用天气敏感度调整
-                adjusted_prob = self._adjust_probability_by_weather(
-                    disease_name, prob, weather_info
+            raw_probs = [float(p) for p in probabilities]
+            if has_weather_features:
+                adjusted_probs = raw_probs
+            else:
+                unnorm_probs = [
+                    float(self._adjust_probability_by_weather(self.label_encoder.classes_[idx], p, scalars))
+                    for idx, p in enumerate(raw_probs)
+                ]
+                total_prob = sum(unnorm_probs)
+                adjusted_probs = (
+                    [p / total_prob for p in unnorm_probs]
+                    if total_prob > 0 else raw_probs
                 )
-                original_prob = float(prob)
+            
+            # 获取所有疾病的预测概率（各类别之和归一为 1）
+            predictions = []
+            for idx, (original_prob, adjusted_prob) in enumerate(zip(raw_probs, adjusted_probs, strict=True)):
+                disease_name = self.label_encoder.classes_[idx]
                 applied_multiplier = (
-                    float(adjusted_prob) / original_prob
-                    if original_prob > 0
-                    else 1.0
+                    1.0 if has_weather_features
+                    else (adjusted_prob / original_prob if original_prob > 0 else 1.0)
                 )
 
                 predictions.append({
@@ -248,7 +312,6 @@ class MLPredictionService:
                     'probability': float(adjusted_prob),
                     'percentage': f"{adjusted_prob*100:.1f}%",
                     'original_probability': original_prob,
-                    # 天气调整后各类别没有再次归一化，所以页面按关注分展示。
                     'weather_multiplier': round(applied_multiplier, 4),
                     'weather_adjusted_score': round(float(adjusted_prob) * 100.0, 2),
                 })
@@ -286,8 +349,8 @@ class MLPredictionService:
             triggered_rules = []
             rule_version = None
             try:
-                from services.chronic_risk_service import ChronicRiskService
-                chronic_service = ChronicRiskService()
+                from services.chronic_risk_service import get_chronic_service
+                chronic_service = get_chronic_service()
                 top_disease = predictions[0]['disease'] if predictions else ''
                 disease_type = 'general'
                 if any(k in top_disease for k in ['心', '血压', '冠心', '心力']):
@@ -305,9 +368,9 @@ class MLPredictionService:
                     'chronic_diseases': [],
                     'has_chronic_disease': False,
                     'disease_count': 0,
-                    'aqi': weather_info.get('aqi', 50) if weather_info else 50,
-                    'hot_night': False,
-                    'hot_night_temp': weather_info.get('tmin', 22) if weather_info else 22,
+                    'aqi': scalars['aqi'],
+                    'hot_night': bool(tmin >= 22.0),
+                    'hot_night_temp': tmin,
                     'heat_wave_days': weather_info.get('heat_wave_days', 0) if weather_info else 0,
                     'cold_wave_days': weather_info.get('cold_wave_days', 0) if weather_info else 0
                 }
@@ -367,8 +430,14 @@ class MLPredictionService:
         sensitivity = self.disease_weather_sensitivity[disease]
         adjustment = 1.0
         
-        temp = weather_info.get('tmean', weather_info.get('temperature', 15))
-        humidity = weather_info.get('humidity', 70)
+        temp = parse_finite_number(weather_info.get('tmean'))
+        if temp is None:
+            temp = parse_finite_number(weather_info.get('temperature'))
+        if temp is None:
+            temp = self.weather_defaults['tmean']
+        humidity = parse_finite_number(weather_info.get('humidity'))
+        if humidity is None:
+            humidity = self.weather_defaults['humidity']
         
         # 低温调整
         if 'low_temp' in sensitivity and temp < 10:
@@ -404,31 +473,22 @@ class MLPredictionService:
         elif age < 18:
             risk_score += 8
         
-        # 基于疾病概率的风险
+        # 基于天气敏感疾病的总概率质量（避免用 Top1 集中度代替疾病风险）
         if predictions:
-            top_prob = predictions[0]['probability']
-            risk_score += top_prob * 35
-            
-            # 如果多个疾病概率都较高
-            high_prob_count = sum(1 for p in predictions[:5] if p['probability'] > 0.15)
-            if high_prob_count >= 3:
-                risk_score += 10
+            sensitive_mass = sum(
+                float(p.get('probability', 0.0))
+                for p in predictions
+                if p.get('disease') in self.disease_weather_sensitivity
+            )
+            risk_score += min(35.0, sensitive_mass * 35.0)
         
         # 基于天气的风险
         if weather_info:
-            temp = weather_info.get('tmean') or weather_info.get('temperature') or 20
-            humidity = weather_info.get('humidity') or 70
-            aqi = weather_info.get('aqi') or 50
-            wind_speed = weather_info.get('wind_speed') or 2.5
-            
-            # 确保数值类型
-            try:
-                temp = float(temp)
-                humidity = float(humidity)
-                aqi = float(aqi)
-                wind_speed = float(wind_speed)
-            except (TypeError, ValueError):
-                temp, humidity, aqi, wind_speed = 20, 70, 50, 2.5
+            scalars = self._extract_weather_scalars(weather_info)
+            temp = scalars['tmean']
+            humidity = scalars['humidity']
+            aqi = scalars['aqi']
+            wind_speed = scalars['wind_speed']
             
             # 极端温度
             if temp < 0 or temp > 38:
@@ -469,23 +529,12 @@ class MLPredictionService:
             factors.append(f'年龄({age}岁)为儿童，免疫系统发育中')
         
         if weather_info:
-            temp = weather_info.get('tmean') or weather_info.get('temperature') or 20
-            humidity = weather_info.get('humidity') or 70
-            aqi = weather_info.get('aqi') or 50
-            wind_speed = weather_info.get('wind_speed') or 2.5
-            feels_like = weather_info.get('feels_like')
-            if feels_like is None:
-                feels_like = temp  # 默认使用实际温度
-            
-            # 确保数值类型
-            try:
-                temp = float(temp)
-                humidity = float(humidity)
-                aqi = float(aqi)
-                wind_speed = float(wind_speed)
-                feels_like = float(feels_like)
-            except (TypeError, ValueError):
-                temp, humidity, aqi, wind_speed, feels_like = 20, 70, 50, 2.5, 20
+            scalars = self._extract_weather_scalars(weather_info)
+            temp = scalars['tmean']
+            humidity = scalars['humidity']
+            aqi = scalars['aqi']
+            wind_speed = scalars['wind_speed']
+            feels_like = scalars['feels_like']
             
             # 温度因素
             if temp < 5:
@@ -534,17 +583,10 @@ class MLPredictionService:
         impact_score = 0
         impacts = []
         
-        temp = weather_info.get('tmean') or weather_info.get('temperature') or 20
-        humidity = weather_info.get('humidity') or 70
-        aqi = weather_info.get('aqi') or 50
-        
-        # 确保数值类型
-        try:
-            temp = float(temp)
-            humidity = float(humidity)
-            aqi = float(aqi)
-        except (TypeError, ValueError):
-            temp, humidity, aqi = 20, 70, 50
+        scalars = self._extract_weather_scalars(weather_info)
+        temp = scalars['tmean']
+        humidity = scalars['humidity']
+        aqi = scalars['aqi']
         
         # 温度影响
         if temp < 5 or temp > 35:
@@ -614,10 +656,11 @@ class MLPredictionService:
             })
         
         if weather_info:
-            temp = weather_info.get('tmean', weather_info.get('temperature', 20))
-            humidity = weather_info.get('humidity', 70)
-            aqi = weather_info.get('aqi', 50)
-            wind_speed = weather_info.get('wind_speed', 2.5)
+            scalars = self._extract_weather_scalars(weather_info)
+            temp = scalars['tmean']
+            humidity = scalars['humidity']
+            aqi = scalars['aqi']
+            wind_speed = scalars['wind_speed']
             
             # 温度相关建议
             if temp < 5:
@@ -740,38 +783,41 @@ class MLPredictionService:
                 {'age': 80, 'ratio': 0.20, 'name': '高龄'}
             ]
             
-            # 根据社区老龄化率调整
+            # 根据社区老龄化率调整并严格归一化为 1.0
             if elderly_ratio > 0.4:
-                age_groups[3]['ratio'] = 0.40
-                age_groups[4]['ratio'] = 0.25
-                age_groups[1]['ratio'] = 0.10
+                ratios = [0.06, 0.10, 0.19, 0.40, 0.25]
             elif elderly_ratio > 0.3:
-                age_groups[3]['ratio'] = 0.38
-                age_groups[4]['ratio'] = 0.22
+                ratios = [0.07, 0.13, 0.20, 0.38, 0.22]
+            else:
+                ratios = [0.08, 0.15, 0.22, 0.35, 0.20]
+            ratio_sum = sum(ratios)
+            for group, ratio in zip(age_groups, ratios, strict=True):
+                group['ratio'] = ratio / ratio_sum
             
-            # 聚合预测结果
+            # 聚合预测结果（每个年龄段按男女 50/50 平衡平均）
             disease_risk = {}
-            total_risk_score = 0
+            total_risk_score = 0.0
             all_factors = []
             has_prediction = False
             
             for group in age_groups:
-                result = self.predict_disease_risk(
-                    {'age': group['age'], 'gender': '男'},
-                    weather_info
-                )
-                
-                if result['success']:
-                    has_prediction = True
-                    for pred in result['predictions'][:5]:
+                gender_results = []
+                for gender in ('男', '女'):
+                    res = self.predict_disease_risk(
+                        {'age': group['age'], 'gender': gender},
+                        weather_info
+                    )
+                    if res.get('success'):
+                        gender_results.append(res)
+                if not gender_results:
+                    continue
+                has_prediction = True
+                gender_weight = group['ratio'] / len(gender_results)
+                for result in gender_results:
+                    for pred in result.get('predictions', [])[:5]:
                         disease = pred['disease']
-                        if disease not in disease_risk:
-                            disease_risk[disease] = 0
-                        disease_risk[disease] += pred['probability'] * group['ratio']
-                    
-                    total_risk_score += result['risk_score'] * group['ratio']
-                    
-                    # 收集风险因素
+                        disease_risk[disease] = disease_risk.get(disease, 0.0) + pred['probability'] * gender_weight
+                    total_risk_score += result['risk_score'] * gender_weight
                     for factor in result.get('risk_factors', []):
                         if group['name'] in ['老年', '高龄'] and factor not in all_factors:
                             all_factors.append(factor)
@@ -799,8 +845,9 @@ class MLPredictionService:
                 high_risk_groups.append('老年人群体')
             
             if weather_info:
-                temp = weather_info.get('tmean', weather_info.get('temperature', 20))
-                aqi = weather_info.get('aqi', 50)
+                scalars = self._extract_weather_scalars(weather_info)
+                temp = scalars['tmean']
+                aqi = scalars['aqi']
                 
                 if temp < 10:
                     high_risk_groups.extend(['心血管疾病患者', '呼吸系统疾病患者'])
@@ -881,9 +928,10 @@ class MLPredictionService:
             recommendations.append('社区卫生站做好应急药品储备')
         
         if weather_info:
-            temp = weather_info.get('tmean', weather_info.get('temperature', 20))
-            aqi = weather_info.get('aqi', 50)
-            humidity = weather_info.get('humidity', 70)
+            scalars = self._extract_weather_scalars(weather_info)
+            temp = scalars['tmean']
+            aqi = scalars['aqi']
+            humidity = scalars['humidity']
             
             if temp < 5:
                 recommendations.append('开放社区暖心驿站')

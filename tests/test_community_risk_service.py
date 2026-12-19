@@ -40,28 +40,29 @@ def test_excess_risk_normalization_avoids_hard_saturation():
 
     formula = elevated["hazard_formula"]
     assert formula["expression"] == (
-        "Excess=max(WeatherRR-1,0)×VI×BaselineVisits; "
-        "Hazard=clip((1-exp(-Excess/Efold))×100,0,100)"
+        "Intensity=max(WeatherRR-1,0)×VI; "
+        "Hazard=clip((1-exp(-Intensity/Efold))×100,0,100); "
+        "ExcessVisits=Intensity×BaselineVisits"
     )
     assert set(formula) == {
         "expression",
         "weather_rr",
         "vi",
         "baseline_visits",
+        "excess_intensity",
         "excess",
         "efold",
         "hazard",
     }
+    assert formula["efold"] == 1.2
 
-    recomputed_excess = (
-        max(formula["weather_rr"] - 1.0, 0.0)
-        * formula["vi"]
-        * formula["baseline_visits"]
-    )
+    recomputed_intensity = max(formula["weather_rr"] - 1.0, 0.0) * formula["vi"]
+    recomputed_excess = recomputed_intensity * formula["baseline_visits"]
     recomputed_hazard = min(
         100.0,
-        max(0.0, (1.0 - math.exp(-recomputed_excess / formula["efold"])) * 100.0),
+        max(0.0, (1.0 - math.exp(-recomputed_intensity / formula["efold"])) * 100.0),
     )
+    assert math.isclose(formula["excess_intensity"], recomputed_intensity, rel_tol=0, abs_tol=1e-12)
     assert math.isclose(formula["excess"], recomputed_excess, rel_tol=0, abs_tol=1e-12)
     assert math.isclose(formula["hazard"], recomputed_hazard, rel_tol=0, abs_tol=1e-12)
     assert elevated["normalized_score"] == round(formula["hazard"], 1)
@@ -102,11 +103,12 @@ def test_default_community_proxies_are_stable_and_distinct():
     )
 
     for profile in (first, second):
-        assert 29.315 <= profile["latitude"] <= 29.385
-        assert 116.335 <= profile["longitude"] <= 116.405
-        assert 0.08 <= profile["green_space_ratio"] <= 0.12
-        assert 0.45 <= profile["heat_island_index"] <= 0.55
-        assert 0.55 <= profile["medical_accessibility"] <= 0.65
+        assert 29.26 <= profile["latitude"] <= 29.36
+        assert 116.19 <= profile["longitude"] <= 116.22
+        assert profile["spatial_source"] == "gis_1km_grid"
+        assert 0.0 <= profile["green_space_ratio"] <= 1.0
+        assert 0.0 <= profile["heat_island_index"] <= 1.0
+        assert 0.0 <= profile["medical_accessibility"] <= 1.0
 
 
 def test_empty_community_table_fails_closed_in_flask_app_context(app, db_session):

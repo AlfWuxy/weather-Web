@@ -23,6 +23,7 @@ from scipy import stats
 from scipy.interpolate import UnivariateSpline
 from collections import defaultdict
 import json
+import math
 import os
 from pathlib import Path
 
@@ -131,6 +132,50 @@ def _finite_profile_number(value):
     return number
 
 
+def _normalized_lag_weights(raw_weights, max_lag=None):
+    """校验滞后权重并按窗口切片归一化到总和 1.0。"""
+    validated = [_finite_profile_number(v) for v in (raw_weights or [])]
+    sliced = validated if max_lag is None else validated[: max(0, int(max_lag)) + 1]
+    total = sum(sliced)
+    if not sliced or total <= 0:
+        return {}
+    if abs(total - 1.0) <= 1e-12:
+        return {i: w for i, w in enumerate(sliced)}
+    return {i: w / total for i, w in enumerate(sliced)}
+
+
+def _build_effective_rr_grid(temps, rr_grid, mmt, rr_cap_single, ci_low=None, ci_high=None):
+    """稳定低温尾倒挂伪象（仅在含宽 CI 倒挂时做单调包络），保留原始曲线不变。"""
+    effective = np.asarray(rr_grid, dtype=float).copy()
+    if ci_low is None or ci_high is None:
+        return effective, False
+
+    low_arr = np.asarray(ci_low, dtype=float)
+    high_arr = np.asarray(ci_high, dtype=float)
+    if len(low_arr) != len(temps) or len(high_arr) != len(temps):
+        return effective, False
+
+    cold_idx = np.where(temps < mmt)[0]
+    if cold_idx.size < 2:
+        return effective, False
+
+    # 从 MMT 向低温方向遍历，检测先升至冷峰 >1.0 后又在极宽 CI 下回落的伪象。
+    cold_order = cold_idx[::-1]
+    cold_rr = effective[cold_order]
+    cold_low = low_arr[cold_order]
+    cold_high = high_arr[cold_order]
+    finite_ci = np.isfinite(cold_low) & np.isfinite(cold_high)
+    ratios = np.where(finite_ci, cold_high / np.maximum(cold_low, 1e-6), 0.0)
+    running_max = np.maximum.accumulate(cold_rr)
+    inverted = (running_max > 1.0) & (cold_rr < running_max - 1e-6) & (ratios >= 5.0)
+    if not np.any(inverted):
+        return effective, False
+
+    stabilized_cold = np.clip(np.where(inverted, running_max, cold_rr), 0.01, rr_cap_single)
+    effective[cold_order] = stabilized_cold
+    return effective, True
+
+
 class DLNMRiskService:
     """DLNM分布式滞后非线性模型服务
 
@@ -164,6 +209,8 @@ class DLNMRiskService:
         self.model_profile_metrics = {}
         self._profile_temp_grid = None
         self._profile_rr_grid = None
+        self._effective_rr_grid = None
+        self._cold_tail_stabilized = False
 
         # 模型参数
         self.max_lag = 7  # 最大滞后天数 (热效应)
@@ -218,6 +265,10 @@ class DLNMRiskService:
 
             curve_df['temp'] = pd.to_numeric(curve_df['temp'], errors='coerce')
             curve_df['rr'] = pd.to_numeric(curve_df['rr'], errors='coerce')
+            has_ci = {'rr_low', 'rr_high'}.issubset(set(curve_df.columns))
+            if has_ci:
+                curve_df['rr_low'] = pd.to_numeric(curve_df['rr_low'], errors='coerce')
+                curve_df['rr_high'] = pd.to_numeric(curve_df['rr_high'], errors='coerce')
             curve_df = curve_df.dropna(subset=['temp', 'rr']).sort_values('temp').drop_duplicates('temp')
             if curve_df.empty:
                 print(f"⚠️ 外部模型曲线为空: {self.profile_path}")
@@ -228,6 +279,23 @@ class DLNMRiskService:
             if not (np.isfinite(temps).all() and np.isfinite(rr_grid).all()):
                 raise ValueError('校准曲线含无穷值')
             rr_caps = profile.get('rr_caps') or {}
+            mmt_val = _finite_profile_number(profile.get('mmt', self.mmt if self.mmt is not None else 23.0))
+            max_lag_val = int(profile.get('max_lag', self.max_lag))
+            max_lag_cold_val = int(profile.get('max_lag_cold', self.max_lag_cold))
+            cap_single_val = _finite_profile_number(rr_caps.get('single_day', self.rr_cap_single))
+            cap_cumulative_val = _finite_profile_number(rr_caps.get('cumulative', self.rr_cap_cumulative))
+            if min(cap_single_val, cap_cumulative_val) <= 0:
+                raise ValueError('相对风险上限必须大于零')
+
+            effective_grid, cold_tail_stabilized = _build_effective_rr_grid(
+                temps,
+                rr_grid,
+                mmt_val,
+                cap_single_val,
+                ci_low=curve_df['rr_low'].to_numpy(dtype=float) if has_ci else None,
+                ci_high=curve_df['rr_high'].to_numpy(dtype=float) if has_ci else None,
+            )
+
             # 先在实例外准备整套校准参数，任何字段解析失败时继续使用原模型。
             calibrated = {
                 'temperature_rr': {
@@ -236,11 +304,13 @@ class DLNMRiskService:
                 },
                 '_profile_temp_grid': temps,
                 '_profile_rr_grid': rr_grid,
-                'mmt': _finite_profile_number(profile.get('mmt', self.mmt if self.mmt is not None else 23.0)),
-                'max_lag': int(profile.get('max_lag', self.max_lag)),
-                'max_lag_cold': int(profile.get('max_lag_cold', self.max_lag_cold)),
-                'rr_cap_single': _finite_profile_number(rr_caps.get('single_day', self.rr_cap_single)),
-                'rr_cap_cumulative': _finite_profile_number(rr_caps.get('cumulative', self.rr_cap_cumulative)),
+                '_effective_rr_grid': effective_grid,
+                '_cold_tail_stabilized': cold_tail_stabilized,
+                'mmt': mmt_val,
+                'max_lag': max_lag_val,
+                'max_lag_cold': max_lag_cold_val,
+                'rr_cap_single': cap_single_val,
+                'rr_cap_cumulative': cap_cumulative_val,
                 'profile_loaded': True,
                 'profile_name': profile.get('name', self.profile_path.stem),
                 'model_profile_metrics': profile.get('metrics') or {},
@@ -248,8 +318,8 @@ class DLNMRiskService:
                 'model_trained': True,
             }
 
-            if min(calibrated['rr_cap_single'], calibrated['rr_cap_cumulative']) <= 0:
-                raise ValueError('相对风险上限必须大于零')
+            if not self.disease_specific_rr:
+                calibrated['disease_specific_rr'] = self._build_literature_disease_rr()
 
             # 当缺失温度分位数时，用曲线温度分布近似填充
             if not self.percentiles:
@@ -274,8 +344,14 @@ class DLNMRiskService:
                 for effect in ('heat', 'cold'):
                     values = lag_weights.get(effect)
                     if isinstance(values, list):
-                        weights[effect] = {i: _finite_profile_number(v) for i, v in enumerate(values)}
+                        weights[effect] = _normalized_lag_weights(values)
                 calibrated['lag_weights'] = weights
+            elif not self.lag_weights:
+                lit_lags = self.literature_priors['lag_weights']
+                calibrated['lag_weights'] = {
+                    'heat': _normalized_lag_weights(lit_lags['heat'], max_lag_val),
+                    'cold': _normalized_lag_weights(lit_lags['cold'], max_lag_cold_val),
+                }
 
             # 名称来自外部配置，输出诊断时也可能遇到损坏的字符。
             print(
@@ -398,6 +474,17 @@ class DLNMRiskService:
     def _train_model(self):
         """训练DLNM风险函数模型"""
         if self.weather_df.empty or self.daily_visits.empty:
+            self._set_literature_disease_rr()
+            self._calculate_lag_weights(None)
+            if not self.weather_df.empty:
+                if 'tmean' in self.weather_df.columns:
+                    temps = pd.to_numeric(self.weather_df['tmean'], errors='coerce').dropna()
+                    if not temps.empty:
+                        self.percentiles = self._compute_temp_percentiles(temps)
+                if 'tmin' in self.weather_df.columns:
+                    tmins = pd.to_numeric(self.weather_df['tmin'], errors='coerce').dropna()
+                    if not tmins.empty:
+                        self.tmin_p90 = float(tmins.quantile(0.9))
             print("⚠️ 数据不足，无法训练模型")
             return
         
@@ -510,12 +597,9 @@ class DLNMRiskService:
             traceback.print_exc()
             return pd.DataFrame()
     
-    def _calculate_temperature_percentiles(self, merged_df):
-        """计算温度分位数和MMT，整合文献先验"""
-        temps = merged_df['tmean'].dropna()
-
-        # 计算分位数
-        self.percentiles = {
+    @staticmethod
+    def _compute_temp_percentiles(temps):
+        return {
             'p1': temps.quantile(0.01),
             'p5': temps.quantile(0.05),
             'p10': temps.quantile(0.10),
@@ -527,8 +611,15 @@ class DLNMRiskService:
             'p99': temps.quantile(0.99),
             'min': temps.min(),
             'max': temps.max(),
-            'mean': temps.mean()
+            'mean': temps.mean(),
         }
+
+    def _calculate_temperature_percentiles(self, merged_df):
+        """计算温度分位数和MMT，整合文献先验"""
+        temps = merged_df['tmean'].dropna()
+
+        # 计算分位数
+        self.percentiles = self._compute_temp_percentiles(temps)
 
         # 估算本地MMT（最低死亡/发病温度）
         local_mmt = None
@@ -696,51 +787,32 @@ class DLNMRiskService:
                 return 1.0 + (cold_priors['p25']['typical'] - 1.0) * (mmt - temperature) / max(mmt - p25, 1)
     
     def _calculate_lag_weights(self, merged_df):
-        """使用文献标准化滞后权重"""
+        """使用归一化的文献标准化滞后权重"""
+        del merged_df
         # 热效应：滞后集中在0-3天 (来自文献: 热效应前置, lag0达峰)
         heat_weights = self.literature_priors['lag_weights']['heat']
-        self.lag_weights['heat'] = {i: w for i, w in enumerate(heat_weights[:self.max_lag + 1])}
+        self.lag_weights['heat'] = _normalized_lag_weights(heat_weights, self.max_lag)
 
-        # 冷效应：滞后更长，分布更均匀 (来自文献: 冷效应延迟, lag3-6达峰)
+        # 冷效应：滞后更长，覆盖冷滞后窗口并严格归一到1.0
         cold_weights = self.literature_priors['lag_weights']['cold']
-        self.lag_weights['cold'] = {i: w for i, w in enumerate(cold_weights[:self.max_lag + 1])}
-    
-    def _calculate_disease_specific_rr(self):
-        """计算病种专项相对风险 (整合文献参数)"""
-        if self.medical_df.empty:
-            # 使用纯文献参数
-            self._set_literature_disease_rr()
-            return
+        self.lag_weights['cold'] = _normalized_lag_weights(cold_weights, self.max_lag_cold)
 
-        try:
-            # 呼吸系统疾病
-            resp_df = self.medical_df[self.medical_df['疾病分类'].str.contains('呼吸|肺|支气管', na=False)]
-            # 心脑血管疾病
-            cardio_df = self.medical_df[self.medical_df['疾病分类'].str.contains('心|血管|高血压|冠心病', na=False)]
-            # 消化系统疾病
-            digest_df = self.medical_df[self.medical_df['疾病分类'].str.contains('消化|胃|肠', na=False)]
-
-            # 文献病种参数
-            lit_disease = self.literature_priors['disease_rr']
-            lit_age = self.literature_priors['age_modifiers']
-
-            # 呼吸系统：冷敏感，滞后更长 (文献: 广州/东莞研究)
-            self.disease_specific_rr['respiratory'] = {
+    def _build_literature_disease_rr(self):
+        """构建无季节绑定年龄闭包的文献病种参数字典。"""
+        lit_disease = self.literature_priors['disease_rr']
+        return {
+            'respiratory': {
                 'name': '呼吸系统疾病',
                 'cold_sensitivity': lit_disease['respiratory']['cold_sensitivity'],
                 'heat_sensitivity': lit_disease['respiratory']['heat_sensitivity'],
                 'cold_rr': lit_disease['respiratory']['cold_rr'],
                 'heat_rr': lit_disease['respiratory']['heat_rr'],
                 'lag_profile': 'cold',
-                'case_count': len(resp_df),
                 'high_risk_temps': {'cold': True, 'heat': True},
                 'optimal_temp_range': (15, 20),
                 'optimal_temp': lit_disease['respiratory']['optimal_temp'],
-                'age_modifier': self._create_age_modifier('cold')
-            }
-
-            # 心脑血管：热夜/复合热更敏感 (文献: 全国热夜研究)
-            self.disease_specific_rr['cardiovascular'] = {
+            },
+            'cardiovascular': {
                 'name': '心脑血管疾病',
                 'cold_sensitivity': lit_disease['cardiovascular']['cold_sensitivity'],
                 'heat_sensitivity': lit_disease['cardiovascular']['heat_sensitivity'],
@@ -749,79 +821,62 @@ class DLNMRiskService:
                 'heat_rr': lit_disease['cardiovascular']['heat_rr'],
                 'hot_night_rr': lit_disease['cardiovascular']['hot_night_rr'],
                 'lag_profile': 'heat',
-                'case_count': len(cardio_df),
                 'high_risk_temps': {'cold': True, 'heat': True},
                 'optimal_temp_range': (18, 26),
-                'age_modifier': self._create_age_modifier('heat')
-            }
-
-            # 消化系统：高温敏感 (文献: 菌痢/腹泻研究)
-            self.disease_specific_rr['digestive'] = {
+            },
+            'digestive': {
                 'name': '消化系统疾病',
                 'cold_sensitivity': lit_disease['digestive']['cold_sensitivity'],
                 'heat_sensitivity': lit_disease['digestive']['heat_sensitivity'],
                 'heat_rr': lit_disease['digestive']['heat_rr'],
                 'lag_profile': 'heat',
-                'case_count': len(digest_df),
                 'high_risk_temps': {'cold': False, 'heat': True},
                 'optimal_temp_range': (16, 28),
-                'age_modifier': self._create_age_modifier('heat')
+            },
+        }
+
+    def _calculate_disease_specific_rr(self):
+        """计算病种专项相对风险 (整合文献参数)"""
+        self._set_literature_disease_rr()
+        if self.medical_df.empty:
+            return
+
+        try:
+            patterns = {
+                'respiratory': '呼吸|肺|支气管',
+                'cardiovascular': '心|血管|高血压|冠心病',
+                'digestive': '消化|胃|肠',
             }
+            for key, pattern in patterns.items():
+                count = int(self.medical_df['疾病分类'].str.contains(pattern, na=False).sum())
+                self.disease_specific_rr[key]['case_count'] = count
 
-            print(f"   病种RR计算完成: 呼吸系统({len(resp_df)}例), 心脑血管({len(cardio_df)}例), 消化系统({len(digest_df)}例)")
-
+            print(
+                f"   病种RR计算完成: "
+                f"呼吸系统({self.disease_specific_rr['respiratory']['case_count']}例), "
+                f"心脑血管({self.disease_specific_rr['cardiovascular']['case_count']}例), "
+                f"消化系统({self.disease_specific_rr['digestive']['case_count']}例)"
+            )
         except Exception as e:
             print(f"病种RR计算失败: {e}，使用文献参数")
             self._set_literature_disease_rr()
 
     def _set_literature_disease_rr(self):
         """使用纯文献参数设置病种RR"""
-        lit_disease = self.literature_priors['disease_rr']
+        self.disease_specific_rr = self._build_literature_disease_rr()
 
-        self.disease_specific_rr['respiratory'] = {
-            'name': '呼吸系统疾病',
-            'cold_sensitivity': lit_disease['respiratory']['cold_sensitivity'],
-            'heat_sensitivity': lit_disease['respiratory']['heat_sensitivity'],
-            'lag_profile': 'cold',
-            'age_modifier': self._create_age_modifier('cold')
-        }
-        self.disease_specific_rr['cardiovascular'] = {
-            'name': '心脑血管疾病',
-            'cold_sensitivity': lit_disease['cardiovascular']['cold_sensitivity'],
-            'heat_sensitivity': lit_disease['cardiovascular']['heat_sensitivity'],
-            'hot_night_sensitivity': lit_disease['cardiovascular']['hot_night_sensitivity'],
-            'lag_profile': 'heat',
-            'age_modifier': self._create_age_modifier('heat')
-        }
-        self.disease_specific_rr['digestive'] = {
-            'name': '消化系统疾病',
-            'cold_sensitivity': lit_disease['digestive']['cold_sensitivity'],
-            'heat_sensitivity': lit_disease['digestive']['heat_sensitivity'],
-            'lag_profile': 'heat',
-            'age_modifier': self._create_age_modifier('heat')
-        }
-
-    def _create_age_modifier(self, effect_type):
-        """创建基于文献的年龄修正函数
-
-        参数:
-        - effect_type: 'cold' 或 'heat'
-        """
-        lit_age = self.literature_priors['age_modifiers']
-
-        def modifier(age):
-            try:
-                age = int(age)
-                if age >= 75:
-                    return lit_age['75+'][effect_type]
-                elif age >= 60:
-                    return lit_age['60-74'][effect_type]
-                else:
-                    return 1.0
-            except (TypeError, ValueError):
-                return 1.0
-
-        return modifier
+    def _get_age_modifier(self, age, effect_type):
+        """按实际冷/热暴露类型查询年龄易感修饰系数。"""
+        lit_age = self.literature_priors.get('age_modifiers', {})
+        try:
+            age_val = int(age)
+            if age_val >= 75:
+                return lit_age.get('75+', {}).get(effect_type, 1.0)
+            if age_val >= 60:
+                return lit_age.get('60-74', {}).get(effect_type, 1.0)
+            return 1.0
+        except (TypeError, ValueError):
+            return 1.0
     
     def _calculate_seasonal_baseline(self, merged_df):
         """计算季节基线"""
@@ -902,6 +957,7 @@ class DLNMRiskService:
             if clean_lag_temps:
                 rr = self._apply_lag_effects(temperature, clean_lag_temps, rr)
         
+        effect_type = 'cold' if temperature < mmt else 'heat'
         # 病种专项调整
         disease_modifier = 1.0
         if disease_type and disease_type in self.disease_specific_rr:
@@ -913,31 +969,25 @@ class DLNMRiskService:
             else:
                 disease_modifier = disease_info.get('heat_sensitivity', 1.0)
         
-        # 年龄修正 (使用文献参数)
+        # 年龄修正 (按实际冷/热暴露查询，兼容外部注入的自定义 age_modifier)
         age_modifier = 1.0
         if age is not None:
             try:
                 age = int(age)
-                # 确定使用冷效应还是热效应的年龄修正
-                effect_type = 'cold' if temperature < mmt else 'heat'
-
-                if disease_type and disease_type in self.disease_specific_rr:
-                    age_mod_func = self.disease_specific_rr[disease_type].get('age_modifier')
-                    if callable(age_mod_func):
-                        age_modifier = age_mod_func(age)
+                disease_info = self.disease_specific_rr.get(disease_type) if disease_type else None
+                age_mod_func = disease_info.get('age_modifier') if isinstance(disease_info, dict) else None
+                if callable(age_mod_func):
+                    age_modifier = age_mod_func(age)
                 else:
-                    # 通用年龄修正 (基于文献)
-                    lit_age = self.literature_priors['age_modifiers']
-                    if age >= 75:
-                        age_modifier = lit_age['75+'][effect_type]
-                    elif age >= 60:
-                        age_modifier = lit_age['60-74'][effect_type]
-                    else:
-                        age_modifier = 1.0
+                    age_modifier = self._get_age_modifier(age, effect_type)
             except (TypeError, ValueError):
                 pass
 
-        uncapped_final_rr = rr * disease_modifier * age_modifier
+        # 易感性修饰仅作用在超额风险 (RR - 1) 上，使 MMT 处天气归因风险严格为 1.0
+        if rr > 1.0:
+            uncapped_final_rr = 1.0 + (rr - 1.0) * disease_modifier * age_modifier
+        else:
+            uncapped_final_rr = rr
 
         # 应用最终RR上限
         final_rr = min(uncapped_final_rr, self.rr_cap_cumulative)
@@ -958,18 +1008,24 @@ class DLNMRiskService:
             'deviation_from_mmt': abs(temperature - mmt),
             'literature_weight': self.literature_weight,
             'calculation_branch': 'trained_model',
-            'rr_cap_applied': uncapped_final_rr > self.rr_cap_cumulative
+            'rr_cap_applied': uncapped_final_rr > self.rr_cap_cumulative,
+            'effect_type': effect_type,
+            'cold_tail_stabilized': bool(getattr(self, '_cold_tail_stabilized', False)),
+            'modification_mode': 'excess_risk',
         }
     
     def _get_base_rr(self, temperature):
         """获取基础相对风险 (整合文献先验)"""
         if self.profile_loaded and self._profile_temp_grid is not None and self._profile_rr_grid is not None:
+            rr_grid = getattr(self, '_effective_rr_grid', None)
+            if rr_grid is None:
+                rr_grid = self._profile_rr_grid
             rr = float(np.interp(
                 float(temperature),
                 self._profile_temp_grid,
-                self._profile_rr_grid,
-                left=self._profile_rr_grid[0],
-                right=self._profile_rr_grid[-1]
+                rr_grid,
+                left=rr_grid[0],
+                right=rr_grid[-1]
             ))
             return min(max(rr, 0.01), self.rr_cap_single)
 
@@ -1005,24 +1061,25 @@ class DLNMRiskService:
             return min(rr, self.rr_cap_single)
     
     def _apply_lag_effects(self, current_temp, lag_temps, base_rr):
-        """应用滞后效应"""
-        # 确定使用热效应还是冷效应的滞后权重
-        if current_temp >= self.mmt:
-            weights = self.lag_weights.get('heat', {})
-        else:
-            weights = self.lag_weights.get('cold', {})
-        
-        # 计算加权RR
-        total_rr = base_rr * weights.get(0, 0.2)  # 当天权重
-        
-        # lag_temps is expected to include lag0..lagN; we want to use lag1..max_lag
-        for lag, temp in enumerate(lag_temps[: self.max_lag + 1]):
-            if lag > 0:
-                lag_rr = self._get_base_rr(temp)
-                weight = weights.get(lag, 0.1)
-                total_rr += lag_rr * weight
-        
-        return total_rr
+        """在 log-RR 空间应用归一化滞后权重，避免窗口截断造成风险缩水。"""
+        is_cold = current_temp < self.mmt
+        max_lag = getattr(self, 'max_lag_cold', 14) if is_cold else getattr(self, 'max_lag', 7)
+        effect = 'cold' if is_cold else 'heat'
+        weights = self.lag_weights.get(effect, {})
+
+        log_sum = 0.0
+        weight_sum = 0.0
+        for lag, temp in enumerate(lag_temps[: max_lag + 1]):
+            w = float(weights.get(lag, 0.0)) if weights else 1.0
+            if w <= 0:
+                continue
+            lag_rr = base_rr if lag == 0 else self._get_base_rr(temp)
+            log_sum += w * math.log(max(float(lag_rr), 0.01))
+            weight_sum += w
+
+        if weight_sum <= 0:
+            return base_rr
+        return math.exp(log_sum / weight_sum)
     
     def calculate_attributable_fraction(self, temperature, baseline_temp=None):
         """
@@ -1142,6 +1199,7 @@ class DLNMRiskService:
             'profile_name': self.profile_name,
             'profile_path': str(self.profile_path) if self.profile_path else None,
             'profile_metrics': self.model_profile_metrics,
+            'cold_tail_stabilized': bool(getattr(self, '_cold_tail_stabilized', False)),
             'mmt': self.mmt,
             'local_mmt': getattr(self, '_local_mmt', None),
             'literature_mmt': self.literature_priors['mmt']['typical'],

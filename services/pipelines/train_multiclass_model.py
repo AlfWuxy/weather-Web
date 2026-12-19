@@ -5,9 +5,8 @@
 """
 import pandas as pd
 import numpy as np
-from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder, StandardScaler
-from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import classification_report, accuracy_score, f1_score
 import joblib
 import json
@@ -96,13 +95,6 @@ def train_model():
     
     print(f"   合并后记录数: {len(df_merged)}")
     
-    # 填充缺失的天气数据
-    weather_cols_fill = ['tmean', 'tmin', 'tmax', 'feels_like', 'humidity', 
-                         'wind_speed', 'precipitation', 'sunshine_hours']
-    for col in weather_cols_fill:
-        if col in df_merged.columns:
-            df_merged[col] = df_merged[col].fillna(df_merged[col].median())
-    
     # 5. 分析疾病分类
     print("\n5. 分析疾病分类...")
     disease_counts = df_merged['疾病分类'].value_counts()
@@ -115,9 +107,9 @@ def train_model():
     valid_diseases = disease_counts[disease_counts >= 10].index.tolist()
     print(f"\n   有效疾病分类数 (>=10样本): {len(valid_diseases)}")
     
-    # 6. 准备训练数据
+    # 6. 准备训练数据（按就诊时间升序，防止未来信息泄漏）
     print("\n6. 准备训练数据...")
-    df_train = df_merged[df_merged['疾病分类'].isin(valid_diseases)].copy()
+    df_train = df_merged[df_merged['疾病分类'].isin(valid_diseases)].sort_values('就诊时间').reset_index(drop=True).copy()
     
     # 特征列
     feature_cols = [
@@ -125,36 +117,40 @@ def train_model():
         'tmean', 'tmin', 'tmax', 'feels_like', 'humidity', 
         'wind_speed', 'precipitation', 'sunshine_hours'
     ]
-    
-    # 确保特征列存在并处理缺失值
     for col in feature_cols:
         if col not in df_train.columns:
             df_train[col] = 0
-        else:
-            df_train[col] = df_train[col].fillna(df_train[col].median() if df_train[col].dtype in ['float64', 'int64'] else 0)
-    
-    X = df_train[feature_cols].values
-    y = df_train['疾病分类'].values
-    
-    print(f"   特征数量: {len(feature_cols)}")
-    print(f"   样本数量: {len(X)}")
     
     # 7. 标签编码
     print("\n7. 标签编码...")
     label_encoder = LabelEncoder()
-    y_encoded = label_encoder.fit_transform(y)
+    y_encoded = label_encoder.fit_transform(df_train['疾病分类'].values)
     print(f"   疾病类别: {list(label_encoder.classes_)}")
     
-    # 8. 标准化
-    print("\n8. 特征标准化...")
+    # 8. 按时间顺序 80/20 切分训练集和测试集，中位数填补与标准化仅在训练集拟合
+    print("\n8. 按时间顺序划分训练集和测试集...")
+    split_idx = max(1, int(len(df_train) * 0.8))
+    train_df = df_train.iloc[:split_idx].copy()
+    test_df = df_train.iloc[split_idx:].copy()
+    for col in feature_cols:
+        if pd.api.types.is_numeric_dtype(train_df[col]):
+            median_val = train_df[col].median()
+            fill_val = 0 if pd.isna(median_val) else median_val
+        else:
+            fill_val = 0
+        train_df[col] = train_df[col].fillna(fill_val)
+        test_df[col] = test_df[col].fillna(fill_val)
+
+    X_train_raw = train_df[feature_cols].values
+    X_test_raw = test_df[feature_cols].values
+    y_train = y_encoded[:split_idx]
+    y_test = y_encoded[split_idx:]
+
+    print("\n9. 特征标准化（仅拟合训练集）...")
     scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X)
-    
-    # 9. 划分训练集和测试集
-    print("\n9. 划分训练集和测试集...")
-    X_train, X_test, y_train, y_test = train_test_split(
-        X_scaled, y_encoded, test_size=0.2, random_state=42, stratify=y_encoded
-    )
+    X_train = scaler.fit_transform(X_train_raw)
+    X_test = scaler.transform(X_test_raw)
+    print(f"   特征数量: {len(feature_cols)}")
     print(f"   训练集: {len(X_train)} 样本")
     print(f"   测试集: {len(X_test)} 样本")
     
@@ -213,6 +209,7 @@ def train_model():
         'description': '多分类疾病预测模型，包含天气因素',
         'weather_features': ['tmean', 'tmin', 'tmax', 'feels_like', 'humidity', 
                             'wind_speed', 'precipitation', 'sunshine_hours'],
+        'split_strategy': 'chronological_80_20',
         'feature_importance': {name: float(imp) for name, imp in feature_importance}
     }
     

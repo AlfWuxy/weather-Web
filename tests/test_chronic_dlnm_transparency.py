@@ -24,7 +24,7 @@ def test_dlnm_breakdown_exposes_raw_and_internal_modifiers():
 
     final_rr, breakdown = service.calculate_rr(32, disease_type='cardiovascular', age=70)
 
-    assert final_rr == pytest.approx(1.25 * 1.2 * 1.1)
+    assert final_rr == pytest.approx(1.0 + (1.25 - 1.0) * 1.2 * 1.1)
     assert breakdown['raw_dlnm_rr'] == pytest.approx(1.25)
     assert breakdown['dlnm_disease_modifier'] == pytest.approx(1.2)
     assert breakdown['dlnm_age_modifier'] == pytest.approx(1.1)
@@ -70,7 +70,7 @@ def test_dlnm_breakdown_marks_cap_without_changing_result():
 
     final_rr, breakdown = service.calculate_rr(32, disease_type='cardiovascular', age=70)
 
-    assert breakdown['uncapped_final_rr'] == pytest.approx(3.0 * 1.2 * 1.1)
+    assert breakdown['uncapped_final_rr'] == pytest.approx(1.0 + (3.0 - 1.0) * 1.2 * 1.1)
     assert final_rr == pytest.approx(3.5)
     assert breakdown['dlnm_adjusted_rr'] == pytest.approx(3.5)
     assert breakdown['rr_cap_applied'] is True
@@ -79,9 +79,12 @@ def test_dlnm_breakdown_marks_cap_without_changing_result():
 def test_chronic_service_exposes_both_modifier_layers(monkeypatch):
     from services.chronic_risk_service import ChronicRiskService
 
+    captured = {}
+
     class FakeDLNMService:
         def calculate_rr(self, temperature, lag_temperatures=None, disease_type=None, age=None):
-            del temperature, lag_temperatures, disease_type, age
+            captured['age'] = age
+            del temperature, lag_temperatures, disease_type
             raw_rr = 1.2
             disease_modifier = 1.1
             age_modifier = 1.3
@@ -110,10 +113,11 @@ def test_chronic_service_exposes_both_modifier_layers(monkeypatch):
     )
     risk = result['disease_risks']['cardiovascular']
 
+    assert captured['age'] is None
     assert risk['raw_dlnm_rr'] == pytest.approx(1.2)
     assert risk['dlnm_disease_modifier'] == pytest.approx(1.1)
     assert risk['dlnm_age_modifier'] == pytest.approx(1.3)
     assert risk['dlnm_adjusted_rr'] == pytest.approx(1.716)
     assert risk['chronic_age_amplifier'] == pytest.approx(1.1)
     assert risk['comorbidity_amplifier'] == pytest.approx(1.4)
-    assert risk['personal_rr'] == pytest.approx(1.716 * 1.1 * 1.4, abs=0.001)
+    assert risk['personal_rr'] == pytest.approx(1.0 + (1.716 - 1.0) * 1.1 * 1.4, abs=0.001)

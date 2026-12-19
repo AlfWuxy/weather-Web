@@ -4,13 +4,13 @@
 """
 import pandas as pd
 import numpy as np
-from sklearn.model_selection import train_test_split, cross_val_score, StratifiedKFold
+from sklearn.base import clone
+from sklearn.model_selection import TimeSeriesSplit
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier, VotingClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import classification_report, accuracy_score, f1_score
 from imblearn.over_sampling import SMOTE
-from imblearn.combine import SMOTETomek
 import joblib
 import json
 import time
@@ -111,10 +111,10 @@ feature_cols = ['年龄数值', '性别编码', '月份', '季节', '年龄段',
                 '星期', '小时', '是否周末', '年龄平方', '是否老年', 
                 '是否儿童', '时段']
 
-df_clean = df.dropna(subset=feature_cols + ['疾病简类'])
+df_clean = df.dropna(subset=feature_cols + ['疾病简类']).sort_values('就诊时间').reset_index(drop=True)
 print(f"  清洗后数据: {len(df_clean)} 条")
 
-X = df_clean[feature_cols].values
+X_raw = df_clean[feature_cols].values
 y = df_clean['疾病简类'].values
 
 label_encoder = LabelEncoder()
@@ -123,33 +123,39 @@ y_encoded = label_encoder.fit_transform(y)
 print(f"  特征数量: {len(feature_cols)}")
 print(f"  类别数量: {len(label_encoder.classes_)}")
 
-# 标准化
-scaler = StandardScaler()
-X_scaled = scaler.fit_transform(X)
+# 按时间顺序 80/20 切分（防止未来样本泄漏到训练集或预处理）
+split_idx = max(1, int(len(df_clean) * 0.8))
+X_train_raw, X_test_raw = X_raw[:split_idx], X_raw[split_idx:]
+y_train, y_test = y_encoded[:split_idx], y_encoded[split_idx:]
 
-# 划分数据
-X_train, X_test, y_train, y_test = train_test_split(
-    X_scaled, y_encoded, test_size=0.2, random_state=42, stratify=y_encoded
-)
+print(f"  训练集: {len(X_train_raw)} 条")
+print(f"  测试集: {len(X_test_raw)} 条")
 
-print(f"  训练集: {len(X_train)} 条")
-print(f"  测试集: {len(X_test)} 条")
 
-# ==================== 4. 处理不平衡数据 ====================
-print("\n【步骤4】处理数据不平衡（SMOTE）...")
+def _fit_transform_smote(X_part, y_part):
+    """在单个训练子集内拟合标准化与 SMOTE，避免跨折泄漏。"""
+    fold_scaler = StandardScaler()
+    X_part_scaled = fold_scaler.fit_transform(X_part)
+    _, class_counts = np.unique(y_part, return_counts=True)
+    if len(class_counts) > 1 and class_counts.min() > 1:
+        k_neighbors = min(3, int(class_counts.min()) - 1)
+        try:
+            smote = SMOTE(random_state=42, k_neighbors=k_neighbors)
+            X_res, y_res = smote.fit_resample(X_part_scaled, y_part)
+            return fold_scaler, X_res, y_res
+        except Exception as e:
+            print(f"  SMOTE失败，使用原始数据: {e}")
+    return fold_scaler, X_part_scaled, y_part
 
-try:
-    smote = SMOTE(random_state=42, k_neighbors=3)
-    X_train_balanced, y_train_balanced = smote.fit_resample(X_train, y_train)
-    print(f"  平衡后训练集: {len(X_train_balanced)} 条")
-    
-    # 显示平衡后的分布
-    unique, counts = np.unique(y_train_balanced, return_counts=True)
-    for u, c in zip(unique, counts):
-        print(f"    {label_encoder.classes_[u]}: {c}")
-except Exception as e:
-    print(f"  SMOTE失败，使用原始数据: {e}")
-    X_train_balanced, y_train_balanced = X_train, y_train
+
+# ==================== 4. 拟合最终训练集预处理 ====================
+print("\n【步骤4】仅在训练集拟合标准化与不平衡处理（SMOTE）...")
+scaler, X_train_balanced, y_train_balanced = _fit_transform_smote(X_train_raw, y_train)
+X_test = scaler.transform(X_test_raw)
+print(f"  平衡后训练集: {len(X_train_balanced)} 条")
+unique, counts = np.unique(y_train_balanced, return_counts=True)
+for u, c in zip(unique, counts):
+    print(f"    {label_encoder.classes_[u]}: {c}")
 
 # ==================== 5. 训练多个模型 ====================
 print("\n【步骤5】训练优化模型...")
@@ -178,7 +184,6 @@ lr_model = LogisticRegression(
     max_iter=2000,
     class_weight='balanced',
     random_state=42,
-    multi_class='multinomial'
 )
 
 # 集成模型（投票）
@@ -206,9 +211,18 @@ for name, model in models.items():
     print(f"\n  训练 {name}...")
     train_start = time.time()
     
-    # 交叉验证
-    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    cv_scores = cross_val_score(model, X_train_balanced, y_train_balanced, cv=cv, scoring='accuracy')
+    # 时间序列交叉验证（每折内部独立拟合 StandardScaler 与 SMOTE，避免信息泄漏）
+    cv = TimeSeriesSplit(n_splits=5)
+    fold_scores = []
+    for tr_idx, val_idx in cv.split(X_train_raw):
+        fold_scaler, X_tr_res, y_tr_res = _fit_transform_smote(X_train_raw[tr_idx], y_train[tr_idx])
+        if len(np.unique(y_tr_res)) < 2:
+            continue
+        X_val_scaled = fold_scaler.transform(X_train_raw[val_idx])
+        fold_model = clone(model)
+        fold_model.fit(X_tr_res, y_tr_res)
+        fold_scores.append(accuracy_score(y_train[val_idx], fold_model.predict(X_val_scaled)))
+    cv_scores = np.array(fold_scores, dtype=float) if fold_scores else np.array([0.0])
     
     # 训练
     model.fit(X_train_balanced, y_train_balanced)
@@ -263,6 +277,7 @@ with open(MODELS_DIR / 'feature_config.json', 'w', encoding='utf-8') as f:
         'accuracy': float(best_accuracy),
         'f1_score': float(results[best_name]['f1_score']),
         'num_classes': len(label_encoder.classes_),
+        'split_strategy': 'chronological_80_20',
         'optimized': True
     }, f, ensure_ascii=False, indent=2)
 
