@@ -91,16 +91,24 @@ class ForecastService:
         if self.weather_history.empty or 'tmean' not in self.weather_history.columns:
             return
         
-        temps = self.weather_history['tmean'].dropna()
-        
-        # 计算历史温度的分位数分布
+        valid_df = self.weather_history.dropna(subset=['date', 'tmean'])
+        temps = valid_df['tmean']
+        if temps.empty:
+            return
+        monthly_means = {
+            int(month): float(val)
+            for month, val in valid_df.groupby(valid_df['date'].dt.month)['tmean'].mean().items()
+        }
+
+        # 计算历史温度的分位数分布与月气候态均值
         self.qm_params = {
             'percentiles': np.arange(0, 101, 5),  # 0%, 5%, 10%, ..., 100%
             'temp_values': np.percentile(temps, np.arange(0, 101, 5)),
             'mean': temps.mean(),
             'std': temps.std(),
             'min': temps.min(),
-            'max': temps.max()
+            'max': temps.max(),
+            'monthly_means': monthly_means,
         }
     
     def _calculate_thresholds(self):
@@ -463,19 +471,10 @@ class ForecastService:
                 'model_spread': spread
             }
         
-        # 计算预报温度在分布中的分位数
-        forecast_percentile = stats.percentileofscore(
-            self.qm_params['temp_values'], 
-            forecast_temp
-        )
-        
-        # 应用偏差校正（根据lead_day增加不确定性）
-        lead_bias = 0.5 * (lead_day - 1)  # 预报越远偏差越大
-        corrected_temp = forecast_temp - lead_bias
-        
-        # 确保在历史范围内
-        corrected_temp = max(self.qm_params['min'] - 5, 
-                            min(self.qm_params['max'] + 5, corrected_temp))
+        # 不再人为扣除 0.5*(lead_day-1) 降温偏差，仅保留物理极值护栏。
+        corrected_temp = max(self.qm_params['min'] - 5,
+                             min(self.qm_params['max'] + 5, forecast_temp))
+        lead_bias = round(float(forecast_temp) - float(corrected_temp), 4)
         
         # 计算不确定性范围（随lead_day增加）
         base_uncertainty = 1.5
@@ -494,6 +493,42 @@ class ForecastService:
             'model_spread': model_spread_v
         }
     
+    @staticmethod
+    def _load_recent_db_temperatures(start_day, end_day):
+        """有 Flask 应用上下文时补查近期 WeatherData 实况日均温。"""
+        try:
+            from flask import has_app_context
+            if not has_app_context():
+                return {}
+            from core.db_models import WeatherData
+            rows = WeatherData.query.filter(
+                WeatherData.date >= start_day,
+                WeatherData.date <= end_day,
+            ).all()
+        except Exception:
+            return {}
+
+        preferred = ('都昌县', '都昌')
+        temp_by_date = {}
+        priority_by_date = {}
+        for row in rows:
+            if row.date is None:
+                continue
+            temp = finite_float(row.temperature)
+            if temp is None:
+                tmax = finite_float(row.temperature_max)
+                tmin = finite_float(row.temperature_min)
+                if tmax is not None and tmin is not None:
+                    temp = (tmax + tmin) / 2.0
+            if temp is None:
+                continue
+            loc = str(row.location or '').strip()
+            prio = preferred.index(loc) if loc in preferred else len(preferred)
+            if row.date not in priority_by_date or prio < priority_by_date[row.date]:
+                priority_by_date[row.date] = prio
+                temp_by_date[row.date] = float(temp)
+        return temp_by_date
+
     def get_lag_temperature_profile(self, target_date, forecast_temps=None):
         """
         获取目标日期的滞后温度profile
@@ -526,11 +561,20 @@ class ForecastService:
                     # 已经是 date 对象
                     normalized_forecast[k] = v
         
+        target_day = target_date.date() if hasattr(target_date, 'date') else target_date
+        db_temps = self._load_recent_db_temperatures(target_day - timedelta(days=7), target_day)
+
         for lag in range(8):  # lag 0 到 7
             check_date = target_date - timedelta(days=lag)
             check_date_only = check_date.date() if hasattr(check_date, 'date') else check_date
-            
-            # 尝试从历史观测获取
+
+            # 优先采用调用方提供的对应日期（含 lag0 当日与先前预报日）校正预报温
+            if normalized_forecast and check_date_only in normalized_forecast:
+                lag_profile.append(float(normalized_forecast[check_date_only]))
+                data_sources.append('forecast')
+                continue
+
+            # 尝试从历史 CSV 观测获取
             if self.weather_history is not None and not self.weather_history.empty:
                 try:
                     obs = self.weather_history[
@@ -544,15 +588,20 @@ class ForecastService:
                             continue
                 except Exception:
                     pass
-            
-            # 尝试从预报获取
-            if normalized_forecast and check_date_only in normalized_forecast:
-                lag_profile.append(float(normalized_forecast[check_date_only]))
-                data_sources.append('forecast')
+
+            # 再从近期数据库实况观测补齐
+            if check_date_only in db_temps:
+                lag_profile.append(float(db_temps[check_date_only]))
+                data_sources.append('observation')
                 continue
-            
-            # 如果都没有，使用气候态平均值
-            if self.qm_params and 'mean' in self.qm_params:
+
+            # 缺失时优先使用同月气候态均值，避免夏冬跨季退回全年均值
+            monthly_means = self.qm_params.get('monthly_means') if self.qm_params else None
+            month_mean = monthly_means.get(check_date_only.month) if isinstance(monthly_means, dict) else None
+            if month_mean is not None:
+                lag_profile.append(float(month_mean))
+                data_sources.append('climatology')
+            elif self.qm_params and 'mean' in self.qm_params:
                 lag_profile.append(float(self.qm_params['mean']))
                 data_sources.append('climatology')
             else:
@@ -714,6 +763,7 @@ class ForecastService:
         
         forecasts = []
         model_sources = set()
+        corrected_by_date = {}
 
         # 获取温度列表用于备选
         temp_values = [entry.get('temp', 15.0) for entry in forecast_temps_dict.values()]
@@ -758,16 +808,12 @@ class ForecastService:
                 lead_day,
                 model_spread=model_spread
             )
-            
-            # 获取滞后温度profile
-            past_temp_map = {
-                d: (e.get('temp', 15.0) if isinstance(e, dict) else float(e))
-                for d, e in forecast_temps_dict.items()
-                if d < target_date
-            }
+            corrected_by_date[target_date] = corrected_temp
+
+            # 滞后温度拼接包含当日及先前预报日的校正温度，确保 lag0 对齐
             lag_temps, sources = self.get_lag_temperature_profile(
-                target_date, 
-                forecast_temps=past_temp_map
+                target_date,
+                forecast_temps=corrected_by_date
             )
             
             # 预测门诊量
