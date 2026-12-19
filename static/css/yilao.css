@@ -2314,3 +2314,60 @@ body.elder-focus-page main.page-shell {
     }
     .yl-metric-popover .popover-arrow { display: none; }
 }
+
+/* ── 用户导向：页面开头先说“这页能帮你做什么”，再给分步说明 ── */
+.yl-purpose {
+    font-size: 1.06rem;
+    line-height: 1.6;
+    color: #1F2A34;
+    margin: .4rem 0 .2rem;
+    max-width: 46em;
+}
+.yl-howto {
+    list-style: none;
+    counter-reset: yl-howto;
+    padding: 0;
+    margin: .75rem 0 0;
+    display: grid;
+    gap: .65rem;
+}
+.yl-howto > li {
+    counter-increment: yl-howto;
+    display: grid;
+    grid-template-columns: 2rem minmax(0, 1fr);
+    gap: .7rem;
+    align-items: start;
+    line-height: 1.55;
+}
+.yl-howto > li::before {
+    content: counter(yl-howto);
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    font-weight: 700;
+    color: #fff;
+    background: var(--yl-orange-ink, #A74407);
+}
+.yl-howto > li.is-orange::before { background: var(--yl-orange-action, #F68B33); color: #2A1A0F; }
+.yl-howto > li.is-green::before { background: var(--yl-success, #477F42); }
+.yl-howto > li.is-red::before { background: var(--yl-danger, #C7472E); }
+.yl-howto-elder { font-size: 1.12rem; margin: 0 0 1.1rem; }
+.yl-howto-card {
+    background: #FFF7EE;
+    border: 1px solid rgba(238, 126, 45, .22);
+    border-radius: 16px;
+    padding: 1rem 1.1rem 1.1rem;
+}
+.yl-howto-card > h2 { font-size: 1.05rem; font-weight: 700; margin: 0; }
+details.yl-more { border-top: 1px dashed rgba(31, 42, 52, .16); padding-top: .4rem; }
+details.yl-more > summary {
+    cursor: pointer;
+    color: var(--yl-orange-ink, #A74407);
+    font-weight: 600;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+}
+details.yl-more > summary:focus-visible { outline: 3px solid var(--yl-orange-action, #F68B33); outline-offset: 2px; border-radius: 6px; }

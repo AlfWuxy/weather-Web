@@ -21,10 +21,18 @@
     <div class="row mb-3">
         <div class="col-12">
             <h1 class="h2"><i class="bi bi-people"></i> 家庭照护</h1>
-            <p class="text-muted mb-0">
-                添加要关注的家人，看都昌县的天气风险，复制提醒的话，再记下家人有没有做到。
-                慢病类别可以不填。选个大致范围就行，不用填门牌。
-            </p>
+            <p class="yl-purpose">这里是你照看家里老人的地方：每天看都昌的天气风险，复制一句提醒发给老人，再看老人有没有回应。</p>
+            <p class="text-muted small mb-0">慢病类别可以不填。选个大致范围就行，不用填门牌。</p>
+            {% if not has_pair_cards %}
+            <div class="yl-howto-card mt-3">
+                <h2>第一次用？三步就能开始</h2>
+                <ol class="yl-howto">
+                    <li><span><strong>添加老人：</strong>在下面“第一步”里选好天气按哪里看，点“添加”。</span></li>
+                    <li><span><strong>把链接发给老人：</strong>添加后会出现一条行动链接，用微信发给老人，或者发给老人身边的人。</span></li>
+                    <li><span><strong>每天回来看一眼：</strong>老人点了“我做到一项”或者求助，这里都会显示；点开“照护详情”，还能看到老人有没有看懂。</span></li>
+                </ol>
+            </div>
+            {% endif %}
             {% if has_pair_cards and effective_push_notice_state == 'channel_unavailable' %}
                 <div class="alert alert-info mt-3 mb-0" role="status">
                     <div class="fw-semibold">自动微信提醒尚未开放</div>
@@ -53,7 +61,7 @@
             <div class="card shadow-sm yl-workbench-card">
                 <div class="card-header bg-light yl-card-head-art">
                     <div class="yl-card-head-copy">
-                        <div class="yl-card-kicker">照护关系建立</div>
+                        <div class="yl-card-kicker">第一步</div>
                         <h5 class="mb-0"><i class="bi bi-person-plus"></i> 添加要关注的老人</h5>
                     </div>
                     <div class="yl-card-art" aria-hidden="true">
@@ -301,8 +309,8 @@
                         <div class="text-muted small mt-3">“请下一位帮忙”只做记录，不会自动通知别人，请自己联系对方或社区。</div>
                     {% else %}
                         <div class="text-center py-4">
-                            <div class="fw-semibold">还没有照护对象</div>
-                            <div class="text-muted small mt-1">请先选择参考范围。暂不使用县点时，仍可记录家人的确认和求助。</div>
+                            <div class="fw-semibold">还没有添加老人</div>
+                            <div class="text-muted small mt-1">在上面“第一步”里选好天气范围，点“添加”，老人就会出现在这里。不用都昌县参考点，也能记录老人的确认和求助。</div>
                         </div>
                     {% endif %}
                 </div>

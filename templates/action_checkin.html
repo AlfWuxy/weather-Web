@@ -9,7 +9,14 @@
     <div class="row mb-3">
         <div class="col-12">
             <h1 class="h2"><i class="bi bi-clipboard-check"></i> 确认和求助</h1>
-            <p class="text-muted mb-0">用家人给的短码，告诉家人今天做到了，或者求助。本页不做医疗诊断，也不给治疗建议。</p>
+            {% if stage == 'lookup' %}
+            <p class="yl-purpose">家人发给你的消息里，“短码：”后面那串数字就是短码。</p>
+            <p class="text-muted mb-0">把它输进下面的框，就能看到今天的天气提醒，还能告诉家人你做到了，或者向家人求助。本页不做医疗诊断，也不给治疗建议。</p>
+            {% else %}
+            <p class="yl-purpose"><span data-greeting>你好</span>！这是你今天的天气提醒。看完以后，到下面点一个按钮，告诉家人你今天怎么样。</p>
+            <p class="mb-0"><a class="btn btn-sm btn-outline-primary mt-2" href="#respond">直接去点按钮 <i class="bi bi-arrow-down"></i></a></p>
+            <p class="text-muted small mt-2 mb-0">本页不做医疗诊断，也不给治疗建议。</p>
+            {% endif %}
             <p class="mt-2 mb-0">
                 只想用大字查看今天的天气和行动？
                 <a href="{{ url_for('user.elder_dashboard') if current_user.is_authenticated else url_for('public.guest_login', next=url_for('user.elder_dashboard')) }}">打开大字版</a>。
@@ -29,7 +36,7 @@
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <div class="mb-3">
                                 <label class="form-label">短码</label>
-                                <input class="form-control" name="short_code" value="{{ short_code or '' }}" placeholder="例如 123456" maxlength="12" required>
+                                <input class="form-control" name="short_code" value="{{ short_code or '' }}" placeholder="8 位数字，例如 12345678" inputmode="numeric" maxlength="12" required>
                             </div>
                             <div class="text-muted small mb-3">短码仅用于行动确认，不包含个人身份信息。</div>
                             <button class="btn btn-primary w-100" type="submit">
@@ -133,6 +140,8 @@
                                 {% if heat_result.fan_safety and heat_result.fan_safety.relevant_for_heat %}
                                 <p class="mb-2">{{ heat_result.fan_safety.guidance_zh }}</p>
                                 {% endif %}
+                                <details class="yl-more mt-3">
+                                <summary>这个等级是怎么来的？想调提醒早晚，点这里</summary>
                                 <div class="mt-2" id="heatRiskAdjust" data-heat-preview='{{ heat_result.preview_levels|default({})|tojson }}'>
                                     {% if heat_result.rounding_note %}<p class="small mb-1">{{ heat_result.rounding_note }}</p>{% endif %}
                                     <div class="d-flex flex-wrap align-items-center gap-2">
@@ -167,6 +176,7 @@
                                         <div class="text-muted small">这次没有哪一项天气在加分。仍请看当地预警和最新天气。</div>
                                     {% endif %}
                                 </div>
+                                </details>
                             </div>
                             <div class="col-md-5">
                                 <div class="d-flex flex-column gap-2">
@@ -196,8 +206,12 @@
                         {% endif %}
                     </div>
                 </div>
-                <div class="card shadow-sm mb-4">
+                <div class="card shadow-sm mb-4 yl-elder-respond" id="respond">
+                    <div class="card-header bg-light">
+                        <h5 class="mb-0"><i class="bi bi-hand-index-thumb"></i> 告诉家人你今天怎么样</h5>
+                    </div>
                     <div class="card-body">
+                        {% include "partials/elder_howto.html" %}
                         {% include "partials/elder_three_buttons.html" %}
                         <p class="mt-3 mb-0">
                             <a class="text-muted small" href="#debrief-section">可选：写今天的事后记录</a>
@@ -460,5 +474,12 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     {% endif %}
 });
+</script>
+<script>
+(function () {
+    var h = new Date().getHours();
+    var g = h < 5 ? '夜深了' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : '晚上好';
+    document.querySelectorAll('[data-greeting]').forEach(function (el) { el.textContent = g; });
+})();
 </script>
 {% endblock %}

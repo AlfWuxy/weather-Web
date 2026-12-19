@@ -434,5 +434,8 @@ def _normalize_code(value):
 def _require_roles(*roles):
     if getattr(current_user, 'role', None) in roles:
         return True
-    flash('权限不足', 'error')
+    if getattr(current_user, 'is_guest', False):
+        flash('游客模式只能先看看。注册一个家庭账号，就能添加要关注的老人。', 'info')
+    else:
+        flash('你现在的账号用不了这个功能，请换个账号登录。', 'error')
     return False

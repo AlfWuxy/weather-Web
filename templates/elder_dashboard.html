@@ -78,7 +78,7 @@
             </p>
             {% if elder_weather_available and weather_source_label %}
             <p class="small mb-0">
-                数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。{% if weather_as_of %}北京时间 {{ weather_as_of }} {{ '格点模型时间' if weather_source_label == 'Open-Meteo' else '实况' }}。{% endif %}
+                数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。{% if weather_as_of %}北京时间 {{ weather_as_of }} {{ '模型估算' if weather_source_label == 'Open-Meteo' else '实况' }}。{% endif %}
                 天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警。{% if weather_source_label == 'Open-Meteo' %}空气质量暂无可用观测。{% endif %}
             </p>
             {% endif %}
@@ -140,6 +140,7 @@
     <section class="yl-elder-actions yl-fade-up yl-fade-up-d1" aria-label="今日行动确认">
         {% if elder_pair and elder_ref %}
         <p class="fs-5">正在为 <strong>{{ elder_label }}</strong> 记录。下方按钮只用于这位家人。</p>
+        {% include "partials/elder_howto.html" %}
         {% set understood_action = url_for('user.elder_mode_understood', view=elder_view) %}
         {% set select_action = url_for('user.elder_mode_select', view=elder_view) %}
         {% set confirm_action = url_for('user.elder_mode_confirm', view=elder_view) %}

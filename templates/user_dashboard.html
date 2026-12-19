@@ -24,7 +24,7 @@
 {% else %}
     {% set dashboard_care_url = url_for('user.pair_management') %}
     {% set dashboard_care_title = '家庭照护' %}
-    {% set dashboard_care_detail = '添加照护对象并跟进行动' %}
+    {% set dashboard_care_detail = '添加要关注的老人，看他们今天有没有回应' %}
     {% set dashboard_care_icon = 'people' %}
     {% set dashboard_family_url = url_for('health.family_members') %}
     {% set dashboard_family_cta = '去补充' %}
@@ -93,7 +93,7 @@
                 </p>
                 {% if dashboard_weather_available and weather_source_label %}
                 <p class="small text-muted mb-3">
-                    数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。{% if weather_as_of %}北京时间 {{ weather_as_of }} {{ '格点模型时间' if weather_source_label == 'Open-Meteo' else '实况' }}。{% endif %}
+                    数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。{% if weather_as_of %}北京时间 {{ weather_as_of }} {{ '模型估算' if weather_source_label == 'Open-Meteo' else '实况' }}。{% endif %}
                     天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警。{% if weather_source_label == 'Open-Meteo' %}空气质量暂无可用观测。{% endif %}
                 </p>
                 {% endif %}
