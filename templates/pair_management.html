@@ -22,8 +22,8 @@
         <div class="col-12">
             <h1 class="h2"><i class="bi bi-people"></i> 家庭照护</h1>
             <p class="text-muted mb-0">
-                添加需要关注的家人，查看都昌县天气风险、复制提醒话术，并记录家人是否已经采取行动。
-                慢病类别可选填。请选择天气参考范围，无需填写门牌。
+                添加要关注的家人，看都昌县的天气风险，复制提醒的话，再记下家人有没有做到。
+                慢病类别可以不填。选个大致范围就行，不用填门牌。
             </p>
             {% if has_pair_cards and effective_push_notice_state == 'channel_unavailable' %}
                 <div class="alert alert-info mt-3 mb-0" role="status">
@@ -54,7 +54,7 @@
                 <div class="card-header bg-light yl-card-head-art">
                     <div class="yl-card-head-copy">
                         <div class="yl-card-kicker">照护关系建立</div>
-                        <h5 class="mb-0"><i class="bi bi-person-plus"></i> 新增监测对象（老人）</h5>
+                        <h5 class="mb-0"><i class="bi bi-person-plus"></i> 添加要关注的老人</h5>
                     </div>
                     <div class="yl-card-art" aria-hidden="true">
                         <img src="{{ url_for('static', filename='illustrations/dashboard/add-monitoring.png') }}" alt="">
@@ -76,7 +76,7 @@
                             </div>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label" for="communityOptions">天气与预警参考范围</label>
+                            <label class="form-label" for="communityOptions">天气按哪里看</label>
                             <select class="form-select" id="communityOptions" name="location_query" required aria-describedby="referenceHelp">
                                 <option value="" selected disabled>请选择参考范围</option>
                                 {% for choice in family_references|default([]) %}
@@ -91,12 +91,12 @@
                                 {% endif %}
                             </select>
                             <div class="text-muted small mt-2" id="referenceHelp">
-                                选择县内地区后，天气统一使用都昌县参考点。乡镇名只用于县内照护备注，请另查当地实况和预警。
-                                县外家人可选“暂不使用都昌县参考”。保存后推送开关不变，已开启的提醒会按新范围核对。
+                                选县内哪里，天气统一使用都昌县参考点；乡镇名只用于县内照护备注，请另查当地实况和预警。
+                                家人不在都昌，就选“暂不使用都昌县参考”。保存后推送开关不变，已开的提醒会改按新范围核对。
                             </div>
                         </div>
                         <button class="btn btn-primary w-100" type="submit">
-                            <i class="bi bi-plus-circle"></i> 添加监测对象
+                            <i class="bi bi-plus-circle"></i> 添加
                         </button>
                     </form>
                 </div>
@@ -105,7 +105,7 @@
             {% if created_pair %}
                 <div class="card shadow-sm mt-4">
                     <div class="card-header bg-success text-white">
-                        <h6 class="mb-0"><i class="bi bi-check-circle"></i> 已创建监测对象</h6>
+                        <h6 class="mb-0"><i class="bi bi-check-circle"></i> 已添加</h6>
                     </div>
                     <div class="card-body">
                         <div class="mb-2">
@@ -153,8 +153,8 @@
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
                     <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
-                        <h5 class="mb-0"><i class="bi bi-list-check"></i> 照护对象（{{ status_date.strftime('%Y-%m-%d') }}）</h5>
-                        <span class="text-muted small">都昌时间（北京时间）· 自报提醒至每日 20:00</span>
+                        <h5 class="mb-0"><i class="bi bi-list-check"></i> 关注的家人（{{ status_date.month }}月{{ status_date.day }}日）</h5>
+                        <span class="text-muted small">北京时间 · 每天 20:00 前等老人回应</span>
                     </div>
                 </div>
                 <div class="card-body">
@@ -176,13 +176,13 @@
                                                     {% endif %}
                                                     <div data-family-current>
                                                     {% if item.weather_window %}
-                                                    <p class="text-muted small my-1">请在都昌时间 {{ item.weather_window.label }} 前复核。</p>
+                                                    <p class="text-muted small my-1">这份天气有效到 {{ item.weather_window.label }}，之后请刷新。</p>
                                                     {% endif %}
                                                     {% if item.weather_available %}
                                                     <div class="mt-2">
-                                                        <span class="badge text-wrap text-start bg-{{ alert_badge }}">{{ item.alert_label }}</span>
-                                                        <span class="text-muted small ms-2">
-                                                            今日预报最高 {{ item.temperature_max }}°C · 最低 {{ item.temperature_min }}°C
+                                                        <p class="small mb-1 ps-2 border-start border-3 border-{{ alert_badge }}">{{ item.alert_label }}</p>
+                                                        <span class="text-muted small">
+                                                            今天预报最高 {{ item.temperature_max }}°C · 最低 {{ item.temperature_min }}°C
                                                         </span>
                                                     </div>
                                                     {% set pair_heat_context = {
@@ -208,16 +208,16 @@
                                                 </div>
                                                 <div class="text-end">
                                                     {% if item.reported_at %}
-                                                        <span class="badge bg-success">本人已反馈</span>
+                                                        <span class="badge bg-success">老人已回应</span>
                                                         <div class="text-muted small">{{ item.reported_at }}</div>
                                                     {% else %}
-                                                        <span class="badge bg-secondary">今日未自报</span>
+                                                        <span class="badge bg-secondary">今天还没回应</span>
                                                     {% endif %}
                                                 </div>
                                             </div>
-                                            {% if not item.reported_at %}
+                                            {% if not item.reported_at and not item.is_overdue %}
                                             <div class="text-muted small mt-2">
-                                                自报倒计时 <span class="countdown" data-deadline-ms="{{ deadline_ms }}"></span>
+                                                离 20:00 还有 <span class="countdown" data-deadline-ms="{{ deadline_ms }}"></span>
                                             </div>
                                             {% endif %}
                                             {% if has_pending %}
@@ -236,10 +236,10 @@
                                             {% if item.relay_stage_label or item.is_overdue %}
                                                 <div class="d-flex flex-wrap gap-2 mt-2">
                                                     {% if item.relay_stage_label %}
-                                                        <span class="badge bg-warning text-dark">今日升级链 {{ item.relay_stage_label }}</span>
+                                                        <span class="badge bg-warning text-dark">今天已转给：{{ item.relay_stage_label }}</span>
                                                     {% endif %}
                                                     {% if item.is_overdue %}
-                                                        <span class="badge bg-secondary">已过自报提醒时间</span>
+                                                        <span class="badge bg-secondary">已过 20:00，老人还没回应</span>
                                                     {% endif %}
                                                 </div>
                                             {% endif %}
@@ -255,7 +255,7 @@
                                                         data-member-id="{{ item.pair.member_id or '' }}"
                                                         data-alert-kind="{{ item.alert_kind or '' }}"
                                                         data-message="{{ item.reminder_message | replace('\n', '\\n') | e }}">
-                                                    <i class="bi bi-clipboard"></i> {% if item.weather_share_available %}复制提醒话术{% else %}复制行动链接说明{% endif %}
+                                                    <i class="bi bi-clipboard"></i> {% if item.weather_share_available %}复制提醒的话{% else %}复制行动链接说明{% endif %}
                                                 </button>
                                                 <button class="btn btn-outline-success btn-sm feedback-btn"
                                                         type="button"
@@ -286,7 +286,7 @@
                                                         <input type="hidden" name="pair_id" value="{{ item.pair.id }}">
                                                     {% endif %}
                                                     <button class="btn btn-outline-warning btn-sm" type="submit">
-                                                        <i class="bi bi-arrow-up-right"></i> 升级链按钮
+                                                        <i class="bi bi-arrow-up-right"></i> 请下一位帮忙
                                                     </button>
                                                 </form>
                                             </div>
@@ -298,7 +298,7 @@
                                 </div>
                             {% endfor %}
                         </div>
-                        <div class="text-muted small mt-3">升级链仅记录状态，请结合实际情况与社区沟通。</div>
+                        <div class="text-muted small mt-3">“请下一位帮忙”只做记录，不会自动通知别人，请自己联系对方或社区。</div>
                     {% else %}
                         <div class="text-center py-4">
                             <div class="fw-semibold">还没有照护对象</div>

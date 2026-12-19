@@ -84,7 +84,7 @@
                 <p>
                     {% if dashboard_heat_action_ready %}
                         当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，
-                        今日天气行动参考为 {{ heat_risk_label or '待计算' }}。先完成下方行动，需要时再查看详细指标。
+                        今天的提醒等级：{{ heat_risk_label or '待计算' }}。先做下面的事，细节需要时再看。
                     {% elif dashboard_weather_available %}
                         当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，但计算今日天气行动分所需的数据还不完整，暂不显示风险等级。
                     {% else %}
@@ -177,7 +177,7 @@
                         {% elif risk_score is none %}
                             暂无可核实的综合分，请查看各项天气提示
                         {% else %}
-                            当前行动分较低，请同时查看独立天气提示
+                            分数较低，也请看看上面的天气提示
                         {% endif %}
                     </div>
                 </div>
@@ -185,7 +185,7 @@
                 <div class="yl-academic-table">
                     <div><span>湿度</span><strong>{{ weather.humidity if dashboard_weather_available and weather.humidity is not none else '--' }}{% if dashboard_weather_available and weather.humidity is not none %}%{% endif %}</strong></div>
                     <div><span>气压</span><strong>{{ weather.pressure if dashboard_weather_available and weather.pressure is not none else '--' }}{% if dashboard_weather_available and weather.pressure is not none %} hPa{% endif %}</strong></div>
-                    <div><span>风速</span><strong>{{ weather.wind_speed if dashboard_weather_available and weather.wind_speed is not none else '--' }}{% if dashboard_weather_available and weather.wind_speed is not none %} m/s{% endif %}</strong></div>
+                    <div><span>风速</span><strong>{{ weather.wind_speed|round(1) if dashboard_weather_available and weather.wind_speed is not none else '--' }}{% if dashboard_weather_available and weather.wind_speed is not none %} m/s{% endif %}</strong></div>
                     <div><span>AQI</span><strong>{{ weather.aqi if dashboard_air_quality_available else '--' }}</strong></div>
                 </div>
             </aside>
@@ -199,7 +199,7 @@
             <strong>{{ heat_actions[0].title }}</strong>
             <p>{{ heat_actions[0].detail }}</p>
         </div>
-        <a class="btn btn-sm btn-outline-primary" href="{{ url_for('public.action_check') }}">去打卡 <i class="bi bi-arrow-right"></i></a>
+        <a class="btn btn-sm btn-outline-primary" href="{{ url_for('public.action_check') }}">去确认 <i class="bi bi-arrow-right"></i></a>
     </section>
     {% endif %}
 
@@ -238,7 +238,7 @@
                         <img src="{{ url_for('static', filename='illustrations/dashboard/today-actions.png') }}" alt="" width="1254" height="1254" loading="lazy" decoding="async">
                     </div>
                 </div>
-                <a class="btn btn-sm btn-outline-primary" href="{{ url_for('public.action_check') }}">打卡 <i class="bi bi-arrow-right"></i></a>
+                <a class="btn btn-sm btn-outline-primary" href="{{ url_for('public.action_check') }}">去确认 <i class="bi bi-arrow-right"></i></a>
             </div>
             <div class="yl-action-list mt-3">
                 {% if not dashboard_heat_action_ready %}
@@ -336,7 +336,7 @@
                 <i class="bi bi-clipboard2-pulse"></i>
                 <div>
                     <strong>暂无家庭成员健康指标</strong>
-                    <p>添加血压、心率或血糖后，这里会显示精简动效卡。</p>
+                    <p>登记血压、心率或血糖后，会在这里显示。</p>
                 </div>
                 <a class="btn btn-sm btn-outline-primary" href="{{ dashboard_family_url }}">{{ dashboard_family_cta }}</a>
             </div>

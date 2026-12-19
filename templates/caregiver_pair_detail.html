@@ -44,7 +44,7 @@
                 <div class="card-body">
                     <div class="mb-2"><span class="text-muted">短码：</span><strong>{{ pair.short_code }}</strong></div>
                     <div class="mb-2"><span class="text-muted">社区：</span>{{ pair.community_code }}</div>
-                    <div class="mb-2"><span class="text-muted">状态：</span>{{ pair.status }}</div>
+                    <div class="mb-2"><span class="text-muted">状态：</span>{{ {'active': '使用中', 'inactive': '已停用'}.get(pair.status, pair.status) }}</div>
                     <div class="mb-2"><span class="text-muted">创建时间：</span>{{ care_time(pair.created_at) or '-' }}</div>
                     <div class="mb-0"><span class="text-muted">最近活跃：</span>{{ care_time(pair.last_active_at) or '-' }}</div>
                 </div>
@@ -100,7 +100,7 @@
                         {% endif %}
                         {% endif %}
                         <div class="mb-2"><span class="text-muted">完成项数：</span>{{ status_today.actions_done_count or 0 }}</div>
-                        <div class="mb-2"><span class="text-muted">今日升级记录：</span>{{ status_today.relay_stage or 'none' }}</div>
+                        <div class="mb-2"><span class="text-muted">今天转给了谁：</span>{{ {'none': '没有', 'caregiver': '照护人', 'backup': '备选联系人', 'community': '社区', 'emergency': '紧急'}.get(status_today.relay_stage, status_today.relay_stage) if status_today.relay_stage else '没有' }}</div>
                         <div class="mb-0"><span class="text-muted">复盘关联：</span>{{ '是' if status_today.debrief_optin else '否' }}</div>
                     {% else %}
                         <div class="text-muted">今日暂无记录。</div>
@@ -158,7 +158,7 @@
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="pair_id" value="{{ pair.id }}">
                         <button class="btn btn-outline-warning w-100" type="submit">
-                            <i class="bi bi-arrow-up-right"></i> 升级链推进
+                            <i class="bi bi-arrow-up-right"></i> 请下一位帮忙
                         </button>
                     </form>
                 </div>

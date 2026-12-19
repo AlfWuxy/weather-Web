@@ -301,7 +301,7 @@ def _build_pair_management_context(caregiver_mode=False):
         if not text:
             return None
         if source == 'Open-Meteo':
-            text = text.replace('实况', '格点模型')
+            text = text.replace('实况', '模型估算')
         return f'{source} · {text}'
 
     # 等待升级锁或天气期间可能已解绑、换家庭或改地点。签发行动链接前重新核对。
@@ -946,7 +946,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
             next_stage = stages[next_index]
             status.relay_stage = next_stage
             stage_label = RELAY_STAGE_LABELS.get(next_stage, next_stage)
-            flash(f'升级已记录（{stage_label}）', 'success')
+            flash(f'已记下：转给{stage_label}', 'success')
     db.session.commit()
     _refresh_community_daily(pair.community_code, status_date)
     return redirect(redirect_url)

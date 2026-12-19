@@ -398,7 +398,7 @@ def test_public_risk_page_separates_peak_air_and_unavailable_inputs(client, monk
     data.update(air_observed_at=(NOW - timedelta(hours=3)).isoformat())
     expired = rendered()
     assert '空气质量暂未核实' in expired and 'AQI 220' not in expired
-    assert '本次没有正分量' in expired
+    assert '这次没有哪一项天气在加分' in expired
     data.update(observed_at=None, temperature_max=37)
     partial = rendered()
     assert '今日预报最高 37°C' in partial

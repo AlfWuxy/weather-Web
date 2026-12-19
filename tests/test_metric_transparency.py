@@ -248,7 +248,7 @@ def test_public_risk_fails_closed_for_mock_weather(client, monkeypatch):
     assert '当前风险：低风险' not in body
     assert '综合评分 0.0' not in body
     assert '风险等级暂不显示' in body
-    assert '查看已录入的避暑资源' in body
+    assert '查看避暑地点' in body
 
 
 def test_public_risk_fails_closed_when_required_weather_field_is_missing(client, monkeypatch):

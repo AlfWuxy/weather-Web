@@ -173,7 +173,7 @@ def test_dashboard_labels_openmeteo_as_basic_non_official_reference(
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '今日天气行动参考为' in body
+    assert '今天的提醒等级：' in body
     assert '数据来源：Open-Meteo（都昌县）' in body
     assert '天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警' in body
     assert '7 日天气趋势' in body

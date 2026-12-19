@@ -87,7 +87,7 @@ def _reports():
 def test_same_day_warmer_checklist_records_each_visible_item_once(client, clock, form):
     original, _ = clock.load()
     assert 'id="done-water"' in original
-    assert '以下天气来自都昌县参考点' in original and '天气请在都昌时间' in original
+    assert '下面是都昌县的参考天气' in original and '这份天气有效到' in original
     clock.now += timedelta(minutes=1)
     clock.raw = _day(clock.now, 29, 32, 30)
     updated, ref = clock.load()
@@ -231,7 +231,7 @@ def test_grid_model_not_marked_as_observed_heat_cold_or_wind(clock, client):
         clock.raw = _day(clock.now, lo, hi, temp, wind=48, provider='Open-Meteo',
                          grid_longitude=116.20, grid_latitude=29.27)
         for text in (client.get('/risk').text, clock.load()[0]):
-            assert '格点模型热指数' in text and '格点模型风速' in text
+            assert '体感热（模型估算）' in text and '模型估算风速' in text
             for wrong in ('实况热指数', '实况 07月18日', '实况气温', '实况体感温度', '实况风寒体感', '实况风速'):
                 assert wrong not in text
 
@@ -332,10 +332,10 @@ def test_no_weather_card_has_no_weather_deadline_but_self_report_keeps_business_
     text, _ = clock.load()
     if case == 'help_only':
         text = client.post('/action/help', data=clock.post_data).text
-    assert '天气请在都昌时间' not in text and '以下天气来自都昌县参考点' not in text
+    assert '这份天气有效到' not in text and '下面是都昌县的参考天气' not in text
     assert 'data-family-current' not in text and 'id="btnHelp"' in text
     assert 'data-family-clock' in text and '今天没有清单项' in text
-    assert '请重新打开行动页再记录今天的行动。仍可求助。' in text
+    assert '请重新打开这个页面再记录。求助不受影响。' in text
 
 
 def test_help_ack_and_marked_closed_remain_distinct_without_javascript(clock, client):

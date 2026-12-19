@@ -45,7 +45,7 @@
                     <h4 class="mt-2 mb-0" style="font-size:1.15rem;">5 分钟完成第一条家庭提醒。</h4>
                     <ol class="auth-quicklist">
                         <li>登录或创建账号。</li>
-                        <li>进入“照护工作台”，添加需要关注的家人。</li>
+                        <li>进入“家庭照护”，添加要关注的家人。</li>
                         <li>设置所在地和慢病类别（慢病可选）。</li>
                         <li>如有需要，可在“个人设置”中选填微信接收码；通道可用并开启后才会自动推送。</li>
                         <li>收到提醒后复制话术，并记录后续反馈。</li>
@@ -53,9 +53,9 @@
                 </div>
 
                 <div class="auth-link-row">
-                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('public.public_risk') }}"><i class="bi bi-thermometer-sun me-1"></i>风险说明</a>
-                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('public.transparency') }}"><i class="bi bi-shield-check me-1"></i>透明度</a>
-                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('public.cooling_resources') }}"><i class="bi bi-geo-alt me-1"></i>避暑资源</a>
+                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('public.public_risk') }}"><i class="bi bi-thermometer-sun me-1"></i>今天的天气</a>
+                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('public.transparency') }}"><i class="bi bi-shield-check me-1"></i>怎么算的</a>
+                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('public.cooling_resources') }}"><i class="bi bi-geo-alt me-1"></i>避暑地点</a>
                 </div>
             </section>
         </div>
@@ -97,7 +97,7 @@
                             <div class="d-grid mb-3">
                                 <a href="{{ url_for('public.guest_login') }}" class="btn btn-outline-primary">游客体验</a>
                             </div>
-                            <p class="text-muted small text-center">未配置消息通道时，仍可在照护工作台复制提醒话术手动发送。</p>
+                            <p class="text-muted small text-center">没开通消息推送，也能在“家庭照护”里复制提醒的话，自己发给家人。</p>
 
                             <div class="text-center">
                                 <span class="text-muted" style="font-size:.88rem;">还没有账号？</span>

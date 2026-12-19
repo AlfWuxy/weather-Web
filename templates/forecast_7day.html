@@ -11,7 +11,7 @@
             <p class="wp-kicker">都昌 · 7 天预报</p>
             <h1>这周哪天要调整安排？</h1>
             {% if week_window %}
-            <p id="wp-clock">本页“今天”为 {{ week_window.day }}。请在北京时间 {{ week_window.label }} 起重新查看。</p>
+            <p id="wp-clock">本页的“今天”是 {{ week_window.day }}。{{ week_window.label }} 以后请刷新再看。</p>
             {% else %}
             <p>先看这周，再查去程和回程。</p>
             {% endif %}

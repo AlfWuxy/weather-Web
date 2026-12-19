@@ -368,7 +368,7 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
     assert caregiver.request.path == '/pairs'
     caregiver_body = caregiver.get_data(as_text=True)
     assert '热风险：极高' in caregiver_body
-    assert '复制提醒话术' in caregiver_body
+    assert '复制提醒的话' in caregiver_body
     assert '天气更新中' not in caregiver_body
 
     assert community.status_code == 200

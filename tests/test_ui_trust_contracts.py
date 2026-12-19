@@ -275,7 +275,7 @@ def test_ai_profile_and_elder_entry_copy_use_current_product_semantics(client):
     assert '天气健康风险预测系统的智能助手' not in ai_service
     assert '微信提醒接收码（选填）' in profile
     assert 'WxPusher 微信接收码' not in profile
-    assert '打开大字今日页' in elder_entry
+    assert '打开大字版' in elder_entry
     assert '/guest?next=/elder-mode' in elder_entry
 
 

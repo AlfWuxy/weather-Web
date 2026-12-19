@@ -347,7 +347,7 @@ def test_late_cards_do_not_extend_weather_or_reuse_a_share_message(case, db_sess
         if seconds == 20:
             assert item['weather_window']['now'] == int(case.now.timestamp() * 1000)
             assert item['weather_window']['until'] == int((NOW + timedelta(minutes=1)).timestamp() * 1000)
-            assert '09:31:00' in item['reminder_message'] and '36°C' in item['reminder_message']
+            assert '8月27日 09:31' in item['reminder_message'] and '36°C' in item['reminder_message']
         else:
             assert item['weather_window'] is None and not item['weather_available']
             assert not item['weather_share_available'] and not item['heat_notice'] and not item['heat_result']

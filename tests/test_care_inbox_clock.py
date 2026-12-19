@@ -129,7 +129,7 @@ def test_list_to_detail_to_original_receipt_with_parallel_today_and_local_clocks
     page = client.get('/caregiver', follow_redirects=True)
     assert page.request.path == '/pairs'
     assert '求助待确认收到' in page.text and '2026-08-26、2026-08-27' in page.text
-    assert '本人已反馈' in page.text and '2026-08-27 00:08' in page.text
+    assert '老人已回应' in page.text and '2026-08-27 00:08' in page.text
     assert '16:08' not in page.text and '查看详情并处理求助' in page.text
     assert help_round_ref(pair, YESTERDAY) not in page.text
     detail, = re.findall(r'href="(/caregiver/pair/\d+)"', page.text)
@@ -395,7 +395,7 @@ def test_actual_weather_card_follows_scored_driver_and_daily_low(scene, client, 
     _as(client, scene.owner.get_id())
     page = client.get('/pairs')
     assert page.status_code == 200
-    assert expected in page.text and '今日预报最高' in page.text
+    assert expected in page.text and '今天预报最高' in page.text
     assert '夜间最低温' not in page.text and '温度未触发行动阈值' not in page.text
     if low == 29:
         assert '今日预报最低温偏高' in page.text

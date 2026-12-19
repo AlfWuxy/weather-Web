@@ -146,7 +146,7 @@
 
                 <a class="nav-link {% if request.endpoint == 'public.cooling_resources' %}active{% endif %}"
                    href="{{ url_for('public.cooling_resources') }}" data-nav-key="cooling" data-nav-primary="cooling"
-                   {% if request.endpoint == 'public.cooling_resources' %}aria-current="page"{% endif %}>避暑资源</a>
+                   {% if request.endpoint == 'public.cooling_resources' %}aria-current="page"{% endif %}>避暑地点</a>
 
                 <a class="nav-link {% if request.endpoint == 'status.status' %}active{% endif %}"
                    href="{{ url_for('status.status') }}" data-nav-key="status" data-nav-primary="status"
@@ -203,7 +203,7 @@
                                     <a class="app-mega-link" href="{{ url_for('health.medication_reminders') }}">用药提醒{{ exploratory_badge() }}</a>
                                     <a class="app-mega-link" href="{{ url_for('health.health_diary') }}">健康日记{{ exploratory_badge() }}</a>
                                 {% endif %}
-                                <a class="app-mega-link" href="{{ url_for('public.transparency') }}">透明度{{ exploratory_badge() }}</a>
+                                <a class="app-mega-link" href="{{ url_for('public.transparency') }}">怎么算的{{ exploratory_badge() }}</a>
                             </section>
 
                             {% if current_user.is_authenticated and current_user.role == 'admin' %}
@@ -221,7 +221,7 @@
                                 {% if current_user.role != 'guest' %}
                                     <a class="app-mega-link" href="{{ url_for('user.profile') }}">个人设置</a>
                                     {% if feature_flags.elder_mode %}
-                                        <a class="app-mega-link" href="{{ url_for('user.elder_dashboard') }}">大字今日页</a>
+                                        <a class="app-mega-link" href="{{ url_for('user.elder_dashboard') }}">大字版</a>
                                     {% endif %}
                                 {% else %}
                                     <a class="app-mega-link" href="{{ url_for('public.register') }}">注册账号</a>
@@ -290,7 +290,7 @@
                 {% if current_user.is_authenticated %}
                     <a class="nav-link {% if nav_endpoint == 'user.user_dashboard' %}active{% endif %}" href="{{ url_for('user.user_dashboard') }}" data-nav-key="today" {% if nav_endpoint == 'user.user_dashboard' %}aria-current="page"{% endif %}><i class="bi bi-heart-pulse me-2"></i>今日主页</a>
                     {% if feature_flags.elder_mode %}
-                        <a class="nav-link {% if nav_endpoint == 'user.elder_dashboard' %}active{% endif %}" href="{{ url_for('user.elder_dashboard') }}" data-nav-key="elder" {% if nav_endpoint == 'user.elder_dashboard' %}aria-current="page"{% endif %}><i class="bi bi-eyeglasses me-2"></i>大字今日页</a>
+                        <a class="nav-link {% if nav_endpoint == 'user.elder_dashboard' %}active{% endif %}" href="{{ url_for('user.elder_dashboard') }}" data-nav-key="elder" {% if nav_endpoint == 'user.elder_dashboard' %}aria-current="page"{% endif %}><i class="bi bi-eyeglasses me-2"></i>大字版</a>
                     {% endif %}
                 {% else %}
                     <a class="nav-link {% if nav_endpoint == 'public.public_risk' %}active{% endif %}" href="{{ url_for('public.public_risk') }}" data-nav-key="today" {% if nav_endpoint == 'public.public_risk' %}aria-current="page"{% endif %}><i class="bi bi-heart-pulse me-2"></i>今天</a>
@@ -299,7 +299,7 @@
                 {% if config.YILAO_AGRICULTURE_WORKBENCH_ENABLED %}
                 <a class="nav-link {% if nav_endpoint.startswith('yilao_community_workbench.') %}active{% endif %}" href="{{ url_for('yilao_community_workbench.page') }}" data-nav-key="agriculture" {% if nav_endpoint.startswith('yilao_community_workbench.') %}aria-current="page"{% endif %}><i class="bi bi-flower1 me-2"></i>宜老农业</a>
                 {% endif %}
-                <a class="nav-link {% if nav_endpoint == 'public.cooling_resources' %}active{% endif %}" href="{{ url_for('public.cooling_resources') }}" {% if nav_endpoint == 'public.cooling_resources' %}aria-current="page"{% endif %}><i class="bi bi-geo-alt me-2"></i>避暑资源</a>
+                <a class="nav-link {% if nav_endpoint == 'public.cooling_resources' %}active{% endif %}" href="{{ url_for('public.cooling_resources') }}" {% if nav_endpoint == 'public.cooling_resources' %}aria-current="page"{% endif %}><i class="bi bi-geo-alt me-2"></i>避暑地点</a>
                 <a class="nav-link {% if nav_endpoint == 'status.status' %}active{% endif %}" href="{{ url_for('status.status') }}" data-nav-key="status" {% if nav_endpoint == 'status.status' %}aria-current="page"{% endif %}><i class="bi bi-clipboard-data me-2"></i>状态与边界</a>
             </nav>
 
@@ -332,7 +332,7 @@
                     <a class="nav-link {% if nav_endpoint == 'health.medication_reminders' %}active{% endif %}" href="{{ url_for('health.medication_reminders') }}" data-nav-key="medication" {% if nav_endpoint == 'health.medication_reminders' %}aria-current="page"{% endif %}><i class="bi bi-capsule me-2"></i>用药提醒{{ exploratory_badge() }}</a>
                     <a class="nav-link {% if nav_endpoint == 'health.health_diary' %}active{% endif %}" href="{{ url_for('health.health_diary') }}" data-nav-key="health-diary" {% if nav_endpoint == 'health.health_diary' %}aria-current="page"{% endif %}><i class="bi bi-journal me-2"></i>健康日记{{ exploratory_badge() }}</a>
                 {% endif %}
-                <a class="nav-link {% if nav_endpoint == 'public.transparency' %}active{% endif %}" href="{{ url_for('public.transparency') }}" {% if nav_endpoint == 'public.transparency' %}aria-current="page"{% endif %}><i class="bi bi-shield-check me-2"></i>透明度{{ exploratory_badge() }}</a>
+                <a class="nav-link {% if nav_endpoint == 'public.transparency' %}active{% endif %}" href="{{ url_for('public.transparency') }}" {% if nav_endpoint == 'public.transparency' %}aria-current="page"{% endif %}><i class="bi bi-shield-check me-2"></i>怎么算的{{ exploratory_badge() }}</a>
             </nav>
 
             {% if current_user.is_authenticated %}
@@ -392,7 +392,7 @@
                 {% if current_user.role != 'guest' %}
                     <a class="nav-link" href="{{ url_for('user.profile') }}"><i class="bi bi-gear me-2"></i>个人设置</a>
                     {% if feature_flags.elder_mode %}
-                        <a class="nav-link" href="{{ url_for('user.elder_dashboard') }}"><i class="bi bi-eyeglasses me-2"></i>大字今日页</a>
+                        <a class="nav-link" href="{{ url_for('user.elder_dashboard') }}"><i class="bi bi-eyeglasses me-2"></i>大字版</a>
                         <div class="form-check form-switch px-3 mt-2">
                             <input class="form-check-input" type="checkbox" id="elderModeToggle">
                             <label class="form-check-label" for="elderModeToggle">大字 / 高对比</label>
@@ -442,11 +442,11 @@
     <footer class="site-footer text-center py-4 mt-5" style="color:var(--yl-muted); border-top:1px solid var(--yl-line-soft);">
         <div class="container">
             <nav class="d-flex flex-wrap justify-content-center gap-3 mb-2 small" aria-label="页脚导航">
-                <a href="{{ url_for('public.public_risk') }}">风险说明</a>
-                <a href="{{ url_for('public.cooling_resources') }}">避暑资源</a>
+                <a href="{{ url_for('public.public_risk') }}">今天的天气</a>
+                <a href="{{ url_for('public.cooling_resources') }}">避暑地点</a>
                 <a href="{{ url_for('status.status') }}">状态与边界</a>
-                <a href="{{ url_for('public.transparency') }}">计算与透明度</a>
-                <a href="{{ url_for('public.transparency') }}#privacy">隐私边界</a>
+                <a href="{{ url_for('public.transparency') }}">怎么算的</a>
+                <a href="{{ url_for('public.transparency') }}#privacy">隐私说明</a>
                 <a href="{{ status_github_url|default('https://github.com/AlfWuxy/weather-Web') }}" rel="noopener noreferrer">GitHub</a>
             </nav>
             <p class="mb-0">© {{ now().year }} · 宜老天气通 · 把天气变成照护提醒</p>
