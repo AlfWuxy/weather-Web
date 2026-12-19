@@ -130,7 +130,7 @@
                     <span>当前温度</span>
                     <strong>
                     {% if dashboard_weather_available and weather.temperature is not none %}
-                        <span class="yl-count" data-target="{{ weather.temperature }}" data-decimals="0">{{ weather.temperature }}</span>
+                        <span class="yl-count" data-target="{{ weather.temperature }}" data-decimals="1">{{ weather.temperature }}</span>
                     {% else %}
                         --
                     {% endif %}<small>°C</small>

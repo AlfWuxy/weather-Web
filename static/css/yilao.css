@@ -2371,3 +2371,13 @@ details.yl-more > summary {
     align-items: center;
 }
 details.yl-more > summary:focus-visible { outline: 3px solid var(--yl-orange-action, #F68B33); outline-offset: 2px; border-radius: 6px; }
+
+/* 手机上小标题和右侧按钮挤在一行时，标题被压成一字一行；让按钮换到下一行。 */
+.yl-section-head-illustrated { flex-wrap: wrap; }
+.yl-section-head-illustrated > .yl-section-head-main { flex: 1 1 240px; }
+
+/* “当前温度”的大数字被上面给小标签写的 span 样式缩成了 13px，这里让它跟着大字走。 */
+.yl-temperature-readout strong .yl-count { font-size: inherit; color: inherit; }
+
+/* 提示条右上角的“×”会压住长一点的文字，给它留出位置。 */
+.alert.alert-dismissible { padding-right: 3rem; }
