@@ -22,7 +22,7 @@
     "list": [
       {
         "pagePath": "pages/elders/index",
-        "text": "监测",
+        "text": "老人",
         "iconPath": "images/tab-elders.png",
         "selectedIconPath": "images/tab-elders-active.png"
       },

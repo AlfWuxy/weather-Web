@@ -26,7 +26,7 @@ function parsePairId(value) {
 function showInvalidPairAndReturn() {
   wx.showModal({
     title: '无法打开',
-    content: '监测对象不存在或链接已失效，将返回监测对象列表。',
+    content: '找不到这位老人，或者链接已失效，将返回老人列表。',
     showCancel: false,
     complete: () => wx.reLaunch({ url: '/pages/elders/index' }),
   });
@@ -89,7 +89,7 @@ Page({
   async onLoad(options = {}) {
     const mode = options.mode === 'create' ? 'create' : 'edit';
     const pairId = parsePairId(options.pair_id);
-    const referenceOptions = [mode === 'create' ? '请选择参考范围' : '保留原记录', ...REFERENCES];
+    const referenceOptions = [mode === 'create' ? '请选择' : '保留原记录', ...REFERENCES];
     this.setData({ mode, pairId, referenceOptions });
 
     if (mode === 'edit' && !pairId) {
@@ -167,7 +167,7 @@ Page({
     const selected = Number.isInteger(index) && index > 0 && index <= REFERENCES.length
       ? REFERENCES[index - 1] : null;
     if (!selected && (this.data.mode === 'create' || index !== 0)) {
-      wx.showToast({ title: '请先选择参考范围', icon: 'none' });
+      wx.showToast({ title: '请先选好天气按哪里看', icon: 'none' });
       return;
     }
     const chronic = splitChronic(this.data.chronicText);
@@ -206,7 +206,7 @@ Page({
           },
         });
         if (!this.validBinding()) return;
-        wx.showToast({ title: '已创建', icon: 'success' });
+        wx.showToast({ title: '已添加', icon: 'success' });
         wx.navigateBack();
       } else {
         await api({

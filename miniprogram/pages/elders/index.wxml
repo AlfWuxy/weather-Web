@@ -1,7 +1,7 @@
 <view style="padding: 16px;">
   <view class="card">
     <view style="display:flex; align-items:center; justify-content: space-between;">
-      <view style="font-size: 18px; font-weight: 700;">我的家人</view>
+      <view style="font-size: 18px; font-weight: 700;">我关注的老人</view>
       <button size="mini" class="btn-outline" bindtap="goSettings">设置</button>
     </view>
     <view style="margin-top: 10px; font-size: 16px; line-height: 1.6;">
@@ -11,13 +11,13 @@
         <view>最低 {{forecast.low}}°C　最高 {{forecast.high}}°C</view>
         <view wx:if="{{forecast.heat}}">达到站内高温参考线</view>
         <view wx:if="{{forecast.cold}}">达到站内低温参考线</view>
-        <view style="font-size: 14px;">QWeather · 更新于 {{forecast.updated}}</view>
+        <view style="font-size: 14px;">数据来源：QWeather · 更新于 {{forecast.updated}}</view>
       </block>
       <view wx:elif="{{!loading && elders.length}}">今日高低温暂未核实</view>
       <view style="font-size: 15px; color: #405567;">仅供都昌县参考。出门前请核对每位家人所在地、目的地和回程的最新预警。</view>
     </view>
     <view style="margin-top: 12px;">
-      <button class="btn-primary" bindtap="goCreate">新增老人</button>
+      <button class="btn-primary" bindtap="goCreate">添加老人</button>
     </view>
   </view>
 
@@ -28,7 +28,7 @@
   </block>
   <button wx:elif="{{failed && !elders.length}}" class="btn-outline" bindtap="retry">加载失败，重新加载</button>
   <view wx:elif="{{elders.length === 0}}" class="muted" style="text-align:center; padding: 20px;">
-    暂无老人，请先新增或在网页端添加。
+    还没有添加老人。点上面的“添加老人”，或者在网页上添加。
   </view>
 
   <block wx:for="{{elders}}" wx:key="pair_id">
@@ -39,7 +39,7 @@
       </view>
       <view style="display:flex; gap: 10px; margin-top: 12px; flex-wrap: wrap;">
         <button size="mini" class="btn-outline" data-pair-id="{{item.pair_id}}" bindtap="goAlerts">预警</button>
-        <button size="mini" class="btn-outline" data-pair-id="{{item.pair_id}}" bindtap="goTemplate">话术</button>
+        <button size="mini" class="btn-outline" data-pair-id="{{item.pair_id}}" bindtap="goTemplate">提醒的话</button>
         <button size="mini" class="btn-outline" data-pair-id="{{item.pair_id}}" bindtap="goEdit">编辑</button>
       </view>
     </view>

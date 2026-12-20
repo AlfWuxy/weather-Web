@@ -3,9 +3,8 @@
     <view class="overline">{{label}}<text wx:if="{{item.revised}}"> · 已更新</text></view>
     <view class="title">{{item.title}}</view>
     <view class="kind">{{item.type}} {{item.level}}</view>
-    <view class="time">预警生效　{{item.start}}</view>
-    <view class="time" wx:if="{{item.onset}}">预计发生　{{item.onset}}</view>
-    <view class="time">预警到期　{{item.end}}</view>
+    <view class="time">预警有效期 {{item.start}} 至 {{item.end}}</view>
+    <view class="time" wx:if="{{item.onset}}">天气预计开始于 {{item.onset}}</view>
     <view wx:if="{{item.text}}" class="copy"><text selectable>{{item.text}}</text></view>
     <view wx:if="{{item.instruction}}" class="copy instruction"><text selectable>{{item.instruction}}</text></view>
     <view class="source">{{item.sender || '未提供发布机构名称'}}</view>
@@ -18,7 +17,7 @@
     <view class="overline">都昌县参考点 · 北京时间</view>
     <view class="headline" aria-live="polite">{{headline}}</view>
     <view wx:if="{{checked}}" class="time">查询于 {{checked}}</view>
-    <view wx:if="{{expires}}" class="time">请在 {{expires}} 重新查询</view>
+    <view wx:if="{{expires}}" class="time">有效到 {{expires}}，到时请点“重新查询”</view>
     <view class="note">只反映这个参考点。出门前请核对去程、目的地和返程的当地最新预警。</view>
     <button wx:if="{{pairId}}" class="refresh" loading="{{loading}}" disabled="{{loading}}" bindtap="refresh">{{loading ? '查询中' : '重新查询'}}</button>
   </view>
@@ -53,7 +52,7 @@
   </view>
 
   <view class="credits">
-    <view class="source">气象数据由 QWeather 提供</view>
+    <view class="source">数据来源：QWeather</view>
     <view wx:for="{{attributions}}" wx:key="position" class="credit"><text selectable>{{item.text}}</text></view>
     <view class="note">信息可能延迟。预警到期或撤销后，天气影响仍可能持续，请以当地发布机构最新信息为准。</view>
     <view class="note">本页供出行和照护安排参考，不能替代医生的诊疗意见。</view>
