@@ -24,7 +24,7 @@
         </div>
         <div class="card-body">
             {% if weather_available %}
-            <div data-family-current class="text-muted small mb-3">县域天气行动参考：{{ risk_label }} · 天气来源：{{ weather_source_label }}<br>{{ reference_line }}</div>
+            <div data-family-current class="text-muted small mb-3">全县风险等级：{{ risk_label }} · 天气来源：{{ weather_source_label }}<br>{{ reference_line }}</div>
             {% endif %}
             {% if public_share_ready %}
             <textarea class="form-control" rows="10" id="wechatMessage" readonly data-family-message>{{ dated(weather_window, message) }}</textarea>
@@ -35,7 +35,7 @@
             {% else %}
             <div class="alert alert-warning mb-0" role="status">
                 <strong>微信群提醒待恢复</strong><br>
-                {% if weather_available %}当前天气只供本页查看；{% endif %}需取得新鲜、完整的和风天气实况后，才会生成可转发文本。你仍可返回社区详情查看居民反馈和避暑资源。
+                {% if weather_available %}当前天气只供本页查看；{% endif %}需取得新鲜、完整的和风天气实况后，才会生成可转发文本。你仍可返回社区详情查看居民反馈和避暑地点。
             </div>
             {% endif %}
         </div>

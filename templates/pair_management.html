@@ -37,7 +37,7 @@
                 <div class="alert alert-info mt-3 mb-0" role="status">
                     <div class="fw-semibold">自动微信提醒尚未开放</div>
                     <div class="small">
-                        当前仍可复制提醒话术并手动发送，行动记录不受影响。
+                        现在可以复制提醒的话，自己发给家人，记录照常。
                     </div>
                 </div>
             {% elif has_pair_cards and effective_push_notice_state == 'user_setup_required' %}
@@ -50,7 +50,7 @@
             {% endif %}
             {% if current_user.role in ['caregiver', 'admin'] %}
                 <a class="btn btn-sm btn-outline-primary mt-2" href="{{ url_for('user.community_announce') }}">
-                    <i class="bi bi-megaphone"></i> 公共传播包
+                    <i class="bi bi-megaphone"></i> 宣传材料
                 </a>
             {% endif %}
         </div>
@@ -72,7 +72,7 @@
                     <form method="POST" action="{{ pair_create_action or url_for('user.pair_management') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <div class="mb-3">
-                            <label class="form-label">关联老人档案（可选）</label>
+                            <label class="form-label">关联家人档案（可选）</label>
                             <select class="form-select" name="member_id">
                                 <option value="">暂不关联</option>
                                 {% for member in family_members %}
@@ -86,7 +86,7 @@
                         <div class="mb-3">
                             <label class="form-label" for="communityOptions">天气按哪里看</label>
                             <select class="form-select" id="communityOptions" name="location_query" required aria-describedby="referenceHelp">
-                                <option value="" selected disabled>请选择参考范围</option>
+                                <option value="" selected disabled>请选择</option>
                                 {% for choice in family_references|default([]) %}
                                     <option value="{{ choice }}">{{ choice }}</option>
                                 {% endfor %}
@@ -132,7 +132,7 @@
             <div class="card shadow-sm mt-4 yl-workbench-card" id="alt-contact-card">
                 <div class="card-header bg-light yl-card-head-art">
                     <div class="yl-card-head-copy">
-                        <div class="yl-card-kicker">本地协助链</div>
+                        <div class="yl-card-kicker">找不到人时</div>
                         <h6 class="mb-0"><i class="bi bi-person-plus"></i> 本地备选联系人</h6>
                     </div>
                     <div class="yl-card-art" aria-hidden="true">
@@ -161,7 +161,7 @@
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
                     <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
-                        <h5 class="mb-0"><i class="bi bi-list-check"></i> 关注的家人（{{ status_date.month }}月{{ status_date.day }}日）</h5>
+                        <h5 class="mb-0"><i class="bi bi-list-check"></i> 关注的老人（{{ status_date.month }}月{{ status_date.day }}日）</h5>
                         <span class="text-muted small">北京时间 · 每天 20:00 前等老人回应</span>
                     </div>
                 </div>
@@ -180,7 +180,7 @@
                                                     <div class="fs-5 fw-bold">{{ item.elder_name or '老人' }}</div>
                                                     <div class="text-muted small">{{ item.location_display or '请核对所在地天气' }}</div>
                                                     {% if item.weather_window %}
-                                                    <p data-family-expired tabindex="-1" hidden class="alert alert-warning mt-2" role="status">原天气已到期，请重新查询。仍可复制行动链接。</p>
+                                                    <p data-family-expired tabindex="-1" hidden class="alert alert-warning mt-2" role="status">这份天气已过期，请刷新页面。链接和短码照样能复制。</p>
                                                     {% endif %}
                                                     <div data-family-current>
                                                     {% if item.weather_window %}
@@ -263,7 +263,7 @@
                                                         data-member-id="{{ item.pair.member_id or '' }}"
                                                         data-alert-kind="{{ item.alert_kind or '' }}"
                                                         data-message="{{ item.reminder_message | replace('\n', '\\n') | e }}">
-                                                    <i class="bi bi-clipboard"></i> {% if item.weather_share_available %}复制提醒的话{% else %}复制行动链接说明{% endif %}
+                                                    <i class="bi bi-clipboard"></i> {% if item.weather_share_available %}复制提醒的话{% else %}复制链接和短码{% endif %}
                                                 </button>
                                                 <button class="btn btn-outline-success btn-sm feedback-btn"
                                                         type="button"
@@ -299,7 +299,7 @@
                                                 </form>
                                             </div>
                                             <div class="text-muted small mt-2">
-                                                行动入口：<a href="{{ item.action_link }}" target="_blank">打开短码页</a>
+                                                老人用的确认和求助页：<a href="{{ item.action_link }}" target="_blank">打开看看</a>
                                             </div>
                                         </div>
                                     </div>
@@ -310,7 +310,7 @@
                     {% else %}
                         <div class="text-center py-4">
                             <div class="fw-semibold">还没有添加老人</div>
-                            <div class="text-muted small mt-1">在上面“第一步”里选好天气范围，点“添加”，老人就会出现在这里。不用都昌县参考点，也能记录老人的确认和求助。</div>
+                            <div class="text-muted small mt-1">在上面“第一步”里选好天气按哪里看，点“添加”，老人就会出现在这里。不用都昌县参考点，也能记录老人的确认和求助。</div>
                         </div>
                     {% endif %}
                 </div>
@@ -454,7 +454,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 btn.textContent = '已复制';
                 setTimeout(() => {
                     btn.classList.remove('btn-success');
-                    if (owner?.dataset.retired === 'true') btn.textContent = '复制行动链接说明';
+                    if (owner?.dataset.retired === 'true') btn.textContent = '复制链接和短码';
                     else btn.innerHTML = originalHtml;
                 }, 1200);
 

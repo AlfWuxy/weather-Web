@@ -71,7 +71,7 @@
                     当前 {{ weather.temperature|round(0) if weather.temperature is not none else '--' }}°C,
                     {{ heat_risk_label or '风险待计算' }}。
                 {% elif elder_weather_available %}
-                    当前天气可以查看，计算今日天气行动分所需的数据还不完整。出发前请核对沿途天气。
+                    当前天气可以查看，算风险等级的数据还不完整。出发前请核对沿途天气。
                 {% else %}
                     出门前先和家人确认路线和时间，不舒服时及时联系家人。
                 {% endif %}
@@ -79,13 +79,13 @@
             {% if elder_weather_available and weather_source_label %}
             <p class="small mb-0">
                 数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。{% if weather_as_of %}北京时间 {{ weather_as_of }} {{ '模型估算' if weather_source_label == 'Open-Meteo' else '实况' }}。{% endif %}
-                天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警。{% if weather_source_label == 'Open-Meteo' %}空气质量暂无可用观测。{% endif %}
+                风险等级参考了气温、湿度、风和空气，不能代替官方预警。{% if weather_source_label == 'Open-Meteo' %}空气质量暂无可用观测。{% endif %}
             </p>
             {% endif %}
         </div>
 
         <div class="yl-elder-risk-card">
-            <span>天气行动参考 {{ metric_info('heat_risk_score', elder_risk_context, label='查看天气行动分怎么算') }}</span>
+            <span>今天的天气风险 {{ metric_info('heat_risk_score', elder_risk_context, label='查看风险分怎么算') }}</span>
             <strong>
                 {% if risk_score is not none %}
                     {{ risk_score|round(0) }}
@@ -149,7 +149,7 @@
         <p role="status">选好家人并确认后，才可在这里记录或求助。急需帮助请直接打电话。</p>
         {% else %}
         <p>还没有绑定家人。可以用家人给的短码打开确认页。急需帮助请直接打电话。</p>
-        <a id="btnHelp" class="btn btn-primary btn-lg" href="{{ url_for('public.action_check') }}">用短码进入行动页</a>
+        <a id="btnHelp" class="btn btn-primary btn-lg" href="{{ url_for('public.action_check') }}">用短码打开</a>
         {% endif %}
     </section>
 

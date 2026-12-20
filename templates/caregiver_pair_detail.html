@@ -29,7 +29,7 @@
                 </a>
                 {% if wechat_template_url %}
                     <a class="btn btn-outline-success" href="{{ wechat_template_url }}">
-                        <i class="bi bi-wechat"></i> 微信模板
+                        <i class="bi bi-wechat"></i> 提醒的话
                     </a>
                 {% endif %}
             </div>
@@ -64,7 +64,7 @@
                     <h5 id="pendingHelpTitle" class="mb-0">待处理的求助 · {{ pending_help|length }} 条</h5>
                 </div>
                 <div class="card-body">
-                    <p>请先确认是哪一天的求助，再联系本人。确认收到后，处理完再结案。</p>
+                    <p>请先确认是哪一天的求助，再联系老人。确认收到后，处理完点“已处理完”。</p>
                     {% for item in pending_help %}
                     <section class="py-2 {% if not loop.first %}border-top mt-3{% endif %}">
                         <strong>{{ item.date }} · {{ '今日求助' if item.date == status_date.isoformat() else '以前未结的求助' }}</strong>
@@ -77,9 +77,9 @@
                         {% else %}
                             <div>已确认收到，等待处理</div>
                             {% if item.date == status_date.isoformat() and action_state.get('self_reported') and not item.caregiver_verified %}
-                                {{ record('caregiver_verified', item.date, item.ref, '核验老人已做到', 'btn-outline-success') }}
+                                {{ record('caregiver_verified', item.date, item.ref, '核实老人已做到', 'btn-outline-success') }}
                             {% endif %}
-                            {{ record('closed', item.date, item.ref, '已处理 ' ~ item.date ~ ' 的求助，结案', 'btn-dark') }}
+                            {{ record('closed', item.date, item.ref, '已处理完 ' ~ item.date ~ ' 的求助', 'btn-dark') }}
                         {% endif %}
                     </section>
                     {% endfor %}
@@ -93,16 +93,16 @@
                 </div>
                 <div class="card-body">
                     {% if status_today %}
-                        <div class="mb-2"><span class="text-muted">本人自报：</span>{{ care_time(status_today.confirmed_at) or '尚未自报' }}</div>
+                        <div class="mb-2"><span class="text-muted">老人回应：</span>{{ care_time(status_today.confirmed_at) or '还没回应' }}</div>
                         {% if action_state.get('help_requested') %}
-                        <div class="mb-2"><span class="text-muted">本轮求助：</span>{{ '已结案' if action_state.get('closed') else '家属已收到，待处理' if action_state.get('help_acknowledged') else '待确认收到' }}</div>
+                        <div class="mb-2"><span class="text-muted">本轮求助：</span>{{ '已处理完' if action_state.get('closed') else '家属已收到，待处理' if action_state.get('help_acknowledged') else '待确认收到' }}</div>
                         {% if received.get(status_date) %}
                         <div class="mb-2"><span class="text-muted">家属确认收到：</span>{{ received[status_date] }}</div>
                         {% endif %}
                         {% endif %}
                         <div class="mb-2"><span class="text-muted">完成项数：</span>{{ status_today.actions_done_count or 0 }}</div>
-                        <div class="mb-2"><span class="text-muted">今天转给了谁：</span>{{ {'none': '没有', 'caregiver': '照护人', 'backup': '备选联系人', 'community': '社区', 'emergency': '紧急'}.get(status_today.relay_stage, status_today.relay_stage) if status_today.relay_stage else '没有' }}</div>
-                        <div class="mb-0"><span class="text-muted">复盘关联：</span>{{ '是' if status_today.debrief_optin else '否' }}</div>
+                        <div class="mb-2"><span class="text-muted">今天转给了谁：</span>{{ {'none': '没有', 'caregiver': '家属', 'backup': '备选联系人', 'community': '社区', 'emergency': '紧急'}.get(status_today.relay_stage, status_today.relay_stage) if status_today.relay_stage else '没有' }}</div>
+                        <div class="mb-0"><span class="text-muted">事后记录已关联：</span>{{ '是' if status_today.debrief_optin else '否' }}</div>
                     {% else %}
                         <div class="text-muted">今日暂无记录。</div>
                     {% endif %}
@@ -112,11 +112,11 @@
                             ('已转告', 'delivered'),
                             ('已查看', 'seen'),
                             ('已看懂', 'understood'),
-                            ('本人反馈', 'self_reported'),
-                            ('家属核验', 'caregiver_verified'),
+                            ('老人回应', 'self_reported'),
+                            ('家属已核实', 'caregiver_verified'),
                             ('曾求助', 'help_requested'),
                             ('家属已收到', 'help_acknowledged'),
-                            ('结案', 'closed')
+                            ('已处理完', 'closed')
                         ] %}
                             {% set reached = strip_state.get(cell[1]) %}
                             <span class="badge {{ 'bg-success' if reached else 'bg-secondary' }}" style="min-width: 4.5rem;">
@@ -150,9 +150,9 @@
                     </form>
                     {% if status_date not in unverified_help_days and not strip_state.get('help_requested') and not strip_state.get('closed') %}
                         {% if strip_state.get('caregiver_verified') %}
-                            {{ record('closed', status_date.isoformat(), '', '今日照护已完成，结案', 'btn-dark') }}
+                            {{ record('closed', status_date.isoformat(), '', '今天的照看已完成', 'btn-dark') }}
                         {% else %}
-                            {{ record('caregiver_verified', status_date.isoformat(), '', '核验老人已做到', 'btn-outline-success') }}
+                            {{ record('caregiver_verified', status_date.isoformat(), '', '核实老人已做到', 'btn-outline-success') }}
                         {% endif %}
                     {% endif %}
                     <form method="POST" action="{{ url_for('user.caregiver_relay_escalate') }}" class="mt-3">
@@ -224,11 +224,11 @@
                 </div>
                 <div class="card-body">
                     {% set community_action_context = {
-                        '有效监测对象': community_snapshot.total_people,
+                        '关注的老人': community_snapshot.total_people,
                         '确认率': ((community_snapshot.confirm_rate * 100)|round(1)|string ~ '%') if community_snapshot.total_people else '--',
                         '升级率': ((community_snapshot.escalation_rate * 100)|round(1)|string ~ '%') if community_snapshot.total_people else '--'
                     } %}
-                    <div class="mb-2"><span class="text-muted">总覆盖：</span>{{ community_snapshot.total_people }}</div>
+                    <div class="mb-2"><span class="text-muted">社区里关注的老人：</span>{{ community_snapshot.total_people }}</div>
                     <div class="mb-2"><span class="text-muted">确认率 {{ metric_info('action_confirmation_rate', community_action_context) }}：</span>{% if community_snapshot.total_people %}{{ (community_snapshot.confirm_rate * 100)|round(1) }}%{% else %}--{% endif %}</div>
                     <div class="mb-2"><span class="text-muted">升级率 {{ metric_info('action_escalation_rate', community_action_context) }}：</span>{% if community_snapshot.total_people %}{{ (community_snapshot.escalation_rate * 100)|round(1) }}%{% else %}--{% endif %}</div>
                     <div class="mb-0 text-muted small">{{ community_snapshot.outreach_summary }}</div>
@@ -258,10 +258,10 @@
                                     <tr>
                                         <th>日期</th>
                                         {% if risk_community %}<th>历史分级</th>{% endif %}
-                                        <th>本人自报</th>
+                                        <th>老人回应</th>
                                         <th>曾求助</th>
                                         <th>家属确认收到</th>
-                                        <th>升级记录</th>
+                                        <th>转给了谁</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -286,7 +286,7 @@
 
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0">今日复盘（如已关联）</h5>
+                    <h5 class="mb-0">今天的事后记录（如已关联）</h5>
                 </div>
                 <div class="card-body">
                     {% if debrief_today %}
@@ -335,7 +335,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         }] : []),
                         {
                             type: 'bar',
-                            label: '本人自报',
+                            label: '老人回应',
                             data: confirmedValues,
                             backgroundColor: 'rgba(14, 159, 110, 0.6)',
                             yAxisID: 'y1'
@@ -364,7 +364,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             grid: { drawOnChartArea: false },
                             ticks: {
                                 stepSize: 1,
-                                callback: value => (value === 1 ? '已自报' : '')
+                                callback: value => (value === 1 ? '已回应' : '')
                             }
                         }
                     }

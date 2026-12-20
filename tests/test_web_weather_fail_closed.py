@@ -146,7 +146,7 @@ def test_caregiver_dashboard_does_not_calculate_mock_weather(
     assert '天气更新中' in body
     assert '风险等级暂不显示' in body
     assert '仍可发送行动链接并记录确认结果' in body
-    assert '复制行动链接说明' in body
+    assert '复制链接和短码' in body
     assert '热风险：极高' not in body
     assert '高温（39°C）' not in body
     assert DailyStatus.query.count() == 0
@@ -187,7 +187,7 @@ def test_caregiver_dashboard_shows_openmeteo_locally_without_shareable_risk(
     assert '数据来源：Open-Meteo' in body
     assert '不代表官方预警' in body
     assert '今日预报最高 39°C' in body and '37°C' in body
-    assert '<i class="bi bi-clipboard"></i> 复制行动链接说明' in body
+    assert '<i class="bi bi-clipboard"></i> 复制链接和短码' in body
     assert '<i class="bi bi-clipboard"></i> 复制提醒话术' not in body
 
 
@@ -374,5 +374,5 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
     assert community.status_code == 200
     community_body = community.get_data(as_text=True)
     assert 'id="groupMessage-1"' in community_body
-    assert '今日天气行动参考：极高' in community_body
+    assert '今天的风险等级：极高' in community_body
     assert '天气更新中' not in community_body

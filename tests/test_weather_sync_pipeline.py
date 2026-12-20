@@ -563,7 +563,7 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     assert record.confirm_rate == 0.5
     assert record.escalation_rate == 0.5
     assert sum(json.loads(record.risk_distribution).values()) == 2
-    assert record.outreach_summary == '已有1个家庭进入升级链，优先安排社区跟进。'
+    assert record.outreach_summary == '已有1个家庭转到社区，请优先安排跟进。'
     weather_record = WeatherData.query.filter_by(
         date=target_date,
         location='都昌县',

@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 
-{% block title %}照护人微信模板 · 宜老天气通{% endblock %}
+{% block title %}发给老人的提醒 · 宜老天气通{% endblock %}
 
 {% block content %}
 <div class="container my-4">
     <div class="row mb-3">
         <div class="col-12 d-flex flex-wrap justify-content-between align-items-center">
             <div>
-                <h2><i class="bi bi-wechat"></i> 照护人微信模板</h2>
-                <p class="text-muted mb-0">只转给对应家人。短码与行动链接用于打开这份记录，请勿公开。</p>
+                <h2><i class="bi bi-wechat"></i> 发给老人的提醒</h2>
+                <p class="text-muted mb-0">只发给这位老人。里面的链接和短码能打开老人的记录，不要发到群里。</p>
             </div>
             <a class="btn btn-outline-secondary" href="{{ url_for('user.caregiver_dashboard') }}">
-                <i class="bi bi-arrow-left"></i> 返回工作台
+                <i class="bi bi-arrow-left"></i> 返回家庭照护
             </a>
         </div>
     </div>
@@ -22,20 +22,20 @@
         </div>
         <div class="card-body">
             {% if weather_window %}
-            <p hidden data-family-expired role="status" tabindex="-1" class="alert alert-warning">天气已到期。下方只保留行动入口和短码。</p>
-            <p data-family-current>转发前请核对时间。都昌时间 {{ weather_window.label }} 后要重新查天气。</p>
+            <p hidden data-family-expired role="status" tabindex="-1" class="alert alert-warning">天气已过期。下面只留下确认和求助的链接和短码。</p>
+            <p data-family-current>这份天气有效到都昌时间 {{ weather_window.label }}，过了这个时间请刷新页面再发。</p>
             {% endif %}
             {% if not weather_available %}
             <div class="alert alert-warning" role="status">
                 <strong>{{ '天气更新中' if county_reference else '请另查家人所在地的天气与预警' }}</strong><br>
-                风险等级暂不显示。你仍可复制行动链接和短码，提醒对方完成安全确认或求助。
+                风险等级暂不显示。你仍可复制链接和短码，让老人告诉你做到了没有，或者求助。
             </div>
             {% endif %}
             <textarea class="form-control" rows="10" id="wechatMessage" data-family-message readonly>{{ message }}</textarea>
             <button class="btn btn-primary mt-3" type="button" id="copyMessage"{% if weather_window %} disabled data-family-copy{% endif %}>
-                <i class="bi bi-clipboard"></i> {% if weather_available %}复制文本{% else %}复制行动链接说明{% endif %}
+                <i class="bi bi-clipboard"></i> {% if weather_available %}复制提醒的话{% else %}复制链接和短码{% endif %}
             </button>
-            <div class="text-muted small mt-2">建议提醒对方进入链接并输入短码完成确认。</div>
+            <div class="text-muted small mt-2">让老人点开链接；打不开时，再用短码进入。</div>
         </div>
     </div>
 </div>
@@ -50,7 +50,7 @@ document.addEventListener('DOMContentLoaded', function () {
     let pending = false;
     const reset = function () {
         btn.classList.remove('btn-success');
-        btn.textContent = root && root.dataset.retired !== 'true' ? '复制文本' : '复制行动链接说明';
+        btn.textContent = root && root.dataset.retired !== 'true' ? '复制提醒的话' : '复制链接和短码';
         pending = false;
     };
     btn.addEventListener('click', async function () {

@@ -40,7 +40,7 @@
                                 <label for="role" class="form-label">角色</label>
                                 <select class="form-select" id="role" name="role">
                                     <option value="user" {% if user.role == 'user' %}selected{% endif %}>普通用户</option>
-                                    <option value="caregiver" {% if user.role == 'caregiver' %}selected{% endif %}>照护人</option>
+                                    <option value="caregiver" {% if user.role == 'caregiver' %}selected{% endif %}>家属</option>
                                     <option value="community" {% if user.role == 'community' %}selected{% endif %}>社区人员</option>
                                     <option value="admin" {% if user.role == 'admin' %}selected{% endif %}>管理员</option>
                                 </select>

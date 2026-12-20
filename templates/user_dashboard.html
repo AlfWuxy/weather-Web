@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "partials/metric_info.html" import metric_info with context %}
 
-{% block title %}我的主页 · 宜老天气通{% endblock %}
+{% block title %}今日主页 · 宜老天气通{% endblock %}
 {% block body_class %}dashboard-page{% endblock %}
 
 {% block content %}
@@ -78,15 +78,15 @@
                     {% elif not dashboard_weather_available %}
                         天气正在更新，先按日常防护安排。
                     {% else %}
-                        今日天气行动分较低，出门前再核对当地预警。
+                        今天的风险等级较低，出门前再核对当地预警。
                     {% endif %}
                 </h1>
                 <p>
                     {% if dashboard_heat_action_ready %}
                         当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，
-                        今天的提醒等级：{{ heat_risk_label or '待计算' }}。先做下面的事，细节需要时再看。
+                        今天的风险等级：{{ heat_risk_label or '待计算' }}。先做下面的事，细节需要时再看。
                     {% elif dashboard_weather_available %}
-                        当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，但计算今日天气行动分所需的数据还不完整，暂不显示风险等级。
+                        当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，但算风险等级的数据还不完整，暂不显示。
                     {% else %}
                         天气正在更新，风险等级暂不显示。有出门安排时，请联系家人并核对沿途天气。
                     {% endif %}
@@ -94,12 +94,12 @@
                 {% if dashboard_weather_available and weather_source_label %}
                 <p class="small text-muted mb-3">
                     数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。{% if weather_as_of %}北京时间 {{ weather_as_of }} {{ '模型估算' if weather_source_label == 'Open-Meteo' else '实况' }}。{% endif %}
-                    天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警。{% if weather_source_label == 'Open-Meteo' %}空气质量暂无可用观测。{% endif %}
+                    风险等级参考了气温、湿度、风和空气，不能代替官方预警。{% if weather_source_label == 'Open-Meteo' %}空气质量暂无可用观测。{% endif %}
                 </p>
                 {% endif %}
 
                 <div class="yl-academic-actions">
-                    <a class="btn btn-primary" href="{{ url_for('public.action_check') }}">输入行动短码</a>
+                    <a class="btn btn-primary" href="{{ url_for('public.action_check') }}">输入短码</a>
                     <a class="btn btn-outline-secondary" href="{{ url_for('tools.forecast_7day') }}">看 7 天趋势</a>
                 </div>
 
@@ -298,7 +298,7 @@
                 </a>
                 <a href="{{ url_for('public.cooling_resources') }}" class="yl-feature">
                     <div class="yl-feature-icon"><i class="bi bi-snow2"></i></div>
-                    <div><h5>避暑资源</h5><p>查看已录入纳凉点</p></div>
+                    <div><h5>避暑地点</h5><p>看看附近能去哪里避暑</p></div>
                 </a>
             </div>
         </section>

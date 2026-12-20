@@ -264,7 +264,7 @@ def test_partial_notices_retain_source_and_do_not_claim_shareable_risk(app, case
         assert 'QWeather' in card['cold_notice'] and '-2°C' in card['cold_notice']
         assert not card['weather_available'] and not card['weather_share_available']
         assert card['weather_window']['until'] == int((NOW + timedelta(minutes=3)).timestamp() * 1000)
-        assert '36°C' not in card['reminder_message'] and '行动页' in card['reminder_message']
+        assert '36°C' not in card['reminder_message'] and '点这里告诉我' in card['reminder_message']
     assert not denied['heat_notice'] and not denied['weather_window']
 
 

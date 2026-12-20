@@ -138,7 +138,7 @@ def test_list_to_detail_to_original_receipt_with_parallel_today_and_local_clocks
     assert '求助待确认收到</span> 2026-08-27' in page.text
     assert '家属已收到，待处理</span> 2026-08-26' in page.text
     page = client.get(detail)
-    assert '本人自报：</span>2026-08-27 00:08' in page.text
+    assert '老人回应：</span>2026-08-27 00:08' in page.text
     assert '创建时间：</span>2026-08-27 00:01' in page.text
     assert '最近活跃：</span>2026-08-27 01:45' in page.text
     assert '家属确认收到' in page.text and '<td>2026-08-27 01:45</td>' in page.text

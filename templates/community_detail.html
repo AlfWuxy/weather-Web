@@ -37,7 +37,7 @@
 
     {% if weather_available %}
     <div data-family-current class="alert alert-info" role="status">
-        县域天气行动参考：{{ risk_label }} · 天气来源：{{ weather_source_label }}<br>{{ reference_line }}
+        全县风险等级：{{ risk_label }} · 天气来源：{{ weather_source_label }}<br>{{ reference_line }}
         {% if not public_share_ready %}当前数据只供本页查看，暂缓生成群发内容。{% endif %}
     </div>
     {% else %}
@@ -54,7 +54,7 @@
                 </div>
                 <div class="card-body">
                     {% set action_context = {
-                        '有效监测对象': snapshot.total_people,
+                        '关注的老人': snapshot.total_people,
                         '当天已确认': confirmed_total,
                         '当天已升级': escalation_count,
                         '当天已求助': help_count
@@ -63,7 +63,7 @@
                     <div class="mb-2"><span class="text-muted">确认率 {{ metric_info('action_confirmation_rate', action_context) }}：</span>{{ show_rate(snapshot.confirm_rate, snapshot.total_people) }}</div>
                     <div class="mb-2"><span class="text-muted">升级触发率 {{ metric_info('action_escalation_rate', action_context) }}：</span>{{ show_rate(snapshot.escalation_rate, snapshot.total_people) }}</div>
                     <div class="mb-2"><span class="text-muted">求助率 {{ metric_info('action_help_rate', action_context) }}：</span>{{ show_rate(snapshot.help_rate, snapshot.total_people) }}</div>
-                    <div class="mb-2"><span class="text-muted">未结案求助（含跨夜）：</span><strong>{{ show_count(snapshot.open_help_count) }}</strong>{% if snapshot.overnight_help_count %} <span class="badge bg-danger ms-1">跨夜 {{ snapshot.overnight_help_count }}</span>{% endif %}</div>
+                    <div class="mb-2"><span class="text-muted">没处理完的求助（含跨夜）：</span><strong>{{ show_count(snapshot.open_help_count) }}</strong>{% if snapshot.overnight_help_count %} <span class="badge bg-danger ms-1">跨夜 {{ snapshot.overnight_help_count }}</span>{% endif %}</div>
                     <div class="mb-2">
                         <span class="badge bg-success">低 {{ show_count((snapshot.risk_distribution or {}).get('低风险')) }}</span>
                         <span class="badge bg-warning text-dark">中 {{ show_count((snapshot.risk_distribution or {}).get('中风险')) }}</span>
@@ -89,7 +89,7 @@
 
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0">复盘统计</h5>
+                    <h5 class="mb-0">事后记录统计</h5>
                 </div>
                 <div class="card-body">
                     <div class="mb-2"><span class="text-muted">提交数量：</span>{{ show_count(debrief_total) }}</div>
@@ -112,7 +112,7 @@
                                         <th>{% if current_user.role == 'admin' %}短码 / {% endif %}配对编号</th>
                                         <th>发起日期</th>
                                         <th>风险</th>
-                                        <th>升级阶段</th>
+                                        <th>转到了谁</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -147,7 +147,7 @@
                                             <th>确认</th>
                                             <th>求助</th>
                                             <th>完成</th>
-                                            <th>升级链</th>
+                                            <th>转给了谁</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -201,7 +201,7 @@
 
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0">避暑资源</h5>
+                    <h5 class="mb-0">避暑地点</h5>
                 </div>
                 <div class="card-body">
                     {% if resources %}
@@ -235,7 +235,7 @@
                             {% endfor %}
                         </ul>
                     {% else %}
-                        <div class="text-muted">暂无可用避暑点数据。</div>
+                        <div class="text-muted">还没有登记的避暑地点。</div>
                     {% endif %}
                 </div>
             </div>

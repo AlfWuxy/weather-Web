@@ -283,7 +283,7 @@ def profile():
             try:
                 plain = create_api_token(current_user.id, name=token_name)
                 session['last_api_token_plain'] = plain
-                flash('API Token 已生成（仅展示一次，请立即复制保存）', 'success')
+                flash('绑定码已生成，只显示这一次，请马上复制。', 'success')
             except Exception:
                 logger.exception("API token create failed")
                 flash('生成失败，请稍后重试。', 'error')

@@ -159,7 +159,7 @@ def test_pair_push_notice_follows_capability_state(
 
     unavailable_body = authenticated_client.get('/pairs').get_data(as_text=True)
     assert '自动微信提醒尚未开放' in unavailable_body
-    assert '当前仍可复制提醒话术并手动发送' in unavailable_body
+    assert '现在可以复制提醒的话，自己发给家人' in unavailable_body
 
     app.config['WXPUSHER_APP_TOKEN'] = 'configured-channel-token'
     setup_body = authenticated_client.get('/pairs').get_data(as_text=True)
@@ -445,7 +445,7 @@ def test_public_community_copy_requires_fresh_qweather_production_ready(
     local_only = client.get('/community/announce?community=都昌县')
     local_body = local_only.get_data(as_text=True)
     assert local_only.status_code == 200
-    assert '县域天气行动参考：高风险 · 天气来源：Open-Meteo' in local_body
+    assert '全县风险等级：高风险 · 天气来源：Open-Meteo' in local_body
     assert '都昌县公共参考点，模型有效时间' in local_body
     assert '公共传播内容待恢复' in local_body
     assert 'id="announceElder"' not in local_body

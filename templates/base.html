@@ -136,7 +136,7 @@
 
                 <a class="nav-link {% if request.endpoint == 'public.action_check' %}active{% endif %}"
                    href="{{ url_for('public.action_check') }}" data-nav-key="action" data-nav-primary="action"
-                   {% if request.endpoint == 'public.action_check' %}aria-current="page"{% endif %}>行动</a>
+                   {% if request.endpoint == 'public.action_check' %}aria-current="page"{% endif %}>确认和求助</a>
 
                 {% if config.YILAO_AGRICULTURE_WORKBENCH_ENABLED %}
                 <a class="nav-link {% if nav_endpoint.startswith('yilao_community_workbench.') %}active{% endif %}"
@@ -295,7 +295,7 @@
                 {% else %}
                     <a class="nav-link {% if nav_endpoint == 'public.public_risk' %}active{% endif %}" href="{{ url_for('public.public_risk') }}" data-nav-key="today" {% if nav_endpoint == 'public.public_risk' %}aria-current="page"{% endif %}><i class="bi bi-heart-pulse me-2"></i>今天</a>
                 {% endif %}
-                <a class="nav-link {% if nav_endpoint == 'public.action_check' %}active{% endif %}" href="{{ url_for('public.action_check') }}" data-nav-key="action" {% if nav_endpoint == 'public.action_check' %}aria-current="page"{% endif %}><i class="bi bi-clipboard-check me-2"></i>行动</a>
+                <a class="nav-link {% if nav_endpoint == 'public.action_check' %}active{% endif %}" href="{{ url_for('public.action_check') }}" data-nav-key="action" {% if nav_endpoint == 'public.action_check' %}aria-current="page"{% endif %}><i class="bi bi-clipboard-check me-2"></i>确认和求助</a>
                 {% if config.YILAO_AGRICULTURE_WORKBENCH_ENABLED %}
                 <a class="nav-link {% if nav_endpoint.startswith('yilao_community_workbench.') %}active{% endif %}" href="{{ url_for('yilao_community_workbench.page') }}" data-nav-key="agriculture" {% if nav_endpoint.startswith('yilao_community_workbench.') %}aria-current="page"{% endif %}><i class="bi bi-flower1 me-2"></i>宜老农业</a>
                 {% endif %}
@@ -351,7 +351,7 @@
                 <a class="nav-link" href="{{ url_for('admin.admin_users') }}">用户管理</a>
                 <a class="nav-link" href="{{ url_for('admin.admin_records') }}">病历管理</a>
                 <a class="nav-link" href="{{ url_for('admin.admin_communities') }}">社区管理</a>
-                <a class="nav-link" href="{{ url_for('admin.admin_cooling_resources') }}">避暑资源</a>
+                <a class="nav-link" href="{{ url_for('admin.admin_cooling_resources') }}">避暑地点</a>
                 <a class="nav-link" href="{{ url_for('admin.admin_statistics') }}">统计分析</a>
             </nav>
 

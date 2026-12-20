@@ -29,7 +29,7 @@ CARE_ROLES = frozenset({'user', 'caregiver', 'admin'})
 
 RELAY_STAGE_ORDER = ['none', 'caregiver', 'backup', 'community', 'emergency']
 RELAY_STAGE_LABELS = {
-    'caregiver': '照护人',
+    'caregiver': '家属',
     'backup': '备选联系人',
     'community': '社区',
     'emergency': '紧急'
@@ -49,12 +49,12 @@ ANNOUNCE_DISCLAIMER_LINES = [
     '行动/风险提示为通用建议，不提供医疗诊断、处方或治疗建议。',
     '天气与模型数据可能因同步延迟或缺失而偏差，结果仅作行动提醒。',
     '账户及家庭健康资料会按用户主动填写内容保存在服务器；公开传播内容不展示这些资料。',
-    '页面内个人阈值与“本机备选联系人”只保存在当前浏览器。'
+    '“提醒早晚”设置和备选联系人只保存在当前浏览器。'
 ]
 ANNOUNCE_SOURCE_LINES = [
     '天气数据：和风天气（QWeather）API。',
     '行动数据：仅记录短码、社区与行动状态，不含个人身份信息。',
-    '社区资源：由社区/管理员维护（避暑点信息）。'
+    '避暑地点：由社区或管理员登记。'
 ]
 
 

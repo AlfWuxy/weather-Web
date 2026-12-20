@@ -94,9 +94,9 @@ def _build_weather_waiting_message(pair, action_link, *, expired=False):
     title = '【请重新核对天气】' if expired else '【天气更新中】'
     lines = [
         title if family_weather_location(pair) else '【请核对所在地天气】',
-        '风险等级暂不显示。仍可打开行动页完成安全确认或求助。',
+        '风险等级暂不显示。',
     ]
-    lines.append(f'（可选）行动页：{action_link}  短码：{pair.short_code}')
+    lines.append(f'做到了或者需要帮忙，点这里告诉我：{action_link}  短码：{pair.short_code}')
     return '\n'.join(lines)
 
 
@@ -218,7 +218,7 @@ def _care_time(stamp):
 def _weather_card_labels(result, heat_text, cold_text, wind_text):
     """综合分还会受到预报日最低温、连续高温及空气质量影响。没有单项提示不代表低分。"""
     active = set(result.get('active_hazards') or [])
-    title = ('热风险' if active == {'heat'} else '低温风险' if active == {'cold'} else '今日天气行动参考')
+    title = ('热风险' if active == {'heat'} else '低温风险' if active == {'cold'} else '今天的天气风险')
     kind = 'heat' if heat_text or 'heat' in active else 'cold' if cold_text or 'cold' in active else None
     parts = [text for text in (heat_text, cold_text, wind_text) if text]
     if 'heat' in active and not heat_text:
@@ -380,7 +380,7 @@ def _build_pair_management_context(caregiver_mode=False):
             'temperature_min': weather_data.get('temperature_min') if weather_available else None,
             'elder_name': (member.name if member else None),
             'action_link': action_link,
-            'reminder_message': (f"都昌时间 {window['day']}，请在 {window['label']} 前核对。\n" + reminder_message
+            'reminder_message': (f"都昌时间 {window['day']}，这份天气有效到 {window['label']}。\n" + reminder_message
                                  if window and weather_share_available else reminder_message),
             'neutral_message': _build_weather_waiting_message(pair, action_link, expired=weather_share_available),
             'reported_at': _care_time(status.confirmed_at) if confirmed else None,
@@ -454,7 +454,7 @@ def pair_management():
             location_query = sanitize_input(request.form.get('community_code'), max_length=100)
         location_query = (location_query or '').strip()
         if not location_query:
-            flash('请先选择天气与预警参考范围。', 'error')
+            flash('请先选好天气按哪里看。', 'error')
             return redirect(url_for('user.pair_management'))
 
         member_id = request.form.get('member_id')
@@ -505,7 +505,7 @@ def caregiver_pair_create():
         location_query = sanitize_input(request.form.get('community_code'), max_length=100)
     location_query = (location_query or '').strip()
     if not location_query:
-        flash('请先选择天气与预警参考范围。', 'error')
+        flash('请先选好天气按哪里看。', 'error')
         return redirect(url_for('user.pair_management'))
 
     member_id = request.form.get('member_id')
@@ -863,20 +863,20 @@ def caregiver_wechat_template():
     neutral_title = '【请重新核对天气】' if weather_available else '【天气更新中】'
     neutral = '\n'.join((
         neutral_title if location else '【请核对所在地天气】',
-        '风险等级暂不显示。仍可打开行动页完成安全确认或求助。',
-        f'行动链接：{action_link}',
+        '风险等级暂不显示。',
+        f'做到了或者需要帮忙，点这里告诉我：{action_link}',
         f'短码：{short_code or "请填写"}',
     ))
     if weather_available:
         message_lines = [
             '【天气行动提醒】',
-            f"都昌时间 {window['day']}，请在 {window['label']} 前核对。",
-            f'行动链接：{action_link}',
+            f"都昌时间 {window['day']}，这份天气有效到 {window['label']}。",
+            f'做到了或者需要帮忙，点这里告诉我：{action_link}',
             f'短码：{short_code or "请填写"}'
         ]
         message_lines.insert(1, f'天气来自{REFERENCE_LABEL}，请另查家人所在地。')
-        message_lines.append(f'今日天气行动参考：{risk_label}')
-        message_lines.append('行动建议（非医疗诊断/治疗）：')
+        message_lines.append(f'今天的风险等级：{risk_label}')
+        message_lines.append('今天可以做的事（不是医疗诊断或治疗建议）：')
         for item in actions:
             message_lines.append(f'- {item["title"]}：{item["detail"]}')
         message_lines.append('如需帮助请点“做不到，需要帮助”并直接联系家人。')
@@ -901,7 +901,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
     if not _require_care_role():
         return redirect(url_for('user.user_dashboard'))
     if is_guest_user(current_user):
-        flash('游客模式无法升级', 'error')
+        flash('游客模式不能转给下一位', 'error')
         return redirect(url_for('user.user_dashboard'))
 
     query = Pair.query.filter_by(id=pair_id)
@@ -927,10 +927,10 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
     current_stage = status.relay_stage or 'none'
     if target_stage:
         if target_stage not in stages:
-            flash('升级阶段无效', 'error')
+            flash('没能转给下一位，请刷新页面再试。', 'error')
             return redirect(redirect_url)
         if _relay_stage_rank(current_stage) >= _relay_stage_rank(target_stage):
-            flash('已在更高阶段', 'info')
+            flash('已经转到更后面的人了', 'info')
         else:
             status.relay_stage = target_stage
             stage_label = RELAY_STAGE_LABELS.get(target_stage, target_stage)
@@ -941,7 +941,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
         except ValueError:
             next_index = 1
         if next_index >= len(stages):
-            flash('已是最高级别', 'info')
+            flash('已经转到最后一位了', 'info')
         else:
             next_stage = stages[next_index]
             status.relay_stage = next_stage

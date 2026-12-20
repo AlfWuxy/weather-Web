@@ -201,7 +201,7 @@ def test_public_page_uses_one_checked_county_point_and_clock(client, clock, loca
     clock.raw = _day(clock.now, 22, 31, 31, rh=74, wind=8)
     result = client.get('/risk', query_string={'location': location} if location else None)
     assert result.status_code == 200 and result.cache_control.no_store
-    assert clock.calls == ['都昌县'] and '今日天气行动参考 · 低风险' in result.text
+    assert clock.calls == ['都昌县'] and '今天的天气风险 · 低风险' in result.text
     assert '原分略低于 35' in result.text and '预览 低风险' in result.text
     assert 'data-family-clock' in result.text and 'js/forecast_expiry.js' in result.text
     assert 'js/heat_preview.js' in result.text
@@ -213,7 +213,7 @@ def test_public_page_uses_one_checked_county_point_and_clock(client, clock, loca
 @pytest.mark.parametrize('place', ['九江', '其他村庄', '未知地点不回显', '119.50,31.30', '101010100'])
 def test_public_outside_or_ambiguous_location_not_forwarded_or_replaced_with_county(place, clock, client):
     result = client.get('/risk', query_string={'location': place})
-    assert not clock.calls and '地点无法核实' in result.text and '今日天气行动参考 ·' not in result.text
+    assert not clock.calls and '地点无法核实' in result.text and '今天的天气风险 ·' not in result.text
     assert '未知地点不回显' not in result.text
 
 
@@ -245,7 +245,7 @@ def test_public_page_rechecks_after_slow_history_read(client, clock, monkeypatch
     monkeypatch.setattr(public, 'get_consecutive_hot_days', delayed)
     result = client.get('/risk')
     assert '风险等级暂不显示' in result.text and 'data-family-clock' not in result.text
-    assert '输入行动短码' in result.text
+    assert '输入短码' in result.text
 
 
 def _series(text):
@@ -261,7 +261,7 @@ def test_week_chart_keeps_self_report_and_hides_previous_weather_after_move(cloc
     clock.pair.community_code = clock.pair.location_query = selected
     db_session.commit()
     text, _ = clock.load()
-    assert '本人自报' in text and '当天记录分级' in text
+    assert '老人回应' in text and '风险等级' in text
     assert _series(text)[-1] == dict(date='07-18', risk_value=None, risk_label=None, confirmed=1)
     assert DailyStatus.query.one().community_code == '都昌'
     assert clock.submit(plan_ref=ref, actions_done=['shade']).status_code == 409
@@ -346,8 +346,8 @@ def test_help_ack_and_marked_closed_remain_distinct_without_javascript(clock, cl
     for stage, closed in [('help_acknowledged', False), ('closed', True)]:
         events.record_event(clock.pair, stage, 'caregiver', 'manual', help_ref=ref)
         text, _ = clock.load()
-        assert '照护人已确认收到' in text
-        assert ('将这次求助标为已处理' in text) == closed
+        assert '家人已经收到' in text
+        assert ('把这次求助标成已处理' in text) == closed
         if closed:
             assert '仍需帮助时请直接打电话，也可以再次求助' in text
     later = client.post('/action/help', data=clock.post_data)

@@ -417,13 +417,13 @@ def community_wechat(community_code):
             '【社区天气行动提醒】',
             f'社区：{community_code}',
             _reference_line(weather_data),
-            f'今日天气行动参考：{risk_label}',
-            '行动建议（非医疗诊断/治疗）：'
+            f'今天的风险等级：{risk_label}',
+            '今天可以做的事（不是医疗诊断或治疗建议）：'
         ]
         for item in actions:
             message_lines.append(f'- {item["title"]}：{item["detail"]}')
         if resources and 'heat' in ((_heat_result or {}).get('active_hazards') or []):
-            message_lines.append('避暑点候选，出发前请先核实是否开放。')
+            message_lines.append('可以去的避暑地点（出发前先问清开没开门）：')
             for item in resources[:3]:
                 name_line = f'- {item.name}'
                 if item.address_hint:
