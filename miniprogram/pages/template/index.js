@@ -2,19 +2,20 @@ const { api } = require('../../utils/request');
 const { clock, forecastView } = require('../alerts/snapshot');
 
 function buildMessage(relation, forecast) {
-  let greeting = '';
+  let greeting = '您，';
   if (['母亲', '妈妈', '妈'].includes(relation)) greeting = '妈，';
   if (['父亲', '爸爸', '爸'].includes(relation)) greeting = '爸，';
-  const lines = [greeting + '今天有安排出门吗？'];
+  const lines = ['【天气行动提醒】', greeting + '今天有安排出门吗？'];
   if (forecast) {
     lines.push(forecast.day + ' 都昌县参考点预报，最低 ' + forecast.low + '°C，最高 ' + forecast.high + '°C。');
     if (forecast.heat) lines.push('可能有很热的时段，我们看看能不能错开。');
     if (forecast.cold) lines.push('【低温提醒】早晚可能比较冷，出门注意保暖和路面。');
-    lines.push('QWeather · 北京时间 ' + forecast.updated + ' 更新');
+    lines.push('数据来源：QWeather · 北京时间 ' + forecast.updated + ' 更新');
   } else {
     lines.push('今天的高低温还没核实。');
   }
   lines.push('出门前我们再看一下当地预警和回程天气。需要我接送或帮忙代办吗？');
+  lines.push('如有明显不适，请及时寻求帮助。');
   return lines.join('\n');
 }
 
@@ -28,7 +29,7 @@ function parsePairId(value) {
 function showInvalidPairAndReturn() {
   wx.showModal({
     title: '无法打开',
-    content: '监测对象不存在或链接已失效，将返回家人列表。',
+    content: '找不到这位老人，或者链接已失效，将返回老人列表。',
     showCancel: false,
     complete: () => wx.reLaunch({ url: '/pages/elders/index' }),
   });

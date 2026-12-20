@@ -266,7 +266,7 @@ def _outreach_summary(total_people, confirmed_count, help_count, escalation_coun
         return '暂无可用行动数据。'
     pending = total_people - confirmed_count
     if escalation_count > 0:
-        return f'已有{escalation_count}个家庭进入升级链，优先安排社区跟进。'
+        return f'已有{escalation_count}个家庭转到社区，请优先安排跟进。'
     if help_count > 0:
         return f'已有{help_count}个家庭发出求助，请尽快联系。'
     if pending > 0:

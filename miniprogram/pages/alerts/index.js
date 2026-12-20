@@ -11,7 +11,7 @@ function parsePairId(value) {
 function showInvalidPairAndReturn() {
   wx.showModal({
     title: '无法打开',
-    content: '监测对象不存在或链接已失效，将返回家人列表。',
+    content: '找不到这位老人，或者链接已失效，将返回老人列表。',
     showCancel: false,
     complete: () => wx.reLaunch({ url: '/pages/elders/index' }),
   });
@@ -27,7 +27,7 @@ Page({
   onLoad(options) {
     const pairId = parsePairId(options && options.pair_id);
     if (!pairId) {
-      this.setData(pending('未找到绑定，请返回家人列表'));
+      this.setData(pending('找不到这位老人，请返回老人列表'));
       showInvalidPairAndReturn();
       return;
     }
@@ -102,7 +102,7 @@ Page({
     } catch (e) {
       if (!current()) return;
       const reason = String(e && e.message);
-      const headline = reason === 'not_found' ? '绑定已失效，请返回家人列表' : '查询失败，暂时无法核实预警';
+      const headline = reason === 'not_found' ? '这位老人已解除绑定，请返回老人列表' : '查询失败，暂时无法核实预警';
       this.setData({ ...pending(headline), loading: false });
       if (reason === 'not_found' && this.getToken() === token) showInvalidPairAndReturn();
       if (reason === 'unauthorized' && this.getToken() === token) {

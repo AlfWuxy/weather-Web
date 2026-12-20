@@ -2,11 +2,11 @@
   <view class="card">
     <view style="font-size: 18px; font-weight: 700;">推送设置（试点）</view>
     <view class="muted" style="margin-top: 6px; font-size: 12px;">
-      试点阶段使用 WxPusher 推送。填写 UID 后可开启自动推送。
+      填上微信提醒接收码，就能打开自动推送。接收码由试点推送通道（WxPusher）提供。
     </view>
 
     <view style="margin-top: 14px;">
-      <view class="muted" style="font-size: 12px;">WxPusher UID</view>
+      <view class="muted" style="font-size: 12px;">微信提醒接收码（UID）</view>
       <input value="{{wxpusherUid}}" bindinput="onUid" placeholder="例如：UID_xxxxx" style="border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 12px; background:#fff;" />
     </view>
 

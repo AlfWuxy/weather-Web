@@ -27,8 +27,8 @@
 {% if not current_user.is_authenticated or current_user.role == 'guest' %}
     {% set family_role_url = url_for('public.register') %}
     {% set family_role_title = '家属 / 子女' %}
-    {% set family_role_description = '管理家人所在地、查看今日风险、复制提醒话术。' %}
-    {% set family_role_cta = '进入照护路径' %}
+    {% set family_role_description = '设好家人所在地，看今天的风险，复制提醒的话。' %}
+    {% set family_role_cta = '进入家庭照护' %}
 {% elif current_user.role == 'community' %}
     {% set family_role_url = url_for('public.role_entry') %}
     {% set family_role_title = '家庭照护账号' %}
@@ -37,8 +37,8 @@
 {% else %}
     {% set family_role_url = url_for('user.pair_management') %}
     {% set family_role_title = '家属 / 子女' %}
-    {% set family_role_description = '管理家人所在地、查看今日风险、复制提醒话术。' %}
-    {% set family_role_cta = '进入照护路径' %}
+    {% set family_role_description = '设好家人所在地，看今天的风险，复制提醒的话。' %}
+    {% set family_role_cta = '进入家庭照护' %}
 {% endif %}
 
 <div class="yl-home-shell">
@@ -89,7 +89,7 @@
             ('01', '识别风险', '结合官方预警和最新可用天气，判断今天是否需要加强防护。', 'weather-action-water-phone.jpg'),
             ('02', '发出提醒', '生成可以直接转发的话，清楚告诉家人现在该做什么。', 'family-care-video-call.jpg'),
             ('03', '记录行动', '记录是否已提醒、是否已做到，方便家人继续跟进。', 'weather-action-water-phone.jpg'),
-            ('04', '查找避暑资源', '家里降温条件不足时，按所在地查询已录入的避暑资源。', 'community-cooling-room.jpg')
+            ('04', '找避暑地点', '家里太热、降不了温时，按所在地查已登记的避暑地点。', 'community-cooling-room.jpg')
         ] %}
         <article class="yl-story-row yl-fade-up {% if loop.index is odd %}is-reversed{% endif %}" data-step="{{ item[0] }}">
             <div class="yl-story-copy">
@@ -105,14 +105,15 @@
     </section>
 
     <p class="yl-home-research-link text-muted small yl-fade-up mb-4">
-        热暴露 GIS 已收入顶部
+        想看热暴露地图，在顶部
         <a href="#research-methods">研究与方法（探索性）</a>
-        ，不作为首页主路径。
+        里。
     </p>
 
     {# ============== 角色入口 ============== #}
     <section class="yl-home-section-head yl-fade-up">
         <h2>选择适合你的入口。</h2>
+        <p class="yl-purpose">不知道选哪个？家里有老人要照看，选“家属 / 子女”；家人给你发了一串数字（短码），选“老人用短码”。</p>
     </section>
 
     <div class="yl-role-strip">
@@ -125,19 +126,19 @@
         <a href="{% if feature_flags.elder_mode %}{{ url_for('public.guest_login', next=url_for('user.elder_dashboard')) if not current_user.is_authenticated else url_for('user.elder_dashboard') }}{% else %}{{ url_for('public.elder_entry') }}{% endif %}" class="yl-role-card variant-elder">
             <div class="yl-role-icon"><i class="bi bi-eyeglasses"></i></div>
             {% if feature_flags.elder_mode %}
-                <h3>老人自用 · 大字今日页</h3>
-                <p>大字号、高对比，只看今天风险和该做的事。收到家属提供的行动码时，请使用行动短码入口。</p>
-                <span class="role-cta">打开大字今日页 <i class="bi bi-arrow-right"></i></span>
+                <h3>老人自用 · 大字版</h3>
+                <p>字大、颜色清楚，只看今天的天气和该做的事。家人给了短码，就用短码确认或求助。</p>
+                <span class="role-cta">打开大字版 <i class="bi bi-arrow-right"></i></span>
             {% else %}
-                <h3>老人行动短码</h3>
-                <p>输入家属提供的行动短码，完成今日确认或记录求助。</p>
-                <span class="role-cta">输入行动短码 <i class="bi bi-arrow-right"></i></span>
+                <h3>老人用短码</h3>
+                <p>输入家人给的短码，告诉家人今天做到了，或者求助。</p>
+                <span class="role-cta">输入短码 <i class="bi bi-arrow-right"></i></span>
             {% endif %}
         </a>
         <a href="{{ community_url }}" class="yl-role-card variant-doctor" data-role-card="community">
             <div class="yl-role-icon"><i class="bi bi-building"></i></div>
             <h3>社区人员</h3>
-            <p>查看社区风险，安排提醒、走访和避暑资源。</p>
+            <p>查看社区风险，安排提醒、走访和避暑地点。</p>
             <span class="role-cta">{{ community_cta }} <i class="bi bi-arrow-right"></i></span>
         </a>
     </div>

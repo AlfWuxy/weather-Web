@@ -170,5 +170,5 @@ def weather_window(weather, now):
         'now': ceil(now.timestamp() * 1000),
         'until': floor(deadline.timestamp() * 1000),
         'day': now.astimezone(LOCAL).date().isoformat(),
-        'label': deadline.astimezone(LOCAL).strftime('%m月%d日 %H:%M:%S'),
+        'label': (lambda t: f'{t.month}月{t.day}日 {t:%H:%M}')(deadline.astimezone(LOCAL)),
     }

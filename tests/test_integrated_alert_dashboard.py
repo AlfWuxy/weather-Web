@@ -262,5 +262,5 @@ def test_elder_mode_unbound_direct_call_and_lookup_only(client, local, db_sessio
     db_session.commit()
     page = client.get('/elder-mode').text
     assert 'class="elder-help-form"' not in page
-    assert '用短码进入行动页' in page and 'tel:120' in page
+    assert '用短码打开' in page and 'tel:120' in page
     assert client.post('/elder-mode/help', json={}, headers={'X-CSRF-Token': 'offline'}).status_code == 400

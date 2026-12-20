@@ -304,7 +304,7 @@ def test_login_and_profile_copy_keep_push_channel_optional(client, db_session):
 
     login_body = client.get('/login').get_data(as_text=True)
     assert '选填微信接收码' in login_body
-    assert '未配置消息通道时' in login_body
+    assert '没开通消息推送' in login_body
 
     csrf = 'csrf-optional-push-copy'
     _set_csrf(client, csrf)

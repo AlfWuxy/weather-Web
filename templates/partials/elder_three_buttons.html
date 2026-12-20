@@ -127,9 +127,9 @@
     </form>
     <div id="helpWaitNote" class="alert {% if state.get('help_acknowledged') %}alert-success elder-help-wait is-acked{% else %}alert-warning elder-help-wait{% endif %} {% if not state.get('help_requested') %}d-none{% endif %}" role="status">
         {% if state.get('help_acknowledged') and state.get('closed') %}
-            照护人已确认收到，并将这次求助标为已处理。仍需帮助时请直接打电话，也可以再次求助。
+            家人已经收到，并把这次求助标成已处理。仍需帮助时请直接打电话，也可以再次求助。
         {% elif state.get('help_acknowledged') %}
-            照护人已确认收到，请再核实谁能来帮忙。
+            家人已经收到，请再确认谁能来帮忙。
         {% else %}
             已记录求助，尚未收到确认。需要马上帮助时，请直接打电话。
         {% endif %}

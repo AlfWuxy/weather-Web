@@ -291,7 +291,7 @@
                 </div>
             </form>
             <div class="alert alert-warning mt-3 mb-0 d-none" id="weatherUnavailableAlert" role="alert">
-                天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。
+                天气正在更新，社区风险暂不显示。你仍可查看避暑地点和居民反馈。
             </div>
             <div class="alert alert-info mt-3 mb-0" id="profileDataAlert" role="status" aria-live="polite">
                 正在确认当前可用的社区数据和分析轨道...
@@ -921,7 +921,7 @@ function applyRankingMode(mode) {
         setIconHeading('communityMapHeading', 'bi bi-geo-alt', '风险分布地图');
         setIconHeading('communityRankingHeading', 'bi bi-list-ol', '社区风险排名');
         if (subtitle) {
-            subtitle.textContent = '查看哪些社区需要优先提醒、走访和安排避暑资源。';
+            subtitle.textContent = '查看哪些社区需要优先提醒、走访和安排避暑地点。';
         }
         if (refreshLabel) refreshLabel.textContent = '查看社区风险';
         if (methodologySummary) {
@@ -1749,7 +1749,7 @@ function renderProfileDataStatus(summary) {
         } else {
             // 当次气象时刻以北京时间显示，沿用全页的 ISO 日期格式。
             const localTime = new Date(stamp + 8 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
-            const source = modeled ? 'Open-Meteo 模型估计' : '和风实况';
+            const source = modeled ? 'Open-Meteo 模型估算' : 'QWeather 实况';
             parts.push(`都昌县公共参考点 ${localTime}（北京时间）${source} ${reference.temperature}°C。气温只供参考，不参与历史排名。`);
         }
         alert.className = 'alert alert-info mt-3 mb-0';
@@ -2517,7 +2517,7 @@ function loadRiskMap() {
     }
     if (weatherAlert) {
         weatherAlert.classList.add('d-none');
-        weatherAlert.textContent = '天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。';
+        weatherAlert.textContent = '天气正在更新，社区风险暂不显示。你仍可查看避暑地点和居民反馈。';
     }
 
     const payload = {
@@ -2621,7 +2621,7 @@ function loadRiskMap() {
             console.warn('社区风险地图当前不可用:', error);
         }
         if (weatherAlert && error.code === 'weather_unavailable') {
-            weatherAlert.textContent = '天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。';
+            weatherAlert.textContent = '天气正在更新，社区风险暂不显示。你仍可查看避暑地点和居民反馈。';
             weatherAlert.classList.remove('d-none');
         }
         clearRiskResults(error.code);

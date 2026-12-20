@@ -180,10 +180,10 @@ def test_admin_more_trigger_is_active_without_claiming_current_page(client, db_s
 def test_role_entry_uses_consistent_community_role_name(client):
     body = client.get('/entry').get_data(as_text=True)
     assert '<h5 class="mb-0">社区人员</h5>' in body
-    assert '<h5 class="mb-0">老人行动短码</h5>' in body
+    assert '<h5 class="mb-0">老人用短码</h5>' in body
     assert '<h5 class="mb-0">家属 / 子女</h5>' in body
     assert '选择适合你的入口' in body
-    assert '打开大字今日页' in body
+    assert '打开大字版' in body
     assert '试点核心闭环' not in body
 
 

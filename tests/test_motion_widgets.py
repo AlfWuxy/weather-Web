@@ -173,9 +173,9 @@ def test_dashboard_labels_openmeteo_as_basic_non_official_reference(
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '今日天气行动参考为' in body
+    assert '今天的风险等级：' in body
     assert '数据来源：Open-Meteo（都昌县）' in body
-    assert '天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警' in body
+    assert '风险等级参考了气温、湿度、风和空气，不能代替官方预警' in body
     assert '7 日天气趋势' in body
     assert '预报来源：Open-Meteo' in body
     assert '本周显示天气暴露，未生成健康风险评分' in body
@@ -186,7 +186,7 @@ def test_dashboard_labels_openmeteo_as_basic_non_official_reference(
     assert elder_response.status_code == 200
     elder_body = elder_response.get_data(as_text=True)
     assert '数据来源：Open-Meteo（都昌县）' in elder_body
-    assert '天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警' in elder_body
+    assert '风险等级参考了气温、湿度、风和空气，不能代替官方预警' in elder_body
     assert '空气质量暂无可用观测' in body
     assert '天气行动参考' in body
     assert '今日天气健康风险为' not in body
@@ -438,7 +438,7 @@ def test_dashboard_missing_critical_qweather_fields_stays_unavailable_and_does_n
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '当前天气为 晴' in body
-    assert '计算今日天气行动分所需的数据还不完整' in body
+    assert '算风险等级的数据还不完整' in body
     assert '达到站内高温参考线' in body and '达到站内高温参考线' in elder_response.get_data(as_text=True)
     assert '36.5' in body
     assert '今天风险较低' not in body

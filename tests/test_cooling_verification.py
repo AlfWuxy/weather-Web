@@ -172,7 +172,7 @@ def test_unverified_cards_are_grey_and_verified_sort_first(client, db_session, m
     response = client.get('/cooling?community=都昌')
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '资源点信息由志愿者电话或现场核验' in body
+    assert '地点信息由志愿者打电话或到现场核实' in body
     assert body.find('已核验图书馆') < body.find('未核验亭子')
     assert 'yl-cooling-unverified' in body
     assert '未核验' in body
