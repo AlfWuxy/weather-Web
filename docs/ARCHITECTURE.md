@@ -1,6 +1,6 @@
 # 宜老天气通架构
 
-本图描述公开主线的模块和状态所有权。浏览器、微信公众号入口与微信小程序共享 Flask 和 SQLAlchemy。公开行动页按短码或行动链接识别照护关系，登录用户、游客和小程序各有自己的身份与数据边界。
+本图描述本次检出版本的模块和状态所有权。浏览器、微信公众号入口与微信小程序共享 Flask 和 SQLAlchemy。公开行动页按短码或行动链接识别照护关系，登录用户、游客和小程序各有自己的身份与数据边界。
 
 ```mermaid
 flowchart LR
@@ -33,7 +33,7 @@ flowchart LR
 | 修改对象 | 权威来源和接口 | 状态范围与主要契约 |
 | --- | --- | --- |
 | 应用、路由、CLI | `app.py` 导出 WSGI 应用与历史模型名，`core/app.py` 装配扩展、蓝图、CLI | URL、HTTP 方法、endpoint、登录与限流装饰器以注册后的 `app.url_map` 和路由测试为准 |
-| 配置 | `core/config.py:configure_app`、`core/constants.py` 的静态默认值（根 `config.py` 保留导入契约）、`.env.example` | 应用配置与部署环境分开。SQLite 路径和连接选项由配置层解析 |
+| 配置 | `core/config.py:configure_app`、`core/constants.py` 的静态默认值（根 `config.py` 保留导入契约）、`.env.example` | 应用配置与部署环境分开。应用工厂复用刚验证的 URI。`resolve_engine_options` 统一生成连接池参数，SQLite 不沿用其他驱动的参数 |
 | 身份与权限 | `core/auth.py` 加载用户，`core/security.py` 管 CSRF、哈希和限流键，`core/client_ip.py` 解析可信代理来源，`core/community_access.py` 判定患者资料范围 | 正式账号和照护关系保存在数据库。游客以独立会话身份访问临时体验数据。小程序验证 Bearer token |
 | 业务数据 | `core/db_models.py`、`core/resource_budget.py` 定义表，`migrations/` 管已有数据升级 | 配对、每日确认、家庭成员、通知、投递和额度有各自的主键与事务边界。空库建表并 stamp，旧库走 Alembic |
 | 游客状态 | `core/guest.py`、`services/guest_experience.py` | 会话只持有身份等小量信息。服务负责临时存储、有效期、容量及不可用响应 |
@@ -54,8 +54,10 @@ flowchart LR
 | 公开行动与账号身份 | `services/public_actions.py` 负责短码、行动链接、确认、求助和有条件关联的复盘。`public_service.py` 管账号登录、身份切换和公开页面。配对会话键定义于 `core/constants.py` | 使用 `tests/test_public_token_flow.py` 和 `tests/test_security_identity.py` 检查错配、撤销、身份切换和匿名复盘。短码按请求来源计数，登录失败按账号计数 |
 | 观测、告警与日记录 | `services/weather_alerts.py` 判定极端天气和本地预警。首页和采集器共用 `services/weather_observation.py` 的九个日字段和写入规则 | 空气估算占位不作实测。预警比较使用未舍入的 AQI，入库才取整。官方预警由 `warning_service.py` 读取，热行动另验和风必填字段 |
 | 历史病例与空间统计 | `services/community_history.py:calculate_community_history` 接收授权查询得到的社区样本、计数、窗口，返回病例负担、区间、分位及热点 | SQL 查询、日期范围、社区授权及 GeoJSON 在 `community_risk_service.py`。用 `tests/test_community_history.py` 校验零人口、舍入、并列与空间邻居 |
+| 短临降雨 | `services/precipitation_nowcast.py:build_precipitation_nowcast` 负责时间轴、峰值及降雨窗口 | 保留原下标，零概率有效。缺测或小时不连续会断开雨窗。跨午夜相隔一小时的预报可连续，旧时分格式缺少可验证的日期 |
+| 日就诊分布 | `services/analysis_visits.py` 提供 `daily_visit_counts` 和 `iter_community_visit_days`。蓝图负责授权、筛选和页面输出 | 按本地日汇总。数据库每批读 500 行，按分层条件选年龄或性别，只有按社区拆分才读取社区列。天气日均只计有值的样本 |
 | 社区综合风险与巡访排序 | `services/community_ranking.py:rank_communities` 接受评分和历史统计，输出排名、风险矩阵和公平性分组 | `community_risk_service.py` 先确定授权样本，再调用历史统计和排名。用 `tests/test_community_ranking.py` 验证并列、未舍入阈值、缺测以及优先名单和候补名单 |
-| 和风七日请求 | `services/qweather_auth.py` 生成签名，`services/weather_service.py` 调用认证并处理计时和 HTTP。`services/qweather_budget.py` 预占月额度。请求和缓存共用 `is_qweather_forecast_day` | 严格预报逐日核验最高、最低、均温和湿度，缓存另查日期窗口。通用集合按日期、来源融合。工作台还核对日期冲突和极值顺序 |
+| 和风七日请求 | `services/qweather_auth.py` 生成签名，`services/weather_service.py` 调用认证并处理计时和 HTTP。`services/qweather_budget.py` 预占月额度。请求和缓存共用 `is_qweather_forecast_day` | 严格预报逐日核验最高、最低、均温和湿度，在线响应与缓存均查日期窗口。通用集合按实际日期和来源融合。工作台要求从当地今天起连续七天，拒收日期字段冲突、极值倒置和过期主源 |
 | 七日预测与周报 | `services/forecast_service.py` 拥有逐日预测、情景和来源。`services/forecast_cards.py` 供首页和详情组装展示信息。`services/forecast_summary.py:build_forecast_summary` 从每日条目、来源、生成时刻及缺失日的基线生成周总量、风险矩阵和角色行动卡 | 由 `tests/test_forecast_week_summary.py` 验证点预测与 P50 选择、30% 和 50% 边界、空来源、显示舍入及真实七日入口 |
 | 数据库启动与升级 | `core/app.py:migration_context` 把 Flask 实际绑定的连接交给 Alembic。`migrations/env.py` 也支持独立命令。`scripts/server_migrate.sh` 在同一事务校验版本和业务表 | `tests/test_database_bootstrap.py` 覆盖相对路径、内存库、独立实例、中断重试及已有数据。从 `flask init-db` 或部署脚本接管时，无版本旧库先补齐表，再从 0001 执行后续数据迁移。两入口在提交前核验模型所需列，已标记最新版的旧库也需通过。0007 以应用实际密钥回填 SQL NULL 的短码哈希 |
 | 照护配对、短码和行动链接 | `services/pairing.py` 的 `create_pair_record`、`build_pair_action_link`、`create_pair_link_record` | 公开入口、照护人后台与小程序。调用方决定事务何时提交，令牌、旧链接、撤销和访问范围都有回归 |
@@ -99,6 +101,9 @@ flowchart LR
 | 进程内可重建数据 | 社区结果的弱引用应用缓存、GIS 空间索引和发布模型对象 | 社区结果按应用设容量和 TTL，GIS 数据随发布文件变化重新读取。依赖磁盘文件的模型加载和版本在模型服务内处理 |
 | Redis 逻辑库 | 结果缓存、计算租约、游客临时状态与供应商月度计数 | 同一部署的 worker 共享逻辑库及键。社区结果按日期、可见社区范围、天气等参数区分。发布为原子条件写入，失败只释放自己的租约。独立数据环境使用各自的 Redis 逻辑库 |
 | 热风险工作台 | `static/js/heat-risk-workbench.js` 中 `refreshDaily` 管理请求日期，`currentForecast` 按已接收批次的都昌日期判定时效 | 跨日立即撤下旧预报并重建点位和搜索。静态点位可保留，过期资源只作候选。按钮和原生打印均在 `beforeprint` 读取当天有效的筛选结果 |
+| 主页与老人页 | `services/user/dashboard_service.py` 在一次请求内选择展示分支 | 普通主页取七日预报与指标，老人页取最近评估和联系人。两者均保留天气归档、预警和用药提醒触发。触发时间不能作为阅读证明 |
+| 导航、字号与问答 | `static/js/navigation.js` 读写本机 `elderMode`，同步抽屉及桌面菜单。`ai-floating-chat.js` 管浮窗打开、关闭与回焦 | 禁用本机存储仍可在当前页切换。字号偏好与 `/elder-mode` 页面选择独立。`pair-feedback.js` 收到成功回执才完成登记 |
+| 数值动效 | `yilao-data-fx.js` 与 `yilao-data-fx-extra.js` 各自管理所属组件的观察器和在途帧 | 两个公开脚本可独立加载。重绑不重复观察，更新取消旧帧，减少动态时立即显示最新值。跨脚本接口和时序由 `test_data_fx.js` 验证 |
 | 浏览器图表和地图 | `static/js/history-analysis.js` 按因子生成统计。`static/js/community-risk-map.js` 按社区名管理覆盖物 | 日期与选中因子归页面，移动滞后滑块只改高亮。地图组件就绪不控制数据请求。天气不可用时撤下旧排名、指标和图层。`heat_threshold_adjust` 只管显示偏好 |
 | 小程序 | `miniprogram/utils/binding.js` 持有设备凭证 `api_token`、绑定版本和在途撤销。`miniprogram/utils/request.js` 传递 HTTP 状态 | 受保护页隐藏或卸载时作废旧回调。撤销期间跨页共用结果。只有匹配当前凭证与请求的 401 能触发自动解绑。服务端始终复验凭证 |
 | 外部状态 | 天气供应商、地图、消息投递、设备平台 | 供应商认证、配额、失败冷却、推送去重与客户端确认各有责任方。真实请求、投递和设备行为须用对应环境验收 |
@@ -154,6 +159,16 @@ flowchart LR
 | 让数据和交互分别拥有状态 | 候选绑定、主动撤销和受保护请求各自有完成条件。地图、排名和历史图表也有不同生命周期 | `test_miniprogram_session.js`、`test_community_risk_map.js`、`test_history_analysis.js` 使用异步回放或真实计算检查结果，服务端另有路由契约 |
 | 以收件人为单位隔离投递失败 | 异常文本和供应商拒绝消息可能带凭证。适配器只把固定失败原因交给派发服务，单个错误不会打断其他收件人 | 成功保留原消息号和调用方响应。仍按顶层成功码处理，响应丢失后的去重取决于供应商。见 `test_wxpusher_delivery.py`、`test_push_dispatch.py` |
 
+### 页面、数据可信度与运行边界
+
+| 决策 | 取舍与验证 |
+| --- | --- |
+| 按日期保留供应商的原始窗口 | 先截取日期，再剔除缺温成员。短列、缺测和倒置极值不能让窗口外的日期提前。合法的独立均温可算统计，不反推缺失的高低温。存在可用日期时保留实际提前期，全部缺失才返回空列表。显式演示入口单独处理 |
+| 分开通用与严格预报的失败策略 | 通用 `[]` 是有效的空缓存。和风入口校验每个请求日及响应和 `meta` 中的来源、失败、过期标记，失败不写入缓存。若注册抓取器返回 `expires_at`，读取按它和缓存 TTL 中更早到期者判定。工作台备用源有独立的失败冷却。旧记录不依据数值猜测真伪 |
+| 区分事件操作者和成员归属 | 客户端上报由 `record_client_event` 按账号验证。服务端从已授权配对派生的操作在业务提交前调用 `pair_event_references`，事件写入时再次核验原配对与成员。换绑时保留原配对号，成员字段留空。管理员代办记管理员账号。公开确认、求助和复盘按配对照护人归因，无法据此确定点击者。业务和埋点独立提交 |
+| 复用现有页面入口 | `templates/base.html` 决定加载顺序，`core/hooks.py` 为未指定 `v` 的 `url_for('static', …)` 地址生成版本。`static/vendor/bootstrap-icons/` 同步保留发行字体、样式和许可。`scripts/ui_smoke_server.py` 用临时数据库及合成账号验收，`scripts/check_responsive_ui.cjs` 验证可见内容、真实点击和回焦。npm 依赖放在 `scripts/node_modules/`，浏览器程序使用 Playwright 缓存路径 |
+| 保留有用的诊断并限制日志内容 | `services/qweather_auth.py` 定义可写日志的认证错误码。本轮覆盖的天气、预报与工作台异常记录操作与安全类型。模板解析失败不打印原文，接口的兼容错误字段由各自契约验证 |
+
 ### 重建工程地图
 
 在依赖已安装的 Python 3.12 环境中运行以下命令。两个 DOT 文件分别用于模块级与跨层查找。注册清单可按 URL 或 endpoint 检索。`--impact` 从模块或文件反查直接及间接调用方。
@@ -166,6 +181,8 @@ python scripts/architecture_graph.py --dot > build/architecture/runtime.dot
 python scripts/architecture_graph.py --all --ui --dot > build/architecture/all.dot
 python -m flask --app core.app:create_app routes --sort endpoint > build/architecture/routes.txt
 ```
+
+`tests/test_architecture.py` 检查运行模块的循环、已审查的反向导入、缓存表归属及离线边界。在线模块不得直接导入 `services.pipelines` 下的作业。多个入口共用的业务代码放在相应服务中。扫描普通导入时涵盖函数体内的延迟导入。对 `runpy.run_module`，仅识别模块级无别名导入及首个位置参数为普通仓内模块名字面量的调用。遇同名绑定跳过，动态字符串和运行时选择的路径需另查。
 
 模板图连接 Python 中字面量的 `render_template`、Jinja 的继承和引用、`url_for('static', filename=字面量)`。首页按数据拼接的生活场景插图由 `templates/index.html` 与 `static/illustrations/lifestyle/` 配套，Leaflet 自带 CSS 按相对路径加载同目录下的 `images/`。小程序清单连接页面文件，JS 字面量 `require` 连接请求、配置和绑定模块。HTTP、插件、运行时选取的来源和数据文件可从入口表、路由清单与对应契约测试追踪。
 
