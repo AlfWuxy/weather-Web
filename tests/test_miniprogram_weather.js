@@ -14,11 +14,8 @@ function mountPage(name, respond) {
   const copies = [];
   const events = [];
   const toasts = [];
-  const binding = { token: 'test-token', redirects: [] };
   const wx = {
-    getStorageSync: () => binding.token,
-    removeStorageSync() { binding.token = ''; },
-    reLaunch({ url }) { binding.redirects.push(url); },
+    getStorageSync: () => 'test-token',
     showToast({ title }) { toasts.push(title); },
     setClipboardData({ data, success }) { copies.push(data); success(); },
   };
@@ -30,7 +27,7 @@ function mountPage(name, respond) {
     wx, require: pageDependencies(wx, request), Page: (value) => { page = value; },
   });
   page.setData = (data) => Object.assign(page.data, data);
-  return { page, copies, events, toasts, binding };
+  return { page, copies, events, toasts };
 }
 
 function deferredRequest() {
@@ -223,29 +220,4 @@ test('旧预警请求不可覆盖最新失败结果，退出后迟到的错误�
   leaving.reject(new Error('offline'));
   await finalLoad;
   assert.deepEqual(toasts, ['加载失败']);
-});
-
-for (const [state, advance] of [
-  ['同凭证的新请求已成功', (page) => page.onShow()],
-  ['页面已卸载', (page) => page.onUnload()],
-]) {
-  test(`老人列表${state}，迟到的 401 保留凭证和当前页面`, async () => {
-    const pending = deferredRequest();
-    let result = pending.promise;
-    const { page, binding } = mountPage('elders', () => result);
-    const earlier = page.onShow();
-    result = { data: [], page: 1, has_more: false };
-    await advance(page);
-    pending.reject(Object.assign(new Error('unauthorized'), { statusCode: 401 }));
-    await earlier;
-    assert.equal(binding.token, 'test-token');
-    assert.deepEqual(binding.redirects, []);
-  });
-}
-
-test('老人列表当前请求的 401 清除对应凭证并返回绑定页', async () => {
-  const { page, binding } = mountPage('elders', () => { throw Object.assign(new Error('unauthorized'), { statusCode: 401 }); });
-  await page.onShow();
-  assert.equal(binding.token, '');
-  assert.deepEqual(binding.redirects, ['/pages/bind-token/index']);
 });

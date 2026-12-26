@@ -216,6 +216,23 @@ for (const name of Object.keys(fixtures)) {
   });
 }
 
+test('老人列表同凭证的新请求已成功，旧请求的 401 保留绑定和新数据', async () => {
+  const { state, mount, open } = host();
+  const page = mount('elders');
+  const earlier = open(page);
+  const newer = page.onShow();
+  ok(state.calls[1], fixtures.elders);
+  await newer;
+  assert.equal(page.data.elders[0].pair_id, elder.pair_id);
+
+  denied(state.calls[0]);
+  await earlier;
+  assert.equal(state.token, 'fixture-current');
+  assert.deepEqual(state.routes, []);
+  assert.equal(page.data.elders[0].pair_id, elder.pair_id);
+  assert.equal(page.data.loadError, false);
+});
+
 for (const name of ['settings', 'elder-edit']) {
   test(name + ' 等待已加载的表单才能提交，失败和换绑后拒绝旧表单', async () => {
     const { state, mount, open } = host();
