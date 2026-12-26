@@ -96,6 +96,7 @@
 }
 
 .community-risk-page .cr-legend-color {
+    flex-shrink: 0;
     width: 12px;
     height: 12px;
     border-radius: 3px;
@@ -319,6 +320,7 @@
             <div class="card cr-card mb-3">
                 <div class="card-header">
                     <h6 class="mb-0"><i class="bi bi-palette"></i> 图层图例</h6>
+                    <p class="small text-muted mt-1 mb-0" id="heatLevelLegendNote">{{ community_risk_level_note }}</p>
                 </div>
                 <div class="card-body" id="layerLegend"></div>
             </div>
@@ -374,10 +376,7 @@
                 <div class="card-body">
                     <div class="row g-3">
                         <div class="col-md-6">
-                            <div class="d-flex justify-content-between align-items-center mb-1">
-                                <h6 class="mb-0">项目综合风险等级 0-4 分布</h6>
-                                <span class="text-muted small">0-4</span>
-                            </div>
+                            <h6 class="mb-1">项目综合风险等级 0-4 分布</h6>
                             <div class="cr-chart-wrap">
                                 <canvas id="riskLevelChart"></canvas>
                             </div>
@@ -527,7 +526,7 @@ function safeText(value, fallback = '--') {
 }
 
 function toNumber(value, fallback = null) {
-    if (value === undefined || value === null || value === '') {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) {
         return fallback;
     }
     const num = Number(value);
@@ -595,111 +594,111 @@ function getCoordForCommunity(name, row) {
     return null;
 }
 
+const missingLayer = { color: '#94a3b8', label: '数据不足' };
+// 图例与服务端排名共用同一套分档，空结果时也能显示完整说明。
+const heatLevels = {{ community_risk_levels|tojson }};
+const numericLayers = {
+    vulnerability: {
+        field: 'svi_percentile', unit: '%',
+        bands: [
+            { min: 80, color: '#1e3a8a', label: '脆弱性极高' },
+            { min: 60, color: '#2563eb', label: '脆弱性较高' },
+            { min: 40, color: '#0ea5e9', label: '脆弱性中等' },
+            { min: 0, color: '#22c55e', label: '脆弱性较低' }
+        ]
+    },
+    uncertainty: {
+        field: 'uncertainty_index', unit: '',
+        bands: [
+            { min: 75, color: '#b91c1c', label: '不确定性很高' },
+            { min: 55, color: '#ea580c', label: '不确定性较高' },
+            { min: 35, color: '#f59e0b', label: '不确定性中等' },
+            { min: 0, color: '#22c55e', label: '不确定性较低' }
+        ]
+    }
+};
+const hotspotBands = [
+    { color: '#b91c1c', label: '热点(99%)' },
+    { color: '#ef4444', label: '热点(95%)' },
+    { color: '#3b82f6', label: '冷点(95%)' },
+    { color: '#1d4ed8', label: '冷点(99%)' }
+];
+const otherHotspots = ['无显著', '样本不足', '数据不足'];
+const otherHotspotColor = '#64748b';
+
+function indexValue(value) {
+    const num = toNumber(value);
+    return num !== null && num >= 0 && num <= 100 ? num : null;
+}
+
+function heatGrade(row) {
+    const value = row.heatrisk_level;
+    if (typeof value === 'string' && !/^\d$/.test(value.trim())) return null;
+    const level = toNumber(value);
+    return Number.isInteger(level) ? heatLevels[level] ?? null : null;
+}
+
+function heatGradeText(grade) {
+    if (!grade) return missingLayer.label;
+    return `${grade.level} (${grade.name})`;
+}
+
+function heatGradeLabel(grade) {
+    return grade ? '项目综合风险等级 ' + heatGradeText(grade) : missingLayer.label;
+}
+
 function getLayerStyle(row, layerKey) {
-    const riskIndex = toNumber(row.risk_index, 0) || 0;
-    const vulnValue = toNumber(row.svi_percentile, 0) || 0;
-    const uncertainty = toNumber(row.uncertainty_index, null);
-    const hotspotCategory = safeText(row.hotspot_category, '数据不足');
-
-    if (layerKey === 'vulnerability') {
-        if (vulnValue >= 80) {
-            return { color: '#1e3a8a', label: '脆弱性极高', valueText: `${formatNumber(vulnValue, 0)}%` };
-        }
-        if (vulnValue >= 60) {
-            return { color: '#2563eb', label: '脆弱性较高', valueText: `${formatNumber(vulnValue, 0)}%` };
-        }
-        if (vulnValue >= 40) {
-            return { color: '#0ea5e9', label: '脆弱性中等', valueText: `${formatNumber(vulnValue, 0)}%` };
-        }
-        return { color: '#22c55e', label: '脆弱性较低', valueText: `${formatNumber(vulnValue, 0)}%` };
+    const scale = numericLayers[layerKey];
+    if (scale) {
+        const value = indexValue(row[scale.field]);
+        if (value === null) return { ...missingLayer, valueText: '--' };
+        const band = scale.bands.find(item => value >= item.min);
+        return { ...band, valueText: Number(value.toFixed(1)) + scale.unit };
     }
-
-    if (layerKey === 'uncertainty') {
-        if (uncertainty === null) {
-            return { color: '#94a3b8', label: '数据不足', valueText: '--' };
-        }
-        if (uncertainty >= 75) {
-            return { color: '#b91c1c', label: '不确定性很高', valueText: `${formatNumber(uncertainty, 0)}` };
-        }
-        if (uncertainty >= 55) {
-            return { color: '#ea580c', label: '不确定性较高', valueText: `${formatNumber(uncertainty, 0)}` };
-        }
-        if (uncertainty >= 35) {
-            return { color: '#f59e0b', label: '不确定性中等', valueText: `${formatNumber(uncertainty, 0)}` };
-        }
-        return { color: '#22c55e', label: '不确定性较低', valueText: `${formatNumber(uncertainty, 0)}` };
-    }
-
     if (layerKey === 'hotspot') {
-        if (hotspotCategory.indexOf('热点(99%)') >= 0) {
-            return { color: '#b91c1c', label: hotspotCategory, valueText: `z=${formatNumber(row.hotspot_z, 2)}` };
-        }
-        if (hotspotCategory.indexOf('热点(95%)') >= 0) {
-            return { color: '#ef4444', label: hotspotCategory, valueText: `z=${formatNumber(row.hotspot_z, 2)}` };
-        }
-        if (hotspotCategory.indexOf('冷点(99%)') >= 0) {
-            return { color: '#1d4ed8', label: hotspotCategory, valueText: `z=${formatNumber(row.hotspot_z, 2)}` };
-        }
-        if (hotspotCategory.indexOf('冷点(95%)') >= 0) {
-            return { color: '#3b82f6', label: hotspotCategory, valueText: `z=${formatNumber(row.hotspot_z, 2)}` };
-        }
-        return { color: '#64748b', label: hotspotCategory, valueText: `z=${formatNumber(row.hotspot_z, 2)}` };
+        const label = row.hotspot_category;
+        const band = hotspotBands.find(item => item.label === label);
+        const neutralLabel = otherHotspots.includes(label) ? label : missingLayer.label;
+        const z = toNumber(row.hotspot_z);
+        return {
+            color: band ? band.color : otherHotspotColor,
+            label: band ? band.label : neutralLabel,
+            valueText: z === null ? '--' : 'z=' + z.toFixed(2)
+        };
     }
 
-    if (riskIndex >= 80) {
-        return { color: '#7f1d1d', label: '项目综合风险等级 4', valueText: `${formatNumber(riskIndex, 1)}` };
+    // 等级基于未舍入的指数。risk_index 只有一位小数，单独用来展示分数。
+    const grade = heatGrade(row);
+    return {
+        color: grade ? grade.color : missingLayer.color,
+        label: heatGradeLabel(grade),
+        valueText: formatNumber(indexValue(row.risk_index), 1)
+    };
+}
+
+function layerLegendItems(layerKey) {
+    const scale = numericLayers[layerKey];
+    if (scale) {
+        const items = scale.bands.map((band, i) => {
+            const upper = i > 0 ? scale.bands[i - 1].min : null;
+            const range = upper === null ? '≥' + band.min
+                : band.min === 0 ? '<' + upper : band.min + ' 至 <' + upper;
+            return { color: band.color, label: range + '：' + band.label };
+        });
+        return [...items, missingLayer];
     }
-    if (riskIndex >= 60) {
-        return { color: '#dc2626', label: '项目综合风险等级 3', valueText: `${formatNumber(riskIndex, 1)}` };
+    if (layerKey === 'hotspot') {
+        return [...hotspotBands, { color: otherHotspotColor, label: otherHotspots.join(' / ') }];
     }
-    if (riskIndex >= 40) {
-        return { color: '#f59e0b', label: '项目综合风险等级 2', valueText: `${formatNumber(riskIndex, 1)}` };
-    }
-    if (riskIndex >= 20) {
-        return { color: '#84cc16', label: '项目综合风险等级 1', valueText: `${formatNumber(riskIndex, 1)}` };
-    }
-    return { color: '#16a34a', label: '项目综合风险等级 0', valueText: `${formatNumber(riskIndex, 1)}` };
+    return [...heatLevels.map(grade => ({ color: grade.color, label: grade.description })), missingLayer];
 }
 
 function renderLayerLegend(layerKey) {
     const legend = document.getElementById('layerLegend');
+    document.getElementById('heatLevelLegendNote').hidden = layerKey !== 'risk_index';
     clearElement(legend);
 
-    let items = [];
-    if (layerKey === 'vulnerability') {
-        items = [
-            { color: '#1e3a8a', text: '>=80：脆弱性极高' },
-            { color: '#2563eb', text: '60-79：脆弱性较高' },
-            { color: '#0ea5e9', text: '40-59：脆弱性中等' },
-            { color: '#22c55e', text: '<40：脆弱性较低' }
-        ];
-    } else if (layerKey === 'uncertainty') {
-        items = [
-            { color: '#b91c1c', text: '>=75：不确定性很高' },
-            { color: '#ea580c', text: '55-74：不确定性较高' },
-            { color: '#f59e0b', text: '35-54：不确定性中等' },
-            { color: '#22c55e', text: '<35：不确定性较低' },
-            { color: '#94a3b8', text: '灰色：数据不足' }
-        ];
-    } else if (layerKey === 'hotspot') {
-        items = [
-            { color: '#b91c1c', text: '热点(99%)' },
-            { color: '#ef4444', text: '热点(95%)' },
-            { color: '#3b82f6', text: '冷点(95%)' },
-            { color: '#1d4ed8', text: '冷点(99%)' },
-            { color: '#64748b', text: '无显著/样本不足/数据不足' }
-        ];
-    } else {
-        items = [
-            { color: '#16a34a', text: '0-19：项目综合风险等级 0' },
-            { color: '#84cc16', text: '20-39：项目综合风险等级 1' },
-            { color: '#f59e0b', text: '40-59：项目综合风险等级 2' },
-            { color: '#dc2626', text: '60-79：项目综合风险等级 3' },
-            { color: '#7f1d1d', text: '80-100：项目综合风险等级 4' }
-        ];
-    }
-
-    items.forEach(item => {
+    layerLegendItems(layerKey).forEach(item => {
         const row = document.createElement('div');
         row.className = 'cr-legend-item';
 
@@ -708,7 +707,7 @@ function renderLayerLegend(layerKey) {
         color.style.backgroundColor = item.color;
 
         const text = document.createElement('span');
-        text.textContent = item.text;
+        text.textContent = item.label;
 
         row.appendChild(color);
         row.appendChild(text);
@@ -716,27 +715,28 @@ function renderLayerLegend(layerKey) {
     });
 }
 
-function buildInfoWindowHtml(row, style) {
+function buildInfoWindowHtml(row, style, layerKey) {
     const historicalAvailable = row.historical_component_available === true;
     const rrText = historicalAvailable && row.sir !== null && row.sir !== undefined
         ? formatNumber(row.sir, 2)
         : '数据不足';
-    const riskIndex = toNumber(row.risk_index, null);
-    const actionHint = riskIndex !== null && riskIndex >= 70
+    const riskIndex = indexValue(row.risk_index);
+    const grade = heatGrade(row);
+    const actionHint = riskIndex === null ? '综合风险分值暂不可用。' : riskIndex >= 70
         ? '优先安排提醒和走访。'
-        : riskIndex !== null && riskIndex >= 40
+        : riskIndex >= 40
             ? '持续关注，并提前确认避暑安排。'
             : '保持日常关注。';
 
     return [
         '<div class="cr-info-window" style="width:min(300px,calc(100vw - 72px));max-width:300px;padding:10px;">',
         `<div style="font-weight:700;color:${style.color};margin-bottom:8px;">${escapeHtml(row.community || '--')}</div>`,
-        `<div style="font-size:12px;margin-bottom:4px;">天气关注：<strong>${escapeHtml(style.label)}</strong></div>`,
-        `<div style="font-size:12px;margin-bottom:4px;">风险等级：<strong>${escapeHtml(row.heatrisk_label || '--')}</strong></div>`,
-        `<div style="font-size:12px;margin-bottom:4px;">综合风险：<strong>${escapeHtml(formatNumber(row.risk_index, 1))}</strong></div>`,
-        `<div style="font-size:12px;margin-bottom:4px;">社区脆弱性：<strong>${escapeHtml(formatNumber(row.svi_percentile, 1))}%</strong></div>`,
+        numericLayers[layerKey] ? `<div style="font-size:12px;margin-bottom:4px;">当前图层：<strong>${escapeHtml(style.label)}</strong></div>` : '',
+        `<div style="font-size:12px;margin-bottom:4px;"><strong>${escapeHtml(grade ? heatGradeLabel(grade) : '项目综合风险等级：数据不足')}</strong></div>`,
+        `<div style="font-size:12px;margin-bottom:4px;">综合风险：<strong>${formatNumber(riskIndex, 1)}</strong></div>`,
+        `<div style="font-size:12px;margin-bottom:4px;">社区脆弱性：<strong>${formatPercent(indexValue(row.svi_percentile), 1)}</strong></div>`,
         `<div style="font-size:12px;margin-bottom:4px;">历史健康负担：<strong>${escapeHtml(rrText)}</strong></div>`,
-        `<div style="font-size:12px;margin-bottom:6px;">热点状态：<strong>${escapeHtml(row.hotspot_category || '--')}</strong></div>`,
+        `<div style="font-size:12px;margin-bottom:6px;">热点状态：<strong>${escapeHtml(layerKey === 'hotspot' ? style.label : row.hotspot_category || '--')}</strong></div>`,
         `<div style="font-size:12px;color:#475569;border-top:1px solid #e5e7eb;padding-top:6px;">${escapeHtml(actionHint)}</div>`,
         '</div>'
     ].join('');
@@ -758,9 +758,9 @@ function describeRiskMapPoint(row, layerKey) {
     ].join('');
     return {
         community: row.community, coords, color: style.color,
-        risk: toNumber(row.risk_index, 55),
+        risk: indexValue(row.risk_index) ?? 55,
         population: Math.max(0, toNumber(row.population, 0) || 0),
-        markerHtml, popupHtml: buildInfoWindowHtml(row, style)
+        markerHtml, popupHtml: buildInfoWindowHtml(row, style, layerKey)
     };
 }
 
@@ -811,7 +811,7 @@ function renderRanking(rankings, layerKey) {
             ? '数据不足'
             : formatPercent(row.probability_exceed_baseline * 100, 1);
         info.textContent = [
-            `综合风险 ${formatNumber(row.risk_index, 1)}`,
+            `综合风险 ${formatNumber(indexValue(row.risk_index), 1)}`,
             `O/E ${row.sir === null || row.sir === undefined ? '--' : formatNumber(row.sir, 2)}`,
             `P(O/E>1) ${probabilityText}`
         ].join(' | ');
@@ -995,16 +995,16 @@ function renderDetailTable(rankings) {
         const cells = [
             row.rank || (idx + 1),
             row.community || '--',
-            `${safeText(row.heatrisk_level, '--')} (${safeText(row.heatrisk_label, '--')})`,
-            formatNumber(row.risk_index, 1, '--'),
-            formatPercent(row.svi_percentile, 1),
+            heatGradeText(heatGrade(row)),
+            formatNumber(indexValue(row.risk_index), 1),
+            formatPercent(indexValue(row.svi_percentile), 1),
             `${sirText} ${ciText}`,
             formatNumber(row.smoothed_sir, 2, '--'),
             probabilityText,
             row.hotspot_category || '--',
             `${impactLevelLabels[row.impact_bucket] || row.impact_bucket || '--'} × ${likelihoodLevelLabels[row.likelihood_bucket] || row.likelihood_bucket || '--'}`,
             safeText(row.matrix_score, '--'),
-            formatNumber(row.uncertainty_index, 1, '--'),
+            formatNumber(indexValue(row.uncertainty_index), 1),
             formatNumber(row.expected_excess_visits, 1, '--')
         ];
 
@@ -1061,11 +1061,11 @@ function renderCharts(rankings, summary) {
     riskLevelChart = new Chart(riskCanvas.getContext('2d'), {
         type: 'bar',
         data: {
-            labels: ['0', '1', '2', '3', '4'],
+            labels: heatLevels.map(grade => String(grade.level)),
             datasets: [{
                 label: '社区数量',
-                data: ['0', '1', '2', '3', '4'].map(key => toNumber(heatCounts[key], 0) || 0),
-                backgroundColor: ['#16a34a', '#84cc16', '#f59e0b', '#dc2626', '#7f1d1d'],
+                data: heatLevels.map(grade => toNumber(heatCounts[grade.level], 0)),
+                backgroundColor: heatLevels.map(grade => grade.color),
                 borderColor: '#334155',
                 borderWidth: 1
             }]
@@ -1085,12 +1085,16 @@ function renderCharts(rankings, summary) {
         }
     });
 
-    const scatterData = rankings.map(row => ({
-        x: toNumber(row.svi_percentile, 0) || 0,
-        y: toNumber(row.risk_index, 0) || 0,
-        r: Math.max(4, Math.min(16, Math.sqrt((toNumber(row.population, 0) || 0) / 120))),
-        label: row.community || '--'
-    }));
+    const scatterData = [];
+    for (const row of rankings) {
+        const x = indexValue(row.svi_percentile);
+        const y = indexValue(row.risk_index);
+        if (x === null || y === null) continue;
+        scatterData.push({
+            x, y, label: row.community || '--',
+            r: Math.max(4, Math.min(16, Math.sqrt(Math.max(0, toNumber(row.population, 0)) / 120)))
+        });
+    }
 
     vulnScatterChart = new Chart(scatterCanvas.getContext('2d'), {
         type: 'bubble',

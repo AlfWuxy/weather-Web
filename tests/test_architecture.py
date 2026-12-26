@@ -217,11 +217,12 @@ def test_shell_wrappers_and_entrypoint_tests_reach_the_executed_modules():
 # 纯计算只依赖数值库和明确列出的同层计算。不能放行整个标准库中的数据库、网络和进程模块。
 CALCULATION_DEPENDENCIES = {
     'utils.statistics': set(),
+    'core.community_levels': set(),
     'core.weather_values': set(),
     'services.analysis_statistics': {'utils.statistics'},
     'services.community_history': set(),
     'services.daily_weather_forecast': {'core.weather_values'},
-    'services.community_ranking': {'services.community_history'},
+    'services.community_ranking': {'core.community_levels', 'services.community_history'},
     'services.community_risk_inputs': set(),
     'services.exposure_analysis': {'services.analysis_statistics'},
     'services.forecast_summary': set(),

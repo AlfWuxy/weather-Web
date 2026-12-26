@@ -6,6 +6,15 @@ const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
 const template = fs.readFileSync(path.join(root, 'templates/community_risk.html'), 'utf8');
+// 与社区风险页服务端注入的 JSON 字段一致；行排名不会携带整份分档定义。
+const gradeMetadata = [
+    ['最小', '#16a34a', '0 ≤ 指数 < 20'], ['轻微', '#84cc16', '20 ≤ 指数 < 40'],
+    ['中等', '#f59e0b', '40 ≤ 指数 < 60'], ['高', '#dc2626', '60 ≤ 指数 < 80'],
+    ['极高', '#7f1d1d', '80 ≤ 指数 ≤ 100']
+].map(([name, color, range], level) => ({
+    level, name, color, description: `${range}：项目综合风险等级 ${level}（${name}）`
+}));
+
 const rows = [
     { community: '甲村', risk_index: 82 },
     { community: '乙<&村', risk_index: 73, svi_percentile: 85, longitude: 116.1, latitude: 29.1 },
@@ -32,7 +41,7 @@ class Element {
     fire(key) { this.events.get(key)?.call(this, { preventDefault() {} }); }
 }
 
-function page(sdkState = 'ready', withCharts = false) {
+function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata) {
     const nodes = new Map();
     function element(id) {
         if (!nodes.has(id)) nodes.set(id, new Element());
@@ -90,7 +99,7 @@ function page(sdkState = 'ready', withCharts = false) {
     if (sdkState === 'placeholder') sandbox.AMap = {};
     else if (sdkState !== 'missing' && sdkState !== 'downloading') sandbox.AMap = sdk;
     if (withCharts) sandbox.Chart = class {
-        constructor() { charts.add(this); }
+        constructor(_canvas, config) { this.config = config; charts.add(this); }
         destroy() { charts.delete(this); }
     };
     const context = vm.createContext(sandbox);
@@ -102,6 +111,7 @@ function page(sdkState = 'ready', withCharts = false) {
         } else {
             const script = body.replace('{{ communities|tojson|safe }}', '[]')
                 .replace('{{ community_coords|tojson|safe }}', '{}')
+                .replace('{{ community_risk_levels|tojson }}', JSON.stringify(grades))
                 .replace('{{ amap_security_js_code|tojson }}', '""');
             vm.runInContext(script, context);
         }
@@ -119,6 +129,164 @@ function page(sdkState = 'ready', withCharts = false) {
     }
     return { element, layers, centers, opened, requests, charts, reply, sdkLoaded, mapReady: () => complete() };
 }
+
+function layerBadges(view) {
+    return view.element('community-list').children.map(item => item.firstChild.children[1]);
+}
+
+function layerLegend(view) {
+    return view.element('layerLegend').children.map(item => ({
+        label: item.children[1].textContent, color: item.firstChild.style.backgroundColor
+    }));
+}
+
+test('舍入后同为 60.0 的两个社区保留服务端不同的等级、颜色和分布', async () => {
+    const view = page('ready', true);
+    // 服务端以未舍入的 59.96 和 60.0 分档；API 的 risk_index 都保留一位小数。
+    const ranked = [
+        { ...rows[1], risk_index: 60, heatrisk_level: 2, heatrisk_label: '中等', heatrisk_color: '#f59e0b' },
+        { ...rows[2], risk_index: 60, heatrisk_level: 3, heatrisk_label: '高', heatrisk_color: '#dc2626' }
+    ];
+    await view.reply({ success: true, rankings: ranked, summary: { heatrisk_counts: {0: 0, 1: 0, 2: 1, 3: 1, 4: 0} } });
+    const badges = layerBadges(view);
+    const circles = [...view.layers].filter(shape => shape.options.center);
+    const markers = [...view.layers].filter(shape => shape.options.content);
+    const legend = layerLegend(view);
+    const bar = [...view.charts].find(chart => chart.config.type === 'bar').config.data;
+    assert.deepEqual([...bar.labels], ['0', '1', '2', '3', '4']);
+    assert.deepEqual([...bar.datasets[0].data], [0, 0, 1, 1, 0]);
+    ranked.forEach((row, i) => {
+        const grade = new RegExp('等级 ' + row.heatrisk_level);
+        assert.match(badges[i].textContent, grade);
+        assert.equal(badges[i].style.backgroundColor, row.heatrisk_color);
+        assert.equal(circles[i].options.fillColor, row.heatrisk_color);
+        assert.ok(markers[i].options.content.includes(row.heatrisk_color));
+        assert.match(markers[i].options.content, /60\.0/);
+        markers[i].click();
+        assert.match(view.opened.at(-1).html, grade);
+        assert.ok(view.opened.at(-1).html.includes(row.heatrisk_label));
+        assert.equal(legend[row.heatrisk_level].color, row.heatrisk_color);
+        assert.match(legend[row.heatrisk_level].label, grade);
+        assert.equal(bar.datasets[0].backgroundColor[row.heatrisk_level], row.heatrisk_color);
+        const detail = view.element('detailTableBody').children[i].children;
+        assert.match(detail[2].textContent, new RegExp(row.heatrisk_level + '.*' + row.heatrisk_label));
+        assert.equal(detail[3].textContent, '60.0');
+    });
+});
+
+test('无效等级不按分数补档，合法零值可用，缺测坐标轴不生成散点', async () => {
+    const view = page('ready', true);
+    const invalidLevels = [undefined, null, '', '   ', '0x2', false, [], {}, -1, 1.5, 5];
+    const ranked = [
+        { ...rows[1], risk_index: 0, svi_percentile: 0, heatrisk_level: 0, heatrisk_label: '最小', heatrisk_color: '#16a34a' },
+        ...invalidLevels.map((value, i) => ({ community: '待定' + i, risk_index: 80, heatrisk_level: value,
+            heatrisk_label: '极高', heatrisk_color: '#7f1d1d' })),
+        { ...rows[2], risk_index: null, svi_percentile: 50, heatrisk_level: 2, heatrisk_label: '中等', heatrisk_color: '#f59e0b' }
+    ];
+    await view.reply({ success: true, rankings: ranked });
+    const badges = layerBadges(view);
+    assert.match(badges[0].textContent, /等级 0/);
+    assert.equal(view.element('detailTableBody').children[0].children[3].textContent, '0.0');
+    for (let i = 1; i <= invalidLevels.length; i++) {
+        assert.match(badges[i].textContent, /数据不足/);
+        assert.equal(badges[i].style.backgroundColor, '#94a3b8');
+        assert.doesNotMatch(view.element('detailTableBody').children[i].children[2].textContent, /极高|等级 [0-4]/);
+    }
+    assert.match(badges.at(-1).textContent, /等级 2/);
+    assert.equal(view.element('detailTableBody').children.at(-1).children[3].textContent, '--');
+    const scatter = [...view.charts].find(chart => chart.config.type === 'bubble').config.data.datasets[0].data;
+    assert.deepEqual(Array.from(scatter, dot => [dot.x, dot.y]), [[0, 0]]);
+});
+
+test('标记、列表、图例和柱图共用服务端分档元数据，异常行颜色不进入样式', async () => {
+    const custom = gradeMetadata.map(grade => grade.level === 2 ? { ...grade, color: '#bc9012' } : grade);
+    const view = page('ready', true, custom);
+    const ranked = [
+        { ...rows[1], heatrisk_level: 2, heatrisk_label: '中等', heatrisk_color: '#f59e0b' },
+        { ...rows[2], heatrisk_level: 1, heatrisk_label: '轻微', heatrisk_color: 'invalid-color-value' }
+    ];
+    await view.reply({ success: true, rankings: ranked });
+    const badges = layerBadges(view), legend = layerLegend(view);
+    const bar = [...view.charts].find(chart => chart.config.type === 'bar').config.data.datasets[0];
+    const markers = [...view.layers].filter(shape => shape.options.content);
+    ranked.forEach((row, i) => {
+        const color = badges[i].style.backgroundColor;
+        assert.match(color, /^#[\da-f]{6}$/i);
+        assert.equal(legend[row.heatrisk_level].color, color);
+        assert.equal(bar.backgroundColor[row.heatrisk_level], color);
+        assert.ok(markers[i].options.content.includes(color));
+        assert.doesNotMatch(markers[i].options.content, /invalid-color-value/);
+    });
+    assert.equal(badges[0].style.backgroundColor, '#bc9012');
+});
+
+test('初次加载、空结果与撤回后的图例都保留完整五档连续区间和名称', async () => {
+    const view = page();
+    function checkLegend() {
+        assert.equal(view.element('heatLevelLegendNote').hidden, false);
+        assert.deepEqual(layerLegend(view).slice(0, 5), gradeMetadata.map(grade => ({
+            label: grade.description, color: grade.color
+        })));
+    }
+    checkLegend();
+    await view.reply({ success: true, rankings: [], summary: { total_communities: 0 } });
+    checkLegend();
+    view.element('riskFilterForm').fire('submit');
+    await view.reply({ error: 'weather_unavailable' });
+    checkLegend();
+});
+
+test('脆弱性和不确定性的标记保留临界值小数，真实零值不补小数', async () => {
+    const view = page();
+    await view.reply({ success: true, rankings: [
+        { ...rows[1], svi_percentile: 59.9, uncertainty_index: 74.9 },
+        { ...rows[2], svi_percentile: 0, uncertainty_index: 0 }
+    ] });
+    for (const [layer, text, levelLabel, zero] of [
+        ['vulnerability', '>59.9%<', '脆弱性中等', '>0%<'],
+        ['uncertainty', '>74.9<', '不确定性较高', '>0<']
+    ]) {
+        const select = view.element('layerSelect');
+        select.value = layer;
+        select.fire('change');
+        assert.equal(layerBadges(view)[0].textContent, levelLabel);
+        const markers = [...view.layers].filter(shape => shape.options.content);
+        assert.ok(markers[0].options.content.includes(text), markers[0].options.content);
+        assert.ok(markers[1].options.content.includes(zero));
+    }
+});
+
+test('切换三个专题图层分别沿用各自的分档、图例顺序和空值含义', async () => {
+    const view = page();
+    const ranked = [
+        { ...rows[1], svi_percentile: 60, uncertainty_index: 75, hotspot_category: '冷点(95%)', hotspot_z: -2.1 },
+        { ...rows[2], svi_percentile: 0, uncertainty_index: 0, hotspot_category: '无显著', hotspot_z: 0 },
+        { community: '缺测', svi_percentile: ' ', uncertainty_index: false, hotspot_category: '样本不足' }
+    ];
+    await view.reply({ success: true, rankings: ranked });
+    for (const [layer, labels, colors, legendOrder] of [
+        ['vulnerability', ['脆弱性较高', '脆弱性较低', '数据不足'], ['#2563eb', '#22c55e', '#94a3b8'],
+            ['#1e3a8a', '#2563eb', '#0ea5e9', '#22c55e']],
+        ['uncertainty', ['不确定性很高', '不确定性较低', '数据不足'], ['#b91c1c', '#22c55e', '#94a3b8'],
+            ['#b91c1c', '#ea580c', '#f59e0b', '#22c55e']],
+        ['hotspot', ['冷点(95%)', '无显著', '样本不足'], ['#3b82f6', '#64748b', '#64748b'],
+            ['#b91c1c', '#ef4444', '#3b82f6', '#1d4ed8', '#64748b']]
+    ]) {
+        const select = view.element('layerSelect');
+        select.value = layer;
+        select.fire('change');
+        const badges = layerBadges(view);
+        assert.equal(view.element('heatLevelLegendNote').hidden, true);
+        if (layer === 'hotspot') {
+            [...view.layers].find(shape => shape.options.content).click();
+            const html = view.opened.at(-1).html;
+            assert.equal(html.split('冷点(95%)').length - 1, 1, '同一热点状态应只说明一次');
+        }
+        assert.deepEqual(badges.map(badge => badge.textContent), labels);
+        assert.deepEqual(badges.map(badge => badge.style.backgroundColor), colors);
+        assert.deepEqual(layerLegend(view).slice(0, legendOrder.length).map(item => item.color), legendOrder);
+    }
+});
 
 test('半径区分真实零风险与缺测时的默认绘制大小', async () => {
     const view = page();

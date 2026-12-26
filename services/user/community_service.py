@@ -4,6 +4,7 @@
 from flask import current_app, flash, redirect, render_template, request, url_for
 from flask_login import current_user
 
+from core.community_levels import COMMUNITY_LEVEL_NOTE, community_level_legend
 from core.db_models import Community, CoolingResource, DailyStatus, Debrief, MedicalRecord, Pair
 from core.time_utils import now_local, today_local
 from core.weather import normalize_location_name
@@ -360,6 +361,8 @@ def community_risk():
         })
     return render_template('community_risk.html',
                            communities=communities_data,
+                           community_risk_levels=community_level_legend(),
+                           community_risk_level_note=COMMUNITY_LEVEL_NOTE,
                            community_coords=coords_map,
                            disease_options=disease_options,
                            default_analysis_date=today_local().isoformat(),

@@ -5,6 +5,8 @@
 避免同一个指标在不同页面出现不同解释。
 """
 
+from core.community_levels import COMMUNITY_LEVEL_NOTE, community_level_legend
+
 
 METRIC_EXPLANATION_GROUPS = [
     {
@@ -389,7 +391,7 @@ METRIC_EXPLANATIONS = {
         'summary': '将天气危险度、SVI-like 脆弱性和历史病例负担合成社区行动排序分数。',
         'formula': '有历史：Risk=(0.45×Hazard+0.35×SVI+0.20×Burden)×Penalty；无历史：Risk=0.5625×Hazard+0.4375×SVI',
         'variables': ['Hazard = 天气超额风险的 0–100 映射', 'SVI = 多主题脆弱性分位', 'Burden = 平滑 O/E 的社区分位', '有历史且不确定性≥70时 Penalty=0.93，否则为1'],
-        'thresholds': ['项目综合风险等级：0=0–19，1=20–39，2=40–59，3=60–79，4=80–100'],
+        'thresholds': [COMMUNITY_LEVEL_NOTE, *(grade['description'] for grade in community_level_legend())],
         'method': '社区多维线性综合指数',
         'window': '当天气象 + 选定历史病例窗口（默认 30 天）',
         'missing': 'Community 表为空或查询失败时不生成地图与排名。没有匹配门诊记录时历史分量为 null，并将天气与 SVI 权重重新归一；单个社区结构字段缺失时使用稳定中性代理。',
