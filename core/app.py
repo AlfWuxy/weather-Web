@@ -5,6 +5,7 @@
 """
 import logging
 import os
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 from dotenv import load_dotenv
@@ -84,9 +85,12 @@ _register_blueprints = register_blueprints
 def register_cli(app):
     """Register CLI commands."""
     @app.cli.command('init-db')
-    def init_db_command():
+    @click.option('--if-new', is_flag=True, help='仅初始化新的本地 SQLite 文件，跳过已有库和其他数据库。')
+    def init_db_command(if_new):
         """Initialize the database schema and default data."""
-        run_migrations(app)
+        if not run_migrations(app, if_new=if_new):
+            click.echo('已跳过自动初始化，继续使用配置的数据库。')
+            return
         init_db(app)
         click.echo('Database initialized.')
 
@@ -135,7 +139,38 @@ def upgrade_existing_database(connection, config, *, ensure_tables=False):
     return unversioned
 
 
-def run_migrations(app):
+def _is_local_database_path(path):
+    if not path.is_absolute() or str(path).startswith(('\\\\', '//')):
+        return False
+    if os.name == 'nt':
+        from ctypes import windll
+
+        # 盘符也可能映射到网络共享。只允许可移动盘、固定盘和内存盘，未知盘类同样跳过。
+        return windll.kernel32.GetDriveTypeW(path.anchor) in (2, 3, 6)
+    return True
+
+
+def _claim_new_sqlite_file(app):
+    """按 Flask 已绑定的文件定位新库，用独占创建保护现有文件。"""
+    with app.app_context():
+        url = db.engine.url
+    if url.get_backend_name() != 'sqlite' or not url.database or 'uri' in url.query:
+        return False
+    path = Path(url.database)
+    if not _is_local_database_path(path):
+        return False
+    try:
+        with path.open('xb'):
+            pass
+    except FileExistsError:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_size == 0:
+            raise click.ClickException('数据库文件已存在且为空。请等待其他初始化结束，或确认后单独执行 init-db。')
+        return False
+    return True
+
+
+def run_migrations(app, *, if_new=False):
     """Run Alembic migrations."""
     try:
         from alembic import command
@@ -143,16 +178,22 @@ def run_migrations(app):
         logger.error("Alembic is not installed; cannot run migrations: %s", exc)
         raise
 
+    if if_new and not _claim_new_sqlite_file(app):
+        return False
+
     # 历史首个迁移依赖早期业务表，无法直接作用于完全空白的数据库。
     # 空库使用当前模型创建完整结构后标记到最新版本；已有数据库仍走标准升级链。
     with migration_context(app) as (connection, alembic_config):
-        table_names = set(inspect(connection).get_table_names())
-        is_empty_database = not (table_names - {'alembic_version'})
-        if is_empty_database:
-            db.metadata.create_all(bind=connection)
-            command.stamp(alembic_config, 'head', purge=True)
-        else:
+        if if_new:
+            # 创建文件到绑定连接之间若出现了表、视图等结构，不进入旧库升级或写入分支。
+            if connection.exec_driver_sql('SELECT 1 FROM main.sqlite_master LIMIT 1').first():
+                return False
+        elif set(inspect(connection).get_table_names()) - {'alembic_version'}:
             upgrade_existing_database(connection, alembic_config)
+            return True
+        db.metadata.create_all(bind=connection)
+        command.stamp(alembic_config, 'head', purge=True)
+    return True
 
 
 def init_db(app=None):
