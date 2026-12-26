@@ -317,6 +317,91 @@ async function questionDialog(page) {
     assert.equal(await page.locator('#ai-chat-window').getAttribute('aria-hidden'), 'true');
 }
 
+async function chatPosition(page) {
+    const size = page.viewportSize();
+    const toggle = page.locator('.ai-chat-toggle');
+    const close = page.locator('.ai-chat-close');
+    const position = () => page.evaluate(() => JSON.parse(localStorage.getItem('ai_chat_position')));
+    const inView = () => page.waitForFunction(() =>
+        ['#ai-chat-window', '.ai-chat-close', '#ai-chat-send'].every(selector => {
+            const rect = document.querySelector(selector).getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0 && rect.left >= -1 && rect.top >= -1 &&
+                rect.right <= innerWidth + 1 && rect.bottom <= innerHeight + 1;
+        }));
+    await page.evaluate(() => localStorage.removeItem('ai_chat_position'));
+    await page.reload();
+    await toggle.click();
+    await close.click();
+    await visit(page, '/profile');
+    const initial = await toggle.boundingBox();
+    const x = initial.x + initial.width / 2, y = initial.y + initial.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 2, y + 1);
+    await page.mouse.up();
+    assert.equal(await position(), null, '普通点击跨页时不应留下拖动坐标');
+    await inView();
+    await close.click();
+
+    // 旧版本会保存右下角收起时的坐标，展开后关闭和发送按钮都应留在屏内。
+    await page.evaluate(() => localStorage.setItem('ai_chat_position',
+        JSON.stringify({ left: innerWidth - 50, top: innerHeight - 50 })));
+    await page.reload();
+    await toggle.click();
+    await inView();
+    await close.click();
+    const old = await position();
+    const box = await toggle.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(size.width - 170, size.height - 140, { steps: 4 });
+    await page.mouse.up();
+    const dragged = await position();
+    assert.ok(dragged.left < old.left && dragged.top < old.top, '实际拖动应记住新的位置');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false', '拖动松手应保持收起');
+    await page.reload();
+    const root = page.locator('#ai-floating-chat');
+    const restored = await root.boundingBox();
+    assert.ok(Math.abs(restored.x - dragged.left) <= 1 && Math.abs(restored.y - dragged.top) <= 1);
+    await toggle.click();
+    await inView();
+    for (const viewport of [{ width: 1024, height: 320 }, { width: 390, height: 844 }, size]) {
+        await page.setViewportSize(viewport);
+        await inView();
+        if (viewport.width === 390) {
+            const dialog = await page.locator('#ai-chat-window').boundingBox();
+            assert.equal(dialog.width, 390, '进入手机宽度后应让出桌面拖动位置');
+        }
+    }
+    assert.deepEqual(await position(), dragged, '临时缩小窗口应保留拖动偏好');
+    await close.click();
+    assert.deepEqual(await root.boundingBox(), restored, '恢复桌面尺寸后应能回到原拖动位置');
+}
+
+async function chatEdgeGesture(page) {
+    const mobile = page.viewportSize();
+    const desktop = { width: 1440, height: 900 };
+    const toggle = page.locator('.ai-chat-toggle');
+    const root = page.locator('#ai-floating-chat');
+    for (const y of [desktop.height - 1, 0]) {
+        await page.setViewportSize(desktop);
+        const box = await toggle.boundingBox();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(desktop.width - 1, y, { steps: 4 });
+        await page.mouse.up();
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'false', '在边角松开拖动应保持收起');
+        const end = await root.boundingBox();
+        assert.ok(Math.abs(end.x + end.width - desktop.width) <= 1 &&
+            (y === 0 ? Math.abs(end.y) : Math.abs(end.y + end.height - desktop.height)) <= 1, '应确实拖到视口边角');
+        // 同一文档从鼠标切换到真实触屏，刚才在圆形按钮外松手不能吞掉这次点按。
+        await page.setViewportSize(mobile);
+        await toggle.tap();
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'true', '贴边拖动后的首次手机点按应打开浮窗');
+        await page.locator('.ai-chat-close').tap();
+    }
+}
+
 async function footerAccess(page, narrow, touch) {
     const original = await page.locator('body').evaluate(body => body.classList.contains('elder-mode'));
     try {
@@ -440,6 +525,8 @@ async function inspect(browser, engine, width, height) {
                     if (role === 'user' && path === '/dashboard') await missingForecast(page);
                     if (path === dashboardSample) await dashboardDetails(page, width);
                     if (path === '/ai-qa') await questionDialog(page);
+                    if (path === '/ai-qa' && width === 1440) await chatPosition(page);
+                    if (path === '/ai-qa' && width === 390) await chatEdgeGesture(page);
                     if (path === '/caregiver') await careFeedback(page);
                     if (role === 'user' && ['/', '/elder-mode'].includes(path)) await largeText(page, path, width);
                 });
