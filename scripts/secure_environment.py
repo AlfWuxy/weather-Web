@@ -24,6 +24,21 @@ def private_file(path: Path, create=False):
     return fd
 
 
+def parse_env_value(raw):
+    """解析单行配置值，不执行文件内的命令或变量。"""
+    raw = raw.strip()
+    if raw.startswith(('"', "'")):
+        quote = raw[0]
+        end = raw.find(quote, 1)
+        remainder = raw[end + 1:].strip()
+        if end < 0 or (remainder and not remainder.startswith("#")):
+            raise ValueError("环境变量引号或注释无效")
+        raw = raw[1:end]
+    else:
+        raw = re.split(r"\s+#", raw, maxsplit=1)[0].strip()
+    return raw
+
+
 def read_values(path: Path, create=False):
     with os.fdopen(private_file(path, create), "r", encoding="utf-8") as handle:
         lines = handle.read().splitlines()
@@ -34,19 +49,10 @@ def read_values(path: Path, create=False):
         key, sep, raw = line.partition("=")
         if not sep:
             raise ValueError("环境文件包含无效配置行")
-        key, raw = key.strip(), raw.strip()
+        key = key.strip()
         if not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
             raise ValueError("环境变量名无效")
-        if raw.startswith(('"', "'")):
-            quote = raw[0]
-            end = raw.find(quote, 1)
-            remainder = raw[end + 1:].strip()
-            if end < 0 or (remainder and not remainder.startswith("#")):
-                raise ValueError("环境变量引号或注释无效")
-            raw = raw[1:end]
-        else:
-            raw = raw.split(" #", 1)[0].strip()
-        values[key] = raw
+        values[key] = parse_env_value(raw)
     return lines, values
 
 

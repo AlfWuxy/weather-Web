@@ -2,7 +2,6 @@
 """Application configuration loader."""
 import os
 import secrets
-from pathlib import Path
 
 from flask import current_app, has_app_context
 
@@ -18,6 +17,7 @@ from core.constants import (
     WEAK_SECRET_KEYWORDS,
     WEATHER_CACHE_TTL_MINUTES,
 )
+from core.database_paths import resolve_database_uri, resolve_sqlite_db_path
 from utils.parsers import parse_bool, parse_float, parse_int
 
 QWEATHER_API_BASE_DEFAULT = ''
@@ -43,89 +43,6 @@ def _is_memory_storage_uri(uri):
     if not isinstance(uri, str):
         return False
     return uri.strip().lower().startswith('memory://')
-
-
-def resolve_database_uri():
-    """Resolve database URI from env or local storage."""
-    env_uri = (os.getenv('DATABASE_URI') or '').strip()
-    repo_root = Path(__file__).resolve().parents[1]
-    storage_db = repo_root / 'storage' / 'health_weather.db'
-    instance_db = repo_root / 'instance' / 'health_weather.db'
-
-    if env_uri:
-        return _normalize_sqlite_uri(env_uri, repo_root)
-    if storage_db.exists():
-        return f"sqlite:///{storage_db.as_posix()}"
-    if instance_db.exists():
-        return f"sqlite:///{instance_db.as_posix()}"
-    return 'sqlite:///health_weather.db'
-
-
-def _normalize_sqlite_uri(database_uri, repo_root):
-    """Normalize sqlite URIs to avoid Flask-SQLAlchemy "double instance/" paths.
-
-    Flask-SQLAlchemy treats relative sqlite paths as relative to app.instance_path.
-    Many configs use DATABASE_URI=sqlite:///instance/xxx.db expecting repo-root-relative,
-    which becomes instance/instance/xxx.db at runtime and fails to open.
-
-    We interpret sqlite paths that include subdirectories as repo-root-relative and
-    convert them to absolute paths to keep behavior consistent and predictable.
-    """
-    if not isinstance(database_uri, str):
-        return database_uri
-    uri = database_uri.strip()
-    if not uri:
-        return uri
-
-    # Handle common sqlite drivernames; keep any query string intact.
-    for scheme in ('sqlite:///', 'sqlite+pysqlite:///'):
-        if not uri.startswith(scheme):
-            continue
-        path_and_query = uri[len(scheme):]
-        path_part, sep, query = path_and_query.partition('?')
-        if not path_part or path_part == ':memory:':
-            return uri
-        if path_part.startswith('/'):
-            return uri
-
-        # If the path contains a directory, make it absolute relative to repo_root to
-        # avoid being re-rooted under Flask's instance_path.
-        if '/' in path_part or '\\' in path_part:
-            abs_path = (repo_root / path_part).resolve()
-            normalized = f"{scheme}{abs_path.as_posix()}"
-            if sep:
-                normalized += f"?{query}"
-            return normalized
-        return uri
-
-    return uri
-
-
-def resolve_sqlite_db_path(database_uri, repo_root=None, instance_dir=None):
-    """将 sqlite URI 解析为稳定的本地路径。"""
-    if repo_root is None:
-        repo_root = Path(__file__).resolve().parents[1]
-    repo_root = Path(repo_root)
-    if instance_dir is None:
-        instance_dir = repo_root / 'instance'
-    instance_dir = Path(instance_dir)
-    normalized_uri = _normalize_sqlite_uri(database_uri, repo_root)
-    if not isinstance(normalized_uri, str):
-        return None
-
-    for scheme in ('sqlite:///', 'sqlite+pysqlite:///'):
-        if not normalized_uri.startswith(scheme):
-            continue
-        path_and_query = normalized_uri[len(scheme):]
-        path_part, _, _query = path_and_query.partition('?')
-        if not path_part or path_part == ':memory:':
-            return None
-        if path_part.startswith('/'):
-            return Path(path_part)
-        # Flask-SQLAlchemy 会把 sqlite 相对路径放到 instance_path 下。
-        return (instance_dir / path_part).resolve()
-
-    return None
 
 
 def resolve_engine_options(database_uri):
@@ -179,7 +96,7 @@ def validate_production_config():
             )
 
     database_uri = resolve_database_uri()
-    db_path = resolve_sqlite_db_path(database_uri, Path(__file__).resolve().parents[1])
+    db_path = resolve_sqlite_db_path(database_uri)
     if db_path is not None:
         db_dir = db_path.parent
         if not db_dir.exists():

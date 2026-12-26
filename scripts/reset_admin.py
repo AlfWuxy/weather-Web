@@ -12,40 +12,18 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.config import resolve_database_uri, resolve_sqlite_db_path
-
-
-def _load_database_uri():
-    env_uri = (os.getenv('DATABASE_URI') or '').strip()
-    if env_uri:
-        return env_uri
-    env_path = Path(__file__).resolve().parents[1] / '.env'
-    if not env_path.exists():
-        return ''
-    for line in env_path.read_text(encoding='utf-8').splitlines():
-        line = line.strip()
-        if not line or line.startswith('#'):
-            continue
-        if not line.startswith('DATABASE_URI='):
-            continue
-        value = line.split('=', 1)[1].strip()
-        value = value.split('#', 1)[0].strip()
-        if value and value[0] in ('"', "'") and value[-1] == value[0]:
-            value = value[1:-1]
-        return value
-    return ''
+from scripts.sqlite_path import maintenance_db_path
 
 
 def _resolve_db_path(cli_db_path):
     if cli_db_path:
         return Path(cli_db_path).expanduser().resolve()
 
-    db_uri = _load_database_uri() or resolve_database_uri()
-    resolved = resolve_sqlite_db_path(db_uri, ROOT_DIR)
-    if resolved is not None:
-        return resolved
-
-    return (ROOT_DIR / 'instance' / 'health_weather.db').resolve()
+    try:
+        env_file = Path(os.getenv('ENV_FILE') or ROOT_DIR / '.env')
+        return maintenance_db_path(ROOT_DIR, env_file)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f'无法选择 SQLite 数据库: {exc}') from exc
 
 
 def _resolve_new_password(cli_password):
