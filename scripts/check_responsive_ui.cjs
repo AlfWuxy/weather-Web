@@ -20,7 +20,7 @@ const rolePages = {
     user: ['/dashboard', dashboardSample, '/', '/elder-mode', '/family-members', '/profile', '/pairs', '/ai-qa'],
     caregiver: ['/caregiver', '/caregiver/pair/1'],
     community: ['/community', '/community-risk'],
-    admin: ['/admin', '/admin/users'],
+    admin: ['/admin', '/admin/users', '/alerts/history', '/alerts/accuracy'],
 };
 const bodyScales = new Set();
 const riskAPI = origin + '/api/community/risk-map-v2';
@@ -664,6 +664,42 @@ async function footerAccess(page, narrow, touch) {
     }
 }
 
+async function alertTrend(page, path, width) {
+    const canvas = page.locator('#trendChart');
+    await canvas.waitFor({ state: 'visible' });
+    const result = await canvas.evaluate(element => {
+        const chart = window.Chart?.getChart('trendChart');
+        if (!chart) return null;
+        const rect = element.getBoundingClientRect();
+        return {
+            drawn: chart.ctx?.canvas === element && chart.chartArea?.width > 0 && chart.chartArea?.height > 0,
+            left: rect.left, right: rect.right,
+            start: document.querySelector('[name="start_date"]').valueAsNumber,
+            end: document.querySelector('[name="end_date"]').valueAsNumber,
+            dates: chart.data.labels,
+            series: chart.data.datasets.map((dataset, index) => ({
+                label: dataset.label, type: chart.getDatasetMeta(index).type,
+                count: dataset.data.length, visible: chart.isDatasetVisible(index),
+            })),
+        };
+    });
+    assert.ok(result?.drawn, '趋势图没有可用的画布和绘图区');
+    assert.ok(result.left >= -1 && result.right <= width + 1,
+        '趋势图横向超出视口，画布边界 ' + result.left + '～' + result.right + 'px');
+    // 用筛选表单的起止日核对每个日期，跨月和跨年均按 UTC 日历步进。
+    const day = 86400000;
+    assert.ok(result.dates.length > 0, '趋势图缺少日期');
+    assert.equal(result.dates.length, (result.end - result.start) / day + 1, '日期数与筛选区间不符');
+    const dates = result.dates.map((_, index) => new Date(result.start + index * day).toISOString().slice(5, 10));
+    assert.deepEqual(result.dates, dates, '趋势图日期顺序错误');
+    const labels = path === '/alerts/history'
+        ? ['预警数', '命中预警', '实况超阈值事件']
+        : ['可核验预警', '命中预警', '观测事件', '被覆盖事件'];
+    assert.deepEqual(result.series, labels.map(label => ({
+        label, type: 'line', count: dates.length, visible: true,
+    })), '趋势图曲线名称、顺序、点数或可见性错误');
+}
+
 async function careFeedback(page) {
     const button = page.locator('.feedback-btn').first();
     const receipt = await button.getAttribute('aria-describedby');
@@ -735,6 +771,7 @@ async function inspect(browser, engine, width, height) {
             for (const path of full ? rolePages[role] : [landing]) {
                 await check(role + ' ' + path, async () => {
                     if (path !== landing) await visit(page, path);
+                    if (path === '/alerts/history' || path === '/alerts/accuracy') await alertTrend(page, path, width);
                     await layout(page, width);
                     if (role === 'user' && path === '/dashboard') await missingForecast(page);
                     if (path === dashboardSample) await dashboardDetails(page, width);
