@@ -2,11 +2,16 @@
 """天气兜底与行动同步 fail-closed 回归测试。"""
 
 import json
+import sqlite3
+from contextlib import closing
 from datetime import date
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
 
 from core.db_models import CommunityDaily, DailyStatus, Pair, User, WeatherData
+from core.extensions import db
 from core.security import hash_short_code
 from core.time_utils import utcnow
 from services.pipelines import sync_weather_data as pipeline
@@ -510,6 +515,277 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     assert record.escalation_rate == 0.5
     assert sum(json.loads(record.risk_distribution).values()) == 2
     assert record.outreach_summary == '已有1个家庭进入升级链，优先安排社区跟进。'
+
+
+@pytest.mark.parametrize(('size', 'max_reads'), [(4, 2), (1001, 4)])
+def test_sync_action_daily_bounds_status_reads(app, db_session, monkeypatch, size, max_reads):
+    owner = User(username='batch-owner', role='caregiver')
+    owner.set_password('test-password')
+    db_session.add(owner)
+    db_session.flush()
+    db_session.add_all([
+        Pair(caregiver_id=owner.id, community_code='批量社区', elder_code=f'batch-{i}', short_code=f'{i:08d}')
+        for i in range(size)
+    ])
+    db_session.commit()
+    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
+
+    statements = []
+
+    def record_sql(_conn, cursor, statement, parameters, _context, executemany):
+        if 'daily_status' in statement.lower():
+            verb = statement.split(maxsplit=1)[0].upper()
+            binds = len(parameters[0]) if executemany else len(parameters)
+            statements.append((verb, cursor.rowcount, binds))
+
+    engine = db.engine
+    event.listen(engine, 'after_cursor_execute', record_sql)
+    try:
+        for overwrite, expected_inserts, updated in ((False, size, size), (False, 0, 0), (True, 0, size)):
+            statements.clear()
+            result = pipeline.sync_action_daily(date(2026, 7, 14), '批量社区', overwrite=overwrite, app=app)
+            assert result['updated'] == updated
+            # 含社区汇总的读取、按批发出的写语句，以及真正写入的行数分别计量。
+            assert 0 < sum(verb == 'SELECT' for verb, _, _ in statements) <= max_reads
+            assert sum(verb == 'UPDATE' for verb, _, _ in statements) <= max_reads - 1
+            assert sum(verb == 'INSERT' for verb, _, _ in statements) <= max_reads - 1
+            assert sum(rows for verb, rows, _ in statements if verb == 'INSERT') == expected_inserts
+            assert sum(rows for verb, rows, _ in statements if verb == 'UPDATE') == 0
+            if not expected_inserts:
+                assert all(verb == 'SELECT' for verb, _, _ in statements)
+            assert max(binds for _, _, binds in statements) <= 999
+    finally:
+        event.remove(engine, 'after_cursor_execute', record_sql)
+
+
+@pytest.mark.parametrize(('scope', 'overwrite', 'expected_calls', 'updated'), [
+    (None, False, ['新社区', '缺测社区'], 3),
+    ('新社区', True, ['新社区'], 5),
+])
+def test_sync_action_daily_preserves_registered_community(
+    app, db_session, monkeypatch, scope, overwrite, expected_calls, updated,
+):
+    day = date(2026, 7, 14)
+    previous = date(2026, 7, 13)
+    owner = User(username='move-owner', role='caregiver')
+    owner.set_password('test-password')
+    db_session.add(owner)
+    db_session.flush()
+    moved = _create_pair(db_session, owner, '93000001', community='新社区').id
+    blank = _create_pair(db_session, owner, '93000002', community='新社区').id
+    fresh = _create_pair(db_session, owner, '93000003', community='新社区').id
+    unavailable = _create_pair(db_session, owner, '93000004', community='缺测社区').id
+    empty = _create_pair(db_session, owner, '93000005', community='新社区').id
+    spaces = _create_pair(db_session, owner, '93000006', community='新社区').id
+    db_session.add_all([
+        DailyStatus(pair_id=moved, status_date=day, community_code='旧社区', risk_level='低风险', help_flag=True),
+        DailyStatus(pair_id=blank, status_date=day, community_code='新社区'),
+        DailyStatus(pair_id=fresh, status_date=previous, community_code='新社区', risk_level='低风险'),
+        DailyStatus(pair_id=unavailable, status_date=day, community_code='缺测社区', risk_level='低风险'),
+        DailyStatus(pair_id=empty, status_date=day, community_code='新社区', risk_level=''),
+        DailyStatus(pair_id=spaces, status_date=day, community_code='新社区', risk_level=' '),
+    ])
+    db_session.commit()
+
+    calls = []
+    loaded = set()
+
+    def weather(_self, community):
+        calls.append(community)
+        return VALID_QWEATHER if community == '新社区' else {}
+
+    def record_load(status, _context):
+        loaded.add((status.pair_id, status.status_date))
+
+    monkeypatch.setattr(pipeline.WeatherService, 'get_current_weather', weather)
+    monkeypatch.setattr(pipeline, 'assess_heat_weather', lambda *args, **kwargs: ({}, '高风险'))
+    event.listen(DailyStatus, 'load', record_load)
+    try:
+        result = pipeline.sync_action_daily(day, scope, overwrite=overwrite, app=app)
+    finally:
+        event.remove(DailyStatus, 'load', record_load)
+
+    assert sorted(calls) == sorted(expected_calls)
+    assert result['updated'] == updated
+    assert result['processed_communities'] == 1
+    assert set(result['skipped_communities']) == set(expected_calls) - {'新社区'}
+    assert (fresh, day) in loaded
+    assert (unavailable, day) not in loaded
+    assert (fresh, previous) not in loaded
+    rows = {row.pair_id: row for row in DailyStatus.query.filter_by(status_date=day)}
+    assert rows[moved].community_code == '旧社区' and rows[moved].help_flag
+    assert rows[moved].risk_level == ('高风险' if overwrite else '低风险')
+    assert rows[blank].risk_level == rows[fresh].risk_level == '高风险'
+    assert rows[empty].risk_level == '高风险'
+    assert rows[spaces].risk_level == ('高风险' if overwrite else ' ')
+    assert rows[unavailable].risk_level == '低风险'
+    summary = CommunityDaily.query.one()
+    assert summary.total_people == 5
+    assert sum(json.loads(summary.risk_distribution).values()) == 3 + int(overwrite)
+
+
+@pytest.mark.parametrize('concurrent_change', ['insert', 'fill', 'insert_empty_after_partial_batch'])
+def test_sync_action_daily_keeps_concurrent_care_risk(
+    app, db_session, monkeypatch, concurrent_change,
+):
+    day, community = date(2026, 7, 15), '并发社区'
+    owner = User(username='concurrent-care', role='caregiver')
+    owner.set_password('test-password')
+    db_session.add(owner)
+    db_session.flush()
+    first = _create_pair(db_session, owner, '94000001', community=community).id
+    mixed = concurrent_change == 'insert_empty_after_partial_batch'
+    if mixed:
+        # 先插入的另一对会随冲突的 SAVEPOINT 撤销，随后应只计一次。
+        extra = _create_pair(db_session, owner, '94000003', community=community).id
+    second = _create_pair(db_session, owner, '94000002', community=community).id
+    db_session.add(DailyStatus(pair_id=first, status_date=day, community_code=community, risk_level='低风险'))
+    if concurrent_change == 'fill':
+        db_session.add(DailyStatus(pair_id=second, status_date=day, community_code='登记社区'))
+    # 同一实况再次运行时，天气记录没有变化；照护端可以在日报写入前独立提交。
+    pipeline.write_daily_observation(community, day, VALID_QWEATHER)
+    db_session.commit()
+    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
+    monkeypatch.setattr(pipeline, 'assess_heat_weather', lambda *args, **kwargs: ({}, '高风险'))
+    engine = db.engine
+    committed = []
+
+    def care_commit():
+        if committed:
+            return
+        connection = sqlite3.connect(engine.url.database, timeout=0.5)
+        try:
+            if concurrent_change != 'fill':
+                connection.execute(
+                    'INSERT INTO daily_status (pair_id,status_date,community_code,risk_level,help_flag) '
+                    'VALUES (?, ?, ?, ?, ?)', (second, day.isoformat(), '登记社区', '' if mixed else '低风险', 1),
+                )
+            else:
+                connection.execute(
+                    'UPDATE daily_status SET risk_level=?, help_flag=1 WHERE pair_id=? AND status_date=?',
+                    ('低风险', second, day.isoformat()),
+                )
+            connection.commit()
+            committed.append(second)
+        finally:
+            connection.close()
+
+    def after_first_read(status, _context):
+        if status.pair_id == first:
+            care_commit()
+
+    def before_status_write(_conn, _cursor, statement, *_):
+        if statement.lstrip().lower().startswith(('insert into daily_status', 'update daily_status')):
+            care_commit()
+
+    event.listen(DailyStatus, 'load', after_first_read)
+    event.listen(engine, 'before_cursor_execute', before_status_write)
+    try:
+        result = pipeline.sync_action_daily(day, community, app=app)
+    finally:
+        event.remove(engine, 'before_cursor_execute', before_status_write)
+        event.remove(DailyStatus, 'load', after_first_read)
+
+    assert committed == [second]
+    assert result['updated'] == (2 if mixed else 0)
+    row = DailyStatus.query.filter_by(pair_id=second, status_date=day).one()
+    assert (row.risk_level, row.community_code, row.help_flag) == ('高风险' if mixed else '低风险', '登记社区', True)
+    if mixed:
+        assert DailyStatus.query.filter_by(pair_id=extra, status_date=day).one().risk_level == '高风险'
+    assert CommunityDaily.query.one().total_people == (3 if mixed else 2)
+
+
+@pytest.mark.parametrize(('prior_risk', 'overwrite', 'updated'), [
+    ('高风险', False, 0), ('高风险', True, 2), (None, False, 2),
+])
+def test_weather_fetch_leaves_care_writes_available(
+    app, db_session, monkeypatch, prior_risk, overwrite, updated,
+):
+    day = date(2026, 7, 15)
+    owner = User(username='weather-wait-care', role='caregiver')
+    owner.set_password('test-password')
+    db_session.add(owner)
+    db_session.flush()
+    pairs = {}
+    for i, code in enumerate(('合成甲社区', '合成乙社区')):
+        pair = _create_pair(db_session, owner, f'9600000{i}', community=code)
+        pairs[code] = pair.id
+        db_session.add(DailyStatus(pair_id=pair.id, status_date=day, community_code=code, risk_level=prior_risk))
+        pipeline.write_daily_observation(code, day, VALID_QWEATHER)
+    db_session.commit()
+    db_path = db.engine.url.database
+    calls = []
+
+    def weather(_self, code):
+        if calls:
+            with closing(sqlite3.connect(db_path, timeout=0.2)) as care:
+                care.execute('UPDATE daily_status SET help_flag=1 WHERE pair_id=? AND status_date=?',
+                             (pairs[code], day.isoformat()))
+                care.commit()
+        calls.append(code)
+        return VALID_QWEATHER
+
+    monkeypatch.setattr(pipeline.WeatherService, 'get_current_weather', weather)
+    monkeypatch.setattr(pipeline, 'assess_heat_weather', lambda *args, **kwargs: ({}, '高风险'))
+    result = pipeline.sync_action_daily(day, overwrite=overwrite, app=app)
+
+    assert sorted(calls) == sorted(pairs)
+    assert result['updated'] == updated
+    assert DailyStatus.query.filter_by(pair_id=pairs[calls[1]], status_date=day).one().help_flag
+
+
+def test_weather_fetch_preserves_a_later_observation_from_another_writer(app, db_session, monkeypatch):
+    day = date(2026, 7, 15)
+    initial = dict(VALID_QWEATHER, temperature=25, temperature_max=28, temperature_min=20)
+    owner = User(username='weather-refresh-owner', role='caregiver')
+    owner.set_password('test-password')
+    db_session.add(owner)
+    db_session.flush()
+    for i, code in enumerate(('实况甲社区', '实况乙社区')):
+        pair = _create_pair(db_session, owner, f'9700000{i}', community=code)
+        db_session.add(DailyStatus(pair_id=pair.id, status_date=day, community_code=code, risk_level='低风险'))
+        pipeline.write_daily_observation(code, day, initial)
+    db_session.commit()
+    calls = []
+
+    def weather(_self, code):
+        if calls:
+            with app.app_context():
+                pipeline.write_daily_observation(calls[0], day, VALID_QWEATHER)
+                db.session.commit()
+        calls.append(code)
+        return initial
+
+    monkeypatch.setattr(pipeline.WeatherService, 'get_current_weather', weather)
+    result = pipeline.sync_action_daily(day, app=app)
+
+    assert len(set(calls)) == 2
+    assert result['updated'] == 0
+    row = WeatherData.query.filter_by(location=calls[0], date=day).one()
+    assert (row.temperature_max, row.is_extreme, row.extreme_type) == (40.0, True, '高温')
+
+
+def test_sync_action_daily_rolls_back_prior_batches_on_unrelated_constraint(app, db_session, monkeypatch):
+    day, community = date(2026, 7, 15), '回滚社区'
+    owner = User(username='rollback-care', role='caregiver')
+    owner.set_password('test-password')
+    db_session.add(owner)
+    db_session.flush()
+    for code in ('95000001', '95000002'):
+        _create_pair(db_session, owner, code, community=community)
+    pipeline.write_daily_observation(community, day, VALID_QWEATHER)
+    db_session.connection().exec_driver_sql(
+        "CREATE TRIGGER reject_second BEFORE INSERT ON daily_status "
+        "WHEN EXISTS (SELECT 1 FROM daily_status) BEGIN SELECT RAISE(ABORT,'second status rejected'); END"
+    )
+    db_session.commit()
+    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
+    monkeypatch.setattr('services.pipelines.daily_risks._BATCH_SIZE', 1)
+
+    with pytest.raises(IntegrityError, match='second status rejected'):
+        pipeline.sync_action_daily(day, community, app=app)
+    assert DailyStatus.query.count() == 0
+    assert CommunityDaily.query.count() == 0
 
 
 @pytest.mark.parametrize('entry', ['daily', 'action', 'cache'])

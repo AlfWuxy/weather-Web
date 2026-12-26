@@ -13,11 +13,12 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from core.constants import DEFAULT_CITY_LABEL  # noqa: E402
-from core.db_models import DailyStatus, Pair, WeatherData  # noqa: E402
+from core.db_models import Pair, WeatherData  # noqa: E402
 from core.extensions import db  # noqa: E402
 from core.time_utils import today_local  # noqa: E402
 from services.care_activity import refresh_community_daily  # noqa: E402
 from services.care_guidance import assess_heat_weather, validate_action_weather  # noqa: E402
+from services.pipelines.daily_risks import DailyRiskPlan  # noqa: E402
 from services.pipelines.weather_observation import write_daily_observation  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
 
@@ -176,11 +177,13 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False, *,
     app = _pipeline_app(app)
     target_date = _parse_date(target_date) or today_local()
     with app.app_context():
-        query = Pair.query.filter_by(status='active')
+        query = db.session.query(Pair.id, Pair.community_code).filter(Pair.status == 'active')
         if community_code:
-            query = query.filter_by(community_code=community_code)
-        pairs = query.all()
-        if not pairs:
+            query = query.filter(Pair.community_code == community_code)
+        communities = {}
+        for pair_id, code in query:
+            communities.setdefault(code, []).append(pair_id)
+        if not communities:
             return {
                 'date': target_date,
                 'updated': 0,
@@ -193,14 +196,10 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False, *,
 
         weather_service = WeatherService()
 
-        communities = {}
-        for pair in pairs:
-            communities.setdefault(pair.community_code, []).append(pair)
-
-        updated = 0
-        processed_communities = []
+        # 观测随该社区的天气一起写；下一社区拉取期间提交的新实况不会被补写的旧值覆盖。
+        prepared = {}
         skipped_communities = {}
-        for code, members in communities.items():
+        for code in communities:
             weather_data = weather_service.get_current_weather(code)
             validation = validate_action_weather(weather_data)
             if not validation['valid']:
@@ -212,36 +211,20 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False, *,
                 continue
 
             _, risk_level = assess_heat_weather(code, weather_data, target_date=target_date)
-
             write_daily_observation(code, target_date, weather_data)
+            prepared[code] = DailyRiskPlan(
+                communities[code], day=target_date, community=code, risk_level=risk_level, overwrite=overwrite,
+            )
 
-            for pair in members:
-                status = DailyStatus.query.filter_by(
-                    pair_id=pair.id,
-                    status_date=target_date
-                ).first()
-                if status and not overwrite:
-                    if status.risk_level:
-                        continue
-                if status is None:
-                    status = DailyStatus(
-                        pair_id=pair.id,
-                        status_date=target_date,
-                        community_code=pair.community_code
-                    )
-                    db.session.add(status)
-                status.risk_level = risk_level
-                updated += 1
-            processed_communities.append((code, {member.id for member in members}))
-
+        updated = sum(plan.apply() for plan in prepared.values())
         db.session.commit()
 
-        for code, pair_ids in processed_communities:
-            refresh_community_daily(code, target_date, member_ids=pair_ids, commit=False)
+        for code in prepared:
+            refresh_community_daily(code, target_date, member_ids=set(communities[code]), commit=False)
 
         db.session.commit()
         skipped = bool(skipped_communities)
-        if skipped and not processed_communities:
+        if skipped and not prepared:
             reason = 'weather_unavailable_for_all_communities'
         elif skipped:
             reason = 'some_communities_skipped'
@@ -251,7 +234,7 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False, *,
             'date': target_date,
             'updated': updated,
             'communities': len(communities),
-            'processed_communities': len(processed_communities),
+            'processed_communities': len(prepared),
             'skipped': skipped,
             'reason': reason,
             'skipped_communities': skipped_communities,
