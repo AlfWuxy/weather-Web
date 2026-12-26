@@ -3,6 +3,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
+from tests.pair_card_page import PairCardPage
+
 
 @pytest.fixture
 def elder_details(app, db_session, monkeypatch):
@@ -117,7 +119,6 @@ def test_web_cards_keep_inactive_pairs_and_hide_unowned_members(client, db_sessi
                                                                 mixed_members, monkeypatch):
     from flask import template_rendered
     from core.db_models import User
-    from tests.test_pair_feedback import _CardPage
 
     owner = db_session.get(User, mixed_members['owner'])
     owner.role = 'caregiver'
@@ -144,7 +145,7 @@ def test_web_cards_keep_inactive_pairs_and_hide_unowned_members(client, db_sessi
         assert mixed_members['foreign'] not in names
         html = response.get_data(as_text=True)
         assert '家人25' not in html
-        buttons = _CardPage(html).buttons
+        buttons = PairCardPage(html).buttons
         for pair_id, member_id in (
             (mixed_members['own'], str(mixed_members['own_member_id'])),
             (mixed_members['mismatched'], ''),

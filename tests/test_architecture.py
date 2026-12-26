@@ -145,8 +145,46 @@ def _offline_dependency_violations(graph):
     return violations
 
 
-def test_runtime_modules_do_not_import_tools_or_offline_jobs():
-    assert not _offline_dependency_violations(dependency_graph(include_tooling=True))
+@pytest.fixture(scope='module')
+def tooling_graph():
+    return dependency_graph(include_tooling=True)
+
+
+def test_runtime_modules_do_not_import_tools_or_offline_jobs(tooling_graph):
+    assert not _offline_dependency_violations(tooling_graph)
+
+
+def _cross_test_imports(graph, root=ROOT):
+    test_modules = {
+        '.'.join(path.relative_to(root).with_suffix('').parts)
+        for pattern in ('test_*.py', '*_test.py')
+        for path in (root / 'tests').rglob(pattern)
+    }
+    return {
+        (source, target) for source, targets in graph.items() if source.startswith('tests.')
+        for target in targets & test_modules if source != target
+    }
+
+
+def test_shared_helpers_do_not_depend_on_collected_test_modules(tooling_graph):
+    # 共享夹具和工具独立于具体用例，避免收集顺序影响测试。
+    assert not _cross_test_imports(tooling_graph)
+
+
+def test_cross_test_imports_include_pytest_sibling_modules(tmp_path):
+    tests = tmp_path / 'tests'
+    tests.mkdir()
+    (tests / 'test_a.py').write_text('import b_test\nfrom helper import helper\n')
+    (tests / 'test_support').mkdir()
+    (tests / 'test_support' / '__init__.py').write_text('value = 1')
+    (tests / 'b_test.py').write_text('from tests.test_a import f\nfrom tests.test_support import value\n')
+    (tests / 'helper.py').write_text('def helper():\n    from test_a import f\n')
+    graph = dependency_graph(tmp_path, include_tooling=True)
+    assert graph['tests.test_a'] == {'tests.b_test', 'tests.helper'}
+    assert _cross_test_imports(graph, tmp_path) == {
+        ('tests.test_a', 'tests.b_test'), ('tests.b_test', 'tests.test_a'),
+        ('tests.helper', 'tests.test_a'),
+    }
 
 
 def test_only_offline_callers_can_import_pipeline_jobs(tmp_path):

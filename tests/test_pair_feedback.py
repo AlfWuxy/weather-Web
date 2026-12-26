@@ -1,49 +1,9 @@
 """检查真实照护路由中的每张卡片都关联自己的原文和状态提示。"""
 from datetime import date
-from html.parser import HTMLParser
-from urllib.parse import urlsplit
 
 import pytest
 
-
-class _CardPage(HTMLParser):
-    def __init__(self, body):
-        super().__init__()
-        self.buttons = []
-        self.statuses = []
-        self.messages = {}
-        self.scripts = []
-        self.details = None
-        self.in_textarea = self.in_button = False
-        self.feed(body)
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if tag == 'button':
-            self.in_button = True
-            if 'data-pair-id' in attrs:
-                self.buttons.append(attrs)
-        elif tag == 'details':
-            self.details = attrs.get('id')
-        elif tag == 'textarea' and self.details and 'readonly' in attrs:
-            self.in_textarea = True
-            self.messages[self.details] = ''
-        elif not self.in_button and attrs.get('role') == 'status' and attrs.get('id'):
-            self.statuses.append(attrs['id'])
-        elif tag == 'script' and attrs.get('src'):
-            self.scripts.append(urlsplit(attrs['src']).path)
-
-    def handle_endtag(self, tag):
-        if tag == 'button':
-            self.in_button = False
-        elif tag == 'textarea':
-            self.in_textarea = False
-        elif tag == 'details':
-            self.details = None
-
-    def handle_data(self, data):
-        if self.in_textarea:
-            self.messages[self.details] += data
+from tests.pair_card_page import PairCardPage
 
 
 @pytest.mark.parametrize('route', ['/pairs', '/caregiver'])
@@ -64,7 +24,7 @@ def test_cards_keep_their_own_multiline_text_and_status(client, db_session, monk
     monkeypatch.setattr('services.user.caregiver_service._build_pair_management_context', lambda **_: context)
     response = client.get(route)
     assert response.status_code == 200
-    page = _CardPage(response.get_data(as_text=True))
+    page = PairCardPage(response.get_data(as_text=True))
     assert page.scripts.count('/static/js/pair-feedback.js') == 1
     assert len(page.buttons) == 6
     statuses = [button.get('aria-describedby') for button in page.buttons]

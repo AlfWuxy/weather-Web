@@ -179,13 +179,21 @@ def dependency_graph(root=ROOT, *, include_tooling=False, include_ui=False):
     graph = {name: set() for name in modules}
     for name, path in modules.items():
         package = name if path.name == '__init__.py' else name.rpartition('.')[0]
+        # 默认 pytest 会把无 __init__.py 的测试目录放入搜索路径，可直接导入同级文件。
+        def local_module(target):
+            if name.startswith('tests.') and package not in modules and '.' not in target:
+                sibling = f'{package}.{target}'
+                if sibling in modules:
+                    return sibling
+            return target
+
         tree = ast.parse(path.read_bytes(), filename=str(path))
         graph[name].update(_literal_runpy_targets(tree, modules))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                graph[name].update(alias.name for alias in node.names if alias.name in modules)
+                graph[name].update(target for alias in node.names if (target := local_module(alias.name)) in modules)
             elif isinstance(node, ast.ImportFrom):
-                base = resolve_name('.' * node.level + (node.module or ''), package)
+                base = local_module(resolve_name('.' * node.level + (node.module or ''), package))
                 for alias in node.names:
                     child = f'{base}.{alias.name}'
                     if child in modules:
