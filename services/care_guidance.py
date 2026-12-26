@@ -64,6 +64,17 @@ def action_plan(risk_label):
     ]
 
 
+_ACTION_PLAN_CODES = tuple(
+    frozenset(item['id'] for item in action_plan(label)) for label in HEAT_RISK_LABELS.values()
+)
+
+
+def valid_action_selection(codes: list[str]) -> bool:
+    """天气可能在提交时变档，所选各项只需同属一张清单且互不重复。"""
+    selected = set(codes)
+    return len(selected) == len(codes) and any(selected <= plan for plan in _ACTION_PLAN_CODES)
+
+
 def validate_action_weather(weather_data):
     """仅允许字段完整的真实和风天气写入风险与行动状态。"""
     if not isinstance(weather_data, dict) or not weather_data:

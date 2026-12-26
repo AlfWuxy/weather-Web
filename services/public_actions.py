@@ -32,6 +32,7 @@ from services.care_guidance import (
     assess_heat_weather,
     heat_weather_available,
     personal_heat_levels,
+    valid_action_selection,
 )
 from services.heat_action_service import HeatActionService
 from utils.audit_log import log_security_event
@@ -447,15 +448,22 @@ def _submitted_pair(token):
 
 
 def handle_action_confirm(token=None):
-    pair, token, failure = _submitted_pair(token)
+    # 绑定核验可能暂记令牌首次使用时间，勾选无效时不应写入。
+    with db.session.no_autoflush:
+        pair, token, failure = _submitted_pair(token)
     if failure is not None:
         return failure
+    actions_done = request.form.getlist('actions_done')
+    if 'actions_done' in request.files or not valid_action_selection(actions_done):
+        db.session.rollback()
+        flash('行动选项无效，请重新输入短码或打开原行动链接。', 'error')
+        return redirect(url_for('public.action_check'))
+    action_count = len(actions_done)
     status_date = today_local()
     status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
         pair, status_date
     )
-    actions_done = request.form.getlist('actions_done')
-    status.actions_done_count = len(actions_done)
+    status.actions_done_count = action_count
     status.confirmed_at = utcnow()
     pair.last_active_at = utcnow()
     db.session.commit()
@@ -465,7 +473,7 @@ def handle_action_confirm(token=None):
         pair_id=pair.id,
         member_id=getattr(pair, 'member_id', None),
         source='web',
-        meta={'actions_done_count': len(actions_done)},
+        meta={'actions_done_count': action_count},
     )
     refresh_community_daily(pair.community_code, status_date)
     flash('已记录今日确认。', 'success')
