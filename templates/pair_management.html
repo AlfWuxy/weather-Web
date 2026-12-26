@@ -203,7 +203,7 @@
                                                             type="button"
                                                             aria-describedby="pair-{{ item.pair.id }}-copy-status"
                                                             data-pair-id="{{ item.pair.id }}"
-                                                            data-member-id="{{ item.pair.member_id or '' }}"
+                                                            data-member-id="{{ item.member_id or '' }}"
                                                             data-alert-kind="{{ item.alert_kind or '' }}"
                                                             aria-controls="reminder-{{ item.pair.id }}">
                                                         <i class="bi bi-clipboard"></i> {% if item.weather_available %}复制提醒话术{% else %}复制行动链接说明{% endif %}
@@ -216,7 +216,7 @@
                                                             aria-describedby="pair-{{ item.pair.id }}-reminded-status"
                                                             data-kind="reminded"
                                                             data-pair-id="{{ item.pair.id }}"
-                                                            data-member-id="{{ item.pair.member_id or '' }}">
+                                                            data-member-id="{{ item.member_id or '' }}">
                                                         <i class="bi bi-check2"></i> 我已提醒
                                                     </button>
                                                     <small class="d-block" id="pair-{{ item.pair.id }}-reminded-status" role="status"></small>
@@ -227,7 +227,7 @@
                                                             aria-describedby="pair-{{ item.pair.id }}-acted-status"
                                                             data-kind="acted"
                                                             data-pair-id="{{ item.pair.id }}"
-                                                            data-member-id="{{ item.pair.member_id or '' }}">
+                                                            data-member-id="{{ item.member_id or '' }}">
                                                         <i class="bi bi-person-check"></i> 已采取行动
                                                     </button>
                                                     <small class="d-block" id="pair-{{ item.pair.id }}-acted-status" role="status"></small>

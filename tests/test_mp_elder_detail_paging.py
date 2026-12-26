@@ -68,6 +68,93 @@ def test_detail_lookup_cannot_read_foreign_inactive_or_missing_pair(client, elde
     elder_details['weather'].assert_not_called()
 
 
+@pytest.fixture
+def mixed_members(db_session, elder_details):
+    from core.db_models import FamilyMember, Pair
+
+    ids = elder_details['pairs']
+    # 旧库只要求成员编号存在，因而可能让本人的有效配对误指另一账号的成员。
+    mismatched = db_session.get(Pair, ids[23])
+    mismatched.member_id = db_session.get(Pair, ids[25]).member_id
+    db_session.get(Pair, ids[22]).member_id = None
+    own_member = db_session.get(FamilyMember, db_session.get(Pair, ids[24]).member_id)
+    own_member.relation, own_member.gender, own_member.age = '长辈', '女', 73
+    own_member.chronic_diseases = '["示例选项"]'
+    db_session.commit()
+    return {'owner': mismatched.caregiver_id, 'mismatched': mismatched.id,
+            'unlinked': ids[22], 'own': ids[24], 'own_member_id': own_member.id,
+            'foreign': ids[25], 'inactive': ids[26]}
+
+
+@pytest.mark.parametrize('detail', [False, True], ids=['list', 'detail'])
+def test_mp_pair_member_must_belong_to_caregiver(client, elder_details, mixed_members, detail):
+    target = mixed_members['mismatched']
+    response = client.get('/mp/api/v1/elders', headers=elder_details['headers'],
+                          query_string={'pair_id': target} if detail else {})
+    assert response.status_code == 200
+    body = response.get_json()
+    rows = {item['pair_id']: item for item in body['data']}
+    assert set(rows[target]) == {'pair_id', 'member', 'community_code', 'location_query', 'today'}
+    assert rows[target]['member'] is None
+    assert rows[target]['location_query'] == ' 北区 '
+    assert rows[target]['community_code'] == '九江'
+    assert rows[target]['today']['is_mock'] is True
+    assert body['page'] == 1
+    if detail:
+        assert list(rows) == [target]
+        assert body['has_more'] is False
+    else:
+        assert body['has_more'] is True
+        assert rows[mixed_members['own']]['member'] == {
+            'id': mixed_members['own_member_id'], 'name': '家人24', 'relation': '长辈',
+            'gender': '女', 'age': 73, 'chronic_diseases': ['示例选项'],
+        }
+        assert rows[mixed_members['unlinked']]['member'] is None
+        assert mixed_members['foreign'] not in rows and mixed_members['inactive'] not in rows
+
+
+def test_web_cards_keep_inactive_pairs_and_hide_unowned_members(client, db_session, elder_details,
+                                                                mixed_members, monkeypatch):
+    from flask import template_rendered
+    from core.db_models import User
+    from tests.test_pair_feedback import _CardPage
+
+    owner = db_session.get(User, mixed_members['owner'])
+    owner.role = 'caregiver'
+    db_session.commit()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(owner.id)
+        session['_fresh'] = True
+    monkeypatch.setattr('services.user.caregiver_service.resolve_location', elder_details['resolve'])
+    monkeypatch.setattr('services.user.caregiver_service.get_weather_with_cache', elder_details['weather'])
+    names = {}
+
+    def collect_cards(sender, template, context, **extra):
+        names.update({card['pair'].id: card['elder_name'] for card in context['pair_cards']})
+
+    for path in ('/pairs', '/caregiver'):
+        names.clear()
+        with template_rendered.connected_to(collect_cards, client.application):
+            response = client.get(path)
+        assert response.status_code == 200
+        assert names[mixed_members['mismatched']] is None
+        assert names[mixed_members['unlinked']] is None
+        assert names[mixed_members['own']] == '家人24'
+        assert names[mixed_members['inactive']] == '家人26'
+        assert mixed_members['foreign'] not in names
+        html = response.get_data(as_text=True)
+        assert '家人25' not in html
+        buttons = _CardPage(html).buttons
+        for pair_id, member_id in (
+            (mixed_members['own'], str(mixed_members['own_member_id'])),
+            (mixed_members['mismatched'], ''),
+            (mixed_members['unlinked'], ''),
+        ):
+            emitted = sorted((button.get('data-kind', 'copy'), button['data-member-id'])
+                             for button in buttons if button['data-pair-id'] == str(pair_id))
+            assert emitted == [('acted', member_id), ('copy', member_id), ('reminded', member_id)]
+
+
 @pytest.mark.parametrize('pair_id', ['', '0', '-1', 'text', '1.5', '9223372036854775808', '1' * 100])
 def test_detail_lookup_rejects_invalid_ids_before_provider_work(client, elder_details, pair_id):
     response = client.get('/mp/api/v1/elders', query_string={'pair_id': pair_id}, headers=elder_details['headers'])

@@ -27,7 +27,7 @@ from core.resource_budget import ResourceLimitError, setting
 from core.weather import get_weather_with_cache, is_qweather_online_weather
 from services.location_resolver import resolve_location
 from services.warning_service import get_qweather_warnings
-from services.pairing import create_pair_record
+from services.pairing import create_pair_record, members_for_caregiver_pairs
 from utils.parsers import parse_finite_number, safe_json_loads
 from utils.validators import sanitize_input
 
@@ -178,11 +178,7 @@ def elders_list():
         (page - 1) * page_size).limit(page_size + 1).all()
     has_more = len(pairs) > page_size
     pairs = pairs[:page_size]
-    member_ids = [p.member_id for p in pairs if p.member_id]
-    members = (
-        FamilyMember.query.filter(FamilyMember.id.in_(member_ids)).all() if member_ids else []
-    )
-    member_map = {m.id: m for m in members}
+    member_map = members_for_caregiver_pairs(g.api_user_id, pairs, include_age_gender=True)
 
     locations_by_label = {}
     today_by_location = {}

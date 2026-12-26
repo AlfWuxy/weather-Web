@@ -29,7 +29,9 @@ from services.care_activity import (
 from services.care_guidance import (
     WEATHER_WAITING_LABEL, action_plan, assess_heat_weather, heat_weather_available, load_heat_risk,
 )
-from services.pairing import build_pair_action_link, create_pair_link_record, create_pair_record
+from services.pairing import (
+    build_pair_action_link, create_pair_link_record, create_pair_record, members_for_caregiver_pairs,
+)
 from services.location_resolver import resolve_location
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
@@ -167,14 +169,22 @@ def _build_pair_management_context(caregiver_mode=False):
         if label not in resolved_by_label:
             resolved_by_label[label] = resolve_location(label)
     communities = Community.query.order_by(Community.name).all()
+    # 成员读取失败会回滚会话，须先完成这两处读取，再升级状态或生成行动链接。
     family_members = []
     try:
-        family_members = FamilyMember.query.filter_by(user_id=current_user.id).order_by(
-            FamilyMember.created_at.desc()
-        ).all()
-    except Exception:
+        family_members = FamilyMember.query.with_entities(
+            FamilyMember.id, FamilyMember.name, FamilyMember.relation,
+        ).filter_by(user_id=current_user.id).order_by(FamilyMember.created_at.desc()).all()
+    except Exception as exc:
         db.session.rollback()
-        logger.warning("加载家庭成员失败，已降级为空列表", exc_info=True)
+        logger.warning("加载家庭成员失败，已降级为空列表，异常类型=%s", type(exc).__name__)
+    try:
+        member_map = members_for_caregiver_pairs(current_user.id, pairs)
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning("加载成员映射失败，已降级为空映射，异常类型=%s", type(exc).__name__)
+        member_map = {}
+
     pair_ids = [pair.id for pair in pairs]
     status_map = {}
     if pair_ids:
@@ -196,18 +206,6 @@ def _build_pair_management_context(caregiver_mode=False):
     # 计算本地时间晚上8点的 UTC 时间
     local_deadline = datetime.combine(status_date, datetime.min.time()).replace(hour=20)
     deadline = local_datetime_to_utc(local_deadline)
-    member_map = {}
-    member_ids = [p.member_id for p in pairs if getattr(p, 'member_id', None)]
-    if member_ids:
-        try:
-            members = FamilyMember.query.filter(
-                FamilyMember.user_id == current_user.id,
-                FamilyMember.id.in_(member_ids)
-            ).all()
-            member_map = {m.id: m for m in members}
-        except Exception:
-            db.session.rollback()
-            logger.warning("加载成员映射失败，已降级为空映射", exc_info=True)
 
     for pair in pairs:
         status = status_map.get(pair.id)
@@ -243,6 +241,7 @@ def _build_pair_management_context(caregiver_mode=False):
             **weather,
             'location_display': display_name,
             'elder_name': (member.name if member else None),
+            'member_id': member.id if member else None,
             'action_link': action_link,
             'reminder_message': reminder_message,
             'help_flag': bool(status and status.help_flag),
