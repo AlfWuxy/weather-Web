@@ -1,5 +1,6 @@
 """前台缓存与调用方事务的边界，覆盖真实应用和工作台备用源。"""
 import json
+from contextlib import contextmanager
 from datetime import timedelta
 from unittest.mock import Mock
 
@@ -139,26 +140,32 @@ def test_workbench_rejects_out_of_range_temperature_and_fetches(db_session, sour
     source.openmeteo.assert_called_once()
 
 
+@contextmanager
+def _cache_database(monkeypatch, url, **options):
+    # 只在当前用例内换池，让外层夹具仍能清理原数据库和连接。
+    with monkeypatch.context() as patch:
+        engine = create_engine(url, **options)
+        try:
+            patch.setitem(db.engines, None, engine)
+            db.create_all()
+            yield engine
+        finally:
+            db.session.remove()
+            engine.dispose()
+
+
 @pytest.mark.parametrize('pool', [StaticPool, SingletonThreadPool])
 def test_cache_does_not_release_an_external_sqlite_transaction(db_session, source, monkeypatch, pool):
-    engine = create_engine('sqlite://', poolclass=pool)
-    monkeypatch.setitem(db.engines, None, engine)
-    try:
-        db.create_all()
+    with _cache_database(monkeypatch, 'sqlite://', poolclass=pool) as engine:
         with engine.begin() as conn:
             conn.execute(User.__table__.insert().values(username='external', role='caregiver', password_hash='unused'))
             assert weather.get_weather_with_cache('都昌县')[0]['temperature'] == 0
             assert conn.scalar(select(User.username)) == 'external'
             assert conn.connection.driver_connection.in_transaction
-    finally:
-        engine.dispose()
 
 
 def test_pending_objects_do_not_reserve_the_last_connection(tmp_path, db_session, source, monkeypatch):
-    engine = create_engine(f'sqlite:///{tmp_path / "one.db"}', pool_size=1, max_overflow=0, pool_timeout=0.1)
-    monkeypatch.setitem(db.engines, None, engine)
-    try:
-        db.create_all()
+    with _cache_database(monkeypatch, f'sqlite:///{tmp_path / "one.db"}', pool_size=1, max_overflow=0, pool_timeout=0.1) as engine:
         db_session.add(User(username='pending', role='caregiver', password_hash='unused'))
         borrowed = []
 
@@ -172,22 +179,14 @@ def test_pending_objects_do_not_reserve_the_last_connection(tmp_path, db_session
         assert borrowed == [0]
         assert WeatherCache.query.count() == 1
         assert User.query.count() == 0
-    finally:
-        db_session.remove()
-        engine.dispose()
 
 
 def test_shared_sqlite_cache_never_checks_out_the_callers_connection(db_session, source, monkeypatch):
-    engine = create_engine('sqlite://', poolclass=StaticPool)
-    monkeypatch.setitem(db.engines, None, engine)
-    try:
-        db.create_all()
+    with _cache_database(monkeypatch, 'sqlite://', poolclass=StaticPool) as engine:
         checked_out = []
         event.listen(engine, 'checkout', lambda *args: checked_out.append(True))
         assert weather.get_weather_with_cache('都昌县')[0]['temperature'] == 0
         assert checked_out == []
-    finally:
-        engine.dispose()
 
 
 def test_delayed_response_does_not_overwrite_concurrent_refresh(app, db_session, source):
