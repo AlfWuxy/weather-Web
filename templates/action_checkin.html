@@ -208,34 +208,17 @@
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <input type="hidden" name="short_code" value="{{ pair.short_code }}">
                             <div class="row g-3">
+                                {% for name, label, options in debrief_questions %}
                                 <div class="col-md-4">
-                                    <label class="form-label">今天行动完成度</label>
-                                    <select class="form-select" name="question_1">
+                                    <label class="form-label">{{ label }}</label>
+                                    <select class="form-select" name="{{ name }}">
                                         <option value="">请选择</option>
-                                        <option value="完成">完成</option>
-                                        <option value="部分完成">部分完成</option>
-                                        <option value="未完成">未完成</option>
+                                        {% for option in options %}
+                                        <option value="{{ option }}">{{ option }}</option>
+                                        {% endfor %}
                                     </select>
                                 </div>
-                                <div class="col-md-4">
-                                    <label class="form-label">主要支持来源</label>
-                                    <select class="form-select" name="question_2">
-                                        <option value="">请选择</option>
-                                        <option value="家人">家人</option>
-                                        <option value="邻里">邻里</option>
-                                        <option value="社区服务">社区服务</option>
-                                        <option value="无">无</option>
-                                    </select>
-                                </div>
-                                <div class="col-md-4">
-                                    <label class="form-label">是否需要更多支持</label>
-                                    <select class="form-select" name="question_3">
-                                        <option value="">请选择</option>
-                                        <option value="需要">需要</option>
-                                        <option value="不需要">不需要</option>
-                                        <option value="不确定">不确定</option>
-                                    </select>
-                                </div>
+                                {% endfor %}
                             </div>
                             <div class="mt-3">
                                 <label class="form-label">今天遇到的困难（可选）</label>

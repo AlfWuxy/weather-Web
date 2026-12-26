@@ -39,6 +39,13 @@ from utils.database import atomic_transaction
 from utils.validators import sanitize_input
 
 
+DEBRIEF_QUESTIONS = (
+    ('question_1', '今天行动完成度', ('完成', '部分完成', '未完成')),
+    ('question_2', '主要支持来源', ('家人', '邻里', '社区服务', '无')),
+    ('question_3', '是否需要更多支持', ('需要', '不需要', '不确定')),
+)
+
+
 def _short_code_guard_config():
     max_failures = current_app.config.get('SHORT_CODE_FAIL_MAX', 5)
     window_minutes = current_app.config.get('SHORT_CODE_FAIL_WINDOW_MINUTES', 30)
@@ -278,6 +285,7 @@ def _render_action_page(
         confirm_action=confirm_action,
         help_action=help_action,
         debrief_action=debrief_action,
+        debrief_questions=DEBRIEF_QUESTIONS,
         focus_debrief=focus_debrief
     )
 
@@ -510,14 +518,31 @@ def handle_action_help(token=None):
     )
 
 
+def _debrief_answers():
+    answers = {}
+    for name, _, options in DEBRIEF_QUESTIONS:
+        values = request.form.getlist(name)
+        if len(values) > 1 or name in request.files:
+            return None
+        value = values[0] if values else ''
+        if value and value not in options:
+            return None
+        answers[name] = value or None
+    return answers
+
+
 def handle_action_debrief(token=None, focus_debrief=False):
-    pair, token, failure = _submitted_pair(token)
+    # 绑定核验可能暂记首次令牌使用时间；合法答案与其同一事务提交。
+    with db.session.no_autoflush:
+        pair, token, failure = _submitted_pair(token)
     if failure is not None:
         return failure
+    answers = _debrief_answers()
+    if answers is None:
+        db.session.rollback()
+        flash('复盘选项无效，请重新输入短码或打开原行动链接。', 'error')
+        return redirect(url_for('public.action_check'))
     status_date = today_local()
-    q1 = sanitize_input(request.form.get('question_1'), max_length=200)
-    q2 = sanitize_input(request.form.get('question_2'), max_length=200)
-    q3 = sanitize_input(request.form.get('question_3'), max_length=200)
     difficulty = sanitize_input(request.form.get('difficulty'), max_length=500)
     optin = request.form.get('debrief_optin') == '1'
 
@@ -534,9 +559,8 @@ def handle_action_debrief(token=None, focus_debrief=False):
         )
         db.session.add(debrief)
 
-    debrief.question_1 = q1
-    debrief.question_2 = q2
-    debrief.question_3 = q3
+    for name, value in answers.items():
+        setattr(debrief, name, value)
     debrief.difficulty = difficulty
 
     status = _get_or_create_daily_status(pair, status_date, None)

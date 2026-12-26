@@ -2,8 +2,14 @@
 """公开行动 token 流程回归测试。"""
 
 from datetime import timedelta
+from io import BytesIO
+import re
 
-from core.db_models import CommunityDaily, DailyStatus, Debrief, Pair, PairActionToken, PairLink, User
+import pytest
+from sqlalchemy import event
+from werkzeug.datastructures import MultiDict
+
+from core.db_models import CommunityDaily, DailyStatus, Debrief, Pair, PairActionToken, PairLink, UsageEvent, User
 from core.security import hash_pair_token, hash_short_code
 from core.time_utils import today_local, utcnow
 from core.extensions import db
@@ -30,6 +36,116 @@ def _create_user(username="u_test", password="pass123"):
     db.session.add(user)
     db.session.commit()
     return user
+
+
+@pytest.fixture(params=['short_code', 'token'])
+def debrief_form(request, client, db_session, monkeypatch):
+    user = _create_user('debrief-options-owner')
+    token_route = request.param == 'token'
+    code = '31415926'
+    pair = Pair(
+        caregiver_id=user.id, community_code='复盘测试社区', elder_code='synthetic-debrief', short_code=code,
+        short_code_hash=hash_short_code(code), status='active',
+        short_code_expires_at=utcnow() + timedelta(days=-1 if token_route else 1),
+    )
+    db_session.add(pair)
+    db_session.flush()
+    db_session.add(PairActionToken(pair_id=pair.id, token_hash=hash_pair_token('synthetic-debrief-token'),
+                                   expires_at=utcnow() + timedelta(days=1)))
+    db_session.commit()
+    with client.session_transaction() as state:
+        state['_csrf_token'] = 'debrief-options-csrf'
+    monkeypatch.setattr('services.public_actions.get_weather_with_cache', lambda _location: (None, False))
+    path = '/e/synthetic-debrief-token/debrief' if token_route else '/action/debrief'
+    return pair, path, {'short_code': code, 'csrf_token': 'debrief-options-csrf'}
+
+
+@pytest.mark.parametrize('optin', ['0', '1'])
+def test_debrief_accepts_each_displayed_option_and_empty_fields(debrief_form, client, optin):
+    pair, path, base = debrief_form
+    fields = [
+        ('question_1', '今天行动完成度', ('完成', '部分完成', '未完成')),
+        ('question_2', '主要支持来源', ('家人', '邻里', '社区服务', '无')),
+        ('question_3', '是否需要更多支持', ('需要', '不需要', '不确定')),
+    ]
+    cases = [
+        ('完成', '家人', '需要'), ('部分完成', '邻里', '不需要'), ('未完成', '社区服务', '不确定'),
+        (None, '无', ''), ('', '', ''), (None, None, None),
+    ]
+    for number, values in enumerate(cases, 1):
+        answers = {name: value for (name, _, _), value in zip(fields, values) if value is not None}
+        response = client.post(path, data={**base, **answers, 'debrief_optin': optin})
+        assert response.status_code == 200
+        if number == 1:
+            blocks = re.findall(
+                r'<label class="form-label">([^<]+)</label>\s*<select class="form-select" name="(question_\d)">(.*?)</select>',
+                response.get_data(as_text=True), re.S,
+            )
+            assert [(name, label) for label, name, _ in blocks] == [(name, label) for name, label, _ in fields]
+            for (_, _, html), (_, _, options) in zip(blocks, fields):
+                assert re.findall(r'<option value="([^"]*)">([^<]*)</option>', html) == [
+                    ('', '请选择'), *((value, value) for value in options),
+                ]
+        rows = Debrief.query.order_by(Debrief.id).all()
+        assert len(rows) == (1 if optin == '1' else number)
+        assert rows[-1].pair_id == (pair.id if optin == '1' else None)
+        assert (rows[-1].question_1, rows[-1].question_2, rows[-1].question_3) == tuple(value or None for value in values)
+    assert DailyStatus.query.one().debrief_optin is (optin == '1')
+    assert UsageEvent.query.filter_by(event_type='feedback_submitted').count() == len(cases)
+    assert (PairActionToken.query.one().used_at is not None) == path.startswith('/e/')
+
+
+@pytest.mark.parametrize('optin', ['0', '1'])
+def test_debrief_rejects_invalid_options_before_any_write(debrief_form, client, db_session, optin):
+    pair, path, base = debrief_form
+    empty_response = client.post(path, data={**base, 'debrief_optin': optin, 'question_1': '合成未列选项'})
+    assert empty_response.status_code == 302
+    assert Debrief.query.count() == DailyStatus.query.count() == CommunityDaily.query.count() == 0
+    assert UsageEvent.query.filter_by(event_type='feedback_submitted').count() == 0
+    assert PairActionToken.query.one().used_at is None
+    day = today_local()
+    saved = Debrief(pair_id=pair.id, date=day, community_code=pair.community_code,
+                    question_1='部分完成', question_2='邻里', question_3='不确定', difficulty='原有合成内容')
+    db_session.add_all([saved, DailyStatus(pair_id=pair.id, status_date=day, community_code=pair.community_code,
+                                           debrief_optin=(optin == '0'))])
+    db_session.commit()
+    invalid = [
+        ('question_1', ['合成未列选项']), ('question_2', ['完成']), ('question_3', ['家人']),
+        ('question_1', ['完成 ']), ('question_2', ['家人' + '合成' * 160]),
+        ('question_3', ['需要', '需要']), ('question_1', ['', '完成']),
+        ('question_2', ['邻里', '合成未列选项']), ('question_3', [(BytesIO(b'synthetic'), 'fixture.txt')]),
+    ]
+    writes = []
+
+    def record_write(_conn, _cursor, statement, *_):
+        if statement.lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE')):
+            writes.append(statement.split()[0])
+
+    engine = db.engine
+    event.listen(engine, 'before_cursor_execute', record_write)
+    try:
+        for name, values in invalid:
+            data = MultiDict({**base, 'debrief_optin': optin, 'difficulty': '合成未列选项'})
+            data.setlist(name, values)
+            response = client.post(path, data=data, follow_redirects=True)
+            assert [hop.status_code for hop in response.history] == [302]
+            assert '复盘选项无效，请重新输入短码或打开原行动链接。' in response.get_data(as_text=True)
+            assert '合成未列选项' not in response.get_data(as_text=True)
+        # 绑定失败先返回原有绑定提示，不展示复盘校验结果。
+        response = client.post(path, data={**base, 'short_code': '00000000', 'question_1': '合成未列选项'},
+                               follow_redirects=True)
+        assert '短码无效或已失效' in response.get_data(as_text=True)
+        assert '复盘选项无效' not in response.get_data(as_text=True)
+    finally:
+        event.remove(engine, 'before_cursor_execute', record_write)
+    assert writes == []
+    db_session.expire_all()
+    row = Debrief.query.one()
+    assert (row.question_1, row.question_2, row.question_3, row.difficulty) == ('部分完成', '邻里', '不确定', '原有合成内容')
+    assert DailyStatus.query.one().debrief_optin is (optin == '0')
+    assert PairActionToken.query.one().used_at is None
+    assert CommunityDaily.query.count() == 0
+    assert UsageEvent.query.filter_by(event_type='feedback_submitted').count() == 0
 
 
 def test_action_context_does_not_persist_mock_weather_risk(app, monkeypatch):
