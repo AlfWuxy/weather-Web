@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """一条命令在临时空库上运行真实浏览器回归，结束后关闭站点并删除合成数据。"""
+from importlib import import_module
 import logging
 import os
 from pathlib import Path
@@ -86,6 +87,17 @@ def isolate(state, database, violations, node):
 
 
 def fixture_app(database, password):
+    # NumPy 1.26 在首次导入 testing 时探测处理器指令集。界面测试不需要运行系统命令。
+    run = subprocess.run
+
+    def without_cpu_probe(*args, **kwargs):
+        if args == ('lscpu',) and kwargs == {'capture_output': True, 'text': True}:
+            raise FileNotFoundError('lscpu')
+        return run(*args, **kwargs)
+
+    with patch('subprocess.run', without_cpu_probe):
+        import_module('numpy.testing')
+
     # dotenv 会查找仓库 .env；urllib3 在导入时会试绑 ::1 自查 IPv6。
     with patch('dotenv.load_dotenv', return_value=False), patch('socket.has_ipv6', False):
         from core.app import create_app
