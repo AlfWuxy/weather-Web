@@ -42,7 +42,6 @@
                 });
             }
 
-            window.__syncViewportTier = scheduleViewportSync;
             syncViewportTier();
 
             window.addEventListener('resize', scheduleViewportSync, { passive: true });
@@ -80,6 +79,12 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/apple-polish.css') }}">
 </head>
 <body class="{% block body_class %}{% endblock %}" data-viewport-tier="wide" data-motion="m1 m2 m4 m5">
+    {% macro elder_mode_switch(name) %}
+        <label class="form-check form-switch nav-text-size d-flex align-items-center gap-2 my-2" for="{{ name }}">
+            <input class="form-check-input mt-0" type="checkbox" id="{{ name }}" data-elder-mode>
+            <span class="form-check-label">大字 / 高对比</span>
+        </label>
+    {% endmacro %}
     {% set nav_endpoint = request.endpoint or '' %}
     {% set nav_is_guest = current_user.is_authenticated and current_user.role == 'guest' %}
     {% set nav_can_view_patient_data = current_user.is_authenticated and (current_user.role == 'admin' or (current_user.role == 'community' and current_user.authorized_community)) %}
@@ -208,6 +213,7 @@
                                         <a class="app-mega-link" href="{{ url_for('user.profile') }}">个人设置</a>
                                         {% if feature_flags.elder_mode %}
                                             <a class="app-mega-link" href="{{ url_for('user.elder_dashboard') }}">老人模式</a>
+                                            {{ elder_mode_switch('elderModeDesktop') }}
                                         {% endif %}
                                     {% else %}
                                         <a class="app-mega-link" href="{{ url_for('guest_experience.page', view='profile') }}">体验个人资料</a>
@@ -382,10 +388,7 @@
                     <a class="nav-link" href="{{ url_for('user.profile') }}"><i class="bi bi-gear me-2"></i>个人设置</a>
                     {% if feature_flags.elder_mode %}
                         <a class="nav-link" href="{{ url_for('user.elder_dashboard') }}"><i class="bi bi-eyeglasses me-2"></i>老人模式</a>
-                        <div class="form-check form-switch px-3 mt-2">
-                            <input class="form-check-input" type="checkbox" id="elderModeToggle">
-                            <label class="form-check-label" for="elderModeToggle">大字 / 高对比</label>
-                        </div>
+                        {{ elder_mode_switch('elderModeToggle') }}
                     {% endif %}
                 {% else %}
                     <a class="nav-link" href="{{ url_for('guest_experience.page', view='profile') }}"><i class="bi bi-gear me-2"></i>体验个人资料</a>
@@ -475,31 +478,6 @@
             });
         });
         window.addEventListener('error', function() { hideLoader(); });
-    </script>
-
-    <script>
-        (function() {
-            const elderMode = localStorage.getItem('elderMode') === '1';
-            if (elderMode) document.body.classList.add('elder-mode');
-            const toggle = document.getElementById('elderModeToggle');
-            if (typeof window.__syncViewportTier === 'function') {
-                window.__syncViewportTier();
-            }
-            if (!toggle) return;
-            toggle.checked = elderMode;
-            toggle.addEventListener('change', function() {
-                if (toggle.checked) {
-                    localStorage.setItem('elderMode', '1');
-                    document.body.classList.add('elder-mode');
-                } else {
-                    localStorage.removeItem('elderMode');
-                    document.body.classList.remove('elder-mode');
-                }
-                if (typeof window.__syncViewportTier === 'function') {
-                    window.__syncViewportTier();
-                }
-            });
-        })();
     </script>
 
     <script src="{{ url_for('static', filename='js/navigation.js') }}"></script>

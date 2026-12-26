@@ -63,6 +63,7 @@ html, body {
     overflow-x: hidden;
 }
 body { font-size: 15px; line-height: 1.6; }
+body:is([data-viewport-tier="compact"], [data-viewport-tier="tight"]) { font-size: 14px; }
 main.page-shell {
     width: 100%;
     max-width: 100%;
@@ -1200,12 +1201,15 @@ a:hover { color: var(--yl-orange-500); }
    ============================================================ */
 body.elder-mode {
     font-size: 18px;
+    /* 页面自带的大标题可以更大，窄屏时也遵守大字偏好的下限。 */
+    --yl-large-h1: 2.4rem;
+    --yl-large-h2: 1.8rem;
     --yl-radius-lg: 22px;
     --yl-radius: 16px;
     --yl-radius-sm: 12px;
 }
-body.elder-mode h1 { font-size: 2.4rem; }
-body.elder-mode h2 { font-size: 1.8rem; }
+body.elder-mode h1 { font-size: var(--yl-large-h1); }
+body.elder-mode h2 { font-size: var(--yl-large-h2); }
 body.elder-mode h3 { font-size: 1.45rem; }
 body.elder-mode h4 { font-size: 1.25rem; }
 body.elder-mode h5 { font-size: 1.15rem; }
@@ -1256,9 +1260,6 @@ body.elder-mode .card .card-body { padding: 1.5rem 1.75rem; }
     }
 }
 
-body[data-viewport-tier="compact"] {
-    font-size: 14px;
-}
 body[data-viewport-tier="compact"] .navbar .container-fluid,
 body[data-viewport-tier="compact"] main.page-shell {
     padding-left: 14px !important;
@@ -1356,9 +1357,6 @@ body[data-viewport-tier="compact"] .yl-forecast-row .day {
     min-width: 0;
 }
 
-body[data-viewport-tier="tight"] {
-    font-size: 14px;
-}
 body[data-viewport-tier="tight"] .navbar .container-fluid,
 body[data-viewport-tier="tight"] main.page-shell {
     padding-left: 12px !important;
@@ -1851,7 +1849,7 @@ body.elder-focus-page main.page-shell {
     font-size: 1.05rem;
     font-weight: 700;
 }
-.yl-elder-status h1 {
+.elder-focus-page .yl-elder-status h1 {
     margin: 12px 0 16px;
     font-size: clamp(2.8rem, 7vw, 6rem);
     line-height: 1;
@@ -1898,10 +1896,8 @@ body.elder-focus-page main.page-shell {
     border-radius: 22px;
     background: #FFFFFF;
 }
-.yl-elder-section-head h2,
-.yl-elder-help-card h2,
-.yl-elder-call-card h2 {
-    font-size: clamp(1.55rem, 3vw, 2.5rem);
+.elder-focus-page .yl-elder-shell h2 {
+    font-size: clamp(var(--yl-large-h2, 1.55rem), 3vw, 2.5rem);
     line-height: 1.1;
     margin-bottom: 8px;
 }
@@ -1939,7 +1935,7 @@ body.elder-focus-page main.page-shell {
 }
 .yl-elder-action p {
     margin: 5px 0 0;
-    font-size: 1.08rem;
+    font-size: max(1.08rem, 1.08em);
 }
 .yl-elder-help-grid {
     display: grid;
@@ -1956,7 +1952,7 @@ body.elder-focus-page main.page-shell {
 .yl-elder-help-card p,
 .yl-elder-call-card p {
     color: #39454F;
-    font-size: 1.12rem;
+    font-size: max(1.12rem, 1.12em);
     line-height: 1.65;
 }
 .yl-elder-call-card .btn {
@@ -2036,7 +2032,7 @@ body.elder-focus-page main.page-shell {
     .yl-elder-call-card {
         border-radius: 18px;
     }
-    .yl-elder-status h1 {
+    .elder-focus-page .yl-elder-status h1 {
         font-size: clamp(2.4rem, 14vw, 3.6rem);
     }
 }
@@ -2069,6 +2065,11 @@ body.elder-focus-page main.page-shell {
     line-height: 1;
     vertical-align: -.08rem;
     cursor: help;
+}
+
+:is(.elder-focus-page, .elder-mode) .yl-metric-info {
+    min-width: 44px;
+    min-height: 44px;
 }
 
 .yl-metric-info:hover {

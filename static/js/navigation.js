@@ -1,4 +1,31 @@
 (function () {
+    const toggles = document.querySelectorAll('[data-elder-mode]');
+    const key = 'elderMode';
+
+    function apply(enabled) {
+        document.body.classList.toggle('elder-mode', enabled);
+        toggles.forEach(input => { input.checked = enabled; });
+    }
+
+    let saved = false;
+    try {
+        saved = localStorage.getItem(key) === '1';
+    } catch {
+        // 浏览器禁用本机存储时，仍能在当前页面切换。
+    }
+    apply(saved);
+    toggles.forEach(input => input.addEventListener('change', () => {
+        apply(input.checked);
+        try {
+            if (input.checked) localStorage.setItem(key, '1');
+            else localStorage.removeItem(key);
+        } catch {
+            // 保存失败不撤销已应用的字号。
+        }
+    }));
+})();
+
+(function () {
     const root = document.getElementById('appMoreMenu');
     if (!root) return;
     const trigger = root.querySelector('[data-nav-more-trigger="desktop"]');

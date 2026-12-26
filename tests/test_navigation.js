@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const script = readFileSync(path.join(__dirname, '../static/js/navigation.js'), 'utf8');
 
-function navigation() {
+function navigation({ storage, signedIn = true } = {}) {
     function element() {
         const listeners = {};
         const classes = new Set();
@@ -32,18 +32,21 @@ function navigation() {
     root.closest = () => ({ getBoundingClientRect: () => ({ bottom: 80 }) });
     panel.style = { setProperty(name, value) { this[name] = value; } };
     trigger.focus = () => { document.activeElement = trigger; };
-    document.getElementById = id => ({ appMoreMenu: root, appMegaMenu: panel })[id];
+    const mobile = element(), desktop = element();
+    document.body = element();
+    document.querySelectorAll = selector => signedIn && selector === '[data-elder-mode]' ? [mobile, desktop] : [];
+    document.getElementById = id => signedIn && ({ appMoreMenu: root, appMegaMenu: panel })[id];
     const timers = new Set();
     window.setTimeout = fn => { timers.add(fn); return fn; };
     window.clearTimeout = fn => timers.delete(fn);
     const tick = () => { for (const fn of timers) fn(); timers.clear(); };
-    vm.runInNewContext(script, { document, window, clearTimeout: window.clearTimeout });
+    vm.runInNewContext(script, { document, window, localStorage: storage });
     function check(open) {
         assert.equal(root.classList.contains('is-open'), open);
         assert.equal(trigger['aria-expanded'], String(open));
         assert.equal(panel['aria-hidden'], String(!open));
     }
-    return { root, trigger, panel, document, window, tick, check };
+    return { root, trigger, panel, document, window, tick, check, mobile, desktop };
 }
 
 test('悬停可取消延迟关闭，点击固定后只有主动收起或离开才能关闭', () => {
@@ -125,4 +128,42 @@ test('悬停时移走鼠标不隐藏键盘焦点，Escape 不抢占外部输入�
     assert.equal(document.emit('keydown', { key: 'Escape' }), false);
     assert.equal(document.activeElement, input);
     check(false);
+});
+
+test('手机与桌面同步切换字号，重开页面按原有键恢复', () => {
+    const saved = new Map([['elderMode', '1']]);
+    const storage = {
+        getItem: key => saved.get(key),
+        setItem: (key, value) => saved.set(key, value),
+        removeItem: key => saved.delete(key),
+    };
+    const { document, mobile, desktop } = navigation({ storage });
+    assert.equal(document.body.classList.contains('elder-mode'), true);
+    assert.ok(mobile.checked && desktop.checked);
+    mobile.checked = false;
+    mobile.emit('change');
+    assert.equal(desktop.checked, false);
+    assert.equal(saved.has('elderMode'), false);
+    desktop.checked = true;
+    desktop.emit('change');
+    assert.equal(saved.get('elderMode'), '1');
+    assert.equal(mobile.checked, true);
+    const anonymous = navigation({ storage, signedIn: false });
+    assert.equal(anonymous.document.body.classList.contains('elder-mode'), true);
+});
+
+test('浏览器拒绝存储时仍能临时切换大字和使用菜单', () => {
+    const denied = () => { throw new Error('blocked'); };
+    const { document, mobile, desktop, trigger, check } = navigation({
+        storage: { getItem: denied, setItem: denied, removeItem: denied },
+    });
+    mobile.checked = true;
+    mobile.emit('change');
+    assert.ok(desktop.checked && document.body.classList.contains('elder-mode'));
+    desktop.checked = false;
+    desktop.emit('change');
+    assert.equal(mobile.checked, false);
+    assert.equal(document.body.classList.contains('elder-mode'), false);
+    trigger.emit('click');
+    check(true);
 });
