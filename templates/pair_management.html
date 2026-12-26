@@ -4,7 +4,7 @@
 {% block title %}照护工作台 - 宜老天气通{% endblock %}
 
 {% block content %}
-<div class="container my-4">
+<div class="container my-4" id="pairWorkbench" data-events-url="{{ url_for('api.api_v1_events') }}">
     <div class="row mb-3">
         <div class="col-12">
             <h2><i class="bi bi-people"></i> 子女首页 · 照护行动工作台</h2>
@@ -111,16 +111,17 @@
                 </div>
                 <div class="card-body">
                     <div class="mb-2">
-                        <label class="form-label small">联系人姓名</label>
+                        <label class="form-label small" for="altContactName">联系人姓名</label>
                         <input class="form-control" id="altContactName" placeholder="仅保存在本机">
                     </div>
                     <div class="mb-2">
-                        <label class="form-label small">联系方式</label>
+                        <label class="form-label small" for="altContactPhone">联系方式</label>
                         <input class="form-control" id="altContactPhone" placeholder="仅保存在本机">
                     </div>
                     <button class="btn btn-outline-secondary btn-sm w-100" type="button" id="addAltContact">
                         <i class="bi bi-device-ssd"></i> 添加到本机列表
                     </button>
+                    <div class="small" id="altContactStatus" role="status"></div>
                     <ul class="list-group list-group-flush mt-3" id="altContactList"></ul>
                     <div class="text-muted small mt-2">备选联系人仅保存在当前设备。</div>
                 </div>
@@ -197,28 +198,40 @@
                                                 </div>
                                             {% endif %}
                                             <div class="d-flex flex-wrap gap-2 mt-3">
-                                                <button class="btn btn-outline-primary btn-sm copy-reminder"
-                                                        type="button"
-                                                        data-pair-id="{{ item.pair.id }}"
-                                                        data-member-id="{{ item.pair.member_id or '' }}"
-                                                        data-alert-kind="{{ item.alert_kind or '' }}"
-                                                        data-message="{{ item.reminder_message | replace('\n', '\\n') | e }}">
-                                                    <i class="bi bi-clipboard"></i> {% if item.weather_available %}复制提醒话术{% else %}复制行动链接说明{% endif %}
-                                                </button>
-                                                <button class="btn btn-outline-success btn-sm feedback-btn"
-                                                        type="button"
-                                                        data-kind="reminded"
-                                                        data-pair-id="{{ item.pair.id }}"
-                                                        data-member-id="{{ item.pair.member_id or '' }}">
-                                                    <i class="bi bi-check2"></i> 我已提醒
-                                                </button>
-                                                <button class="btn btn-outline-success btn-sm feedback-btn"
-                                                        type="button"
-                                                        data-kind="acted"
-                                                        data-pair-id="{{ item.pair.id }}"
-                                                        data-member-id="{{ item.pair.member_id or '' }}">
-                                                    <i class="bi bi-person-check"></i> 已采取行动
-                                                </button>
+                                                <div>
+                                                    <button class="btn btn-outline-primary btn-sm copy-reminder"
+                                                            type="button"
+                                                            aria-describedby="pair-{{ item.pair.id }}-copy-status"
+                                                            data-pair-id="{{ item.pair.id }}"
+                                                            data-member-id="{{ item.pair.member_id or '' }}"
+                                                            data-alert-kind="{{ item.alert_kind or '' }}"
+                                                            aria-controls="reminder-{{ item.pair.id }}">
+                                                        <i class="bi bi-clipboard"></i> {% if item.weather_available %}复制提醒话术{% else %}复制行动链接说明{% endif %}
+                                                    </button>
+                                                    <small class="d-block" id="pair-{{ item.pair.id }}-copy-status" role="status"></small>
+                                                </div>
+                                                <div>
+                                                    <button class="btn btn-outline-success btn-sm feedback-btn"
+                                                            type="button"
+                                                            aria-describedby="pair-{{ item.pair.id }}-reminded-status"
+                                                            data-kind="reminded"
+                                                            data-pair-id="{{ item.pair.id }}"
+                                                            data-member-id="{{ item.pair.member_id or '' }}">
+                                                        <i class="bi bi-check2"></i> 我已提醒
+                                                    </button>
+                                                    <small class="d-block" id="pair-{{ item.pair.id }}-reminded-status" role="status"></small>
+                                                </div>
+                                                <div>
+                                                    <button class="btn btn-outline-success btn-sm feedback-btn"
+                                                            type="button"
+                                                            aria-describedby="pair-{{ item.pair.id }}-acted-status"
+                                                            data-kind="acted"
+                                                            data-pair-id="{{ item.pair.id }}"
+                                                            data-member-id="{{ item.pair.member_id or '' }}">
+                                                        <i class="bi bi-person-check"></i> 已采取行动
+                                                    </button>
+                                                    <small class="d-block" id="pair-{{ item.pair.id }}-acted-status" role="status"></small>
+                                                </div>
                                                 <form method="POST" action="{{ pair_backup_action or url_for('user.pair_backup_contact', pair_id=item.pair.id) }}">
                                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                                     {% if pair_backup_requires_id %}
@@ -243,6 +256,10 @@
                                                     </a>
                                                 {% endif %}
                                             </div>
+                                            <details id="reminder-{{ item.pair.id }}" class="small mt-2">
+                                                <summary>查看可复制原文</summary>
+                                                <textarea class="form-control mt-2" rows="4" aria-label="可复制原文" readonly>{{ item.reminder_message }}</textarea>
+                                            </details>
                                             <div class="text-muted small mt-2">
                                                 行动入口：<a href="{{ item.action_link }}" target="_blank">打开短码页</a>
                                             </div>
@@ -266,149 +283,8 @@
     </div>
 </div>
 
-<script>
-document.addEventListener('DOMContentLoaded', function () {
-    const listEl = document.getElementById('altContactList');
-    const nameInput = document.getElementById('altContactName');
-    const phoneInput = document.getElementById('altContactPhone');
-    const addBtn = document.getElementById('addAltContact');
-    const storageKey = 'heat_action_alt_contacts';
+{% endblock %}
 
-    let contacts = JSON.parse(localStorage.getItem(storageKey) || '[]');
-
-    const renderList = () => {
-        if (!listEl) return;
-        listEl.innerHTML = '';
-        if (!contacts.length) {
-            const empty = document.createElement('li');
-            empty.className = 'list-group-item px-0 text-muted small';
-            empty.textContent = '暂无本地联系人';
-            listEl.appendChild(empty);
-            return;
-        }
-        contacts.forEach((item, index) => {
-            const li = document.createElement('li');
-            li.className = 'list-group-item px-0 d-flex justify-content-between align-items-center';
-            const text = document.createElement('div');
-            const nameEl = document.createElement('strong');
-            nameEl.textContent = item.name || '联系人';
-            const phoneEl = document.createElement('div');
-            phoneEl.className = 'text-muted small';
-            phoneEl.textContent = item.phone || '';
-            text.appendChild(nameEl);
-            text.appendChild(phoneEl);
-            const btn = document.createElement('button');
-            btn.className = 'btn btn-sm btn-outline-danger';
-            btn.textContent = '删除';
-            btn.addEventListener('click', () => {
-                contacts = contacts.filter((_, idx) => idx !== index);
-                localStorage.setItem(storageKey, JSON.stringify(contacts));
-                renderList();
-            });
-            li.appendChild(text);
-            li.appendChild(btn);
-            listEl.appendChild(li);
-        });
-    };
-    renderList();
-
-    if (addBtn && nameInput && phoneInput) {
-        addBtn.addEventListener('click', () => {
-            const name = nameInput.value.trim();
-            const phone = phoneInput.value.trim();
-            if (!name && !phone) {
-                return;
-            }
-            contacts = [...contacts, { name, phone }];
-            localStorage.setItem(storageKey, JSON.stringify(contacts));
-            nameInput.value = '';
-            phoneInput.value = '';
-            renderList();
-        });
-    }
-
-    const updateCountdowns = () => {
-        const now = new Date();
-        document.querySelectorAll('.countdown').forEach(el => {
-            const hour = parseInt(el.dataset.deadlineHour || '20', 10);
-            const deadline = new Date();
-            deadline.setHours(hour, 0, 0, 0);
-            if (deadline < now) {
-                deadline.setDate(deadline.getDate() + 1);
-            }
-            const diff = Math.max(0, deadline - now);
-            const hours = Math.floor(diff / (1000 * 60 * 60));
-            const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-            el.textContent = `${hours}小时${minutes}分钟`;
-        });
-    };
-    updateCountdowns();
-    setInterval(updateCountdowns, 60000);
-
-    const csrfTokenEl = document.querySelector('meta[name="csrf-token"]');
-    const csrfToken = csrfTokenEl ? (csrfTokenEl.getAttribute('content') || '') : '';
-    const logEvent = async (eventType, data) => {
-        if (!csrfToken) return;
-        try {
-            await fetch('/api/v1/events', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-CSRF-Token': csrfToken
-                },
-                body: JSON.stringify(Object.assign({ event_type: eventType, source: 'web' }, data || {}))
-            });
-        } catch (e) {
-            // fail open
-        }
-    };
-
-    document.querySelectorAll('.copy-reminder').forEach(btn => {
-        btn.addEventListener('click', async () => {
-            const raw = btn.dataset.message || '';
-            const message = raw.replace(/\\n/g, '\n');
-            try {
-                const ok = window.CWClipboard && typeof window.CWClipboard.copyText === 'function'
-                    ? await window.CWClipboard.copyText(message)
-                    : false;
-                if (!ok) {
-                    throw new Error('copy_failed');
-                }
-                const pairId = btn.dataset.pairId ? parseInt(btn.dataset.pairId, 10) : null;
-                const memberId = btn.dataset.memberId ? parseInt(btn.dataset.memberId, 10) : null;
-                const alertKind = btn.dataset.alertKind || '';
-                await logEvent('template_copy', {
-                    pair_id: pairId,
-                    member_id: memberId,
-                    meta: { alert_kind: alertKind }
-                });
-                btn.classList.add('btn-success');
-                btn.textContent = '已复制';
-                setTimeout(() => {
-                    btn.classList.remove('btn-success');
-                    btn.innerHTML = '<i class="bi bi-clipboard"></i> 复制提醒话术';
-                }, 1200);
-            } catch (err) {
-                alert('复制失败，请手动选择文本');
-            }
-        });
-    });
-
-    document.querySelectorAll('.feedback-btn').forEach(btn => {
-        btn.addEventListener('click', async () => {
-            const kind = btn.dataset.kind || '';
-            const pairId = btn.dataset.pairId ? parseInt(btn.dataset.pairId, 10) : null;
-            const memberId = btn.dataset.memberId ? parseInt(btn.dataset.memberId, 10) : null;
-            await logEvent('feedback_submitted', {
-                pair_id: pairId,
-                member_id: memberId,
-                meta: { kind }
-            });
-            btn.classList.add('btn-success');
-            btn.textContent = '已记录';
-            btn.disabled = true;
-        });
-    });
-});
-</script>
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/pair-feedback.js') }}"></script>
 {% endblock %}
