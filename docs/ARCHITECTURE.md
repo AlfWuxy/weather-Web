@@ -15,6 +15,8 @@ flowchart LR
     Care & Weather --> DB[(SQLAlchemy / SQLite)]
     Weather --> Redis[(可选 Redis)]
     Jobs[CLI / pipelines] --> Weather & DB
+    APIWeb & API --> Usage[core.usage 客户端事件] --> DB
+    Factory & Maintenance[备份 / 管理员维护] --> Paths[core.database_paths 文件定位]
     Jobs --> Dispatch[预警与推送去重] --> Delivery[WxPusher]
     Risk --> Assets[版本化模型 / GIS 静态数据]
     Risk --> Ranking[社区排名] --> History[历史负担与热点]
@@ -66,6 +68,20 @@ flowchart LR
 
 表中未带目录的社区模块位于 `services/`，分析视图位于 `blueprints/`。并行改动可以按表中业务行分工。跨入口改字段时，先在权威实现和对应契约测试定好取值、单位、空值与访问范围，再迁移页面、API 和定时任务。
 
+## 并行改动的交界处
+
+先按业务入口认领文件。两项改动都要碰同一张表、同一个响应字段或同一页面时，先约定样例，再指定一人修改共享文件。测试按下面的边界分开跑，合并前仍运行完整套件。
+
+| 场景 | 规则及状态归属 | 调用方保留的差异 | 首选验证 |
+| --- | --- | --- | --- |
+| 记录客户端事件 | `core.usage.record_client_event` 校验类型、元数据和关联对象，`log_usage_event` 完成尽力写入 | 网页保留会话、CSRF、历史错误文案和管理员配对权限。小程序从令牌取得账号。两端均不能关联他人的家庭成员 | `test_security_identity.py` |
+| 个人和社区预测 | `blueprints/api/prediction.py` 的 `_ml_weather_inputs` 组装两个端点的气象字段 | `ml_predict` 处理本人和游客资料优先级，`ml_predict_community` 先核对社区。保留模型的既有字段名与日照秒单位 | `test_prediction_inputs.py` |
+| 天气驱动的提醒 | `core.health_profiles` 管理四个阈值的读写、比较顺序及原因。家庭页与仪表板仅传本次已验证观测 | 用药端仍检查启用状态和慢病条件。当天历史行可用于原有预警重建，不能替代当前缺测指标 | `test_health_triggers.py`、`test_dashboard_weather_reminders.py` |
+| 长者列表和预警 | `mp_api.elders_list` 在当前页按标签解析、按地点取数。页面只接受最新请求结果，状态随页面卸载失效 | 列表需要当日极值，预警页仍能独立显示官方预警。0 是观测值，缺测时不生成可复制的天气提醒 | `test_mp_elder_detail_paging.py`、`test_miniprogram_weather.js` |
+| 照护记录和展示 | 照护行动和升级共用 `caregiver_service._get_or_create_daily_status`。外层操作提交事务。四个模板向 `static/js/care-charts.js` 传页面自己的数据 | 首次登记取得当日风险与社区快照。公开行动可补缺，定时任务可以显式覆盖。趋势与社区覆盖分别使用双轴和堆叠图 | `test_caregiver_daily.py`、`test_care_chart_pages.py`、`test_care_charts.js` |
+| 数据库维护 | `core.database_paths` 解释 URI 和默认文件，`scripts/sqlite_path.py` 处理维护命令允许的单行环境配置 | 裸文件名归实例目录，带目录的相对路径归项目根。未配置时沿用应用的 storage 优先规则。显式指定的非文件库不得回落。备份的 `--if-present` 只豁免文件缺失 | `test_sqlite_path_resolution.py`、`test_deployment_security.py` |
+| 任务和发布 | 预警派发、天气缓存和天气同步在执行时创建应用。天气组合命令共享一次工厂调用。导入病历只负责病历和社区 | 检出目录默认运行常规离线检查。发布包不包含 Git 元数据和环境示例，部署额外排除 `source_checkout` 标记的两项 | `test_pipeline_entrypoints.py`、`test_import_weather_preservation.py`、`test_deploy_script.py` |
+
 ## 可变状态的范围
 
 | 范围 | 所有者 | 生效与失效条件 |
@@ -110,6 +126,14 @@ flowchart LR
 | 让工作台按授权范围批量取当前成员 | 仪表盘的跟进记录归登记社区，快照的确认和升级率还要与当前活跃成员取交集。列表求助率按登记社区计数，详情求助率再与当前活跃成员取交集。两页的 `action_rate_info` 直接展示各自的分子和分母。批量查询减少数据库往返，单社区查询继续使用 SQL 子查询以免把大量成员编号展开成参数 |
 | 保留请求日与已接收日 | 新请求发起时，旧批次仍有可用的静态点位。分开记录两个日期才能在等待期间撤下预报、拒收迟到结果并保留静态地图。前端测试覆盖预选次日、首包跨日、断网、乱序和打印 |
 | 共用天气传输，保留三套结果契约 | 补充日温差失败不能让已有实况失效。严格预报需返回具体错误，集合预报可继续使用另一个来源。仅在请求层合并签名与错误识别 |
+
+### 领域边界与发布目录
+
+| 决策 | 为什么这样划分 | 保持的行为 |
+| --- | --- | --- |
+| 在领域入口合并相同规则 | 通用基类需要同时理解会话、令牌和页面错误格式。让事件入口只接收已认证身份，预测入口只整理模型所需字段 | 固定个人和社区两条路由实际传给模型的 12 个字段，保留日照单位、参数优先级和各自响应 |
+| 在请求、应用和任务各自的生命周期内复用数据 | 单次请求的地点映射不需要过期或跨账号失效协议。定时任务显式传入应用即可共享配置，导入派发、缓存与天气同步三个模块不再创建全局应用 | 保留命令行参数、缺少生产配置时的拒绝执行及独立任务调用 |
+| 维护路径解析仅依赖标准库 | 备份脚本不需要导入 Flask、初始化 ORM 或执行环境文件。项目只承诺单行维护配置，变量插值须先由调用方提供展开后的环境值 | 配置歧义返回错误，普通缺库和可选跳过仍可区分。管理员维护显式文件优先。旧库不搬迁 |
 
 ### 重建工程地图
 
