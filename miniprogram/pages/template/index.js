@@ -1,6 +1,16 @@
 const { boundToken } = require('../../utils/binding');
 const { api } = require('../../utils/request');
 
+const emptyTemplate = {
+  message: '',
+  locationText: '',
+  elderName: '',
+  relation: '',
+  tmax: null,
+  tmin: null,
+  trigger: '',
+};
+
 function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }) {
   let address = '你';
   if (relation === '母亲' || relation === '妈妈' || relation === '妈') address = '妈';
@@ -9,7 +19,7 @@ function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }
 
   if (trigger === 'cold') {
     let line1 = `【寒潮提醒】${address}，我看到你那边今天可能比较冷`;
-    if (tmin) line1 += `（最低约 ${tmin}°C）`;
+    if (tmin != null) line1 += `（最低约 ${tmin}°C）`;
     line1 += '。';
     return [
       line1,
@@ -20,7 +30,7 @@ function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }
   }
   if (trigger === 'heat') {
     let line1 = `【高温提醒】${address}，我看到你那边今天可能会很热`;
-    if (tmax) line1 += `（最高约 ${tmax}°C）`;
+    if (tmax != null) line1 += `（最高约 ${tmax}°C）`;
     line1 += '。';
     return [
       line1,
@@ -37,16 +47,11 @@ function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }
 }
 
 Page({
+  requestId: 0,
   data: {
     pairId: null,
     loading: false,
-    message: '',
-    locationText: '',
-    elderName: '',
-    relation: '',
-    tmax: '',
-    tmin: '',
-    trigger: '',
+    ...emptyTemplate,
   },
 
   async onLoad(options) {
@@ -57,36 +62,49 @@ Page({
     }
   },
 
+  onUnload() {
+    this.requestId++;
+  },
+
   async loadTemplate(pairId) {
+    // 刷新后只接受最新请求，防止迟到的响应恢复旧话术。
+    const requestId = ++this.requestId;
     const token = boundToken();
+    this.setData({ ...emptyTemplate, loading: Boolean(token) });
     if (!token) {
       wx.reLaunch({ url: '/pages/bind-token/index' });
       return;
     }
-    this.setData({ loading: true });
     try {
       const elders = await api({ method: 'GET', path: `/mp/api/v1/elders?pair_id=${pairId}`, token });
+      if (this.requestId !== requestId) return;
       const item = (elders || []).find((x) => x.pair_id === pairId);
       if (!item) throw new Error('not_found');
-      const elderName = item.member && item.member.name ? item.member.name : '';
-      const relation = item.member && item.member.relation ? item.member.relation : '';
-      const locationText = item.location_query || item.community_code || '';
-      const tmax = item.today && item.today.temperature_max ? String(item.today.temperature_max) : '';
-      const tmin = item.today && item.today.temperature_min ? String(item.today.temperature_min) : '';
-      const trigger = item.today && item.today.trigger ? item.today.trigger : '';
-      const message = buildMessage({ trigger, elderName, relation, locationText, tmax, tmin });
-      this.setData({ message, locationText, elderName, relation, tmax, tmin, trigger });
+      const member = item.member || {};
+      const template = {
+        elderName: member.name || '',
+        relation: member.relation || '',
+        locationText: item.location_query || item.community_code || '',
+      };
+      const today = item.today;
+      if (today && today.weather_available === true && !today.is_mock) {
+        template.tmax = today.temperature_max;
+        template.tmin = today.temperature_min;
+        template.trigger = today.trigger || '';
+        template.message = buildMessage(template);
+      }
+      this.setData(template);
     } catch (e) {
-      wx.showToast({ title: '加载失败', icon: 'none' });
+      if (this.requestId === requestId) wx.showToast({ title: '加载失败', icon: 'none' });
     } finally {
-      this.setData({ loading: false });
+      if (this.requestId === requestId) this.setData({ loading: false });
     }
   },
 
   async copyMessage() {
     const token = boundToken();
-    const message = this.data.message || '';
-    if (!message) return;
+    const { message, loading, pairId, trigger } = this.data;
+    if (loading || !message) return;
     try {
       await new Promise((resolve, reject) => {
         wx.setClipboardData({
@@ -97,15 +115,15 @@ Page({
       });
       wx.showToast({ title: '已复制', icon: 'success' });
       if (token) {
-        // fire-and-forget
+        // 复制已完成，记录事件无需阻塞页面。
         api({
           method: 'POST',
           path: '/mp/api/v1/events',
           token,
           data: {
             event_type: 'template_copy',
-            pair_id: this.data.pairId,
-            meta: { trigger: this.data.trigger },
+            pair_id: pairId,
+            meta: { trigger },
           },
         }).catch(() => {});
       }

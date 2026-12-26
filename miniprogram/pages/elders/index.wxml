@@ -19,7 +19,10 @@
   </block>
 
   <block wx:if="{{!loading && elders.length === 0}}">
-    <view class="muted" style="text-align:center; padding: 20px;">暂无老人，请先新增或在网页端添加。</view>
+    <view class="muted" style="text-align:center; padding: 20px;">
+      {{page ? '暂无老人，请先新增或在网页端添加。' : '监测对象列表暂未加载。'}}
+    </view>
+    <button wx:if="{{page === 0}}" class="btn-outline" bindtap="loadElders">重新加载</button>
   </block>
 
   <block wx:for="{{elders}}" wx:key="pair_id">
@@ -33,12 +36,13 @@
           <view class="muted" style="margin-top: 4px;">
             地点：{{item.location_query || item.community_code || '-'}}
           </view>
-          <view class="muted" style="margin-top: 4px; font-size: 12px;">
-            Tmax {{item.today.temperature_max || '-'}} · Tmin {{item.today.temperature_min || '-'}}
+          <view wx:if="{{item.today && item.today.weather_available === true && !item.today.is_mock}}" class="muted" style="margin-top: 4px; font-size: 12px;">
+            Tmax {{item.today.temperature_max == null ? '-' : item.today.temperature_max}} · Tmin {{item.today.temperature_min == null ? '-' : item.today.temperature_min}}
           </view>
         </view>
         <view>
-          <view wx:if="{{item.today.trigger === 'heat'}}" style="background:#fee2e2; color:#991b1b; padding:4px 8px; border-radius: 999px; font-size: 12px;">高温</view>
+          <view wx:if="{{!item.today || item.today.weather_available !== true || item.today.is_mock}}" class="muted" style="font-size: 12px;">天气更新中</view>
+          <view wx:elif="{{item.today.trigger === 'heat'}}" style="background:#fee2e2; color:#991b1b; padding:4px 8px; border-radius: 999px; font-size: 12px;">高温</view>
           <view wx:elif="{{item.today.trigger === 'cold'}}" style="background:#dbeafe; color:#1d4ed8; padding:4px 8px; border-radius: 999px; font-size: 12px;">寒潮</view>
           <view wx:else style="background:#f3f4f6; color:#374151; padding:4px 8px; border-radius: 999px; font-size: 12px;">正常</view>
         </view>
