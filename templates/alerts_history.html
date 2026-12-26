@@ -315,7 +315,7 @@
                 <div class="card-body">
                     <h6 class="mb-2">时间趋势（预警/命中/实况超阈）</h6>
                     <div class="ah-chart-wrap">
-                        <canvas id="trendChart"></canvas>
+                        <canvas id="trendChart" data-alert-trend="history"></canvas>
                     </div>
                 </div>
             </div>
@@ -590,62 +590,6 @@ function drawOutcomeChart() {
     });
 }
 
-function drawTrendChart() {
-    const canvas = document.getElementById('trendChart');
-    if (!canvas || !window.Chart) {
-        return;
-    }
-    const payload = chartPayload.trend || {labels: [], alerts: [], hits: [], events: []};
-    const labels = payload.labels || [];
-    new Chart(canvas.getContext('2d'), {
-        type: 'line',
-        data: {
-            labels,
-            datasets: [
-                {
-                    label: '预警数',
-                    data: payload.alerts || [],
-                    borderColor: '#2563eb',
-                    backgroundColor: 'rgba(37, 99, 235, 0.18)',
-                    pointRadius: 1.8,
-                    tension: 0.25
-                },
-                {
-                    label: '命中预警',
-                    data: payload.hits || [],
-                    borderColor: '#16a34a',
-                    backgroundColor: 'rgba(22, 163, 74, 0.18)',
-                    pointRadius: 1.8,
-                    tension: 0.25
-                },
-                {
-                    label: '实况超阈值事件',
-                    data: payload.events || [],
-                    borderColor: '#dc2626',
-                    backgroundColor: 'rgba(220, 38, 38, 0.18)',
-                    pointRadius: 1.8,
-                    tension: 0.25
-                }
-            ]
-        },
-        options: {
-            maintainAspectRatio: false,
-            responsive: true,
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    ticks: { precision: 0 }
-                },
-                x: {
-                    ticks: {
-                        maxTicksLimit: 16
-                    }
-                }
-            }
-        }
-    });
-}
-
 function bindDetailPanel() {
     const refs = {
         time: document.getElementById('detailTime'),
@@ -700,8 +644,8 @@ function bindDetailPanel() {
 
 document.addEventListener('DOMContentLoaded', function() {
     drawOutcomeChart();
-    drawTrendChart();
     bindDetailPanel();
 });
 </script>
+<script src="{{ url_for('static', filename='js/alert-trend.js') }}"></script>
 {% endblock %}

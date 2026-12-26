@@ -438,7 +438,7 @@
                 <div class="card-body">
                     <h6 class="mb-2">时间趋势（预警/命中/事件）</h6>
                     <div class="aa-chart-wrap">
-                        <canvas id="trendChart"></canvas>
+                        <canvas id="trendChart" data-alert-trend="accuracy"></canvas>
                     </div>
                 </div>
             </div>
@@ -851,68 +851,6 @@ function drawLeadChart() {
     });
 }
 
-function drawTrendChart() {
-    const canvas = document.getElementById('trendChart');
-    if (!canvas || !window.Chart) {
-        return;
-    }
-    const payload = chartPayload.trend || {labels: [], alerts: [], hits: [], events: [], warned_events: []};
-
-    new Chart(canvas.getContext('2d'), {
-        type: 'line',
-        data: {
-            labels: payload.labels || [],
-            datasets: [
-                {
-                    label: '可核验预警',
-                    data: payload.alerts || [],
-                    borderColor: '#2563eb',
-                    backgroundColor: 'rgba(37, 99, 235, 0.10)',
-                    tension: 0.25,
-                    pointRadius: 1.8
-                },
-                {
-                    label: '命中预警',
-                    data: payload.hits || [],
-                    borderColor: '#16a34a',
-                    backgroundColor: 'rgba(22, 163, 74, 0.10)',
-                    tension: 0.25,
-                    pointRadius: 1.8
-                },
-                {
-                    label: '观测事件',
-                    data: payload.events || [],
-                    borderColor: '#dc2626',
-                    backgroundColor: 'rgba(220, 38, 38, 0.10)',
-                    tension: 0.25,
-                    pointRadius: 1.8
-                },
-                {
-                    label: '被覆盖事件',
-                    data: payload.warned_events || [],
-                    borderColor: '#f59e0b',
-                    backgroundColor: 'rgba(245, 158, 11, 0.10)',
-                    tension: 0.25,
-                    pointRadius: 1.8
-                }
-            ]
-        },
-        options: {
-            maintainAspectRatio: false,
-            responsive: true,
-            scales: {
-                y: {
-                    beginAtZero: true,
-                    ticks: {precision: 0}
-                },
-                x: {
-                    ticks: {maxTicksLimit: 16}
-                }
-            }
-        }
-    });
-}
-
 function drawWeeklyCalibrationChart() {
     const canvas = document.getElementById('weeklyCalibrationChart');
     if (!canvas || !window.Chart) {
@@ -978,8 +916,8 @@ document.addEventListener('DOMContentLoaded', function() {
     drawReliabilityChart();
     drawSensitivityChart();
     drawLeadChart();
-    drawTrendChart();
     drawWeeklyCalibrationChart();
 });
 </script>
+<script src="{{ url_for('static', filename='js/alert-trend.js') }}"></script>
 {% endblock %}
