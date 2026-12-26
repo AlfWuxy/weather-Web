@@ -306,15 +306,229 @@ async function desktopMenu(page, width, height) {
     await panel.locator('a[href="/cooling"]').click();
 }
 
-async function questionDialog(page) {
-    // 只验证开关和回焦，不提交问题。
-    const button = page.locator('#openAiChat');
-    await button.click();
-    await page.locator('#ai-chat-window[aria-hidden="false"]').waitFor();
-    await page.waitForFunction(() => document.querySelector('#ai-chat-window').contains(document.activeElement));
+async function desktopNavigationDetails(page) {
+    await page.clock.install();
+    await visit(page, '/profile');
+    const root = page.locator('#appMoreMenu');
+    const trigger = page.locator('[data-nav-more-trigger="desktop"]');
+    const first = page.locator('#appMegaMenu a').first();
+    const away = page.locator('.navbar-brand');
+    const field = page.locator('#email');
+    const state = open => page.waitForFunction(open => {
+        const menu = document.getElementById('appMoreMenu');
+        return menu.classList.contains('is-open') === open &&
+            menu.querySelector('button').getAttribute('aria-expanded') === String(open) &&
+            document.getElementById('appMegaMenu').getAttribute('aria-hidden') === String(!open);
+    }, open);
+    await field.focus();
+    assert.equal(await pressEscape(page), false);
+    await waitForFocus(page, '#email');
+    await away.hover();
+    await trigger.hover();
+    await state(true);
+    // 同一轮事件内离开再进入，推进浏览器时钟，能观测旧关闭定时器是否真的被撤销。
+    await root.evaluate(el => {
+        el.dispatchEvent(new MouseEvent('mouseleave'));
+        el.dispatchEvent(new MouseEvent('mouseenter'));
+    });
+    await page.clock.fastForward(500);
+    await state(true);
+    await away.hover();
+    await page.clock.fastForward(500);
+    await state(false);
+
+    await trigger.click();
+    await away.hover();
+    await page.clock.fastForward(500);
+    await root.dispatchEvent('pointerdown');
+    await state(true);
+    await page.mouse.click(1, 1);
+    await state(false);
+    await trigger.click();
+    await state(true);
+    await trigger.click();
+    await state(false);
+
+    await field.focus();
+    await away.hover();
+    await trigger.hover();
+    assert.equal(await pressEscape(page), false);
+    await state(false);
+    await waitForFocus(page, '#email');
+    await away.hover();
+    await trigger.hover();
+    await first.focus();
+    await away.hover();
+    await page.clock.fastForward(500);
+    await state(true);
+    assert.equal(await pressEscape(page), true);
+    await waitForFocus(page, '[data-nav-more-trigger="desktop"]');
+
+    await trigger.press('Enter');
+    await first.focus();
+    // 平台的 Tab 顺序不同，单独验证补查时焦点仍在真实链接上的分支。
+    await first.dispatchEvent('keydown', { key: 'Tab' });
+    await page.clock.fastForward(1);
+    await state(true);
+    await first.evaluate(el => el.blur());
+    await page.clock.fastForward(500);
+    await state(true);
+    await first.focus();
+    await field.focus();
+    await state(false);
+    await trigger.press('Enter');
+    // 模拟浏览器未给出新焦点：原生 blur 只产生 relatedTarget 为空的 focusout。
+    await first.evaluate(el => el.addEventListener('keydown', event => {
+        if (event.key === 'Tab') { event.preventDefault(); el.blur(); }
+    }, { once: true }));
+    await first.press('Tab');
+    await page.clock.fastForward(1);
+    await state(false);
+
+    const size = page.viewportSize();
+    await trigger.press('Enter');
+    for (const height of [size.height, 380]) {
+        await page.setViewportSize({ width: size.width, height });
+        await page.waitForFunction(() => {
+            const room = innerHeight - document.querySelector('.navbar').getBoundingClientRect().bottom - 24;
+            return Math.abs(parseFloat(document.getElementById('appMegaMenu').style.getPropertyValue('--app-menu-room')) - room) < 1;
+        });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await state(false);
+    await page.setViewportSize(size);
+    await trigger.press('Enter');
+    await state(true);
+    await trigger.press('Escape');
+}
+
+async function navigationPreferences(page) {
+    const size = page.viewportSize();
+    const synced = enabled => page.waitForFunction(enabled => {
+        const toggles = [...document.querySelectorAll('[data-elder-mode]')];
+        return toggles.length === 2 && toggles.every(input => input.checked === enabled) &&
+            document.body.classList.contains('elder-mode') === enabled;
+    }, enabled);
+    await setLargeText(page, false, true);
+    await page.reload();
+    await synced(true);
+    assert.equal(await page.evaluate(() => localStorage.getItem('elderMode')), '1');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setLargeText(page, true, false);
+    await synced(false);
+    assert.equal(await page.evaluate(() => localStorage.getItem('elderMode')), null);
+    await page.setViewportSize(size);
+    await setLargeText(page, false, true);
+    // 只在设置页拒绝该偏好的读写；随后匿名页面仍应恢复此前真实保存的值。
+    await page.addInitScript(() => {
+        if (location.pathname !== '/profile') return;
+        for (const method of ['getItem', 'setItem', 'removeItem']) {
+            const original = Storage.prototype[method];
+            Storage.prototype[method] = function (key, ...args) {
+                if (key === 'elderMode') throw new DOMException('存储已禁用', 'SecurityError');
+                return original.call(this, key, ...args);
+            };
+        }
+    });
+    await page.reload();
+    await synced(false);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setLargeText(page, true, true);
+    await synced(true);
+    await page.setViewportSize(size);
+    await setLargeText(page, false, false);
+    await synced(false);
+    await page.context().clearCookies();
+    await visit(page, '/login');
+    assert.equal(await page.locator('[data-elder-mode]').count(), 0);
+    assert.ok(await page.locator('body.elder-mode').count(), '未登录时应恢复保存的大字设置');
+    await anonymousChat(page);
+}
+
+async function waitForFocus(page, selector) {
+    await page.waitForFunction(selector => document.activeElement?.matches(selector), selector);
+}
+
+async function pressEscape(page) {
+    await page.evaluate(() => document.addEventListener('keydown', event => {
+        window.qaEscapeHandled = event.defaultPrevented;
+    }, { once: true }));
     await page.keyboard.press('Escape');
-    await page.waitForFunction(() => document.activeElement === document.querySelector('#openAiChat'));
+    return page.evaluate(() => window.qaEscapeHandled);
+}
+
+async function questionDialog(page, width) {
+    const opener = page.locator('#openAiChat');
+    const toggle = page.locator('.ai-chat-toggle');
+    const close = page.locator('.ai-chat-close');
+    const input = page.locator('#ai-chat-input');
+    const dialog = page.locator('#ai-chat-window');
+    // 在同一文档加载真正的脚本两次，记录真实点击冒泡和每一次持久化开关。
+    await page.evaluate(() => {
+        window.qaChatWrites = [];
+        window.qaChatClicks = 0;
+        document.addEventListener('click', () => window.qaChatClicks++);
+        const save = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+            if (key === 'ai_chat_open') window.qaChatWrites.push(value);
+            return save.call(this, key, value);
+        };
+    });
+    const script = page.locator('script[src*="/js/ai-floating-chat.js"]');
+    assert.equal(await script.count(), 1, '共用浮窗脚本应由模板加载一次');
+    await page.addScriptTag({ url: await script.getAttribute('src') });
+    await toggle.click();
+    await waitForFocus(page, '#ai-chat-input');
+    await close.click();
+    await waitForFocus(page, '.ai-chat-toggle');
+    await opener.locator('i').click();
+    await waitForFocus(page, '#ai-chat-input');
+    assert.equal(await dialog.getAttribute('aria-hidden'), 'false');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await pressEscape(page), true);
+    await waitForFocus(page, '#openAiChat');
+    const clicks = await page.evaluate(() => window.qaChatClicks);
+    await opener.press('Enter');
+    await waitForFocus(page, '#ai-chat-input');
+    await input.click();
+    assert.equal(await dialog.getAttribute('aria-hidden'), 'false');
+    if (width < 768) {
+        // 手机浮窗占满屏幕，用底层页面发出的冒泡点击验证外部事件不会关闭它。
+        await page.locator('main').dispatchEvent('click');
+        assert.equal(await dialog.getAttribute('aria-hidden'), 'false');
+        assert.equal(await page.evaluate(() => window.qaChatClicks), clicks + 3);
+        await close.click();
+        await waitForFocus(page, '#openAiChat');
+    } else {
+        const outside = page.locator('[data-nav-more-trigger="desktop"]');
+        await outside.focus();
+        await outside.press('Enter');
+        await waitForFocus(page, '[data-nav-more-trigger="desktop"]');
+        assert.equal(await page.evaluate(() => window.qaChatClicks), clicks + 3);
+    }
+    assert.equal(await dialog.getAttribute('aria-hidden'), 'true');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.deepEqual(await page.evaluate(() => window.qaChatWrites), ['1', '0', '1', '0', '1', '0']);
+}
+
+async function anonymousChat(page) {
+    assert.ok(await page.locator('#ai-chat-input').isDisabled());
+    await page.locator('.ai-chat-toggle').click();
+    await waitForFocus(page, '.ai-chat-close');
+    await page.locator('.ai-chat-close').click();
+    await waitForFocus(page, '.ai-chat-toggle');
+    const user = 'form[action="/login"] input[name="username"]';
+    await page.locator(user).focus();
+    await page.evaluate(() => window.AIChat.open());
+    await waitForFocus(page, '.ai-chat-close');
+    await page.locator(user).click();
+    await waitForFocus(page, user);
     assert.equal(await page.locator('#ai-chat-window').getAttribute('aria-hidden'), 'true');
+    await page.evaluate(() => window.AIChat.open());
+    assert.equal(await page.evaluate(() => localStorage.getItem('ai_chat_open')), '1');
+    await page.evaluate(() => window.AIChat.close());
+    await waitForFocus(page, user);
+    assert.equal(await page.evaluate(() => localStorage.getItem('ai_chat_open')), '0');
 }
 
 async function chatPosition(page) {
@@ -524,7 +738,7 @@ async function inspect(browser, engine, width, height) {
                     await layout(page, width);
                     if (role === 'user' && path === '/dashboard') await missingForecast(page);
                     if (path === dashboardSample) await dashboardDetails(page, width);
-                    if (path === '/ai-qa') await questionDialog(page);
+                    if (path === '/ai-qa') await questionDialog(page, width);
                     if (path === '/ai-qa' && width === 1440) await chatPosition(page);
                     if (path === '/ai-qa' && width === 390) await chatEdgeGesture(page);
                     if (path === '/caregiver') await careFeedback(page);
@@ -539,6 +753,10 @@ async function inspect(browser, engine, width, height) {
                 await footerAccess(page, width < 992, touch);
             });
         }
+        if (width === 1440) await check('桌面悬停、焦点、字号存储与匿名问答', async () => {
+            await desktopNavigationDetails(page);
+            await navigationPreferences(page);
+        });
     } finally {
         await context.close();
     }

@@ -50,7 +50,7 @@
 | 已迁移的调用方 | 复现与防回归 |
 | --- | --- |
 | WSGI、开发服务器和数据库配置 | `test_app_entrypoint.py` 对照导入、直接启动和独立调用。`test_comprehensive_fixes.py` 验证先检查生产必需配置、单次解析数据库 URI 和驱动切换 |
-| 首页导航、老人页、问答和照护回执 | 对照 2026-09-08 响应式版本保留的页面行为，按当前模板复核。Bootstrap Icons 样式与图标字体改为本地读取。`test_navigation.js`、`test_ai_chat_toggle.js` 和 `test_pair_feedback.js` 覆盖回焦、重复加载、存储拒绝与失败重试。完整浏览器验收见贡献指南 |
+| 首页导航、老人页、问答和照护回执 | 对照 2026-09-08 响应式版本保留的页面行为，按当前模板复核。Bootstrap Icons 样式与图标字体改为本地读取。`scripts/check_responsive_ui.cjs` 用三款浏览器覆盖回焦、重复加载、存储拒绝和浮窗拖动后的首次手机点按；`test_pair_feedback.js` 覆盖回执失败重试。完整浏览器验收见贡献指南 |
 | 主页按视图选取数据 | `test_dashboard_view_work.py` 记录评估查询次数及预警、用药触发。老人页保留当日热风险与行动建议，跳过七日请求、七日健康预测与家庭指标，普通页保留趋势。删除两页都不消费的通知查询和用药展示字典 |
 | 历史分析、热图和分层读取 | `test_analysis_visit_reads.py` 检查投影、日期与批读，`test_analysis_history_weather.py` 分开真实零值、缺测和日均样本数 |
 | 两个天气源、缓存与工作台 | 删除通用逐日预报的随机回退和缓存模拟写入开关。`test_weather_provider_numbers.py` 锁定缺列、倒置、跨午夜和旧均温。`test_key_paths.py`、`test_weather_cache_storage.py` 核验来源、过期、回滚与空结果 |
