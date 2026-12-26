@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """Health profile helpers."""
-import json
 import logging
+import operator
 import re
+from collections.abc import Mapping
 
 from utils.parsers import (
     parse_int,
     parse_float,
+    parse_finite_number,
     safe_json_loads,
     compact_dict,
     json_or_none
@@ -14,6 +16,37 @@ from utils.parsers import (
 from utils.validators import sanitize_input
 
 logger = logging.getLogger(__name__)
+
+_WEATHER_TRIGGER_RULES = {
+    'high_temp': ('temperature', operator.ge, '高温≥{}°C'),
+    'low_temp': ('temperature', operator.le, '低温≤{}°C'),
+    'high_humidity': ('humidity', operator.ge, '高湿度≥{}%'),
+    'high_aqi': ('aqi', operator.ge, 'AQI≥{}'),
+}
+
+
+def _valid_weather_thresholds(source, prefix=''):
+    """按展示顺序给出已知阈值的原值和比较数值。"""
+    if isinstance(source, (str, bytes, bytearray)):
+        source = safe_json_loads(source, {})
+    if not isinstance(source, Mapping):
+        return
+    for key in _WEATHER_TRIGGER_RULES:
+        raw = source.get(prefix + key)
+        number = parse_finite_number(raw)
+        if number is not None:
+            yield key, raw, number
+
+
+def numeric_weather_thresholds(source, *, prefix=''):
+    """表单持久化与风险评分使用有限数值。"""
+    return {key: number for key, _, number in _valid_weather_thresholds(source, prefix)}
+
+
+def read_weather_thresholds(stored):
+    """页面沿用有效阈值原有的数字格式。"""
+    return {key: raw for key, raw, _ in _valid_weather_thresholds(stored)}
+
 
 def _parse_chronic_diseases_from_form(form):
     """解析慢病列表（含自由输入）"""
@@ -49,14 +82,6 @@ def _build_member_profile_form_payload(form):
     if weight is not None:
         metrics['weight'] = weight
 
-    thresholds = {
-        'high_temp': parse_float(form.get('threshold_high_temp')),
-        'low_temp': parse_float(form.get('threshold_low_temp')),
-        'high_humidity': parse_float(form.get('threshold_high_humidity')),
-        'high_aqi': parse_float(form.get('threshold_high_aqi'))
-    }
-    thresholds = compact_dict(thresholds)
-
     contact_prefs = {
         'channels': form.getlist('notify_channels'),
         'frequency': sanitize_input(form.get('notify_frequency'), max_length=20),
@@ -76,7 +101,7 @@ def _build_member_profile_form_payload(form):
         'medications': medications,
         'metrics': json_or_none(metrics),
         'risk_tags': json_or_none(risk_tags),
-        'weather_thresholds': json_or_none(thresholds),
+        'weather_thresholds': json_or_none(numeric_weather_thresholds(form, prefix='threshold_')),
         'contact_prefs': json_or_none(contact_prefs),
         'privacy_level': sanitize_input(form.get('privacy_level'), max_length=20) or 'family',
         'share_with_doctor': form.get('share_with_doctor') == 'on',
@@ -86,63 +111,30 @@ def _build_member_profile_form_payload(form):
     }
 
 
-def reminder_triggered(reminder, weather):
-    """判断提醒是否触发"""
-    if not weather or not reminder.weather_triggers:
-        return False, None
-    try:
-        triggers = json.loads(reminder.weather_triggers)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return False, None
-
+def _weather_trigger_reasons(stored, weather):
+    if not weather:
+        return []
     reasons = []
-    temp = weather.temperature or 0
-    humidity = weather.humidity or 0
-    aqi = weather.aqi or 0
+    observations = {}
+    for key, raw, threshold in _valid_weather_thresholds(stored):
+        field, meets_threshold, reason = _WEATHER_TRIGGER_RULES[key]
+        if field not in observations:
+            observations[field] = parse_finite_number(getattr(weather, field, None))
+        observed = observations[field]
+        if observed is not None and meets_threshold(observed, threshold):
+            reasons.append(reason.format(raw))
+    return reasons
 
-    high_temp = triggers.get('high_temp')
-    low_temp = triggers.get('low_temp')
-    high_humidity = triggers.get('high_humidity')
-    high_aqi = triggers.get('high_aqi')
 
-    if high_temp is not None and temp >= high_temp:
-        reasons.append(f"高温≥{high_temp}°C")
-    if low_temp is not None and temp <= low_temp:
-        reasons.append(f"低温≤{low_temp}°C")
-    if high_humidity is not None and humidity >= high_humidity:
-        reasons.append(f"高湿度≥{high_humidity}%")
-    if high_aqi is not None and aqi >= high_aqi:
-        reasons.append(f"AQI≥{high_aqi}")
-
-    return bool(reasons), '、'.join(reasons) if reasons else None
+def reminder_triggered(reminder, weather):
+    """判断用药提醒是否触发，并合并原因。"""
+    reasons = _weather_trigger_reasons(getattr(reminder, 'weather_triggers', None), weather)
+    return bool(reasons), '、'.join(reasons) or None
 
 
 def member_weather_triggered(profile, weather):
-    """判断成员天气触发"""
-    if not weather or not profile or not profile.weather_thresholds:
-        return []
-    thresholds = safe_json_loads(profile.weather_thresholds, {})
-    if not thresholds:
-        return []
-    reasons = []
-    temp = getattr(weather, 'temperature', None) or 0
-    humidity = getattr(weather, 'humidity', None) or 0
-    aqi = getattr(weather, 'aqi', None) or 0
-
-    high_temp = thresholds.get('high_temp')
-    low_temp = thresholds.get('low_temp')
-    high_humidity = thresholds.get('high_humidity')
-    high_aqi = thresholds.get('high_aqi')
-
-    if high_temp is not None and temp >= high_temp:
-        reasons.append(f"高温≥{high_temp}°C")
-    if low_temp is not None and temp <= low_temp:
-        reasons.append(f"低温≤{low_temp}°C")
-    if high_humidity is not None and humidity >= high_humidity:
-        reasons.append(f"高湿度≥{high_humidity}%")
-    if high_aqi is not None and aqi >= high_aqi:
-        reasons.append(f"AQI≥{high_aqi}")
-    return reasons
+    """按展示顺序返回成员天气提醒。"""
+    return _weather_trigger_reasons(getattr(profile, 'weather_thresholds', None), weather)
 
 
 def compute_member_risk(member, profile):
@@ -174,7 +166,7 @@ def compute_member_risk(member, profile):
     if profile:
         risk_tags = safe_json_loads(profile.risk_tags, [])
         metrics = safe_json_loads(profile.metrics, {})
-        thresholds = safe_json_loads(profile.weather_thresholds, {})
+        thresholds = numeric_weather_thresholds(profile.weather_thresholds)
 
     if risk_tags:
         score += min(20, 5 * len(risk_tags))
@@ -210,13 +202,14 @@ def compute_member_risk(member, profile):
         except (TypeError, ValueError) as exc:
             logger.debug("Invalid heart rate format: %s", exc)
 
-    if thresholds:
-        if thresholds.get('high_temp') is not None and thresholds.get('high_temp') <= 32:
-            score += 6
-            reasons.append('高温敏感')
-        if thresholds.get('low_temp') is not None and thresholds.get('low_temp') >= 5:
-            score += 6
-            reasons.append('低温敏感')
+    high_temp = thresholds.get('high_temp')
+    low_temp = thresholds.get('low_temp')
+    if high_temp is not None and high_temp <= 32:
+        score += 6
+        reasons.append('高温敏感')
+    if low_temp is not None and low_temp >= 5:
+        score += 6
+        reasons.append('低温敏感')
 
     score = max(0, min(100, score))
     if score >= 70:
@@ -250,7 +243,7 @@ def compute_profile_completion(member, profile):
         metrics = safe_json_loads(profile.metrics, {})
         fields.append(bool(metrics))
         fields.append(bool(safe_json_loads(profile.risk_tags, [])))
-        fields.append(bool(safe_json_loads(profile.weather_thresholds, {})))
+        fields.append(bool(read_weather_thresholds(profile.weather_thresholds)))
         contact = safe_json_loads(profile.contact_prefs, {})
         fields.append(bool(contact))
     total = len(fields)
@@ -280,7 +273,7 @@ def profile_to_context(profile):
         'medications': profile.medications or '',
         'metrics': safe_json_loads(profile.metrics, {}),
         'risk_tags': safe_json_loads(profile.risk_tags, []),
-        'weather_thresholds': safe_json_loads(profile.weather_thresholds, {}),
+        'weather_thresholds': read_weather_thresholds(profile.weather_thresholds),
         'contact_prefs': safe_json_loads(profile.contact_prefs, {}),
         'privacy_level': profile.privacy_level or 'family',
         'share_with_doctor': bool(profile.share_with_doctor),

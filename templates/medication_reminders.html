@@ -113,12 +113,12 @@
                                         {% endif %}
                                     </td>
                                     <td>
-                                        {% if reminder.weather_triggers %}
-                                            {% set triggers = reminder.weather_triggers|from_json %}
-                                            {% if triggers.high_temp %}高温≥{{ triggers.high_temp }}°C {% endif %}
-                                            {% if triggers.low_temp %}低温≤{{ triggers.low_temp }}°C {% endif %}
-                                            {% if triggers.high_humidity %}湿度≥{{ triggers.high_humidity }}% {% endif %}
-                                            {% if triggers.high_aqi %}AQI≥{{ triggers.high_aqi }}{% endif %}
+                                        {% set triggers = reminder_thresholds[reminder.id] %}
+                                        {% if triggers %}
+                                            {% if 'high_temp' in triggers %}高温≥{{ triggers.high_temp }}°C {% endif %}
+                                            {% if 'low_temp' in triggers %}低温≤{{ triggers.low_temp }}°C {% endif %}
+                                            {% if 'high_humidity' in triggers %}湿度≥{{ triggers.high_humidity }}% {% endif %}
+                                            {% if 'high_aqi' in triggers %}AQI≥{{ triggers.high_aqi }}{% endif %}
                                         {% else %}
                                             -
                                         {% endif %}

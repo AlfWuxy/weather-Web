@@ -16,13 +16,15 @@ from core.health_profiles import (
     compute_member_risk,
     compute_profile_completion,
     member_weather_triggered,
-    profile_to_context
+    numeric_weather_thresholds,
+    profile_to_context,
+    read_weather_thresholds,
 )
 from core.time_utils import today_local
 from core.usage import log_usage_event
 from core.weather import ensure_user_location_valid, get_weather_with_cache, is_qweather_online_weather
 from core.db_models import FamilyMember, FamilyMemberProfile, HealthDiary, MedicationReminder, WeatherData
-from utils.parsers import parse_int, parse_date, parse_float, safe_json_loads
+from utils.parsers import json_or_none, parse_int, parse_date, safe_json_loads
 from utils.validators import sanitize_input, validate_gender
 
 logger = logging.getLogger(__name__)
@@ -470,13 +472,6 @@ def medication_reminders():
                 flash('无效的家庭成员', 'error')
                 return redirect(url_for('health.medication_reminders'))
 
-        triggers = {}
-        triggers['high_temp'] = parse_float(request.form.get('high_temp'))
-        triggers['low_temp'] = parse_float(request.form.get('low_temp'))
-        triggers['high_humidity'] = parse_float(request.form.get('high_humidity'))
-        triggers['high_aqi'] = parse_float(request.form.get('high_aqi'))
-        triggers = {k: v for k, v in triggers.items() if v is not None}
-
         reminder = MedicationReminder(
             user_id=current_user.id,
             member_id=member_id,
@@ -484,7 +479,7 @@ def medication_reminders():
             dosage=dosage,
             frequency=frequency,
             time_of_day=time_of_day,
-            weather_triggers=json.dumps(triggers, ensure_ascii=False) if triggers else None
+            weather_triggers=json_or_none(numeric_weather_thresholds(request.form))
         )
         db.session.add(reminder)
         db.session.commit()
@@ -497,7 +492,11 @@ def medication_reminders():
     members = FamilyMember.query.filter_by(user_id=current_user.id).order_by(FamilyMember.created_at.desc()).all()
     member_map = {m.id: m for m in members}
 
-    return render_template('medication_reminders.html', reminders=reminders, members=members, member_map=member_map)
+    reminder_thresholds = {r.id: read_weather_thresholds(r.weather_triggers) for r in reminders}
+    return render_template(
+        'medication_reminders.html', reminders=reminders, members=members,
+        member_map=member_map, reminder_thresholds=reminder_thresholds,
+    )
 
 
 @bp.route('/medication-reminders/<int:reminder_id>/delete', methods=['POST'], endpoint='medication_reminder_delete')
