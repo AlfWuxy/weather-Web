@@ -115,12 +115,15 @@ python -m pytest -q tests/test_architecture.py
 ```bash
 python -m pip install -r requirements-dev.txt
 redis-server --version
+python3 scripts/repo_lint.py --ci
 python -m ruff check .
 python -m mypy
 python -m pytest -q -rs -W error::DeprecationWarning -W ignore::DeprecationWarning:flask_login.login_manager
 python -m pytest -q -m "manual and not network"
 node --test tests/test_*.js
 ```
+
+`repo_lint.py --ci` 使用 Git 和 Python 标准库检查已跟踪文件及未被 Git 忽略的未跟踪文件。路径规则在各层拦截 `.env` 和 `.env.*`，允许文件名恰为 `.env.example` 的模板。检查逐层打开仓库内的常规文件，遇到符号链接会中止验收。每个文件限 10 MiB，凭据特征检查沿用 `tests/` 和 `.github/workflows/ci.yml` 两处例外。检查失败时只显示问题类型与经过转义的相对文件名。Git 枚举或文件读取失败也会中止验收。
 
 静态检查范围由 `pyproject.toml` 定义。全仓检查未定义名称、未使用导入、局部变量先用后赋及可变默认参数。兼容入口用同名导出或 `__all__` 声明。仅为注册而导入的模块在对应行说明用途。照护、预警核验、社区及预报统计、GIS 网格、天气判定与数值解析等模块还检查类型。新增跨端规则应同步修改对应的契约测试和架构地图。重大取舍在现有架构决策表记下备选方案、取舍理由和可重跑的验证。
 
