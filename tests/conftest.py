@@ -179,9 +179,12 @@ def admin_client(client, db_session):
 
 
 @pytest.fixture
-def isolated_redis_client(tmp_path):
+def isolated_redis_client():
+    import os
     import shutil
+    import socket
     import subprocess
+    import tempfile
     import time
 
     binary = shutil.which('redis-server')
@@ -189,23 +192,30 @@ def isolated_redis_client(tmp_path):
         pytest.skip('未安装 redis-server，真实 Redis 原子脚本需在有该工具的环境执行')
     redis = pytest.importorskip('redis')
     # 仅启动本用例专用进程，不读取宿主配置，也不监听 TCP 或写入持久化文件。
-    socket_path = str(tmp_path / 'redis.sock')
-    process = subprocess.Popen([
-        binary, '--port', '0', '--save', '', '--appendonly', 'no',
-        '--unixsocket', socket_path, '--unixsocketperm', '700',
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    client = redis.Redis(unix_socket_path=socket_path, decode_responses=True, socket_timeout=1)
-    try:
-        for _ in range(100):
-            try:
-                if client.ping():
-                    break
-            except redis.RedisError:
+    # macOS 的套接字路径上限较短，不能附加 pytest 用例名。
+    with tempfile.TemporaryDirectory(prefix='r-') as directory:
+        socket_path = os.path.join(directory, 'redis.sock')
+        process = subprocess.Popen([
+            binary, '--port', '0', '--save', '', '--appendonly', 'no',
+            '--unixsocket', socket_path, '--unixsocketperm', '700',
+        ], cwd=directory, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                if process.poll() is not None:
+                    pytest.fail(f'测试专用 Redis 提前退出，退出码 {process.returncode}')
+                # 先用可确定关闭的探针等待监听，避免客户端在连接失败时遗留套接字。
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(1)
+                    if probe.connect_ex(socket_path) == 0:
+                        probe.sendall(b'PING\r\n')
+                        with probe.makefile('rb') as response:
+                            assert response.readline(32) == b'+PONG\r\n'
+                        break
                 time.sleep(0.02)
-        else:
-            pytest.fail('测试专用 Redis 未就绪')
-        yield client
-    finally:
-        client.close()
-        process.terminate()
-        process.wait(timeout=5)
+            else:
+                pytest.fail('测试专用 Redis 未就绪')
+            with redis.Redis(unix_socket_path=socket_path, decode_responses=True, socket_timeout=1) as client:
+                yield client
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
