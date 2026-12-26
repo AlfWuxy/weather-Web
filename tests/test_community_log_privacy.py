@@ -54,27 +54,46 @@ def test_profile_read_failure_keeps_empty_response_and_sql_out_of_logs(
 
 
 @pytest.fixture
-def cache_client(monkeypatch):
-    from services.community_risk_cache import redis_cache
-
+def cache_client(app):
     client = Mock()
     client.get.return_value = None
-    monkeypatch.setattr(redis_cache, 'get_client', lambda: client)
+    app.extensions['redis_client'] = client
     return client
 
 
-def test_cache_lock_failure_retains_local_hit_without_logging_connection(
-        app, cache_client, caplog):
-    from services.community_risk_cache import get_or_build_community_risk_result
+@pytest.mark.parametrize('build_fails', [False, True], ids=['temporary-result', 'calculation-error'])
+def test_lock_timeout_does_not_hide_another_workers_result(
+        app, isolated_redis_client, monkeypatch, caplog, build_fails):
+    from redis.exceptions import TimeoutError
+    from services.community_risk_cache import _build_cache_key, get_or_build_community_risk_result
 
-    cache_client.set.side_effect = OSError(f'redis://cache.invalid/?route={PRIVATE}')
-    build = Mock(return_value={'rankings': []})
+    client = app.extensions['redis_client'] = isolated_redis_client
+    key = _build_cache_key({})
+
+    def timeout_after_other_worker_publishes(lock, token, *, nx, ex):
+        assert lock == key + ':lock' and nx and ex > 0
+        client.setex(lock, 120, 'other-owner')
+        client.setex(key, 120, '{"source":"winner"}')
+        raise TimeoutError(f'redis://cache.invalid/?route={PRIVATE}')
+
+    acquire = Mock(side_effect=timeout_after_other_worker_publishes)
+    monkeypatch.setattr(client, 'set', acquire)
+    monkeypatch.setattr(client, 'eval', Mock(wraps=client.eval))
+    build = Mock(return_value={'source': 'temporary'})
     with app.app_context():
-        assert get_or_build_community_risk_result({}, build) == ({'rankings': []}, False)
-        assert get_or_build_community_risk_result({}, build) == ({'rankings': []}, True)
+        if build_fails:
+            build.side_effect = RuntimeError('synthetic-calculation-failure')
+            with pytest.raises(RuntimeError) as raised:
+                get_or_build_community_risk_result({}, build)
+            assert raised.value is build.side_effect and raised.value.__context__ is None
+        else:
+            assert get_or_build_community_risk_result({}, build) == ({'source': 'temporary'}, False)
+        assert get_or_build_community_risk_result({}, build) == ({'source': 'winner'}, True)
     build.assert_called_once_with()
-    cache_client.eval.assert_not_called()
-    _check_log(caplog, '社区风险缓存加锁失败', logging.WARNING, 'OSError')
+    acquire.assert_called_once()
+    client.eval.assert_not_called()
+    assert client.get(key) == '{"source":"winner"}' and client.get(key + ':lock') == 'other-owner'
+    _check_log(caplog, '社区风险缓存加锁失败', logging.WARNING, 'TimeoutError')
 
 
 def test_unconfirmed_cache_publish_returns_result_and_allows_retry(

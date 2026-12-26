@@ -351,6 +351,87 @@ def shared_result_cache(app, isolated_redis_client):
         yield isolated_redis_client, cache._build_cache_key(params), partial(cache.get_or_build_community_risk_result, params)
 
 
+@pytest.mark.parametrize(('failure', 'reads', 'locks', 'waits'), [
+    ('first_read', 1, 0, 0), ('wait_read', 2, 1, 1), ('other_reader', 1, 1, 1),
+])
+def test_disconnect_stops_polling_and_preserves_the_lease(
+        shared_result_cache, monkeypatch, caplog, failure, reads, locks, waits):
+    from types import SimpleNamespace
+    from unittest.mock import Mock, call
+    from services import community_risk_cache as cache
+
+    client, key, get_or_build = shared_result_cache
+    client.setex(key + ':lock', 120, 'other-owner')
+    client.setex(key, 120, 'damaged')
+    original_get = client.get
+    now = [1000.0]
+
+    def get(name):
+        if name == 'other-reader' or failure == 'first_read' or (failure == 'wait_read' and now[0] > 1000):
+            raise TimeoutError('synthetic-private-cache-url')
+        return original_get(name)
+
+    def advance(seconds):
+        if failure == 'other_reader' and now[0] == 1000:
+            # 等待期间另一请求的读取失败，当前等待者也应遵守同一冷却。
+            cache.redis_cache.read_json(client, 'other-reader')
+        now[0] += seconds
+
+    clock = SimpleNamespace(time=lambda: now[0], sleep=Mock(side_effect=advance))
+    monkeypatch.setattr(cache, 'time', clock)
+    monkeypatch.setattr(cache.redis_cache, 'time', clock)
+    monkeypatch.setattr(client, 'get', Mock(side_effect=get))
+    monkeypatch.setattr(client, 'set', Mock(wraps=client.set))
+    monkeypatch.setattr(client, 'eval', Mock(wraps=client.eval))
+    build = Mock(return_value='temporary')
+    assert get_or_build(build) == ('temporary', False)
+    build.assert_called_once()
+    assert client.get.call_args_list.count(call(key)) == reads
+    assert client.set.call_count == locks and clock.sleep.call_count == waits
+    client.eval.assert_not_called()
+    assert original_get(key) == 'damaged' and original_get(key + ':lock') == 'other-owner'
+    assert caplog.text.count('Redis 读取失败') == 1 and 'synthetic-private-cache-url' not in caplog.text
+
+    # 失联和冷却期间的计算都不能遮住其他任务发布的结果。
+    assert cache.redis_cache.get_client() is None
+    now[0] += 1
+    assert get_or_build(lambda: 'during-cooldown') == ('during-cooldown', False)
+    assert client.get.call_args_list.count(call(key)) == reads and client.set.call_count == locks
+    now[0] += 61
+    assert cache.redis_cache.get_client() is client
+    monkeypatch.setattr(client, 'get', original_get)
+    client.setex(key, 120, '[]')
+    assert get_or_build(lambda: pytest.fail('应读取另一任务的结果')) == ([], True)
+
+
+@pytest.mark.parametrize(('primary', 'fallback', 'selected'), [
+    (' redis://primary.invalid ', 'redis://secondary.invalid', 'redis://primary.invalid'),
+    ('', ' redis://secondary.invalid ', 'redis://secondary.invalid'),
+])
+def test_cold_start_outage_keeps_configured_cache_available_after_cooldown(
+        app, isolated_redis_client, monkeypatch, primary, fallback, selected):
+    from types import SimpleNamespace
+    from unittest.mock import Mock, call
+    from services import community_risk_cache as cache
+
+    app.config.update(WEATHER_CACHE_REDIS_URL=primary, REDIS_URL=fallback)
+    now = [1000]
+    monkeypatch.setattr(cache.redis_cache, 'time', SimpleNamespace(time=lambda: now[0]))
+    connect = Mock(side_effect=[OSError('synthetic'), isolated_redis_client])
+    monkeypatch.setattr('redis.Redis.from_url', connect)
+    with app.app_context():
+        params = {'test': '初始化失败后恢复'}
+        get_or_build = partial(cache.get_or_build_community_risk_result, params)
+        assert get_or_build(lambda: 'first') == ('first', False)
+        now[0] += 1
+        assert get_or_build(lambda: 'second') == ('second', False)
+        connect.assert_called_once_with(selected, decode_responses=True)
+        isolated_redis_client.setex(cache._build_cache_key(params), 120, '[]')
+        now[0] += 61
+        assert get_or_build(lambda: pytest.fail('应重试共享缓存')) == ([], True)
+        assert connect.call_args_list == [call(selected, decode_responses=True)] * 2
+
+
 @pytest.mark.parametrize('raw', ['{', '', 'null'])
 def test_rebuild_replaces_corrupt_value_seen_under_lease(shared_result_cache, monkeypatch, raw):
     from services.community_risk_cache import clear_local_community_risk_cache

@@ -39,6 +39,18 @@ def _mark_redis_available():
         current_app.extensions.pop(_REDIS_UNAVAILABLE_KEY, None)
 
 
+def _configured_url():
+    url = current_app.config.get('WEATHER_CACHE_REDIS_URL') or current_app.config.get('REDIS_URL') or ''
+    return url.strip() if isinstance(url, str) else url
+
+
+def is_configured():
+    """已注入客户端或配置了地址时，共享缓存暂时不可读也不能视作纯本地模式。"""
+    return has_app_context() and (
+        current_app.extensions.get(_REDIS_CLIENT_KEY) is not None or bool(_configured_url())
+    )
+
+
 def get_client():
     """获取本应用可用的连接，未配置或冷却期间返回 None。"""
     if not has_app_context():
@@ -47,12 +59,7 @@ def get_client():
         return None
     if _REDIS_CLIENT_KEY in current_app.extensions:
         return current_app.extensions.get(_REDIS_CLIENT_KEY)
-    redis_url = (
-        current_app.config.get('WEATHER_CACHE_REDIS_URL')
-        or current_app.config.get('REDIS_URL')
-        or ''
-    )
-    redis_url = redis_url.strip() if isinstance(redis_url, str) else redis_url
+    redis_url = _configured_url()
     if not redis_url:
         _mark_redis_unavailable()
         return None
@@ -73,25 +80,25 @@ def get_client():
     return client
 
 
-def read_json_with_raw(client, key):
-    """返回解析值与同一次 GET 的原文，读取失败时没有可比对的原文。"""
+def read_json_with_raw(client, key, *, unavailable=None):
+    """返回解析值与同一次 GET 的原文。无连接或 GET 失败时，解析值为指定的失联标记。"""
     if client is None:
-        return None, None
+        return unavailable, None
     try:
         payload = client.get(key)
         _mark_redis_available()
     except Exception as exc:
         logger.warning("Redis 读取失败，已跳过: %s", type(exc).__name__)
         _mark_redis_unavailable()
-        return None, None
+        return unavailable, None
     if payload is None:
         return None, None
     return safe_json_loads(payload, None), payload
 
 
-def read_json(client, key):
-    """未命中或损坏均返回 None。合法空列表和空字典由各业务判断。"""
-    value, _ = read_json_with_raw(client, key)
+def read_json(client, key, *, unavailable=None):
+    """未命中或损坏均返回 None。调用方可指定失联标记，合法空值仍原样返回。"""
+    value, _ = read_json_with_raw(client, key, unavailable=unavailable)
     return value
 
 

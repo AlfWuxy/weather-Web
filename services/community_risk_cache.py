@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 _LOCAL_CACHES = WeakKeyDictionary()
 _LOCAL_LOCK = Lock()
 _LOCAL_CACHE_MAX_ITEMS = 128
+_REDIS_UNAVAILABLE = object()
 _WEATHER_SIGNATURE_KEYS = (
     'temperature',
     'temperature_max',
@@ -185,15 +186,15 @@ def _set_local_cache(cache_key, payload, ttl_seconds):
         entries[cache_key] = (now + ttl_seconds, payload)
 
 
-def _wait_for_redis_cache(client, cache_key, ttl_seconds):
+def _wait_for_redis_cache(cache_key, ttl_seconds):
     """等待其他请求填充缓存，避免多人同时重复计算。"""
-    if client is None:
-        return None
-
     deadline = _now_ts() + _cache_wait_seconds()
     while _now_ts() < deadline:
         time.sleep(0.12)
-        payload = redis_cache.read_json(client, cache_key)
+        client = redis_cache.get_client()
+        payload = redis_cache.read_json(client, cache_key, unavailable=_REDIS_UNAVAILABLE)
+        if payload is _REDIS_UNAVAILABLE:
+            return None
         if payload is not None:
             _set_local_cache(cache_key, payload, ttl_seconds)
             return payload
@@ -225,32 +226,37 @@ def get_or_build_community_risk_result(cache_params, builder):
         return local_payload, True
 
     client = redis_cache.get_client()
-    redis_payload = redis_cache.read_json(client, cache_key)
+    if client is None:
+        # 纯本地模式可以缓存。共享缓存暂时失联时，应给恢复后的读取留出机会。
+        local_only = not redis_cache.is_configured()
+        payload = builder()
+        if local_only and payload is not None:
+            _set_local_cache(cache_key, payload, ttl_seconds)
+        return payload, False
+
+    redis_payload = redis_cache.read_json(client, cache_key, unavailable=_REDIS_UNAVAILABLE)
+    if redis_payload is _REDIS_UNAVAILABLE:
+        return builder(), False
     if redis_payload is not None:
         _set_local_cache(cache_key, redis_payload, ttl_seconds)
         return redis_payload, True
 
     lock_key = cache_key + ':lock'
     token = secrets.token_hex(16)
-    if client is not None:
-        try:
-            acquired = client.set(lock_key, token, nx=True, ex=_cache_lock_seconds())
-        except Exception as exc:
-            logger.warning("社区风险缓存加锁失败，退回本地计算: %s", type(exc).__name__)
-            client = None
-        else:
-            if not acquired:
-                waited = _wait_for_redis_cache(client, cache_key, ttl_seconds)
-                if waited is not None:
-                    return waited, True
-                # 等待超时仍返回本次计算，结果由真正持有租约的 worker 发布。
-                return builder(), False
-
-    if client is None:
-        payload = builder()
-        if payload is not None:
-            _set_local_cache(cache_key, payload, ttl_seconds)
-        return payload, False
+    try:
+        acquired = client.set(lock_key, token, nx=True, ex=_cache_lock_seconds())
+    except Exception as exc:
+        logger.warning("社区风险缓存加锁失败，退回本地计算: %s", type(exc).__name__)
+        acquired = _REDIS_UNAVAILABLE
+    if acquired is _REDIS_UNAVAILABLE:
+        # 离开连接异常处理后再计算，避免把连接详情串入计算异常。
+        return builder(), False
+    if not acquired:
+        waited = _wait_for_redis_cache(cache_key, ttl_seconds)
+        if waited is not None:
+            return waited, True
+        # 等待超时或失联时只返回本次计算，结果由持有租约的任务发布。
+        return builder(), False
 
     completed = False
     try:
