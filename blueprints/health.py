@@ -99,6 +99,31 @@ def _render_family_member_form(member, profile=None, *, is_create_mode=False):
     )
 
 
+def _create_family_member_from_form(*, via):
+    """保存家庭成员及画像，并按提交入口处理错误和记录事件。"""
+    member = FamilyMember(user_id=current_user.id)
+    profile_payload, error_message = _apply_family_member_form(member)
+    if error_message:
+        flash(error_message, 'error')
+        if via == 'family_member_new':
+            return _render_family_member_form(member, is_create_mode=True)
+        return redirect(url_for('health.family_members'))
+
+    db.session.add(member)
+    db.session.flush()
+    db.session.add(FamilyMemberProfile(member_id=member.id, **profile_payload))
+    db.session.commit()
+    log_usage_event(
+        'elder_profile_created',
+        user_id=current_user.id,
+        member_id=member.id,
+        source='web',
+        meta={'via': via},
+    )
+    flash('家庭成员已添加', 'success')
+    return redirect(url_for('health.family_members'))
+
+
 @bp.route('/family-members', methods=['GET', 'POST'], endpoint='family_members')
 @login_required
 def family_members():
@@ -111,30 +136,7 @@ def family_members():
     chronic_options = CHRONIC_OPTIONS
 
     if request.method == 'POST':
-        member = FamilyMember(user_id=current_user.id)
-        profile_payload, error_message = _apply_family_member_form(member)
-        if error_message:
-            flash(error_message, 'error')
-            return redirect(url_for('health.family_members'))
-
-        db.session.add(member)
-        db.session.flush()
-
-        profile = FamilyMemberProfile(
-            member_id=member.id,
-            **profile_payload
-        )
-        db.session.add(profile)
-        db.session.commit()
-        log_usage_event(
-            'elder_profile_created',
-            user_id=current_user.id,
-            member_id=member.id,
-            source='web',
-            meta={'via': 'family_members'},
-        )
-        flash('家庭成员已添加', 'success')
-        return redirect(url_for('health.family_members'))
+        return _create_family_member_from_form(via='family_members')
 
     members = FamilyMember.query.filter_by(user_id=current_user.id).order_by(FamilyMember.created_at.desc()).all()
     member_ids = [m.id for m in members]
@@ -244,27 +246,7 @@ def family_member_new():
         return redirect(url_for('user.user_dashboard'))
 
     if request.method == 'POST':
-        member = FamilyMember(user_id=current_user.id)
-        profile_payload, error_message = _apply_family_member_form(member)
-        if error_message:
-            flash(error_message, 'error')
-            return _render_family_member_form(member, None, is_create_mode=True)
-
-        db.session.add(member)
-        db.session.flush()
-
-        profile = FamilyMemberProfile(member_id=member.id, **profile_payload)
-        db.session.add(profile)
-        db.session.commit()
-        log_usage_event(
-            'elder_profile_created',
-            user_id=current_user.id,
-            member_id=member.id,
-            source='web',
-            meta={'via': 'family_member_new'},
-        )
-        flash('家庭成员已添加', 'success')
-        return redirect(url_for('health.family_members'))
+        return _create_family_member_from_form(via='family_member_new')
 
     return _render_family_member_form(_empty_family_member(), None, is_create_mode=True)
 
