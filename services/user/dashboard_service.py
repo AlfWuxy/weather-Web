@@ -25,7 +25,6 @@ from core.db_models import (
     FamilyMemberProfile,
     HealthRiskAssessment,
     MedicationReminder,
-    Notification,
     WeatherAlert,
     WeatherData
 )
@@ -286,27 +285,19 @@ def user_dashboard(force_elder=False):
     else:
         heat_result, heat_risk_label = assess_heat_weather(user_location, weather_data)
         heat_actions = action_plan(heat_risk_label)
-    dashboard_hero_theme = _dashboard_hero_theme(
-        getattr(weather, 'temperature', None) if weather_available else None
-    )
-    dashboard_metric_cards = [] if is_guest else _dashboard_metric_cards(current_user.id)
-    forecast_days = _dashboard_forecast_days(user_location, today, weather_data)
+    if not elder_mode:
+        dashboard_hero_theme = _dashboard_hero_theme(
+            getattr(weather, 'temperature', None) if weather_available else None
+        )
+        dashboard_metric_cards = [] if is_guest else _dashboard_metric_cards(current_user.id)
+        forecast_days = _dashboard_forecast_days(user_location, today, weather_data)
 
     # 如果是极端天气，生成预警（避免重复）
     if weather_available and extreme_result['is_extreme'] and not used_cache:
         _create_dashboard_alert(user_location, alert_locations, weather_data)
 
-    # 获取最新风险评估
-    if is_guest:
-        latest_assessment = get_guest_assessment()
-    else:
-        latest_assessment = HealthRiskAssessment.query.filter_by(
-            user_id=current_user.id
-        ).order_by(HealthRiskAssessment.assessment_date.desc()).first()
-
-    assessment_explain = {}
-    if latest_assessment and getattr(latest_assessment, 'explain', None):
-        assessment_explain = safe_json_loads(latest_assessment.explain, {})
+    # 游客先读取自己的临时评估，体验已失效时及时退出。
+    latest_assessment = get_guest_assessment() if elder_mode and is_guest else None
 
     # 获取天气预警（最近24小时）
     alerts = WeatherAlert.query.filter(
@@ -329,8 +320,7 @@ def user_dashboard(force_elder=False):
         if created is not None:
             alerts = [created]
 
-    # 用药提醒（根据天气触发）
-    reminders = []
+    # 根据天气更新用药提醒的触发时间。
     if not is_guest and weather_available:
         # 分钟缓存与当天归档可能来自不同观测，提醒只使用本次返回的实况。
         observed_weather = SimpleNamespace(**weather_data)
@@ -348,28 +338,24 @@ def user_dashboard(force_elder=False):
             else:
                 if not current_user.has_chronic_disease:
                     continue
-            triggered, reason = reminder_triggered(reminder, observed_weather)
+            triggered, _ = reminder_triggered(reminder, observed_weather)
             if triggered:
                 last_notified = reminder.last_notified_at
                 if not last_notified or last_notified.date() != now.date():
                     reminder.last_notified_at = now
                     updated = True
-                reminders.append({
-                    'medicine_name': reminder.medicine_name,
-                    'dosage': reminder.dosage,
-                    'time_of_day': reminder.time_of_day,
-                    'reason': reason
-                })
         if updated:
             db.session.commit()
 
-    notifications = []
-    if current_app.config.get('FEATURE_NOTIFICATIONS') and not is_guest:
-        notifications = Notification.query.filter_by(user_id=current_user.id).order_by(
-            Notification.created_at.desc()
-        ).limit(5).all()
-
     if elder_mode:
+        # 在预警和用药提醒提交后读取，避免渲染时再查一次过期的评估对象。
+        if not is_guest:
+            latest_assessment = HealthRiskAssessment.query.filter_by(
+                user_id=current_user.id
+            ).order_by(HealthRiskAssessment.assessment_date.desc()).first()
+        assessment_explain = {}
+        if latest_assessment and getattr(latest_assessment, 'explain', None):
+            assessment_explain = safe_json_loads(latest_assessment.explain, {})
         elder_actions = []
         explain_block = assessment_explain.get('explain') if isinstance(assessment_explain, dict) else None
         if explain_block and explain_block.get('actions'):
@@ -418,8 +404,6 @@ def user_dashboard(force_elder=False):
                          weather_is_mock=weather_is_mock,
                          weather_available=weather_available,
                          demo_mode=demo_mode,
-                         assessment=latest_assessment,
-                         assessment_explain=assessment_explain,
                          heat_result=heat_result,
                          heat_risk_label=heat_risk_label,
                          heat_actions=heat_actions,
@@ -427,8 +411,6 @@ def user_dashboard(force_elder=False):
                          dashboard_metric_cards=dashboard_metric_cards,
                          forecast_days=forecast_days,
                          alerts=alert_cards,
-                         reminders=reminders,
-                         notifications=notifications,
                          is_guest=is_guest)
 
 
