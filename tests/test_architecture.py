@@ -165,6 +165,7 @@ CALCULATION_DEPENDENCIES = {
     'services.community_risk_inputs': set(),
     'services.exposure_analysis': {'services.analysis_statistics'},
     'services.forecast_summary': set(),
+    'services.precipitation_nowcast': {'core.weather_values'},
     'services.weather_alerts': set(),
 }
 
@@ -174,7 +175,7 @@ NUMERIC_IMPORTS = {
     '__future__': {'annotations'},
     'collections.abc': {'Sequence'},
     'dataclasses': {'dataclass'},
-    'datetime': {'date', 'timedelta'},
+    'datetime': {'date', 'datetime', 'time', 'timedelta'},
     'typing': {'TypedDict'},
     'statistics': {'mean', 'pstdev'},
     'utils.parsers': {'parse_finite_number'},

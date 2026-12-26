@@ -83,7 +83,7 @@ def test_openmeteo_nowcast_handles_missing_values_and_uses_rounded_rain_window(p
     }}
     result = service.get_short_term_nowcast(hours=2)
     assert [(r['precipitation_probability'], r['precipitation_mm'], r['temperature'], r['risk_level'])
-            for r in result['timeline']] == [(0, 0, 0, '低'), (40, 0, -2.5, '低')]
+            for r in result['timeline']] == [(None, None, None, None), (40, 0, -2.5, '低')]
     assert result['rain_windows'] == [{'start_time': '09:00', 'end_time': '09:00', 'max_probability': 40}]
 
 
@@ -203,3 +203,77 @@ def test_ensemble_uses_last_day_per_provider_and_first_valid_source_for_descript
         (first, "小雨", ["QWeather", "Open-Meteo"], 2),
         (second, "阴", ["Open-Meteo"], 2),
     ]
+
+
+@pytest.mark.parametrize("path", ["/api/weather/nowcast", "/api/v1/weather/nowcast"])
+def test_nowcast_never_bridges_unknown_hours_or_uses_unknown_values_as_peak(
+    app, client, provider, monkeypatch, path
+):
+    service, response = provider
+    monkeypatch.setitem(app.extensions, "weather_fetcher", service)
+    times = [f"2026-07-10T{hour:02d}:00" for hour in (7, 8, 9, 11, 12, 13)]
+    response.json.return_value = {"hourly": {
+        "time": times, "precipitation_probability": [50, None, 80, "80", 42, 0],
+        "precipitation": [1.2, -1, "nan", 0], "temperature_2m": [0, "inf", 15],
+        "weather_code": [61, 777],
+    }}
+    result = client.get(path + "?hours=6")
+    assert result.status_code == 200
+    data = result.get_json()["data"]
+    rows = data["timeline"]
+    assert data["available"] and data["replay"] == {"frame_interval_minutes": 60, "total_frames": 6}
+    assert [r["precipitation_probability"] for r in rows] == [50, None, 80, 80, 42, 0]
+    assert [r["risk_level"] for r in rows] == ["中", None, "高", "高", "中", "低"]
+    assert rows[0]["condition"] == "小雨" and rows[1]["condition"] == "未知"
+    assert rows[0]["temperature"] == 0 and rows[1]["temperature"] is None
+    assert rows[-1]["temperature"] is None
+    assert [r["precipitation_mm"] for r in rows] == [1.2, None, None, 0, None, None]
+    assert data["peak"] == rows[2]
+    assert data["rain_window"] == data["rain_windows"][0]
+    assert data["rain_windows"] == [
+        {"start_time": times[i], "end_time": times[j], "max_probability": value}
+        for i, j, value in [(0, 0, 50), (2, 2, 80), (3, 4, 80)]
+    ]
+
+
+@pytest.mark.parametrize("probabilities", [[], [None, True], ["-0.1", "101"], ["nan", "inf"], "60"])
+def test_nowcast_without_one_measured_probability_is_unavailable(provider, probabilities):
+    service, response = provider
+    response.json.return_value = {"hourly": {
+        "time": ["08:00", "09:00"], "precipitation_probability": probabilities,
+        "temperature_2m": [18, 22], "precipitation": [0, 1],
+    }}
+    data = service.get_short_term_nowcast(hours=2)
+    assert not data["available"] and data["timeline"] == []
+    assert data["peak"] is None and data["rain_window"] is None and data["rain_windows"] == []
+    assert data["replay"]["total_frames"] == 0
+
+
+def test_nowcast_does_not_shift_measurements_across_invalid_times(provider):
+    service, response = provider
+    response.json.return_value = {"hourly": {
+        "time": ["08:00", None, "无效", "11:00"], "precipitation_probability": [0, 90, 95, 50],
+    }}
+    data = service.get_short_term_nowcast(hours=4)
+    assert [r["time"] for r in data["timeline"]] == ["08:00", "11:00"]
+    assert data["peak"]["precipitation_probability"] == 50
+    assert data["rain_windows"] == [{"start_time": "11:00", "end_time": "11:00", "max_probability": 50}]
+
+
+@pytest.mark.parametrize('times,expected_windows', [
+    (['23:00', '00:00', '01:00'], 1),
+    (['23:00', '01:00', '02:00'], 2),
+    (['2026-07-10T23:00', '2026-07-11T00:00', '2026-07-11T01:00'], 1),
+    (['2026-07-10T23:00', '2026-07-12T00:00', '2026-07-12T01:00'], 2),
+])
+def test_rain_windows_require_consecutive_hours(times, expected_windows):
+    from services.precipitation_nowcast import build_precipitation_nowcast
+
+    hourly = {'time': times, 'precipitation_probability': [70, 80, 40]}
+    data = build_precipitation_nowcast(hourly, 3)
+    assert len(data['rain_windows']) == expected_windows
+    assert data['rain_window'] == {
+        'start_time': times[0],
+        'end_time': times[-1] if expected_windows == 1 else times[0],
+        'max_probability': 80 if expected_windows == 1 else 70,
+    }

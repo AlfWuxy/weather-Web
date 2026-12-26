@@ -17,6 +17,7 @@ from services.qweather_auth import (
     invalidate_qweather_token,
     is_qweather_configured,
 )
+from services.precipitation_nowcast import build_precipitation_nowcast
 from services.qweather_budget import reserve_qweather_request
 from services.weather_alerts import generate_weather_alert, identify_extreme_weather
 from core.time_utils import today_local
@@ -798,65 +799,11 @@ class WeatherService:
                     'reason': f'http_{response.status_code}',
                     'timeline': []
                 }
-            payload = response.json()
-            hourly = payload.get('hourly') or {}
-            times = hourly.get('time') or []
-            pops = hourly.get('precipitation_probability') or []
-            precs = hourly.get('precipitation') or []
-            temps = hourly.get('temperature_2m') or []
-            wcodes = hourly.get('weather_code') or []
-
-            size = min(hours, len(times), len(pops), len(precs), len(temps))
-            timeline = []
-            for i in range(size):
-                pop = parse_finite_number(pops[i]) or 0.0
-                entry = {
-                    'time': str(times[i]),
-                    'precipitation_probability': round(pop, 1),
-                    'precipitation_mm': round(parse_finite_number(precs[i]) or 0.0, 2),
-                    'temperature': round(parse_finite_number(temps[i]) or 0.0, 1),
-                    'condition': openmeteo_condition(wcodes[i] if i < len(wcodes) else None),
-                    'risk_level': '高' if pop >= 70 else '中' if pop >= 40 else '低'
-                }
-                timeline.append(entry)
-
-            peak = max(timeline, key=lambda x: x.get('precipitation_probability', 0), default=None)
-            rain_threshold = 40.0
-            rain_windows = []
-            current_window = None
-            for item in timeline:
-                prob = item['precipitation_probability']
-                raining = prob >= rain_threshold
-                if raining and current_window is None:
-                    current_window = {
-                        'start_time': item.get('time'),
-                        'end_time': item.get('time'),
-                        'max_probability': prob
-                    }
-                elif raining and current_window is not None:
-                    current_window['end_time'] = item.get('time')
-                    current_window['max_probability'] = max(current_window['max_probability'], prob)
-                elif (not raining) and current_window is not None:
-                    rain_windows.append(current_window)
-                    current_window = None
-            if current_window is not None:
-                rain_windows.append(current_window)
-
-            next_rain = rain_windows[0] if rain_windows else None
-            replay_meta = {
-                'frame_interval_minutes': 60,
-                'total_frames': len(timeline)
-            }
+            hourly = response.json().get('hourly') or {}
             return {
-                'available': bool(timeline),
                 'source': 'Open-Meteo',
                 'generated_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-                'timeline': timeline,
-                'peak': peak,
-                'rain_window': next_rain,
-                'rain_windows': rain_windows,
-                'rain_probability_threshold': rain_threshold,
-                'replay': replay_meta
+                **build_precipitation_nowcast(hourly, hours),
             }
         except Exception as exc:
             logger.warning("Open-Meteo短临时间轴调用失败: %s", type(exc).__name__)

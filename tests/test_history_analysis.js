@@ -95,7 +95,7 @@ test('页面换因子仅分析一次，拖动滑块复用原图、指标和矩�
     const analyses = [];
     function element(id) {
         return {
-            id, children: [], handlers: {},
+            id, children: [], handlers: {}, style: {},
             value: id === 'factorSelect' ? 'temperature' : id === 'lagSlider' ? '7' : '',
             getContext() { return this; },
             set innerHTML(value) { this.children = []; },
@@ -144,6 +144,15 @@ test('页面换因子仅分析一次，拖动滑块复用原图、指标和矩�
     assert.deepEqual(analyses, [fixture.temperatures]);
     assert.deepEqual(['kpiCorr', 'kpiCorrN', 'anomalyDays', 'bestLag', 'lagValue'].map(id => get(id).textContent),
         ['0.812', '17', '3', '1 天', '7']);
+
+    context.renderHistoryNowcast({ timeline: [null, 0, 75].map((probability, i) => ({
+        time: '2026-07-10T0' + i + ':00', precipitation_probability: probability
+    })) });
+    const frames = get('historyNowcast').children;
+    assert.deepEqual(frames.map(row => row.children[0].children[1].textContent), ['--', '0%', '75%']);
+    assert.equal(frames[0].children.length, 1);
+    assert.equal(frames[1].children[1].children[0].style.width, '0%');
+    assert.equal(frames[2].children[1].children[0].style.width, '75%');
 
     const lagChart = charts.get('lagChart');
     const scatterChart = charts.get('scatterChart');
