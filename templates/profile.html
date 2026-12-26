@@ -21,6 +21,7 @@
                     <form method="POST" action="{{ url_for('user.profile') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <input type="hidden" name="form_id" value="basic">
+                        <input type="hidden" name="profile_owner_id" value="{{ profile_form_owner }}">
                         <div class="row">
                             <div class="col-md-6 mb-3">
                                 <label for="username" class="form-label">用户名</label>
@@ -105,24 +106,41 @@
                             </div>
                         </div>
 
-                        <hr class="my-4">
+                        <div class="d-grid gap-2 mt-4">
+                            <button type="submit" class="btn btn-primary">保存基本资料</button>
+                            <a href="{{ url_for('admin.admin_dashboard') if current_user.role == 'admin' else url_for('user.user_dashboard') }}" class="btn btn-outline-secondary">取消</a>
+                        </div>
+                    </form>
+                </div>
+            </div>
 
-                        <h6 class="mb-3">消息提醒（子女端）</h6>
+            <div class="card shadow-sm mb-4">
+                <div class="card-header">
+                    <h5 class="mb-0">消息提醒（子女端）</h5>
+                </div>
+                <div class="card-body">
+                    <form method="POST" action="{{ url_for('user.profile') }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="form_id" value="push">
+                        <input type="hidden" name="profile_owner_id" value="{{ profile_form_owner }}">
+                        {% set push_uid = (current_user.wxpusher_uid or '')|trim %}
+                        {% if current_user.push_enabled and not push_uid %}
+                        <p class="alert alert-warning" role="status">原设置缺少接收码，自动推送未开启。填写接收码、勾选开关后保存即可开启。直接保存可确认关闭。</p>
+                        {% endif %}
                         <div class="mb-3">
                             <label for="wxpusher_uid" class="form-label">WxPusher 接收码</label>
-                            <input type="text" class="form-control" id="wxpusher_uid" name="wxpusher_uid" value="{{ current_user.wxpusher_uid or '' }}" placeholder="例如：UID_xxxxx">
+                            <input type="text" class="form-control" id="wxpusher_uid" name="wxpusher_uid" value="{{ push_uid }}" placeholder="例如：UID_xxxxx">
                             <small class="text-muted">关注 WxPusher 后，将收到的 UID 粘贴到这里。</small>
                         </div>
                         <div class="mb-3 form-check">
-                            <input class="form-check-input" type="checkbox" id="push_enabled" name="push_enabled" {% if current_user.push_enabled %}checked{% endif %}>
+                            <input class="form-check-input" type="checkbox" id="push_enabled" name="push_enabled" {% if current_user.push_enabled and push_uid %}checked{% endif %}>
                             <label class="form-check-label" for="push_enabled">
                                 开启自动推送（高温/寒潮预警触发时）
                             </label>
                         </div>
 
                         <div class="d-grid gap-2 mt-4">
-                            <button type="submit" class="btn btn-primary">保存更改</button>
-                            <a href="{{ url_for('admin.admin_dashboard') if current_user.role == 'admin' else url_for('user.user_dashboard') }}" class="btn btn-outline-secondary">取消</a>
+                            <button type="submit" class="btn btn-primary">保存推送设置</button>
                         </div>
                     </form>
                 </div>

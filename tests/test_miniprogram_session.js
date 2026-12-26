@@ -58,6 +58,84 @@ function ok(call, data) {
 function denied(call) { call.success({ statusCode: 401, data: { success: false, error: 'unauthorized' } }); }
 function offline(call) { call.fail({ errMsg: 'fixture offline' }); }
 
+test('设置页只发送一次写入，按服务端回执显示实际开关', async () => {
+  const { state, mount, open } = host();
+  const page = mount('settings');
+  const first = open(page);
+  ok(state.calls[0], fixtures.settings);
+  await first;
+  page.onToggle({ detail: { value: true } });
+  const save = page.onSave();
+  page.onSave();
+  assert.equal(state.calls.length, 2);
+  assert.equal(state.calls[1].data.push_enabled, true);
+  ok(state.calls[1], { wxpusher_uid: null, push_enabled: false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(state.calls.length, 2);
+  await save;
+  assert.equal(page.data.pushEnabled, false);
+  assert.equal(page.data.busy, false);
+  assert.match(state.toasts.at(-1), /未开启.*接收码/);
+
+  page.onUid({ detail: { value: 'UID_INPUT' } });
+  page.onToggle({ detail: { value: true } });
+  const retry = page.onSave();
+  ok(state.calls[2], { wxpusher_uid: 'UID_INPUT', push_enabled: true });
+  await retry;
+  assert.equal(page.data.wxpusherUid, 'UID_INPUT');
+  assert.equal(page.data.pushEnabled, true);
+  assert.equal(state.toasts.at(-1), '已保存');
+});
+
+test('设置保存遇到限流或无效回执时保留草稿，可重试', async () => {
+  const { state, mount, open } = host();
+  const page = mount('settings');
+  const first = open(page);
+  ok(state.calls[0], fixtures.settings);
+  await first;
+  page.onUid({ detail: { value: 'UID_DRAFT' } });
+  for (const response of [
+    { statusCode: 429, data: { success: false } },
+    { statusCode: 200, data: { success: true, data: {} } },
+    { statusCode: 200, data: { success: true, data: { wxpusher_uid: null, push_enabled: true } } },
+  ]) {
+    const priorCalls = state.calls.length;
+    const save = page.onSave();
+    state.calls.at(-1).success(response);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.calls.length, priorCalls + 1);
+    await save;
+    assert.equal(page.data.busy, false);
+    assert.equal(page.data.ready, true);
+    assert.equal(page.data.wxpusherUid, 'UID_DRAFT');
+    assert.equal(state.token, 'fixture-current');
+    assert.equal(state.toasts.at(-1), '保存失败');
+  }
+});
+
+test('历史开启但无接收码的设置可修复，回执与草稿不同会提示', async () => {
+  const { state, mount, open } = host();
+  const page = mount('settings');
+  const first = open(page);
+  ok(state.calls[0], { wxpusher_uid: '  ', push_enabled: true });
+  await first;
+  assert.equal(page.data.ready, true);
+  assert.equal(page.data.pushEnabled, false);
+  assert.equal(page.data.wxpusherUid, '');
+  assert.match(state.toasts.at(-1), /接收码/);
+  page.onUid({ detail: { value: 'UID_DRAFT' } });
+  const save = page.onSave();
+  ok(state.calls[1], { wxpusher_uid: 'UID_DRAFT', push_enabled: true });
+  await save;
+  assert.equal(page.data.pushEnabled, true);
+  assert.match(state.toasts.at(-1), /仍.*开启/);
+  const retry = page.onSave();
+  ok(state.calls[2], { wxpusher_uid: 'UID_EFFECTIVE', push_enabled: true });
+  await retry;
+  assert.equal(page.data.wxpusherUid, 'UID_EFFECTIVE');
+  assert.match(state.toasts.at(-1), /接收码.*核对/);
+});
+
 for (const mode of ['settings', 'create', 'edit']) {
   test(mode + ' 表单发送对象，正文被拒绝后保留草稿和当前绑定', async () => {
     const { state, mount, open } = host();

@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 from flask import current_app, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user
+from sqlalchemy.exc import SQLAlchemyError
 
 from core.analytics import get_high_risk_streak
 from core.db_models import ApiToken, Community, HealthRiskAssessment
@@ -17,6 +18,7 @@ from core.guest import (
 )
 from services.guest_experience import GuestExperienceError, save_guest_assessment
 from core.notifications import create_notification
+from core.security import hash_identifier
 from core.time_utils import utcnow
 from core.usage import api_token_ttl_days, create_api_token, revoke_api_tokens
 from core.weather import (
@@ -233,10 +235,39 @@ def health_assessment():
     )
 
 
+def _save_profile_form(*, basic, push):
+    """只提交本次表单负责的字段，兼容明确同时提交资料与推送的旧调用。"""
+    disabled_without_uid = False
+    if push:
+        enabled = request.form.get('push_enabled') == 'on'
+        current_user.set_push_preferences(request.form.get('wxpusher_uid'), enabled)
+        disabled_without_uid = enabled and not current_user.push_enabled
+
+    try:
+        db.session.commit()
+    except SQLAlchemyError as exc:
+        db.session.rollback()
+        logger.warning("账户设置保存失败: %s", type(exc).__name__)
+        flash('设置保存失败，请稍后重试。', 'error')
+    else:
+        if basic:
+            logger.info("用户更新个人信息: %s", current_user.username)
+            flash('个人信息更新成功', 'success')
+        if disabled_without_uid:
+            flash('已关闭自动推送：需要先填写 WxPusher UID', 'warning')
+        elif not basic:
+            flash('推送设置已保存', 'success')
+    return redirect(url_for('user.profile'))
+
+
 def profile():
     """个人设置"""
     if is_guest_user(current_user):
         return redirect(url_for('guest_experience.page', view='profile'))
+    # 用建号时间区分可能复用的账号编号；旧行缺时间时使用其用户名，仅向网页返回摘要。
+    created = current_user.created_at
+    generation = created.isoformat() if created is not None else current_user.username
+    owner_marker = hash_identifier(f'profile-form:{current_user.id}:{generation}')
     if request.method == 'POST':
         form_id = sanitize_input(request.form.get('form_id'), max_length=30) or 'basic'
 
@@ -284,34 +315,39 @@ def profile():
                 flash('未填写新密码', 'info')
             return redirect(url_for('user.profile'))
 
-        # default: basic profile update
-        # 验证年龄
-        valid, result = validate_age(request.form.get('age'))
-        if not valid:
-            flash(result, 'error')
+        # 旧标签页只可提示重新填写；写入对象始终取自当前已登录身份。
+        form_owner = request.form.get('profile_owner_id')
+        if form_owner is not None and form_owner != owner_marker:
+            flash('账号已切换，本次修改未保存。请重新填写当前账号的设置。', 'warning')
             return redirect(url_for('user.profile'))
-        current_user.age = result
 
-        # 验证性别
-        valid, result = validate_gender(request.form.get('gender'))
-        if not valid:
-            flash(result, 'error')
+        # 新网页的两张表单各自保存；旧客户端只有明确提交推送字段时才更新推送。
+        legacy_push = form_id == 'basic' and not {'wxpusher_uid', 'push_enabled'}.isdisjoint(request.form)
+        basic_fields = {'age', 'gender', 'community', 'email', 'has_chronic_disease', 'chronic_diseases'}
+        if form_id == 'push' and 'wxpusher_uid' not in request.form:
+            flash('未收到接收码字段，请刷新后重试。', 'error')
             return redirect(url_for('user.profile'))
-        current_user.gender = result
+        if form_id == 'push' or (legacy_push and basic_fields.isdisjoint(request.form)):
+            return _save_profile_form(basic=False, push=True)
 
-        # 清理社区输入并校验
+        valid, age = validate_age(request.form.get('age'))
+        if not valid:
+            flash(age, 'error')
+            return redirect(url_for('user.profile'))
+        valid, gender = validate_gender(request.form.get('gender'))
+        if not valid:
+            flash(gender, 'error')
+            return redirect(url_for('user.profile'))
+        valid, email = validate_email(request.form.get('email'))
+        if not valid:
+            flash(email, 'error')
+            return redirect(url_for('user.profile'))
+
         community_value = sanitize_input(request.form.get('community'), max_length=100)
         current_user.community = normalize_location_name(community_value)
-
-        # 验证邮箱
-        valid, result = validate_email(request.form.get('email'))
-        if not valid:
-            flash(result, 'error')
-            return redirect(url_for('user.profile'))
-        current_user.email = result
-
-        # 更新密码
-        # 密码更新已拆分到 form_id=password
+        current_user.age = age
+        current_user.gender = gender
+        current_user.email = email
 
         # 更新慢性病信息
         has_chronic = request.form.get('has_chronic_disease') == 'on'
@@ -325,19 +361,7 @@ def profile():
         else:
             current_user.chronic_diseases = None
 
-        # 试点推送设置
-        wx_uid = sanitize_input(request.form.get('wxpusher_uid'), max_length=80)
-        current_user.wxpusher_uid = (wx_uid.strip() if isinstance(wx_uid, str) else None) or None
-        push_enabled = request.form.get('push_enabled') == 'on'
-        if push_enabled and not current_user.wxpusher_uid:
-            push_enabled = False
-            flash('已关闭自动推送：需要先填写 WxPusher UID', 'warning')
-        current_user.push_enabled = bool(push_enabled)
-
-        db.session.commit()
-        logger.info("用户更新个人信息: %s", current_user.username)
-        flash('个人信息更新成功', 'success')
-        return redirect(url_for('user.profile'))
+        return _save_profile_form(basic=True, push=legacy_push)
 
     communities = Community.query.all()
     chronic_diseases_list = safe_json_loads(current_user.chronic_diseases, [])
@@ -345,6 +369,7 @@ def profile():
     last_api_token_plain = session.pop('last_api_token_plain', None)
     return render_template(
         'profile.html',
+        profile_form_owner=owner_marker,
         communities=communities,
         chronic_diseases_list=chronic_diseases_list,
         last_api_token_plain=last_api_token_plain,

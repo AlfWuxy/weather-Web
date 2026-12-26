@@ -133,14 +133,7 @@ def me_patch():
     if not user:
         return jsonify({"success": False, "error": "user_not_found"}), 404
     payload = _form_payload()
-    wx_uid = sanitize_input(payload.get("wxpusher_uid"), max_length=80)
-    wx_uid = (wx_uid.strip() if isinstance(wx_uid, str) else None) or None
-    push_enabled = bool(payload.get("push_enabled"))
-    if push_enabled and not wx_uid:
-        push_enabled = False
-
-    user.wxpusher_uid = wx_uid
-    user.push_enabled = bool(push_enabled)
+    user.set_push_preferences(payload.get("wxpusher_uid"), bool(payload.get("push_enabled")))
     db.session.commit()
     log_usage_event(
         "settings_updated",

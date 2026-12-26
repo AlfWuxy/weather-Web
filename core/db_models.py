@@ -9,10 +9,12 @@
 """
 from datetime import datetime, timezone
 from flask_login import UserMixin
+from sqlalchemy.orm.attributes import flag_modified
 from werkzeug.security import generate_password_hash, check_password_hash
 
 from core.extensions import db
 from core.time_utils import today_local, utcnow, ensure_utc_aware
+from utils.validators import sanitize_input
 
 
 class User(UserMixin, db.Model):
@@ -38,6 +40,15 @@ class User(UserMixin, db.Model):
     # 试点推送设置（子女端）
     wxpusher_uid = db.Column(db.String(80))
     push_enabled = db.Column(db.Boolean, default=False)
+
+    def set_push_preferences(self, uid, enabled):
+        """在调用方的事务中同时写入推送接收码和实际开关。"""
+        cleaned = sanitize_input(uid, max_length=80)
+        self.wxpusher_uid = (cleaned.strip() if isinstance(cleaned, str) else None) or None
+        self.push_enabled = bool(enabled and self.wxpusher_uid)
+        # 本次读到的旧值可能已被另一端更新，两列必须进入同一条更新语句。
+        flag_modified(self, 'wxpusher_uid')
+        flag_modified(self, 'push_enabled')
 
     def set_password(self, password):
         self.password_hash = generate_password_hash(password)
