@@ -198,9 +198,10 @@ def ensure_db_ready(app=None):
     init_db(target_app)
 
 
-def main():
-    """Run the Flask development server."""
-    app = create_app()
+def main(app=None):
+    """启动开发服务器；独立调用时先创建应用。"""
+    if app is None:
+        app = create_app()
     ensure_db_ready(app)
     host = os.getenv('FLASK_HOST', '0.0.0.0')
     port = parse_int(os.getenv('FLASK_PORT'), default=5000)
