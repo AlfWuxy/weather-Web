@@ -21,10 +21,10 @@ from flask import has_app_context
 
 from core.config import app_setting
 
-from core.db_models import AlertDelivery, FamilyMemberProfile, Pair, User, WeatherAlert
+from core.db_models import AlertDelivery, FamilyMember, FamilyMemberProfile, Pair, User, WeatherAlert
 from core.extensions import db
 from core.time_utils import utcnow
-from core.usage import log_usage_event
+from core.usage import log_usage_event, pair_event_references
 from core.weather import get_weather_with_cache, is_qweather_online_weather
 from services.location_resolver import resolve_location
 from services.warning_service import get_qweather_warnings
@@ -37,7 +37,7 @@ def _generate_delivery_token() -> str:
     # 32~43 chars; URL-safe.
     for _ in range(5):
         token = secrets.token_urlsafe(24)
-        if not AlertDelivery.query.filter_by(delivery_token=token).first():
+        if not AlertDelivery.query.with_entities(AlertDelivery.id).filter_by(delivery_token=token).first():
             return token
     # Extremely unlikely; fall back to longer token.
     return secrets.token_urlsafe(32)
@@ -133,29 +133,48 @@ def _get_or_create_weather_alert(
     return record
 
 
-def _load_family_member_profile_map(pairs: List[Pair]) -> Dict[int, FamilyMemberProfile]:
-    """只加载推送授权所需画像，避免读取不必要的成员身份信息。"""
-    member_ids = sorted({p.member_id for p in pairs if getattr(p, "member_id", None)})
-    if not member_ids:
-        return {}
-    rows = FamilyMemberProfile.query.filter(
-        FamilyMemberProfile.member_id.in_(member_ids)
-    ).all()
-    return {profile.member_id: profile for profile in rows}
+def _active_pair_settings():
+    """仅从照护人名下的成员读取推送授权，地点绑定可以没有成员。"""
+    return (
+        db.session.query(
+            Pair.id, Pair.caregiver_id, Pair.member_id, Pair.location_query, Pair.community_code,
+            FamilyMemberProfile.alert_enabled.is_(True).label('alert_enabled'), FamilyMemberProfile.privacy_level,
+        )
+        .select_from(Pair)
+        .outerjoin(FamilyMember, db.and_(FamilyMember.id == Pair.member_id, FamilyMember.user_id == Pair.caregiver_id))
+        .outerjoin(FamilyMemberProfile, FamilyMemberProfile.member_id == FamilyMember.id)
+        .filter(Pair.status == 'active')
+    )
 
 
-def _pair_allows_family_push(pair: Pair, profile_map: Dict[int, FamilyMemberProfile]) -> bool:
-    """成员级开关和隐私级别必须先于第三方推送生效。"""
-    member_id = getattr(pair, "member_id", None)
-    if not member_id:
+def _pair_allows_family_push(pair):
+    if pair.member_id is None:
         return True
-    profile = profile_map.get(member_id)
-    if profile is None:
-        return True
-    if getattr(profile, "alert_enabled", True) is False:
-        return False
-    privacy_level = str(getattr(profile, "privacy_level", None) or "family").strip().lower()
-    return privacy_level == "family"
+    return (pair.alert_enabled and isinstance(pair.privacy_level, str)
+            and pair.privacy_level.strip().lower() == 'family')
+
+
+def _pair_location(pair):
+    return (pair.location_query or pair.community_code or '').strip()
+
+
+def _current_recipient(user_id, candidates):
+    """按原候选顺序复核地点、成员和账户开关，使用当前有效的接收地址。"""
+    query = (
+        _active_pair_settings().join(User, User.id == Pair.caregiver_id).add_columns(User.wxpusher_uid)
+        .filter(Pair.caregiver_id == user_id, User.push_enabled.is_(True), User.wxpusher_uid.isnot(None))
+    )
+    for start in range(0, len(candidates), 500):
+        batch = candidates[start:start + 500]
+        rows = query.filter(Pair.id.in_([pair.id for pair in batch]))
+        current = {row.id: row for row in rows if _pair_allows_family_push(row)}
+        for original in batch:
+            row = current.get(original.id)
+            if row is None or row.member_id != original.member_id or _pair_location(row) != _pair_location(original):
+                continue
+            uid = row.wxpusher_uid.strip() if isinstance(row.wxpusher_uid, str) else ''
+            return (row, uid) if uid else None
+    return None
 
 
 def _push_location_label(resolved: Dict[str, Any]) -> str:
@@ -169,30 +188,16 @@ def _push_location_label(resolved: Dict[str, Any]) -> str:
 
 def _render_push_content(
     display_name: str,
-    elder_names: List[str],
     warning: Optional[Dict[str, Any]],
     threshold_desc: Optional[str],
-    location_query: str,
 ) -> Tuple[str, str]:
-    # Title (WxPusher summary)
-    if warning:
-        title = warning.get("title") or "天气预警"
-    elif threshold_desc:
-        title = "天气提醒"
-    else:
-        title = "天气提醒"
+    title = (warning.get("title") or "天气预警") if warning else "天气提醒"
     title = f"【宜老天气通】{display_name} {title}".strip()
 
-    lines = []
-    lines.append("你收到一条面向家中老人的天气行动提醒（请由你转述给家人）。")
-    if elder_names:
-        names = "、".join([n for n in elder_names if n])
-        if names:
-            lines.append(f"关联老人：{names}")
-    if location_query and location_query != display_name:
-        lines.append(f"地点：{location_query}")
-    else:
-        lines.append(f"地点：{display_name}")
+    lines = [
+        "你收到一条面向家中老人的天气行动提醒（请由你转述给家人）。",
+        f"地点：{display_name}",
+    ]
 
     if warning:
         level = warning.get("level") or ""
@@ -216,37 +221,29 @@ def dispatch_alerts(now=None, dedupe_hours: int = 6) -> Dict[str, Any]:
         raise RuntimeError("dispatch_alerts must run inside Flask app context")
 
     now = now or utcnow()
-    pairs = Pair.query.filter_by(status="active").all()
-    if not pairs:
-        return {"pairs": 0, "locations": 0, "alerts": 0, "deliveries": 0, "sent": 0, "failed": 0}
-
-    profile_map = _load_family_member_profile_map(pairs)
-    eligible_pairs = [pair for pair in pairs if _pair_allows_family_push(pair, profile_map)]
-
-    caregiver_ids = sorted({p.caregiver_id for p in eligible_pairs if getattr(p, "caregiver_id", None)})
-    users = User.query.filter(User.id.in_(caregiver_ids)).all() if caregiver_ids else []
-    user_map = {u.id: u for u in users}
-
-    # Resolve and group by location_code (QWeather compatible)
+    # 本轮只保留活跃编号，前一个地点解析期间后续配对仍可能撤权、换绑或迁址。
+    pair_ids = db.session.scalars(db.select(Pair.id).where(Pair.status == 'active')).all()
+    settings = _active_pair_settings()
     groups: Dict[str, Dict[str, Any]] = {}
-    for pair in eligible_pairs:
-        query = (pair.location_query or pair.community_code or "").strip()
+    for pair_id in pair_ids:
+        pair = settings.filter(Pair.id == pair_id).one_or_none()
+        if pair is None or not _pair_allows_family_push(pair):
+            continue
+        query = _pair_location(pair)
         resolved = resolve_location(query, user_id=pair.caregiver_id)
         if query and resolved.get("provider") == "fallback":
-            logger.warning("跳过未成功解析地点的推送分组，pair_id=%s", getattr(pair, "id", None))
+            logger.warning("跳过未成功解析地点的推送分组，pair_id=%s", pair.id)
             continue
         code = resolved.get("location_code") or ""
         if not code:
             continue
-        group = groups.setdefault(code, {"resolved": resolved, "pairs": []})
-        group["pairs"].append(pair)
+        group = groups.setdefault(code, {"display_name": _push_location_label(resolved), "by_user": defaultdict(list)})
+        if pair.caregiver_id:
+            group["by_user"][pair.caregiver_id].append(pair)
 
-    stats = {"pairs": len(pairs), "locations": len(groups), "alerts": 0, "deliveries": 0, "sent": 0, "failed": 0}
+    stats = {"pairs": len(pair_ids), "locations": len(groups), "alerts": 0, "deliveries": 0, "sent": 0, "failed": 0}
 
     for location_code, group in groups.items():
-        resolved = group.get("resolved") or {}
-        display_name = _push_location_label(resolved)
-
         # Prefer official warnings.
         warnings = get_qweather_warnings(location_code)
         primary_warning = _choose_primary_warning(warnings)
@@ -263,66 +260,44 @@ def dispatch_alerts(now=None, dedupe_hours: int = 6) -> Dict[str, Any]:
         else:
             continue
 
-        # Create / reuse alert record.
-        location_key = location_code  # stable for dedupe
-        weather_alert = _get_or_create_weather_alert(
+        alert_id = _get_or_create_weather_alert(
             now=now,
-            location_key=location_key,
+            location_key=location_code,
             alert_type=alert_type,
             alert_level=alert_level,
             description=description,
             dedupe_hours=dedupe_hours,
-        )
+        ).id
         stats["alerts"] += 1
 
-        # Group pairs by caregiver
-        by_user: Dict[int, List[Pair]] = defaultdict(list)
-        for p in group.get("pairs") or []:
-            if getattr(p, "caregiver_id", None):
-                by_user[p.caregiver_id].append(p)
-
-        for user_id, user_pairs in by_user.items():
-            user = user_map.get(user_id)
-            if not user:
-                continue
-            if not getattr(user, "push_enabled", False):
-                continue
-            wx_uid = (getattr(user, "wxpusher_uid", None) or "").strip()
-            if not wx_uid:
-                continue
-
-            # Dedupe: do not re-send if a successful delivery already exists.
-            sent_delivery = AlertDelivery.query.filter_by(
-                alert_id=weather_alert.id, user_id=user_id, status="sent"
+        threshold_desc = threshold[2] if not primary_warning and threshold else None
+        title, content = _render_push_content(group["display_name"], primary_warning, threshold_desc)
+        for user_id, candidates in group["by_user"].items():
+            sent_delivery = AlertDelivery.query.with_entities(AlertDelivery.id).filter_by(
+                alert_id=alert_id, user_id=user_id, status="sent"
             ).first()
             if sent_delivery:
                 continue
 
-            # Build content
-            threshold_desc = threshold[2] if (not primary_warning and threshold) else None
-            title, content = _render_push_content(
-                display_name=display_name,
-                # WxPusher 是第三方渠道，不外发老人姓名或细粒度地址。
-                elder_names=[],
-                warning=primary_warning,
-                threshold_desc=threshold_desc,
-                location_query=display_name,
-            )
-
             delivery_token = _generate_delivery_token()
             tracking_url = _build_tracking_url(delivery_token)
+            recipient = _current_recipient(user_id, candidates)
+            if recipient is None:
+                continue
+            representative, wx_uid = recipient
+            event_refs = pair_event_references(representative, user_id=user_id)
 
             result = wxpusher_send(wx_uid, title=title, content=content, url=tracking_url or None)
             ok = bool(result.get("ok"))
             status = "sent" if ok else "failed"
 
             delivery = AlertDelivery(
-                alert_id=weather_alert.id,
+                alert_id=alert_id,
                 user_id=user_id,
-                pair_id=user_pairs[0].id if user_pairs else None,
+                pair_id=representative.id,
                 channel="wxpusher",
                 status=status,
-                error=(None if ok else (result.get("error") or "")) or None,
+                error=None if ok else (result.get("error") or None),
                 delivery_token=delivery_token,
                 sent_at=now,
             )
@@ -330,33 +305,10 @@ def dispatch_alerts(now=None, dedupe_hours: int = 6) -> Dict[str, Any]:
             db.session.commit()
 
             stats["deliveries"] += 1
-            if ok:
-                stats["sent"] += 1
-                log_usage_event(
-                    "push_sent",
-                    user_id=user_id,
-                    pair_id=delivery.pair_id,
-                    member_id=(user_pairs[0].member_id if user_pairs else None),
-                    source="cron",
-                    meta={
-                        "channel": "wxpusher",
-                        "alert_id": weather_alert.id,
-                        "alert_type": alert_type,
-                    },
-                )
-            else:
-                stats["failed"] += 1
-                log_usage_event(
-                    "push_failed",
-                    user_id=user_id,
-                    pair_id=delivery.pair_id,
-                    member_id=(user_pairs[0].member_id if user_pairs else None),
-                    source="cron",
-                    meta={
-                        "channel": "wxpusher",
-                        "alert_id": weather_alert.id,
-                        "alert_type": alert_type,
-                    },
-                )
+            stats[status] += 1
+            log_usage_event(
+                f"push_{status}", **event_refs, source="cron",
+                meta={"channel": "wxpusher", "alert_id": alert_id, "alert_type": alert_type},
+            )
 
     return stats
