@@ -35,21 +35,6 @@ _INVALID_TEMPLATE_JSON = object()
 _HAS_STAT_CHANGE_TIME = os.name == 'posix'
 
 
-def _redact_sensitive_path(path):
-    """结构化日志不得记录行动链接或点击追踪 token。"""
-    path = str(path or '')
-    for prefix in ('/e/', '/t/'):
-        if not path.startswith(prefix):
-            continue
-        remainder = path[len(prefix):]
-        suffix = ''
-        if '/' in remainder:
-            _, tail = remainder.split('/', 1)
-            suffix = f'/{tail}'
-        return f'{prefix}<token>{suffix}'
-    return path
-
-
 def _exceeds_json_depth(value, max_depth, current_depth=1):
     if current_depth > max_depth:
         return True
@@ -163,12 +148,15 @@ def register_hooks(app):
             if current_user.is_authenticated:
                 user_id = getattr(current_user, 'id', None)
                 user_role = getattr(current_user, 'role', None)
+            # 只记录服务声明的路由模板，追踪链接沿用历史日志标签。
+            rule = request.url_rule
+            log_path = rule.rule.replace('<delivery_token>', '<token>') if rule is not None else '<unmatched>'
             log_payload = {
                 'request_id': getattr(g, 'request_id', None),
                 'user_id': user_id,
                 'user_role': user_role,
                 'method': request.method,
-                'path': _redact_sensitive_path(request.path),
+                'path': log_path,
                 'endpoint': request.endpoint,
                 'status': response.status_code,
                 'duration_ms': duration_ms,
