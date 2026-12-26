@@ -245,7 +245,7 @@ def admin_statistics():
         try:
             start_date = datetime.strptime(start_date_str, '%Y-%m-%d')
         except ValueError as exc:
-            logger.warning("开始日期解析失败: %s, 错误: %s", start_date_str, exc)
+            logger.warning("开始日期解析失败，异常类型=%s", type(exc).__name__)
             start_date = None
 
     if end_date_str:
@@ -253,7 +253,7 @@ def admin_statistics():
             end_date = datetime.strptime(end_date_str, '%Y-%m-%d')
             end_date = end_date.replace(hour=23, minute=59, second=59)
         except ValueError as exc:
-            logger.warning("结束日期解析失败: %s, 错误: %s", end_date_str, exc)
+            logger.warning("结束日期解析失败，异常类型=%s", type(exc).__name__)
             end_date = None
 
     # 应用时间筛选
