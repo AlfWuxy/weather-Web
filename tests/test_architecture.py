@@ -22,6 +22,29 @@ def test_dependency_reader_resolves_package_and_deferred_imports(tmp_path):
     assert cycle_edges(graph) == {('services.a', 'services.b'), ('services.b', 'services.a')}
 
 
+def test_dependency_reader_recognizes_only_explicit_runpy_targets(tmp_path):
+    for name in ('target', 'other'):
+        (tmp_path / f'{name}.py').touch()
+    (tmp_path / 'entry.py').write_text(
+        "import runpy\n"
+        "import runpy\n"
+        "def run(other, name):\n"
+        "    runpy.run_module('target', run_name='__main__')\n"
+        "    runpy.run_module(name)\n"
+        "    runpy.run_module('outside_the_repo')\n"
+        "    other.run_module('other')\n"
+        "    runpy.run_path('other')\n"
+    )
+    (tmp_path / 'shadowed.py').write_text(
+        "import runpy\n"
+        "def run(runpy):\n"
+        "    runpy.run_module('other')\n"
+    )
+    graph = dependency_graph(tmp_path)
+    assert graph['entry'] == {'target'}
+    assert not graph['shadowed']
+
+
 def test_runtime_cycles(graph):
     assert not cycle_edges(graph)
 
@@ -66,9 +89,13 @@ def test_only_weather_store_uses_minute_and_forecast_tables(graph):
         assert not references.intersection({'WeatherCache', 'ForecastCache'}), module
 
 
+def _is_pipeline(module):
+    return module == 'services.pipelines' or module.startswith('services.pipelines.')
+
+
 def test_request_services_do_not_boot_an_application(graph):
     for origin, targets in graph.items():
-        if origin.startswith('services.') and not origin.startswith('services.pipelines.'):
+        if origin.startswith('services.') and not _is_pipeline(origin):
             assert not targets.intersection({'core.app', 'app'}), origin
 
 
@@ -106,10 +133,41 @@ def test_versioned_python_directories_have_an_architectural_role():
     assert directories <= set(RUNTIME + TOOLING), directories - set(RUNTIME + TOOLING)
 
 
-def test_runtime_modules_do_not_import_tools_or_tests():
-    for origin, targets in dependency_graph(include_tooling=True).items():
-        if origin.split('.')[0] not in TOOLING:
-            assert not {target for target in targets if target.split('.')[0] in TOOLING}, origin
+def _offline_dependency_violations(graph):
+    violations = set()
+    for origin, targets in graph.items():
+        if origin.partition('.')[0] in TOOLING:
+            continue
+        online = not _is_pipeline(origin)
+        for target in targets:
+            if target.partition('.')[0] in TOOLING or (online and _is_pipeline(target)):
+                violations.add((origin, target))
+    return violations
+
+
+def test_runtime_modules_do_not_import_tools_or_offline_jobs():
+    assert not _offline_dependency_violations(dependency_graph(include_tooling=True))
+
+
+def test_only_offline_callers_can_import_pipeline_jobs(tmp_path):
+    package = 'services.pipelines'
+    training = 'services.pipelines.train_binary_model'
+    script = 'scripts.backtest_forecast'
+    online = ('services.ml_prediction_service', 'blueprints.api.prediction', 'core.weather', 'utils.parsers', 'app')
+    online_imports = 'from services import pipelines\nfrom services.pipelines import train_binary_model'
+    sources = dict.fromkeys(online, online_imports)
+    sources.update({
+        package + '.__init__': 'from . import train_binary_model',
+        training: 'import services.pipelines\nfrom scripts import backtest_forecast',
+        script: 'import services.pipelines.train_binary_model',
+    })
+    for name, source in sources.items():
+        path = tmp_path.joinpath(*name.split('.')).with_suffix('.py')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source)
+    graph = dependency_graph(tmp_path, include_tooling=True)
+    invalid = {(origin, target) for origin in online for target in (package, training)}
+    assert _offline_dependency_violations(graph) == invalid | {(training, script)}
 
 
 def test_ui_graph_connects_real_entry_points_and_resolves_all_files():
@@ -146,12 +204,14 @@ def test_impact_cli_resolves_python_and_frontend_paths_and_rejects_typos():
     assert missing.returncode == 2
 
 
-def test_operational_wrappers_lead_to_their_pipeline_modules():
+def test_shell_wrappers_and_entrypoint_tests_reach_the_executed_modules():
     graph = dependency_graph(include_tooling=True, include_ui=True)
     assert graph['scripts/weather_sync.sh'] == {'services.pipelines.sync_weather_data'}
     assert graph['scripts/weather_cache_sync.sh'] == {'services.pipelines.sync_weather_cache'}
     assert graph['scripts/dispatch_alerts.sh'] == {'services.pipelines.dispatch_alerts'}
     assert graph['scripts/community_risk_precompute.sh'] == {'services.pipelines.precompute_community_risk'}
+    assert 'services.pipelines.import_data' in graph['tests.test_import_weather_preservation']
+    assert 'app' in graph['tests.test_app_entrypoint']
 
 
 # 纯计算只依赖数值库和明确列出的同层计算。不能放行整个标准库中的数据库、网络和进程模块。

@@ -137,6 +137,36 @@ def _ui_file_dependencies(root):
     return graph
 
 
+def _literal_runpy_targets(tree, modules):
+    """只认模块级 import runpy 及仓内普通模块名；遇到同名绑定则跳过该文件。"""
+    direct_imports = {
+        item for statement in tree.body if isinstance(statement, ast.Import)
+        for item in statement.names if item.name == 'runpy' and item.asname is None
+    }
+    if not direct_imports or 'runpy' in modules:
+        return set()
+
+    targets = set()
+    for node in ast.walk(tree):
+        if node in direct_imports:
+            continue
+        if isinstance(node, ast.alias):
+            if (node.asname or node.name.partition('.')[0]) in {'runpy', '*'}:
+                return set()
+        elif getattr(node, 'name', None) == 'runpy' or getattr(node, 'rest', None) == 'runpy':
+            return set()  # 定义、异常处理或模式匹配中的同名绑定。
+        match node:
+            case ast.arg(arg='runpy') | ast.Name(id='runpy', ctx=ast.Store() | ast.Del()):
+                return set()
+            case ast.Attribute(value=ast.Name(id='runpy'), attr='run_module', ctx=ast.Store() | ast.Del()):
+                return set()
+            case ast.Call(func=ast.Attribute(value=ast.Name(id='runpy'), attr='run_module'),
+                          args=[ast.Constant(value=str(module)), *_]):
+                if module in modules and modules[module].name != '__init__.py':
+                    targets.add(module)
+    return targets
+
+
 def dependency_graph(root=ROOT, *, include_tooling=False, include_ui=False):
     files = list(root.glob('*.py'))
     for directory in RUNTIME + (TOOLING if include_tooling else ()):
@@ -149,7 +179,9 @@ def dependency_graph(root=ROOT, *, include_tooling=False, include_ui=False):
     graph = {name: set() for name in modules}
     for name, path in modules.items():
         package = name if path.name == '__init__.py' else name.rpartition('.')[0]
-        for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+        tree = ast.parse(path.read_bytes(), filename=str(path))
+        graph[name].update(_literal_runpy_targets(tree, modules))
+        for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 graph[name].update(alias.name for alias in node.names if alias.name in modules)
             elif isinstance(node, ast.ImportFrom):

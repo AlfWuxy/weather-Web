@@ -28,7 +28,7 @@ def test_wsgi_import_exposes_app_without_starting_server(startup):
     from core import db_models
 
     application, server, factory, prepare = startup
-    exports = runpy.run_path(str(ENTRYPOINT), run_name='app')
+    exports = runpy.run_module('app', run_name='app')
 
     factory.assert_called_once_with()
     assert exports['app'] is server
