@@ -4,12 +4,10 @@
 功能：自动天气数据采集、极端天气识别与定义、天气疾病相关分析、宏观气象风险预警
 """
 import logging
-import math
 import os
 import requests
 from datetime import datetime, timedelta
 import time
-from statistics import mean, pstdev
 from urllib.parse import urlsplit
 from flask import current_app, has_app_context
 from services.external_api import record_external_api_timing as _record_external_api_timing
@@ -22,7 +20,10 @@ from services.qweather_auth import (
 from services.qweather_budget import reserve_qweather_request
 from services.weather_alerts import generate_weather_alert, identify_extreme_weather
 from core.time_utils import today_local
-from core.weather_values import condition_text, observed_aqi, observed_pm25
+from core.weather_values import (
+    condition_text, is_qweather_forecast_day, observed_aqi, observed_pm25, openmeteo_condition,
+)
+from services.daily_weather_forecast import merge_daily_forecasts, normalize_openmeteo_days, normalize_qweather_day
 from utils.parsers import parse_finite_number
 
 class WeatherService:
@@ -31,6 +32,8 @@ class WeatherService:
     # 保留公开服务方法，天气采集和无 I/O 的规则计算共用同一实现。
     identify_extreme_weather = staticmethod(identify_extreme_weather)
     generate_weather_alert = staticmethod(generate_weather_alert)
+    _normalize_qweather_daily_entry = staticmethod(normalize_qweather_day)
+    _merge_multimodel_forecast = staticmethod(merge_daily_forecasts)
     
     def __init__(self):
         self.qweather_auth_mode = 'api_key'
@@ -440,7 +443,7 @@ class WeatherService:
                     return round(value, 1) if value is not None else None
 
                 code = current.get('weather_code')
-                weather_condition = self._weather_code_to_text(code, default='未知')
+                weather_condition = openmeteo_condition(code, default='未知')
                 daily = data.get('daily', {})
                 tmax_list = daily.get('temperature_2m_max') or []
                 tmin_list = daily.get('temperature_2m_min') or []
@@ -488,17 +491,6 @@ class WeatherService:
         except Exception as e:
             logger.warning("Open-Meteo API调用失败: %s", e)
         return None
-
-    def _weather_code_to_text(self, weather_code, default='多云'):
-        """Open-Meteo 天气代码转中文描述"""
-        weather_map = {
-            0: '晴', 1: '晴', 2: '多云', 3: '阴',
-            45: '雾', 48: '雾', 51: '小雨', 53: '中雨', 55: '大雨',
-            61: '小雨', 63: '中雨', 65: '大雨', 71: '小雪', 73: '中雪', 75: '大雪',
-            80: '阵雨', 81: '阵雨', 82: '暴雨', 95: '雷阵雨', 96: '雷雨夹冰雹', 99: '强雷雨'
-        }
-        # 直接按数值匹配，避免把 1.5 等异常码截成有效天气码。
-        return weather_map.get(parse_finite_number(weather_code), default)
 
     def _temperature_range_confidence(self, sample_count):
         """按样本点数量评估温差推导置信度。"""
@@ -672,49 +664,6 @@ class WeatherService:
             logger.debug("获取当日高低温失败（将回退估算）: %s", exc)
             return None, None
 
-    def _predictability_from_spread(self, spread, lead_day=1):
-        """
-        基于多模型离散度 + 提前期估计可预报性（0-100）。
-        spread 越大，lead_day 越远，可预报性越低。
-        """
-        try:
-            spread_v = max(0.0, float(spread))
-        except Exception:
-            spread_v = 0.0
-        day_penalty = max(0, int(lead_day) - 1) * 3.0
-        score = max(5.0, min(99.0, 100.0 - spread_v * 16.0 - day_penalty))
-        if score >= 75:
-            label = '高'
-        elif score >= 50:
-            label = '中'
-        else:
-            label = '低'
-        return round(score, 1), label
-
-    def _normalize_qweather_daily_entry(self, day):
-        """将和风天气 daily 条目标准化为统一结构"""
-        tmax = parse_finite_number(day.get('tempMax'))
-        tmin = parse_finite_number(day.get('tempMin'))
-        humidity = parse_finite_number(day.get('humidity'))
-        temperature_mean = round((tmax + tmin) / 2, 2) if tmax is not None and tmin is not None else None
-        return {
-            'date': day.get('fxDate', ''),
-            'temperature_max': tmax,
-            'temperature_min': tmin,
-            'temperature_mean': temperature_mean,
-            'condition': day.get('textDay', '晴'),
-            'condition_night': day.get('textNight', '晴'),
-            'humidity': humidity,
-            'wind_dir': day.get('windDirDay', ''),
-            'wind_speed': parse_finite_number(day.get('windSpeedDay'), 3.0),
-            'uv_index': day.get('uvIndex', ''),
-            'sunrise': day.get('sunrise', ''),
-            'sunset': day.get('sunset', ''),
-            'precip_probability': parse_finite_number(day.get('pop')),
-            'data_source': 'QWeather',
-            'is_mock': False,
-        }
-
     def get_qweather_daily_forecast(self, city="都昌", days=7):
         """只获取和风天气 7 日预报，不启用备用源或模拟数据。"""
         logger = logging.getLogger(__name__)
@@ -740,7 +689,7 @@ class WeatherService:
                 return {'success': False, 'daily': [], 'meta': meta}
 
             daily = [
-                self._normalize_qweather_daily_entry(day)
+                normalize_qweather_day(day)
                 for day in (payload.get('daily') or [])[:days]
                 if isinstance(day, dict)
             ]
@@ -749,15 +698,7 @@ class WeatherService:
                 entry['update_time'] = payload.get('updateTime')
             meta['update_time'] = payload.get('updateTime')
             meta['fx_link'] = payload.get('fxLink')
-            required_fields = ('temperature_max', 'temperature_min', 'temperature_mean', 'humidity')
-            data_complete = len(daily) == days and all(
-                all(
-                    isinstance(entry.get(field), (int, float))
-                    and math.isfinite(float(entry.get(field)))
-                    for field in required_fields
-                )
-                for entry in daily
-            )
+            data_complete = len(daily) == days and all(is_qweather_forecast_day(day) for day in daily)
             if not data_complete:
                 meta['error'] = 'qweather_data_incomplete'
                 logger.warning("和风-only预报关键字段不完整，整组数据不进入缓存: city=%s count=%s", city, len(daily))
@@ -808,117 +749,10 @@ class WeatherService:
             if response.status_code != 200:
                 return []
 
-            payload = response.json()
-            daily = payload.get('daily') or {}
-            dates = daily.get('time') or []
-            tmax_list = daily.get('temperature_2m_max') or []
-            tmin_list = daily.get('temperature_2m_min') or []
-            pop_list = daily.get('precipitation_probability_max') or []
-            code_list = daily.get('weather_code') or []
-
-            entries = []
-            max_len = min(days, len(dates), len(tmax_list), len(tmin_list))
-            for idx in range(max_len):
-                tmax = parse_finite_number(tmax_list[idx], 25.0)
-                tmin = parse_finite_number(tmin_list[idx], 15.0)
-                entries.append({
-                    'date': dates[idx],
-                    'temperature_max': tmax,
-                    'temperature_min': tmin,
-                    'temperature_mean': round((tmax + tmin) / 2, 2),
-                    'condition': self._weather_code_to_text(code_list[idx] if idx < len(code_list) else None),
-                    'condition_night': self._weather_code_to_text(code_list[idx] if idx < len(code_list) else None),
-                    'humidity': None,
-                    'wind_dir': '',
-                    'wind_speed': None,
-                    'uv_index': '',
-                    'sunrise': '',
-                    'sunset': '',
-                    'precip_probability': parse_finite_number(pop_list[idx] if idx < len(pop_list) else None),
-                    'data_source': 'Open-Meteo',
-                    'is_mock': False,
-                })
-            return entries
+            return normalize_openmeteo_days(response.json().get('daily') or {}, days)
         except Exception as exc:
             logger.warning("Open-Meteo逐日预报调用失败: %s", exc)
             return []
-
-    def _merge_multimodel_forecast(self, qweather_forecast, openmeteo_forecast, days=7):
-        """融合多模型日预报，并给出概率化统计指标。"""
-        if not qweather_forecast and not openmeteo_forecast:
-            return []
-
-        by_date = {}
-        for item in qweather_forecast or []:
-            date = item.get('date') or item.get('forecast_date')
-            if date:
-                by_date.setdefault(date, {})['qweather'] = item
-        for item in openmeteo_forecast or []:
-            date = item.get('date') or item.get('forecast_date')
-            if date:
-                by_date.setdefault(date, {})['openmeteo'] = item
-
-        ordered_dates = sorted(by_date.keys())[:days]
-        merged = []
-        for idx, date in enumerate(ordered_dates, start=1):
-            row = by_date[date]
-            # 名称、均温、温差和说明都来自同一组有效成员，保持和风优先的顺序。
-            members = []
-            for key, name in (('qweather', 'QWeather'), ('openmeteo', 'Open-Meteo')):
-                entry = row.get(key)
-                value = parse_finite_number(entry.get('temperature_mean')) if entry else None
-                if value is not None:
-                    members.append((name, entry, value))
-            if not members:
-                continue
-            model_names, sources, model_means = zip(*members)
-            primary = sources[0]
-
-            ensemble_mean = mean(model_means)
-            ensemble_std = pstdev(model_means) if len(model_means) > 1 else 0.0
-            p10 = ensemble_mean - 1.2816 * ensemble_std
-            p90 = ensemble_mean + 1.2816 * ensemble_std
-
-            # 对昼夜温差做平均，以便保留 max/min 兼容字段
-            ranges = []
-            for src in sources:
-                tmax = parse_finite_number(src.get('temperature_max'))
-                tmin = parse_finite_number(src.get('temperature_min'))
-                if tmax is not None and tmin is not None:
-                    ranges.append(max(2.0, tmax - tmin))
-            diurnal_range = mean(ranges) if ranges else 8.0
-            tmax_ens = ensemble_mean + diurnal_range / 2
-            tmin_ens = ensemble_mean - diurnal_range / 2
-
-            predictability_score, predictability_label = self._predictability_from_spread(ensemble_std, lead_day=idx)
-
-            merged.append({
-                'date': date,
-                'forecast_date': date,
-                'temperature_max': round(tmax_ens, 1),
-                'temperature_min': round(tmin_ens, 1),
-                'temperature_ensemble_mean': round(ensemble_mean, 2),
-                'temperature_ensemble_p10': round(p10, 2),
-                'temperature_ensemble_p50': round(ensemble_mean, 2),
-                'temperature_ensemble_p90': round(p90, 2),
-                'temperature_ensemble_std': round(ensemble_std, 3),
-                'model_count': len(model_means),
-                'model_names': list(model_names),
-                'predictability_score': predictability_score,
-                'predictability_label': predictability_label,
-                'condition': primary.get('condition', '多云'),
-                'condition_night': primary.get('condition_night', '多云'),
-                'humidity': primary.get('humidity'),
-                'wind_dir': primary.get('wind_dir', ''),
-                'wind_speed': primary.get('wind_speed'),
-                'uv_index': primary.get('uv_index', ''),
-                'sunrise': primary.get('sunrise', ''),
-                'sunset': primary.get('sunset', ''),
-                'precip_probability': primary.get('precip_probability'),
-                'data_source': '+'.join(model_names),
-                'is_mock': False,
-            })
-        return merged
 
     def get_short_term_nowcast(self, city="都昌", hours=6):
         """获取未来小时级降水时间轴（短临交互数据）。"""
@@ -975,7 +809,7 @@ class WeatherService:
                     'precipitation_probability': round(pop, 1),
                     'precipitation_mm': round(parse_finite_number(precs[i]) or 0.0, 2),
                     'temperature': round(parse_finite_number(temps[i]) or 0.0, 1),
-                    'condition': self._weather_code_to_text(wcodes[i] if i < len(wcodes) else None),
+                    'condition': openmeteo_condition(wcodes[i] if i < len(wcodes) else None),
                     'risk_level': '高' if pop >= 70 else '中' if pop >= 40 else '低'
                 }
                 timeline.append(entry)
@@ -1063,7 +897,7 @@ class WeatherService:
                     logger.warning("和风预报获取失败: %s", error['error'])
                 elif 'daily' in data:
                     qweather_forecast = [
-                        self._normalize_qweather_daily_entry(day)
+                        normalize_qweather_day(day)
                         for day in data['daily'][:days]
                     ]
                     logger.info("成功获取%s的和风%s天预报数据", city, len(qweather_forecast))
@@ -1087,7 +921,7 @@ class WeatherService:
             openmeteo_forecast = self._get_openmeteo_forecast(city, days=days)
 
         # 多模型融合（优先）
-        merged = self._merge_multimodel_forecast(qweather_forecast, openmeteo_forecast, days=days)
+        merged = merge_daily_forecasts(qweather_forecast, openmeteo_forecast, days=days)
         if merged:
             logger.info(
                 "多模型融合预报成功: city=%s days=%s qweather=%s openmeteo=%s",

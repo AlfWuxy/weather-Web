@@ -160,6 +160,7 @@ CALCULATION_DEPENDENCIES = {
     'core.weather_values': set(),
     'services.analysis_statistics': {'utils.statistics'},
     'services.community_history': set(),
+    'services.daily_weather_forecast': {'core.weather_values'},
     'services.community_ranking': {'services.community_history'},
     'services.community_risk_inputs': set(),
     'services.exposure_analysis': {'services.analysis_statistics'},
@@ -175,6 +176,7 @@ NUMERIC_IMPORTS = {
     'dataclasses': {'dataclass'},
     'datetime': {'date', 'timedelta'},
     'typing': {'TypedDict'},
+    'statistics': {'mean', 'pstdev'},
     'utils.parsers': {'parse_finite_number'},
     'numpy': {'array', 'clip', 'count_nonzero', 'dot', 'isfinite', 'mean', 'median', 'std'},
 }
@@ -216,6 +218,7 @@ def test_numeric_and_weather_rules_do_not_import_runtime_infrastructure(module):
     'from . import weather_service',
     'from services.community_history import percentile_ranks',
     'from dataclasses import sys',
+    'from statistics import sys',
     'from numpy import genfromtxt as load',
     'from utils.parsers import parse_float',
     'import utils.parsers\nutils.parsers.parse_float(1)',

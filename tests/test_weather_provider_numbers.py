@@ -158,3 +158,48 @@ def test_qweather_and_historical_cache_require_text_description(provider, monkey
     cache = {**observation, 'weather_condition': description}
     assert current_observation(cache)['weather_condition'] == expected
     assert cache['weather_condition'] == description
+
+
+def test_service_exposes_original_daily_entry_points_without_parallel_implementations():
+    from services.daily_weather_forecast import merge_daily_forecasts, normalize_qweather_day
+    from services.weather_service import WeatherService
+
+    assert WeatherService._normalize_qweather_daily_entry is normalize_qweather_day
+    assert WeatherService._merge_multimodel_forecast is merge_daily_forecasts
+
+
+@pytest.mark.parametrize("field", ["tempMax", "tempMin", "humidity"])
+def test_qweather_request_and_cache_reject_the_same_incomplete_day(provider, monkeypatch, field):
+    from core.weather import _valid_qweather_only_forecast
+    from services.daily_weather_forecast import normalize_qweather_day
+
+    service, _ = provider
+    good = {"fxDate": "2026-07-10", "tempMax": "0", "tempMin": "-1", "humidity": "0"}
+    bad = {**good, "fxDate": "2026-07-11", field: "nan"}
+    days = [good, bad]
+    monkeypatch.setattr(service, "_request_qweather_daily", lambda *_args: ({"daily": days}, None))
+    assert service.get_qweather_daily_forecast(days=1)["success"]
+    assert not service.get_qweather_daily_forecast(days=2)["success"]
+    normalized = [normalize_qweather_day(day) for day in days]
+    assert _valid_qweather_only_forecast(normalized, days=1)
+    assert not _valid_qweather_only_forecast(normalized, days=2)
+
+
+def test_ensemble_uses_last_day_per_provider_and_first_valid_source_for_description():
+    from services.daily_weather_forecast import merge_daily_forecasts
+
+    first, second, third = "2026-07-10", "2026-07-11", "2026-07-12"
+    qweather = [
+        {"date": third, "temperature_mean": 10},
+        {"date": first, "temperature_mean": 12, "condition": "晴"},
+        {"forecast_date": first, "temperature_mean": 0, "condition": "小雨"},
+    ]
+    other = [
+        {"date": second, "temperature_mean": 2, "condition": "阴"},
+        {"date": first, "temperature_mean": 4, "condition": "多云"},
+    ]
+    days = merge_daily_forecasts(qweather, other, days=2)
+    assert [(d["date"], d["condition"], d["model_names"], d["temperature_ensemble_mean"]) for d in days] == [
+        (first, "小雨", ["QWeather", "Open-Meteo"], 2),
+        (second, "阴", ["Open-Meteo"], 2),
+    ]

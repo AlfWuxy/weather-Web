@@ -1,4 +1,4 @@
-"""实况的来源和数值规则。只检查观测，不读取配置、缓存或数据库。"""
+"""天气实况与逐日预报的字段规则。不读取配置、缓存或数据库。"""
 from utils.parsers import parse_finite_number
 
 
@@ -76,3 +76,27 @@ def current_observation(payload):
     if 'weather_condition' in observation:
         observation['weather_condition'] = condition_text(payload['weather_condition'])
     return observation
+
+
+def openmeteo_condition(weather_code, default='多云'):
+    """Open-Meteo 天气代码转中文描述"""
+    weather_map = {
+        0: '晴', 1: '晴', 2: '多云', 3: '阴',
+        45: '雾', 48: '雾', 51: '小雨', 53: '中雨', 55: '大雨',
+        61: '小雨', 63: '中雨', 65: '大雨', 71: '小雪', 73: '中雪', 75: '大雪',
+        80: '阵雨', 81: '阵雨', 82: '暴雨', 95: '雷阵雨', 96: '雷雨夹冰雹', 99: '强雷雨'
+    }
+    code = parse_finite_number(weather_code)
+    if code is None or not code.is_integer():
+        return default
+    return weather_map.get(int(code), default)
+
+
+def is_qweather_forecast_day(day):
+    """严格预报逐日核验来源和四个数值。天数和日期连续性由调用方按窗口检查。"""
+    return (
+        isinstance(day, dict) and day.get('data_source') == 'QWeather'
+        and not day.get('is_mock') and not day.get('is_demo')
+        and all(parse_finite_number(day.get(key)) is not None
+                for key in ('temperature_max', 'temperature_min', 'temperature_mean', 'humidity'))
+    )

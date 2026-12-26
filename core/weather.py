@@ -14,10 +14,11 @@ from core.time_utils import forecast_date, today_local, utcnow
 from core.weather_cache import WeatherCacheEntry
 from core.weather_values import (
     current_observation,
+    is_qweather_forecast_day,
     is_qweather_online_weather as is_qweather_online_weather,
     weather_source_label as weather_source_label,
 )
-from utils.parsers import parse_bool, parse_finite_number
+from utils.parsers import parse_bool
 
 logger = logging.getLogger(__name__)
 _weather_fetcher = None
@@ -308,15 +309,8 @@ def _valid_qweather_only_forecast(forecast_data, days=None, expected_start_date=
     if expected_start_date is not None:
         expected_start_date = forecast_date(expected_start_date)
     for index, item in enumerate(forecast_data[:days or len(forecast_data)]):
-        if not isinstance(item, dict):
+        if not is_qweather_forecast_day(item):
             return False
-        if item.get('is_mock') or item.get('is_demo'):
-            return False
-        if item.get('data_source') != 'QWeather':
-            return False
-        for field in ('temperature_max', 'temperature_min', 'temperature_mean', 'humidity'):
-            if parse_finite_number(item.get(field)) is None:
-                return False
         if expected_start_date is not None:
             item_date = forecast_date(item.get('date') or item.get('forecast_date'))
             if item_date != expected_start_date + timedelta(days=index):
