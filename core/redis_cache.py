@@ -73,18 +73,26 @@ def get_client():
     return client
 
 
-def read_json(client, key):
-    """未命中或损坏均返回 None。合法空列表和空字典由各业务判断。"""
+def read_json_with_raw(client, key):
+    """返回解析值与同一次 GET 的原文，读取失败时没有可比对的原文。"""
     if client is None:
-        return None
+        return None, None
     try:
         payload = client.get(key)
         _mark_redis_available()
     except Exception as exc:
         logger.warning("Redis 读取失败，已跳过: %s", exc)
         _mark_redis_unavailable()
-        return None
-    return safe_json_loads(payload, None) if payload is not None else None
+        return None, None
+    if payload is None:
+        return None, None
+    return safe_json_loads(payload, None), payload
+
+
+def read_json(client, key):
+    """未命中或损坏均返回 None。合法空列表和空字典由各业务判断。"""
+    value, _ = read_json_with_raw(client, key)
+    return value
 
 
 def write_json(client, key, ttl_seconds, payload):
