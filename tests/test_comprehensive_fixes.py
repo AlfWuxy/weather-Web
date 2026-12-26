@@ -387,6 +387,7 @@ def _unexpected_public_env_keys(text):
     return unexpected
 
 
+@pytest.mark.source_checkout
 def test_public_environment_example_uses_placeholders():
     from dotenv import dotenv_values
 

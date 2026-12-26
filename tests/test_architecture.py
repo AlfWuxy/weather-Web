@@ -83,6 +83,7 @@ def test_legacy_user_service_exports_the_same_callable_objects():
     assert all(getattr(user_service, name) is getattr(user, name) for name in user.__all__)
 
 
+@pytest.mark.source_checkout
 def test_versioned_python_directories_have_an_architectural_role():
     import subprocess
 

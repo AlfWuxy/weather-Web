@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """部署脚本回归测试。"""
 
+import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 
@@ -16,6 +19,46 @@ def _load_transport_helper():
 def _load_precompute_script():
     script_path = Path(__file__).resolve().parents[1] / "scripts" / "community_risk_precompute.sh"
     return script_path.read_text(encoding="utf-8")
+
+
+def test_checkout_and_release_pytest_selection(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    source_checks = {
+        "tests/test_architecture.py::test_versioned_python_directories_have_an_architectural_role",
+        "tests/test_comprehensive_fixes.py::test_public_environment_example_uses_placeholders",
+    }
+    runtime_check = "tests/test_architecture.py::test_dependency_reader_resolves_package_and_deferred_imports"
+    # 现有网络诊断同时标有 manual，用单标记用例分别验证两项默认排除条件。
+    probe = tmp_path / "test_release_markers.py"
+    probe.write_text(
+        "import pytest\n"
+        "@pytest.mark.manual\ndef test_manual(): pass\n"
+        "@pytest.mark.network\ndef test_network(): pass\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+
+    def collect(options):
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "pytest", "--collect-only", "-p", "no:cacheprovider",
+             "-c", "pytest.ini", *options, *sorted(source_checks), runtime_check, str(probe)],
+            cwd=root, capture_output=True, text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return {line for line in result.stdout.splitlines() if "::" in line}
+
+    # 依次解析本地调用和远端命令的引号，让 pytest 收到部署脚本实际传递的参数。
+    deploy_line, = (
+        line for line in _load_deploy_script().splitlines()
+        if line.startswith("remote_exec ") and " -m pytest " in line
+    )
+    _, remote_command = shlex.split(deploy_line)
+    remote_argv = shlex.split(remote_command)
+    assert remote_argv[:6] == ["cd", "$PROJECT_DIR", "&&", "$VENV_DIR/bin/python", "-m", "pytest"]
+    deploy_options = remote_argv[6:]
+
+    assert collect(["-q"]) == source_checks | {runtime_check}
+    assert collect(deploy_options) == {runtime_check}
 
 
 def test_deploy_script_checks_units_with_is_active():
