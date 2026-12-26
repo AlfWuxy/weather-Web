@@ -89,45 +89,28 @@ class AIQuestionService:
                     timeout=(self.connect_timeout, self.read_timeout)
                 )
                 elapsed_ms = round((time.perf_counter() - start_ts) * 1000, 2)
-                _record_external_api_timing('ai_chat', elapsed_ms, response.status_code)
-                request_id = response.headers.get('X-Request-Id') or response.headers.get('x-request-id')
-                if response.status_code in (401, 403):
-                    self.logger.warning(
-                        "AI鉴权失败: status=%s duration_ms=%s request_id=%s",
-                        response.status_code,
-                        elapsed_ms,
-                        request_id
-                    )
-                    raise RuntimeError("AI鉴权失败，请检查API密钥")
-                if response.status_code in (429, 500, 502, 503, 504):
-                    self.logger.warning(
-                        "AI服务暂不可用: status=%s duration_ms=%s request_id=%s",
-                        response.status_code,
-                        elapsed_ms,
-                        request_id
-                    )
-                    if attempt < attempts - 1:
+                status = response.status_code
+                _record_external_api_timing('ai_chat', elapsed_ms, status)
+                if status != 200:
+                    retryable = status in (429, 500, 502, 503, 504)
+                    if status in (401, 403):
+                        action, message = "AI鉴权失败", "AI鉴权失败，请检查API密钥"
+                    elif retryable:
+                        action = message = "AI服务暂不可用"
+                    else:
+                        action, message = "AI请求失败", "AI服务暂不可用"
+                    self.logger.warning("%s: status=%s duration_ms=%s", action, status, elapsed_ms)
+                    if retryable and attempt < attempts - 1:
                         time.sleep(1.5 * (attempt + 1))
                         continue
-                    raise RuntimeError("AI服务暂不可用")
-                if response.status_code != 200:
-                    self.logger.warning(
-                        "AI请求失败: status=%s duration_ms=%s request_id=%s",
-                        response.status_code,
-                        elapsed_ms,
-                        request_id
-                    )
-                    raise RuntimeError("AI服务暂不可用")
+                    raise RuntimeError(message)
 
                 try:
                     data = response.json()
                 except Exception as json_error:
                     self.logger.warning(
-                        "AI响应解析失败: %s status=%s duration_ms=%s request_id=%s",
-                        json_error,
-                        response.status_code,
-                        elapsed_ms,
-                        request_id
+                        "AI响应解析失败: %s status=%s duration_ms=%s",
+                        type(json_error).__name__, status, elapsed_ms,
                     )
                     raise RuntimeError("AI响应解析失败")
 
@@ -141,18 +124,16 @@ class AIQuestionService:
                     raise RuntimeError("AI返回内容为空")
 
                 return content
-            except requests.exceptions.Timeout as exc:
-                self.logger.warning("AI请求超时: %s", exc)
-                if attempt < attempts - 1:
-                    time.sleep(1.5 * (attempt + 1))
-                    continue
-                raise RuntimeError("AI请求超时") from exc
             except requests.exceptions.RequestException as exc:
-                self.logger.warning("AI请求异常: %s", exc)
+                if isinstance(exc, requests.exceptions.Timeout):
+                    action = message = "AI请求超时"
+                else:
+                    action, message = "AI请求异常", "AI请求失败"
+                self.logger.warning("%s: %s", action, type(exc).__name__)
                 if attempt < attempts - 1:
                     time.sleep(1.5 * (attempt + 1))
                     continue
-                raise RuntimeError("AI请求失败") from exc
+                raise RuntimeError(message) from exc
 
     def _build_knowledge_context(self, question):
         knowledge = self._load_knowledge_base()
@@ -180,19 +161,16 @@ class AIQuestionService:
             return AIQuestionService._knowledge_cache
         base_dir = os.path.dirname(os.path.dirname(__file__))
         kb_path = os.path.join(base_dir, 'data', 'medical_kb.json')
-        if not os.path.exists(kb_path):
-            AIQuestionService._knowledge_cache = []
-            return AIQuestionService._knowledge_cache
-        try:
-            with open(kb_path, 'r', encoding='utf-8') as f:
-                AIQuestionService._knowledge_cache = json.load(f)
-        except FileNotFoundError as exc:
-            self.logger.warning("知识库文件不存在: %s", exc)
-            AIQuestionService._knowledge_cache = []
-        except json.JSONDecodeError as exc:
-            self.logger.warning("知识库JSON解析失败: %s", exc)
-            AIQuestionService._knowledge_cache = []
-        except OSError as exc:
-            self.logger.warning("知识库读取失败: %s", exc)
-            AIQuestionService._knowledge_cache = []
+        if os.path.exists(kb_path):
+            try:
+                with open(kb_path, 'r', encoding='utf-8') as f:
+                    AIQuestionService._knowledge_cache = json.load(f)
+                return AIQuestionService._knowledge_cache
+            except FileNotFoundError as exc:
+                self.logger.warning("知识库文件不存在: %s", type(exc).__name__)
+            except json.JSONDecodeError as exc:
+                self.logger.warning("知识库JSON解析失败: %s", type(exc).__name__)
+            except OSError as exc:
+                self.logger.warning("知识库读取失败: %s", type(exc).__name__)
+        AIQuestionService._knowledge_cache = []
         return AIQuestionService._knowledge_cache
