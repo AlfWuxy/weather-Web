@@ -2,7 +2,6 @@
 """User dashboard routes."""
 import json
 import logging
-import math
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -19,7 +18,6 @@ from core.weather import (
     get_qweather_forecast_with_cache,
     get_weather_with_cache,
     is_demo_mode,
-    is_qweather_online_weather,
     resolve_weather_city_label
 )
 from core.db_models import (
@@ -31,7 +29,7 @@ from core.db_models import (
     WeatherAlert,
     WeatherData
 )
-from services.forecast_cards import build_forecast_cards
+from services.forecast_cards import build_forecast_cards, forecast_weather_context
 from services.forecast_service import get_forecast_service
 from utils.parsers import parse_finite_number, safe_json_loads
 
@@ -125,18 +123,6 @@ def _parse_float(value):
         return None
 
 
-def _forecast_weather_context(weather_data):
-    """提取真实和风实况中的有限空气质量值，供未来日代理链使用。"""
-    if not is_qweather_online_weather(weather_data):
-        return {}
-    context = {}
-    for field in ('pm25', 'aqi'):
-        value = _parse_float((weather_data or {}).get(field))
-        if value is not None and math.isfinite(value):
-            context[field] = value
-    return context
-
-
 def _parse_systolic(value):
     """从画像指标里提取收缩压，支持 138/82 或单个数字。"""
     if isinstance(value, str) and '/' in value:
@@ -226,7 +212,7 @@ def _dashboard_forecast_days(location, start_date, current_weather=None):
         health_forecasts, _ = get_forecast_service().generate_7day_forecast(
             qweather_days,
             start_date=start_date,
-            context=_forecast_weather_context(current_weather),
+            context=forecast_weather_context(current_weather),
         )
     except Exception as exc:
         logger.warning("首页7日健康预测生成失败，仅展示和风天气: %s", exc)

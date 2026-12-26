@@ -3,7 +3,20 @@
 import math
 
 from core.time_utils import forecast_date
-from utils.parsers import parse_float
+from core.weather import is_qweather_online_weather
+from utils.parsers import parse_finite_number, parse_float
+
+
+def forecast_weather_context(weather_data):
+    """提取可验证和风实况的有限空气质量值，供未来日风险计算复用。"""
+    if not is_qweather_online_weather(weather_data):
+        return {}
+    context = {}
+    for field in ('pm25', 'aqi'):
+        value = parse_finite_number(weather_data.get(field))
+        if value is not None:
+            context[field] = value
+    return context
 
 
 def score_level(score):
@@ -45,6 +58,78 @@ def forecast_day_labels(day, start_date):
     return weekday, f'周{weekday}'
 
 
+_PM25_SOURCE_LABELS = {
+    'direct': '未来日直接值',
+    'current_observation_reuse': '当前实况复用（非未来预报）',
+    'aqi_proxy': '未来日AQI×0.65代理',
+    'current_observation_aqi_proxy': '当前实况AQI×0.65代理',
+    'default_aqi_50': '默认AQI 50代理',
+}
+
+
+def _value_or_dash(value):
+    return '--' if value is None else value
+
+
+def _input_with_unit(value, unit, imputed):
+    if value is None:
+        return '--'
+    return f"{value}{unit}（{'插补' if imputed else '直接'}）"
+
+
+def _exposure_context(card):
+    """从已解析的卡片字段构造暴露评分的说明。"""
+    components = card['risk_components']
+    source = str(card['pm25_source'])
+    uses_aqi = source in ('aqi_proxy', 'current_observation_aqi_proxy', 'default_aqi_50')
+    pm25 = card['pm25_used']
+    return {
+        '限幅前评分': _value_or_dash(card['composite_pre_clip_score']),
+        '最终评分': _value_or_dash(card['composite_final_score']),
+        '协同加分': _value_or_dash(card['composite_synergy_bonus']),
+        '热分项': _value_or_dash(components['heat']),
+        'PM2.5分项': _value_or_dash(components['pm25']),
+        '湿度分项': _value_or_dash(components['humidity']),
+        '热夜分项': _value_or_dash(components['hot_night']),
+        'PM2.5实际使用': f'{pm25} μg/m³' if pm25 is not None else '--',
+        'PM2.5来源': _PM25_SOURCE_LABELS.get(source, '--'),
+        'AQI代理输入': _value_or_dash(card['pm25_aqi_used']) if uses_aqi else '--',
+        '湿度实际使用': _input_with_unit(card['humidity_used'], '%', card['humidity_imputed']),
+        '夜间最低温实际使用': _input_with_unit(card['temp_min_used'], '°C', card['temp_min_imputed']),
+    }
+
+
+def _visit_context(card):
+    methods = {'normal_approximation': '正态近似', 'fallback_0.1': '10%回退'}
+    return {
+        '本日概率': f"{round(card['probability_high_visits'], 1)}%",
+        '概率所用原始门诊量': _value_or_dash(card['visit_raw_point_estimate']),
+        '页面门诊量': _value_or_dash(card['visit_point_estimate']),
+        '温度RR': _value_or_dash(card['visit_rr']),
+        '季节基线': _value_or_dash(card['visit_baseline']),
+        '星期系数': _value_or_dash(card['visit_dow_factor']),
+        '历史P90阈值': _value_or_dash(card['visit_threshold_p90']),
+        '概率标准差': _value_or_dash(card['visit_std_estimate']),
+        '概率路径': methods.get(str(card['visit_probability_method']), '--'),
+    }
+
+
+def _predictability_context(card):
+    branches = {'external': '上游外部分数', 'derived': '本地推导公式'}
+    return {
+        '本日评分': round(card['predictability_score'], 1),
+        '等级': card['predictability_label'] or '--',
+        '计算分支': branches.get(str(card['predictability_branch']), '--'),
+        '限幅前分数': _value_or_dash(card['predictability_raw_score']),
+        '外部分数输入': _value_or_dash(card['predictability_external_score']),
+        '模型温差': _value_or_dash(card['predictability_model_spread']),
+        '提前天数': _value_or_dash(card['predictability_lead_day']),
+        '模型数量': _value_or_dash(card['predictability_model_count']),
+        '提前期惩罚': _value_or_dash(card['predictability_lead_penalty']),
+        '多模型奖励': _value_or_dash(card['predictability_model_bonus']),
+    }
+
+
 def build_forecast_cards(qweather_days, health_forecasts, start_date):
     """把和风日预报与健康预测合并为模板卡片。"""
     entries = list(qweather_days or [])
@@ -84,7 +169,7 @@ def build_forecast_cards(qweather_days, health_forecasts, start_date):
         risk_available = score is not None
         if risk_available:
             score = max(0, min(100, int(round(score))))
-        cards.append({
+        card = {
             'dow': dow,
             'date': date_label,
             'full_date': day.strftime('%Y-%m-%d'),
@@ -139,5 +224,11 @@ def build_forecast_cards(qweather_days, health_forecasts, start_date):
             'predictability_model_count': predictability_inputs.get('model_count'),
             'predictability_lead_penalty': parse_float(predictability_inputs.get('lead_penalty')),
             'predictability_model_bonus': parse_float(predictability_inputs.get('model_bonus')),
-        })
+        }
+        card['exposure_context'] = _exposure_context(card)
+        if card['probability_high_visits'] is not None:
+            card['visit_context'] = _visit_context(card)
+        if card['predictability_score'] is not None:
+            card['predictability_context'] = _predictability_context(card)
+        cards.append(card)
     return cards

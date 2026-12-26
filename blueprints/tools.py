@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Tooling and prediction pages."""
 from datetime import datetime
-import math
 
 from flask import Blueprint, current_app, render_template, request
 from flask_login import current_user, login_required
@@ -17,7 +16,7 @@ from core.weather import (
     normalize_location_name,
 )
 from services.chronic_risk_service import get_chronic_service
-from services.forecast_cards import build_forecast_cards
+from services.forecast_cards import build_forecast_cards, forecast_weather_context
 from services.forecast_service import get_forecast_service
 from services.ml_prediction_service import get_ml_service
 from utils.parsers import parse_float, parse_int
@@ -99,18 +98,6 @@ def _format_qweather_update_time(raw_value):
         return datetime.fromisoformat(normalized).strftime('%Y-%m-%d %H:%M')
     except Exception:
         return str(raw_value)
-
-
-def _forecast_weather_context(weather_data):
-    """仅把真实和风实况中的有限空气质量值传给未来日风险计算。"""
-    if not is_qweather_online_weather(weather_data):
-        return {}
-    context = {}
-    for field in ('pm25', 'aqi'):
-        value = parse_float((weather_data or {}).get(field))
-        if value is not None and math.isfinite(value):
-            context[field] = value
-    return context
 
 
 def _build_ml_factor_cards(result, age, weather_info):
@@ -335,7 +322,7 @@ def forecast_7day():
     else:
         health_forecasts = []
         current_weather, _ = get_weather_with_cache(current_location)
-        weather_context = _forecast_weather_context(current_weather)
+        weather_context = forecast_weather_context(current_weather)
         try:
             health_forecasts, summary = get_forecast_service().generate_7day_forecast(
                 qweather_days,
