@@ -1,8 +1,9 @@
-"""生成模块导入和前端文件依赖图，供架构测试和 DOT 导出共用。"""
+"""生成模块、页面和运维入口的依赖图，供架构测试和 DOT 导出共用。"""
 import argparse
 import ast
 import json
 import re
+import shlex
 from importlib.util import resolve_name
 from pathlib import Path
 
@@ -10,6 +11,83 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ('blueprints', 'core', 'services', 'utils')
 TOOLING = ('scripts', 'migrations', 'tests')
+
+
+# 当前本地入口使用直接命令、文件存在性检查或 printf 管道；远程命令参数不作本地调用。
+_SHELL_CALL = re.compile(r'''
+    (?: \[ \s+ ! \s+ -e \s+ (?:"\$\w+"|[.\w-]+) \s+ \] \s+ \|\| \s+
+      | printf \s+ '%s' \s+ "\$\w+" \s+ \| \s+ )?
+    (?: exec \s+ (?:"\$VENV_PY"|\$VENV_PY|(?P<quote>['"]?)python(?:3(?:\.\d+)?)?(?P=quote))
+        \s+ -m \s+ (?P<module>[\w.]+)
+      | source \s+ "\$SCRIPT_DIR/(?P<library>[\w-]+\.sh)"
+      | python3 \s+ (?:-B \s+)? (?:"\$SCRIPT_DIR/(?P<sibling>[\w-]+\.py)"|(?P<relative>scripts/[\w-]+\.py)) )
+    (?=\s|$)
+''', re.VERBOSE)
+_HEREDOC = re.compile(r"""(?<!\S)(<<-?)[ \t]*(['"]?)([A-Za-z_]\w*)\2[ \t]*(?:#[^\n]*)?$""")
+
+
+def _shell_commands(source):
+    """按完整引号、续行和仓内使用的 heredoc 边界读取命令，不解释或执行脚本。"""
+    pending = ''
+    delimiter = None
+    strip_tabs = False
+    for line in source.splitlines(keepends=True):
+        if delimiter:
+            marker = line.rstrip('\r\n')
+            if (marker.lstrip('\t') if strip_tabs else marker) == delimiter:
+                delimiter = None
+            continue
+        pending += line
+        try:
+            words = shlex.split(pending.rstrip('\r\n'), comments=True)
+        except ValueError:
+            continue  # 跨行引号与末尾续行符的下一行仍属于本条命令。
+        heredoc = _HEREDOC.search(line)
+        if words and heredoc:
+            operator, _, label = heredoc.groups()
+            if words[-1] == operator + label or words[-2:] == [operator, label]:
+                delimiter, strip_tabs = label, operator == '<<-'
+        yield pending.lstrip(' \t')
+        pending = ''
+
+
+def _shell_dependencies(root, modules):
+    sources = {}
+    for directory, pattern in (('scripts', '*.sh'), ('.githooks', '*')):
+        folder = root / directory
+        if folder.is_symlink():
+            continue
+        for path in folder.glob(pattern):
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open('rb') as stream:
+                if directory == '.githooks':
+                    header = stream.readline(100).rstrip(b'\r\n')
+                    if header not in (b'#!/bin/sh', b'#!/bin/bash', b'#!/usr/bin/env bash'):
+                        continue
+                sources[path.relative_to(root)] = stream.read().decode('utf-8')
+
+    # 命令中的文件名只与已发现的仓内文件匹配，不按脚本参数访问文件系统。
+    known = {
+        path.relative_to(root): name for name, path in modules.items()
+        if path.parent == root / 'scripts' and not path.is_symlink()
+    }
+    known.update({path: path.as_posix() for path in sources})
+    graph = {}
+    for path, source in sources.items():
+        targets = graph[path.as_posix()] = set()
+        for command in _shell_commands(source):
+            call = _SHELL_CALL.match(command)
+            if not call:
+                continue
+            if call['module']:
+                if call['module'] in modules:
+                    targets.add(call['module'])
+                continue
+            target = Path(call['relative']) if call['relative'] else path.parent / (call['library'] or call['sibling'])
+            if target in known:
+                targets.add(known[target])
+    return graph
 
 
 def _ui_file_dependencies(root):
@@ -86,11 +164,7 @@ def dependency_graph(root=ROOT, *, include_tooling=False, include_ui=False):
                 if node.func.id == 'render_template' and node.args and isinstance(node.args[0], ast.Constant):
                     graph[name].add(f'templates/{node.args[0].value}')
     if include_tooling and include_ui:
-        # 包装脚本以 exec 替换当前进程。仅追踪明确写出的仓内 Python 模块。
-        command = re.compile(r"""^\s*exec\s+(?:"[^"\n]+"|'[^'\n]+'|[^\s]+)\s+-m\s+([\w.]+)(?=\s|$)""", re.M)
-        for path in (root / 'scripts').glob('*.sh'):
-            targets = command.findall(path.read_text(encoding='utf-8'))
-            graph[path.relative_to(root).as_posix()] = set(targets).intersection(modules)
+        graph.update(_shell_dependencies(root, modules))
     if include_ui:
         graph.update(_ui_file_dependencies(root))
         for target in set().union(*graph.values()):
@@ -149,9 +223,9 @@ def _graph_node(value, graph):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--all', action='store_true', help='包含脚本、迁移和测试')
-    parser.add_argument('--ui', action='store_true', help='加入视图、Jinja、静态资源与小程序引用')
+    parser.add_argument('--ui', action='store_true', help='加入视图、静态资源与小程序引用，配合 --all 加入本地 Shell 入口')
     output = parser.add_mutually_exclusive_group()
-    output.add_argument('--impact', nargs='+', metavar='文件或模块', help='按距离查询可解析的 Python、页面、静态引用和 Shell 模块入口')
+    output.add_argument('--impact', nargs='+', metavar='文件或模块', help='按距离查询 Python、页面、静态资源和本地 Shell 命令的调用方')
     output.add_argument('--dot', action='store_true', help='输出完整 Graphviz DOT 图')
     args = parser.parse_args()
     graph = dependency_graph(include_tooling=args.all or bool(args.impact), include_ui=args.ui or bool(args.impact))
