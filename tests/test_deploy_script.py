@@ -111,6 +111,7 @@ def test_deploy_script_excludes_local_design_drafts():
     assert "--exclude '.claude'" in content
     assert "--exclude '.superpowers'" in content
     assert "--exclude '.pytest_cache'" in content
+    assert "--exclude '/scripts/node_modules/'" in content
     assert "--exclude 'backups'" in content
     assert "--exclude 'output'" in content
     assert "--exclude 'tmp'" in content

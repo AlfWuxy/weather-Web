@@ -12,7 +12,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
 
     steps:
       - name: 检出代码
@@ -85,3 +85,11 @@ jobs:
 
       - name: 运行前端与小程序安全回归
         run: node --test tests/test_*.js
+
+      - name: 安装锁定的界面验收工具与浏览器
+        run: |
+          npm ci --prefix scripts --include=dev --ignore-scripts --no-audit --no-fund
+          scripts/node_modules/.bin/playwright install --with-deps chromium firefox webkit
+
+      - name: 在临时本机站点验收布局和操作
+        run: python scripts/ui_smoke_server.py
