@@ -195,12 +195,14 @@ def test_failure_rolls_back_banner_and_cards_then_retries(app, client, db_sessio
     with client.session_transaction() as session:
         session['created_pair_id'] = banner.id
     path = f'/pairs?created={banner.id}'
-    with _token_queries(db_session, fail_at=failure) as counts, pytest.raises(RuntimeError, match='合成数据库故障'):
-        _page(client, path)
+    # 让 Flask 正常写回 500 的会话，重试时不手工重置页面标记。
+    app.config['PROPAGATE_EXCEPTIONS'] = False
+    with _token_queries(db_session, fail_at=failure) as counts, app.app_context():
+        assert client.get(path).status_code == 500
     assert counts['INSERT'] >= 1 and PairActionToken.query.count() == 0
     with client.session_transaction() as session:
-        session['created_pair_id'] = banner.id
+        assert session.get('created_pair_id') == banner.id
     cards, created = _page(client, path)
     assert created and [pid for pid, _ in cards] == [third.id, second.id]
-    assert _page(client) == (cards, None)
+    assert _page(client, path) == (cards, None)
     assert [rec.pair_id for rec in PairActionToken.query.order_by(PairActionToken.id)] == [banner.id, third.id, second.id]

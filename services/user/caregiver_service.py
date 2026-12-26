@@ -113,15 +113,6 @@ def _create_pair(location_query, member_id=None):
     return pair
 
 
-def _load_created_pair():
-    created_pair = None
-    created_id = request.args.get('created', type=int)
-    if created_id and session.get('created_pair_id') == created_id:
-        created_pair = Pair.query.filter_by(id=created_id, caregiver_id=current_user.id).first()
-        session.pop('created_pair_id', None)
-    return created_pair
-
-
 def _location_card_weather(code):
     """同地点共用的卡片展示字段，天气未获准或评估失败时不输出风险结论。"""
     waiting = {
@@ -156,8 +147,7 @@ def _location_card_weather(code):
     }
 
 
-def _build_pair_management_context(caregiver_mode=False):
-    created_pair = _load_created_pair()
+def _build_pair_management_context(*, created_pair, caregiver_mode):
     status_date = today_local()
     page_size = min(50, max(1, setting("PAIR_LIST_PAGE_SIZE", 20)))
     page = max(1, min(request.args.get("page", 1, type=int), 10000))
@@ -316,6 +306,21 @@ def _submit_pair_form(return_endpoint, failure_log):
     return redirect(url_for(return_endpoint))
 
 
+def _render_pair_management(*, caregiver_mode):
+    """只在本人请求对应的新建页且页面生成成功后，消费一次性提示。"""
+    created_id = request.args.get('created', type=int)
+    requested = created_id and session.get('created_pair_id') == created_id
+    created_pair = None
+    if requested:
+        created_pair = Pair.query.filter_by(id=created_id, caregiver_id=current_user.id).first()
+
+    context = _build_pair_management_context(created_pair=created_pair, caregiver_mode=caregiver_mode)
+    page = render_template('pair_management.html', **context)
+    if requested:
+        session.pop('created_pair_id', None)
+    return page
+
+
 def pair_management():
     """照护绑定管理"""
     if is_guest_user(current_user):
@@ -325,8 +330,7 @@ def pair_management():
     if request.method == 'POST':
         return _submit_pair_form('user.pair_management', '创建绑定失败')
 
-    context = _build_pair_management_context()
-    return render_template('pair_management.html', **context)
+    return _render_pair_management(caregiver_mode=False)
 
 
 def caregiver_dashboard():
@@ -337,8 +341,7 @@ def caregiver_dashboard():
         flash('游客模式无法进入照护工作台', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    context = _build_pair_management_context(caregiver_mode=True)
-    return render_template('pair_management.html', **context)
+    return _render_pair_management(caregiver_mode=True)
 
 
 def caregiver_pair_create():
