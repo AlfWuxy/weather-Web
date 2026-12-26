@@ -25,6 +25,7 @@ from services.qweather_auth import (
     get_qweather_request_headers,
     invalidate_qweather_token,
     is_qweather_configured,
+    qweather_error_log_label,
 )
 from services.qweather_budget import get_qweather_redis_client, reserve_qweather_request
 from utils.parsers import parse_int
@@ -210,7 +211,7 @@ def get_qweather_warnings(location_code: str) -> List[Dict[str, Any]]:
     try:
         headers = get_qweather_request_headers(api_base=api_base)
     except QWeatherAuthError as exc:
-        logger.warning("QWeather warning auth failed: %s", type(exc).__name__)
+        logger.warning("QWeather warning auth failed: %s", qweather_error_log_label(exc))
         return []
 
     if not reserve_qweather_request("warning_now"):

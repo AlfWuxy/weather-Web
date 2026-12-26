@@ -16,6 +16,7 @@ from services.qweather_auth import (
     get_qweather_request_headers,
     invalidate_qweather_token,
     is_qweather_configured,
+    qweather_error_log_label,
 )
 from services.precipitation_nowcast import build_precipitation_nowcast
 from services.qweather_budget import reserve_qweather_request
@@ -280,7 +281,7 @@ class WeatherService:
                 return result
                     
             except QWeatherAuthError as auth_error:
-                logger.warning("和风天气认证失败: %s，尝试备用API", type(auth_error).__name__)
+                logger.warning("和风天气认证失败: %s，尝试备用API", qweather_error_log_label(auth_error))
             except requests.exceptions.Timeout:
                 logger.warning("和风天气API请求超时，尝试备用API")
             except requests.exceptions.ConnectionError:
@@ -399,7 +400,7 @@ class WeatherService:
         except requests.exceptions.RequestException as air_error:
             logger.debug("空气质量 v1 请求失败: %s", type(air_error).__name__)
         except Exception as air_error:
-            logger.debug("空气质量 v1 解析失败: %s", type(air_error).__name__)
+            logger.debug("空气质量 v1 解析失败: %s", qweather_error_log_label(air_error))
         return {}
     
     def _get_openmeteo_weather(self, city="都昌"):
@@ -557,7 +558,7 @@ class WeatherService:
             temps = [item.get('temp') for item in hourly if isinstance(item, dict)]
             return self._derive_temperature_range(temps)
         except Exception as exc:
-            logger.debug("获取和风 hourly 高低温失败: %s", type(exc).__name__)
+            logger.debug("获取和风 hourly 高低温失败: %s", qweather_error_log_label(exc))
             return None, None, 'none'
 
     def _get_openmeteo_hourly_extremes(self, lon, lat):
@@ -669,7 +670,7 @@ class WeatherService:
                 return None, None
             return round(tmax, 1), round(tmin, 1)
         except Exception as exc:
-            logger.debug("获取当日高低温失败（将回退估算）: %s", type(exc).__name__)
+            logger.debug("获取当日高低温失败（将回退估算）: %s", qweather_error_log_label(exc))
             return None, None
 
     def get_qweather_daily_forecast(self, city="都昌", days=7):
@@ -713,7 +714,7 @@ class WeatherService:
             return {'success': True, 'daily': daily, 'meta': meta}
         except QWeatherAuthError as auth_error:
             meta['error'] = str(auth_error)
-            logger.warning("和风-only预报认证失败: %s", type(auth_error).__name__)
+            logger.warning("和风-only预报认证失败: %s", qweather_error_log_label(auth_error))
         except requests.exceptions.Timeout:
             meta['error'] = 'timeout'
             logger.warning("和风-only预报请求超时")
@@ -856,7 +857,7 @@ class WeatherService:
                     else:
                         logger.warning("和风预报缺少逐日数据")
             except QWeatherAuthError as auth_error:
-                logger.warning("和风预报认证失败: %s", type(auth_error).__name__)
+                logger.warning("和风预报认证失败: %s", qweather_error_log_label(auth_error))
             except requests.exceptions.Timeout:
                 logger.warning("和风预报请求超时")
             except requests.exceptions.ConnectionError:

@@ -54,6 +54,65 @@ def provider(monkeypatch, caplog):
         yield weather_service.WeatherService(), http, budget
 
 
+def test_auth_error_log_label_preserves_exception_arguments():
+    from services import qweather_auth as auth
+
+    for code in auth._AuthCode:
+        error = auth.QWeatherAuthError(code.value)
+        assert error.args == (code.value,)
+        assert str(error) == auth.qweather_error_log_label(error) == code.value
+
+    for args in ((), (None,), ([BODY],), (f'qweather_jwt_sign_failed:{KEY}',), ('qweather_jwt_sign_failed', KEY)):
+        error = auth.QWeatherAuthError(*args)
+        assert error.args == args and str(error) == str(RuntimeError(*args))
+        assert auth.qweather_error_log_label(error) == 'QWeatherAuthError'
+    assert auth.qweather_error_log_label(ValueError(BODY)) == 'ValueError'
+
+
+@pytest.mark.parametrize('known', [True, False], ids=['declared-code', 'unrecognized-text'])
+def test_auth_diagnostics_across_weather_and_warning_paths(provider, monkeypatch, caplog, known):
+    from services import qweather_auth, warning_service
+
+    service, http, budget = provider
+    service.use_openmeteo_fallback = False
+    url = f'https://weather.invalid/v7?key={KEY}'
+    if known:
+        with pytest.raises(qweather_auth.QWeatherAuthError) as rejected:
+            qweather_auth.validate_qweather_api_base(url, {'QWEATHER_AUTH_MODE': 'api_key'})
+        error, expected = rejected.value, 'qweather_api_base_invalid'
+        assert error.args == (expected,) and type(error.args[0]) is str
+    else:
+        error, expected = qweather_auth.QWeatherAuthError(url), 'QWeatherAuthError'
+    error.__cause__ = OSError(BODY)
+    auth = Mock(side_effect=error)
+    monkeypatch.setattr(service, '_qweather_headers', auth)
+    monkeypatch.setattr(warning_service, 'get_qweather_request_headers', auth)
+
+    assert service.get_current_weather(CITY)['is_mock'] is True
+    assert service._get_qweather_air_quality(LOCATION) == {}
+    assert service._get_qweather_hourly_extremes(LOCATION) == (None, None, 'none')
+    assert service._get_qweather_today_extremes(LOCATION) == (None, None)
+    forecast = service.get_qweather_daily_forecast(CITY, days=1)
+    assert forecast['success'] is False and forecast['daily'] == []
+    assert forecast['meta']['error'] == str(error)
+    assert len(service.get_weather_forecast(CITY, days=1)) == 1
+    assert warning_service.get_qweather_warnings(CITY) == []
+    assert auth.call_count == 7 and not http.called and not budget.called
+    assert getattr(g, 'external_api_timings', []) == []
+
+    diagnostics = [(r.levelno, r.getMessage()) for r in caplog.records if r.args == (expected,)]
+    assert diagnostics == [
+        (logging.WARNING, f'和风天气认证失败: {expected}，尝试备用API'),
+        (logging.DEBUG, f'空气质量 v1 解析失败: {expected}'),
+        (logging.DEBUG, f'获取和风 hourly 高低温失败: {expected}'),
+        (logging.DEBUG, f'获取当日高低温失败（将回退估算）: {expected}'),
+        (logging.WARNING, f'和风-only预报认证失败: {expected}'),
+        (logging.WARNING, f'和风预报认证失败: {expected}'),
+        (logging.WARNING, f'QWeather warning auth failed: {expected}'),
+    ]
+    _private_logs(caplog)
+
+
 def test_current_keeps_request_details_and_measurements_out_of_logs(provider, caplog):
     service, http, budget = provider
     http.side_effect = [
