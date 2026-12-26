@@ -15,20 +15,20 @@ function request({ method, path, token, data }) {
         token ? { Authorization: `Bearer ${token}` } : {}
       ),
       success: (res) => resolve(res),
-      fail: (err) => reject(err),
+      fail: (err) => reject(new Error((err && (err.errMsg || err.message)) || 'network_failed')),
     });
   });
 }
 
 async function api({ method, path, token, data, includeMeta = false }) {
   const res = await request({ method, path, token, data });
-  if (res.statusCode === 401) {
-    throw new Error('unauthorized');
-  }
   const body = res.data || {};
-  if (!body.success) {
-    const msg = body.error || body.message || 'request_failed';
-    throw new Error(msg);
+  const successful = res.statusCode >= 200 && res.statusCode < 300;
+  if (!successful || !body.success) {
+    const message = res.statusCode === 401 ? 'unauthorized' : (body.error || body.message || 'request_failed');
+    const error = new Error(message);
+    error.statusCode = res.statusCode;
+    throw error;
   }
   return includeMeta ? body : body.data;
 }

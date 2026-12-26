@@ -1,79 +1,58 @@
-const { boundToken, revokeBinding } = require('../../utils/binding');
-const { api } = require('../../utils/request');
+const { boundPage } = require('../../utils/binding');
 
-Page({
+Page(boundPage({
   data: {
-    loading: false,
-    wxpusherUid: '',
-    pushEnabled: false,
-    busy: false,
+    loading: false, loadError: false, ready: false, busy: false, wxpusherUid: '', pushEnabled: false,
   },
 
-  async onShow() {
-    await this.loadMe();
+  refresh() {
+    return this.loadMe();
   },
 
-  async loadMe() {
-    const token = boundToken();
-    if (!token) {
-      wx.reLaunch({ url: '/pages/bind-token/index' });
-      return;
-    }
-    this.setData({ loading: true });
-    try {
-      const me = await api({ method: 'GET', path: '/mp/api/v1/me', token });
-      this.setData({
-        wxpusherUid: me.wxpusher_uid || '',
-        pushEnabled: !!me.push_enabled,
-      });
-    } catch (e) {
-      wx.showToast({ title: '加载失败', icon: 'none' });
-    } finally {
-      this.setData({ loading: false });
-    }
+  loadMe() {
+    const request = this.beginRequest({ ready: false, busy: false, wxpusherUid: '', pushEnabled: false });
+    if (!request) return;
+    return request.run({ method: 'GET', path: '/mp/api/v1/me' }, (me) => {
+      if (!me || typeof me.push_enabled !== 'boolean' ||
+          (me.wxpusher_uid !== null && typeof me.wxpusher_uid !== 'string')) throw new Error('invalid_settings');
+      this.setData({ wxpusherUid: me.wxpusher_uid || '', pushEnabled: me.push_enabled, ready: true });
+    });
   },
 
   onUid(e) {
-    this.setData({ wxpusherUid: (e.detail.value || '').trim() });
+    if (this.data.ready && !this.data.busy && this.currentRequest()) this.setData({ wxpusherUid: (e.detail.value || '').trim() });
   },
 
   onToggle(e) {
-    this.setData({ pushEnabled: !!e.detail.value });
+    if (this.data.ready && !this.data.busy && this.currentRequest()) this.setData({ pushEnabled: !!e.detail.value });
   },
 
-  async onSave() {
-    if (this.data.busy) return;
-    const token = boundToken();
-    if (!token) return;
-    this.setData({ busy: true });
-    try {
-      await api({
-        method: 'PATCH',
-        path: '/mp/api/v1/me',
-        token,
-        data: {
-          wxpusher_uid: this.data.wxpusherUid,
-          push_enabled: this.data.pushEnabled,
-        },
-      });
+  onSave() {
+    const request = this.currentRequest();
+    if (!request || !this.data.ready || this.data.busy) return;
+    return request.run({
+      method: 'PATCH', path: '/mp/api/v1/me',
+      data: { wxpusher_uid: this.data.wxpusherUid, push_enabled: this.data.pushEnabled },
+    }, () => {
       wx.showToast({ title: '已保存', icon: 'success' });
-      await this.loadMe();
-    } catch (e) {
-      wx.showToast({ title: '保存失败', icon: 'none' });
-    } finally {
-      this.setData({ busy: false });
-    }
+      return this.loadMe();
+    });
   },
 
   async logout() {
-    if (this.data.busy) return;
-    this.setData({ busy: true });
+    const current = this.currentRequest();
+    if (this.data.busy || (this._request && !current) || (current && current.pendingWrite())) return;
+    const request = this.beginRequest({ busy: true, loading: false });
+    if (!request) return;
     try {
-      if (await revokeBinding()) wx.reLaunch({ url: '/pages/bind-token/index' });
+      await request.revoke();
     } catch (error) {
-      wx.showModal({ title: '尚未退出绑定', content: '服务端撤销未完成。请检查网络后重试，或在网页个人设置中撤销此凭证。', showCancel: false });
+      if (request.current()) {
+        if (!this.data.ready) this.setData({ loadError: true });
+        wx.showModal({ title: '尚未退出绑定', content: '服务端撤销未完成。请检查网络后重试，或在网页个人设置中撤销此凭证。', showCancel: false });
+      }
     } finally {
-      this.setData({ busy: false });
+      if (request.current()) this.setData({ busy: false });
     }
   },
-});
+}));

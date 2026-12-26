@@ -66,7 +66,7 @@ for (const pageName of ['elder-edit', 'template']) {
     const calls = [];
     const elders = Array.from({ length: 25 }, (_, index) => ({
       pair_id: 25 - index, community_code: '九江',
-      member: { name: `家人${25 - index}` }, today: {},
+      member: { name: `家人${25 - index}`, chronic_diseases: [] }, today: {},
     }));
     const wxMock = {
       getStorageSync: () => 'test-token',

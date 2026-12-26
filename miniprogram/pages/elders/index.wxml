@@ -20,7 +20,7 @@
 
   <block wx:if="{{!loading && elders.length === 0}}">
     <view class="muted" style="text-align:center; padding: 20px;">
-      {{page ? '暂无老人，请先新增或在网页端添加。' : '监测对象列表暂未加载。'}}
+      {{page ? '暂无老人，请先新增或在网页端添加。' : (loadError ? '监测对象列表加载失败。' : '监测对象列表暂未加载。')}}
     </view>
     <button wx:if="{{page === 0}}" class="btn-outline" bindtap="loadElders">重新加载</button>
   </block>
@@ -55,6 +55,7 @@
       </view>
     </view>
   </block>
+  <view wx:if="{{loadError && elders.length}}" class="muted">下一页加载失败，可重新加载。</view>
   <button wx:if="{{hasMore}}" class="btn-outline" loading="{{loading}}" disabled="{{loading}}" bindtap="loadMore">加载更多老人</button>
 </view>
 

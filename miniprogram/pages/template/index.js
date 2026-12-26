@@ -1,4 +1,4 @@
-const { boundToken } = require('../../utils/binding');
+const { boundPage } = require('../../utils/binding');
 const { api } = require('../../utils/request');
 
 const emptyTemplate = {
@@ -46,44 +46,27 @@ function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }
   ].join('\n');
 }
 
-Page({
-  requestId: 0,
-  data: {
-    pairId: null,
-    loading: false,
-    ...emptyTemplate,
+Page(boundPage({
+  data: { pairId: null, loading: false, loadError: false, ...emptyTemplate },
+
+  onLoad(options) {
+    this.setData({ pairId: options.pair_id ? parseInt(options.pair_id, 10) : null });
   },
 
-  async onLoad(options) {
-    const pairId = options.pair_id ? parseInt(options.pair_id, 10) : null;
-    this.setData({ pairId });
-    if (pairId) {
-      await this.loadTemplate(pairId);
-    }
+  refresh() {
+    if (this.data.pairId) return this.loadTemplate(this.data.pairId);
+    this.setData({ loadError: true });
   },
 
-  onUnload() {
-    this.requestId++;
-  },
-
-  async loadTemplate(pairId) {
-    // 刷新后只接受最新请求，防止迟到的响应恢复旧话术。
-    const requestId = ++this.requestId;
-    const token = boundToken();
-    this.setData({ ...emptyTemplate, loading: Boolean(token) });
-    if (!token) {
-      wx.reLaunch({ url: '/pages/bind-token/index' });
-      return;
-    }
-    try {
-      const elders = await api({ method: 'GET', path: `/mp/api/v1/elders?pair_id=${pairId}`, token });
-      if (this.requestId !== requestId) return;
-      const item = (elders || []).find((x) => x.pair_id === pairId);
+  loadTemplate(pairId) {
+    const request = this.beginRequest(emptyTemplate);
+    if (!request) return;
+    return request.run({ method: 'GET', path: `/mp/api/v1/elders?pair_id=${pairId}` }, (elders) => {
+      const item = Array.isArray(elders) && elders.find((row) => row.pair_id === pairId);
       if (!item) throw new Error('not_found');
       const member = item.member || {};
       const template = {
-        elderName: member.name || '',
-        relation: member.relation || '',
+        elderName: member.name || '', relation: member.relation || '',
         locationText: item.location_query || item.community_code || '',
       };
       const today = item.today;
@@ -94,46 +77,24 @@ Page({
         template.message = buildMessage(template);
       }
       this.setData(template);
-    } catch (e) {
-      if (this.requestId === requestId) wx.showToast({ title: '加载失败', icon: 'none' });
-    } finally {
-      if (this.requestId === requestId) this.setData({ loading: false });
-    }
+    });
   },
 
   async copyMessage() {
-    const token = boundToken();
+    const request = this.currentRequest();
     const { message, loading, pairId, trigger } = this.data;
-    if (loading || !message) return;
+    if (!request || loading || !message) return;
     try {
-      await new Promise((resolve, reject) => {
-        wx.setClipboardData({
-          data: message,
-          success: resolve,
-          fail: reject,
-        });
-      });
+      await new Promise((resolve, reject) => wx.setClipboardData({ data: message, success: resolve, fail: reject }));
+      if (!request.current()) return;
       wx.showToast({ title: '已复制', icon: 'success' });
-      if (token) {
-        // 复制已完成，记录事件无需阻塞页面。
-        api({
-          method: 'POST',
-          path: '/mp/api/v1/events',
-          token,
-          data: {
-            event_type: 'template_copy',
-            pair_id: pairId,
-            meta: { trigger },
-          },
-        }).catch(() => {});
-      }
-    } catch (e) {
-      wx.showToast({ title: '复制失败', icon: 'none' });
+      // 记录失败不改变已经完成的本机复制。
+      api({
+        method: 'POST', path: '/mp/api/v1/events', token: request.token,
+        data: { event_type: 'template_copy', pair_id: pairId, meta: { trigger } },
+      }).catch(() => {});
+    } catch (error) {
+      if (request.current()) wx.showToast({ title: '复制失败', icon: 'none' });
     }
   },
-
-  back() {
-    wx.navigateBack();
-  },
-});
-
+}));

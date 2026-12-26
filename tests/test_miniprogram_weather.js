@@ -236,7 +236,7 @@ for (const [state, advance] of [
     const earlier = page.onShow();
     result = { data: [], page: 1, has_more: false };
     await advance(page);
-    pending.reject(new Error('unauthorized'));
+    pending.reject(Object.assign(new Error('unauthorized'), { statusCode: 401 }));
     await earlier;
     assert.equal(binding.token, 'test-token');
     assert.deepEqual(binding.redirects, []);
@@ -244,7 +244,7 @@ for (const [state, advance] of [
 }
 
 test('老人列表当前请求的 401 清除对应凭证并返回绑定页', async () => {
-  const { page, binding } = mountPage('elders', () => { throw new Error('unauthorized'); });
+  const { page, binding } = mountPage('elders', () => { throw Object.assign(new Error('unauthorized'), { statusCode: 401 }); });
   await page.onShow();
   assert.equal(binding.token, '');
   assert.deepEqual(binding.redirects, ['/pages/bind-token/index']);

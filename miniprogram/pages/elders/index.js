@@ -1,38 +1,22 @@
-const { boundToken, clearCurrentToken } = require('../../utils/binding');
-const { api } = require('../../utils/request');
+const { boundPage } = require('../../utils/binding');
 
-Page({
-  requestId: 0,
+Page(boundPage({
   data: {
-    elders: [],
-    loading: false,
-    page: 0,
-    hasMore: false,
+    elders: [], loading: false, loadError: false, page: 0, hasMore: false,
   },
 
-  async onShow() {
-    await this.loadElders();
+  refresh() {
+    return this.loadElders();
   },
 
-  onUnload() {
-    this.requestId++;
-  },
-
-  async loadElders(reset = true) {
+  loadElders(reset = true) {
     if (!reset && this.data.loading) return;
-    const requestId = ++this.requestId;
-    const token = boundToken();
-    // 重进列表时先清除旧天气；仅翻页时继续显示已加载的对象。
-    const firstPage = reset || !token ? { elders: [], page: 0, hasMore: false } : {};
-    this.setData({ ...firstPage, loading: Boolean(token) });
-    if (!token) {
-      wx.reLaunch({ url: '/pages/bind-token/index' });
-      return;
-    }
-    try {
-      const page = reset ? 1 : this.data.page + 1;
-      const body = await api({ method: 'GET', path: `/mp/api/v1/elders?page=${page}`, token, includeMeta: true });
-      if (this.requestId !== requestId) return;
+    // 只有同一绑定可以追加上一页的对象。
+    const refresh = reset || !this.currentRequest();
+    const request = this.beginRequest(refresh ? { elders: [], page: 0, hasMore: false } : null);
+    if (!request) return;
+    const page = refresh ? 1 : this.data.page + 1;
+    return request.run({ method: 'GET', path: `/mp/api/v1/elders?page=${page}`, includeMeta: true }, (body) => {
       if (!body || !Array.isArray(body.data)) throw new Error('invalid_elders');
       const existing = this.data.elders;
       const seen = new Set(existing.map((item) => item.pair_id));
@@ -41,16 +25,7 @@ Page({
         page: body.page || page,
         hasMore: Boolean(body.has_more),
       });
-    } catch (e) {
-      if (this.requestId !== requestId) return;
-      if (String(e && e.message) === 'unauthorized') {
-        if (clearCurrentToken(token)) wx.reLaunch({ url: '/pages/bind-token/index' });
-        return;
-      }
-      wx.showToast({ title: '加载失败', icon: 'none' });
-    } finally {
-      if (this.requestId === requestId) this.setData({ loading: false });
-    }
+    });
   },
 
   async loadMore() {
@@ -79,5 +54,4 @@ Page({
   goSettings() {
     wx.navigateTo({ url: '/pages/settings/index' });
   },
-});
-
+}));
