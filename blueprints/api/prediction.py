@@ -69,6 +69,27 @@ def _normalize_sunshine_seconds(payload):
     return value
 
 
+def _ml_weather_inputs(data):
+    """整理个人和社区预测共用的天气字段。"""
+    sunshine_seconds = _normalize_sunshine_seconds(data)
+    temperature = data.get('temperature', 20)
+    return {
+        'temperature': temperature,
+        'tmean': data.get('tmean', temperature),
+        'tmin': data.get('tmin', temperature - 5),
+        'tmax': data.get('tmax', temperature + 5),
+        'feels_like': data.get('feels_like'),
+        'humidity': data.get('humidity', 70),
+        'wind_speed': data.get('wind_speed', 2.5),
+        'precipitation': data.get('precipitation', 0),
+        # 模型的旧特征名 sunshine_hours 使用秒，两字段单位一致。
+        'sunshine_hours': sunshine_seconds,
+        'sunshine_duration_seconds': sunshine_seconds,
+        'aqi': data.get('aqi', 50),
+        'month': data.get('month', now_local().month),
+    }
+
+
 @login_required
 @limiter.limit(lambda: current_app.config.get('RATE_LIMIT_ML', '60 per minute'), key_func=rate_limit_key)
 def ml_predict():
@@ -85,31 +106,7 @@ def ml_predict():
             'gender': current_user.gender if is_guest_user(current_user) else data.get('gender') or current_user.gender or '男'
         }
 
-        sunshine_seconds = _normalize_sunshine_seconds(data)
-        # 获取天气信息（扩展版本，支持更多天气因素）
-        weather_info = {
-            # 温度相关
-            'temperature': data.get('temperature', 20),
-            'tmean': data.get('tmean', data.get('temperature', 20)),
-            'tmin': data.get('tmin', data.get('temperature', 20) - 5),
-            'tmax': data.get('tmax', data.get('temperature', 20) + 5),
-            'feels_like': data.get('feels_like'),  # 体感温度，可选
-            # 湿度
-            'humidity': data.get('humidity', 70),
-            # 风速
-            'wind_speed': data.get('wind_speed', 2.5),
-            # 降水量
-            'precipitation': data.get('precipitation', 0),
-            # 训练特征沿用 sunshine_hours 字段名，但单位统一为秒
-            'sunshine_hours': sunshine_seconds,
-            'sunshine_duration_seconds': sunshine_seconds,
-            # 空气质量
-            'aqi': data.get('aqi', 50),
-            # 时间
-            'month': data.get('month', now_local().month)
-        }
-
-        # 执行预测
+        weather_info = _ml_weather_inputs(data)
         result = ml_service.predict_disease_risk(user_info, weather_info)
 
         if not current_app.config.get('FEATURE_EXPLAIN_OUTPUT'):
@@ -159,31 +156,7 @@ def ml_predict_community():
                 'population': data.get('population', 100)
             }
 
-        sunshine_seconds = _normalize_sunshine_seconds(data)
-        # 获取天气信息（扩展版本）
-        weather_info = {
-            # 温度相关
-            'temperature': data.get('temperature', 20),
-            'tmean': data.get('tmean', data.get('temperature', 20)),
-            'tmin': data.get('tmin', data.get('temperature', 20) - 5),
-            'tmax': data.get('tmax', data.get('temperature', 20) + 5),
-            'feels_like': data.get('feels_like'),
-            # 湿度
-            'humidity': data.get('humidity', 70),
-            # 风速
-            'wind_speed': data.get('wind_speed', 2.5),
-            # 降水量
-            'precipitation': data.get('precipitation', 0),
-            # 日照时长（秒）
-            'sunshine_hours': sunshine_seconds,
-            'sunshine_duration_seconds': sunshine_seconds,
-            # 空气质量
-            'aqi': data.get('aqi', 50),
-            # 时间
-            'month': data.get('month', now_local().month)
-        }
-
-        # 执行预测
+        weather_info = _ml_weather_inputs(data)
         result = ml_service.predict_community_risk(community_info, weather_info)
 
         return jsonify(result)
