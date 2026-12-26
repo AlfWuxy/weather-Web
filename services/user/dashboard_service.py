@@ -33,7 +33,7 @@ from core.db_models import (
 )
 from services.forecast_cards import build_forecast_cards
 from services.forecast_service import get_forecast_service
-from utils.parsers import safe_json_loads
+from utils.parsers import parse_finite_number, safe_json_loads
 
 from services.care_guidance import action_plan, assess_heat_weather, heat_weather_available
 
@@ -255,6 +255,8 @@ def user_dashboard(force_elder=False):
     if not weather_available:
         extreme_result = {'is_extreme': False, 'conditions': []}
     else:
+        # AQI 是可选观测，先排除无效值，避免数据库把布尔量存成 0 或 1。
+        weather_data = {**weather_data, 'aqi': parse_finite_number(weather_data.get('aqi'))}
         try:
             extreme_result = identify_extreme_weather(weather_data)
         except Exception as exc:
@@ -342,7 +344,7 @@ def user_dashboard(force_elder=False):
 
     # 如果没有预警但有极端天气，创建预警
     if weather_available and not alerts and weather and weather.is_extreme:
-        weather_data = {
+        alert_weather = {
             'temperature': weather.temperature,
             'temperature_max': weather.temperature_max,
             'temperature_min': weather.temperature_min,
@@ -355,7 +357,7 @@ def user_dashboard(force_elder=False):
             WeatherAlert.alert_date >= utcnow() - timedelta(hours=6)
         ).first()
         if not recent_alert:
-            alert = generate_weather_alert(user_location, weather_data)
+            alert = generate_weather_alert(user_location, alert_weather)
             if alert:
                 weather_alert = WeatherAlert(
                     alert_date=utcnow(),
@@ -372,7 +374,9 @@ def user_dashboard(force_elder=False):
 
     # 用药提醒（根据天气触发）
     reminders = []
-    if not is_guest and weather_available and weather:
+    if not is_guest and weather_available:
+        # 分钟缓存与当天归档可能来自不同观测，提醒只使用本次返回的实况。
+        observed_weather = SimpleNamespace(**weather_data)
         now = utcnow()
         reminders_query = MedicationReminder.query.filter_by(
             user_id=current_user.id,
@@ -387,7 +391,7 @@ def user_dashboard(force_elder=False):
             else:
                 if not current_user.has_chronic_disease:
                     continue
-            triggered, reason = reminder_triggered(reminder, weather)
+            triggered, reason = reminder_triggered(reminder, observed_weather)
             if triggered:
                 last_notified = reminder.last_notified_at
                 if not last_notified or last_notified.date() != now.date():
