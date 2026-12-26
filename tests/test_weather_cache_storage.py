@@ -431,3 +431,19 @@ def test_air_quality_on_fresh_cache_and_prewarm_paths(
     daily = WeatherData.query.one()
     assert (daily.aqi, daily.pm25) == expected
     assert source.get_current_weather.return_value == observation
+
+
+@pytest.mark.parametrize('reader, key, method', [
+    (weather.get_forecast_with_cache, '都昌县', 'get_weather_forecast'),
+    (weather.get_qweather_forecast_with_cache, 'qweather-only:都昌县', 'get_qweather_daily_forecast'),
+])
+def test_mock_database_flag_rejects_even_an_otherwise_valid_forecast(db_session, source, reader, key, method):
+    payload = getattr(source, method).return_value
+    db_session.add(ForecastCache(
+        location=key, days=7, fetched_at=utcnow(), payload=json.dumps(payload), is_mock=True,
+    ))
+    db_session.commit()
+    data, hit, *_ = reader('都昌县')
+    assert not hit and data == source.get_weather_forecast.return_value
+    getattr(source, method).assert_called_once()
+    assert ForecastCache.query.one().is_mock is False

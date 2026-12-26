@@ -34,10 +34,11 @@ class DummyWeatherFetcher:
         self.forecast_calls += 1
         return [
             {
-                'forecast_date': f'day-{idx + 1}',
+                'forecast_date': f'2026-07-{idx + 1:02}',
+                'data_source': 'QWeather',
                 'temperature_max': 30,
                 'temperature_min': 20,
-                'is_mock': True
+                'is_mock': False
             }
             for idx in range(days)
         ]
@@ -256,10 +257,11 @@ def test_forecast_cache_prefers_redis(app, db_session):
         app.extensions['redis_client'] = fake_redis
 
         cached_forecast = [{
-            'forecast_date': 'cached',
+            'forecast_date': '2026-07-01',
+            'data_source': 'Open-Meteo',
             'temperature_max': 28,
             'temperature_min': 18,
-            'is_mock': True
+            'is_mock': False
         }]
         # 产品只使用都昌县天气；旧城市参数也必须命中同一份县级缓存。
         redis_key = 'weather:forecast:都昌县:3'
@@ -460,3 +462,128 @@ def test_weather_provider_registration_belongs_to_its_app(monkeypatch):
             weather.register_weather_fetcher(override)
             assert weather.get_weather_fetcher() is override
     assert weather.get_weather_fetcher() is default
+
+
+@pytest.mark.parametrize('invalid', [
+    {'is_mock': True}, {'is_demo': True}, {'data_source': ''}, {'data_source': 'Unknown'},
+    {'temperature_max': None}, {'temperature_min': False}, {'temperature_max': 'nan'},
+    {'temperature_min': 32}, {'date': '2026-07-09'}, {'forecast_date': '不是日期'},
+])
+def test_generic_forecast_checks_every_day_in_both_caches_and_at_source(
+    app, db_session, monkeypatch, invalid,
+):
+    from core.db_models import ForecastCache
+    from core.time_utils import utcnow
+    from core.weather import get_forecast_with_cache, register_weather_fetcher
+
+    app.config['DEMO_MODE'] = False
+    client = app.extensions['redis_client'] = FakeRedis()
+    key = 'weather:forecast:都昌县:2'
+    damaged = DummyWeatherFetcher().get_weather_forecast('都昌', 2)
+    damaged[1].update(invalid)
+    client.store[key] = json.dumps(damaged)
+    db_session.add(ForecastCache(location='都昌县', days=2, fetched_at=utcnow(), payload=client.store[key]))
+    db_session.commit()
+    fetcher = DummyWeatherFetcher()
+    monkeypatch.setattr(fetcher, 'get_weather_forecast', lambda *a, **kw: damaged)
+    register_weather_fetcher(fetcher)
+    assert get_forecast_with_cache('都昌', days=2) == ([], False)
+    assert get_forecast_with_cache('都昌', days=2) == ([], True)
+    assert json.loads(ForecastCache.query.one().payload) == json.loads(client.store[key]) == []
+
+
+def test_generic_forecast_accepts_partial_windows_and_mean_only_data(app, db_session):
+    from core.weather import get_forecast_with_cache
+
+    app.config['DEMO_MODE'] = False
+    client = app.extensions['redis_client'] = FakeRedis()
+    data = [
+        {'date': '2026-07-01', 'data_source': 'QWeather+Open-Meteo', 'temperature_ensemble_mean': 0},
+        {'date': '2026-07-03', 'data_source': 'QWeather', 'temperature_mean': -1, 'temperature_ensemble_mean': None},
+    ]
+    client.store['weather:forecast:都昌县:7'] = json.dumps(data)
+    assert get_forecast_with_cache('都昌') == (data, True)
+
+
+@pytest.mark.parametrize('marker', [
+    {'success': False}, {'is_mock': True}, {'is_demo': True},
+    {'meta': {'is_demo': True}}, {'meta': {'source': 'Open-Meteo'}},
+    {'data_source': 'Mock'}, {'meta': {'data_source': 'Mock'}}, {'meta': {'error': 'timeout'}},
+    {'stale': True}, {'meta': {'stale': True}},
+    {'expires_at': '2020-01-01T00:00:00Z'}, {'meta': {'expires_at': 'invalid'}},
+])
+def test_strict_forecast_never_relabels_failed_or_demo_payloads_as_real(
+    app, db_session, monkeypatch, marker,
+):
+    from core.db_models import ForecastCache
+    from core.weather import get_qweather_forecast_with_cache, register_weather_fetcher
+
+    app.config['DEMO_MODE'] = False
+    client = app.extensions['redis_client'] = FakeRedis()
+    payload = {**DummyWeatherFetcher().get_qweather_daily_forecast('都昌', days=1), **marker}
+    client.store['weather:qweather_forecast:都昌县:1'] = json.dumps(payload)
+    fetcher = DummyWeatherFetcher()
+    monkeypatch.setattr(fetcher, 'get_qweather_daily_forecast', lambda *a, **kw: payload)
+    register_weather_fetcher(fetcher)
+    data, hit, _ = get_qweather_forecast_with_cache('都昌', days=1)
+    assert not hit and data == []
+    assert ForecastCache.query.count() == 0
+
+
+@pytest.mark.parametrize('form', ['array', 'no_meta', 'empty', 'absent', 'empty_with_alias'])
+def test_qweather_legacy_provider_results_respect_explicit_empty_days(app, db_session, monkeypatch, form):
+    from core.weather import get_qweather_forecast_with_cache, register_weather_fetcher
+
+    app.config['DEMO_MODE'] = False
+    app.extensions['redis_client'] = FakeRedis()
+    fetcher = DummyWeatherFetcher()
+    days = fetcher.get_qweather_daily_forecast('都昌', days=1)['daily']
+    results = {
+        'array': days, 'no_meta': {'success': True, 'daily': days, 'meta': None},
+        'empty': [], 'absent': None, 'empty_with_alias': {'success': True, 'daily': [], 'forecast': days},
+    }
+    monkeypatch.setattr(fetcher, 'get_qweather_daily_forecast', lambda *a, **kw: results[form])
+    register_weather_fetcher(fetcher)
+    valid = form in ('array', 'no_meta')
+    meta = {'source': 'QWeather'}
+    if not valid:
+        meta['error'] = 'qweather_data_incomplete'
+    for hit in (False, valid):
+        assert get_qweather_forecast_with_cache('都昌', days=1) == (days if valid else [], hit, meta)
+
+
+@pytest.mark.parametrize('first_expiry', ['response', 'meta'])
+def test_provider_expiry_beats_both_cache_ttls(app, db_session, monkeypatch, first_expiry):
+    from datetime import timedelta
+
+    from core import weather
+
+    app.config['DEMO_MODE'] = False
+    redis = app.extensions['redis_client'] = FakeRedis()
+    fetcher = DummyWeatherFetcher()
+    original = fetcher.get_qweather_daily_forecast
+    start = weather.utcnow() - timedelta(minutes=2)
+    now = start
+    monkeypatch.setattr(weather, 'utcnow', lambda: now)
+
+    def forecast(city, days):
+        result = original(city, days)
+        for name, section in [('response', result), ('meta', result['meta'])]:
+            section['expires_at'] = (now + timedelta(minutes=1 if name == first_expiry else 5)).isoformat()
+        return result
+
+    monkeypatch.setattr(fetcher, 'get_qweather_daily_forecast', forecast)
+    weather.register_weather_fetcher(fetcher)
+    read = weather.get_qweather_forecast_with_cache
+    assert not read('都昌', days=1)[1]
+    now += timedelta(seconds=59)
+    assert read('都昌', days=1)[1]
+    saved = redis.store.copy()
+    redis.store.clear()
+    assert read('都昌', days=1)[1]
+    assert fetcher.qweather_forecast_calls == 1
+    redis.store.update(saved)
+    now += timedelta(seconds=1)
+    assert not read('都昌', days=1)[1]
+    assert read('都昌', days=1)[1]
+    assert fetcher.qweather_forecast_calls == 2

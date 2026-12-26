@@ -1,7 +1,7 @@
 """逐日预报的供应商字段、按日期融合和离散度计算。不处理请求、配额或缓存。"""
 from statistics import mean, pstdev
 
-from core.weather_values import condition_text, openmeteo_condition
+from core.weather_values import condition_text, forecast_extremes, openmeteo_condition
 from utils.parsers import parse_finite_number
 
 
@@ -120,10 +120,10 @@ def merge_daily_forecasts(qweather_forecast, openmeteo_forecast, days=7):
         # 对昼夜温差做平均，以便保留 max/min 兼容字段
         ranges = []
         for src in sources:
-            tmax = parse_finite_number(src.get('temperature_max'))
-            tmin = parse_finite_number(src.get('temperature_min'))
-            if tmax is not None and tmin is not None and tmax >= tmin:
-                ranges.append(max(2.0, tmax - tmin))
+            temperatures = forecast_extremes(src)
+            if temperatures is not None:
+                high, low = temperatures
+                ranges.append(max(2.0, high - low))
         # 旧调用方可以只给日均温。此时仍有均值和分位数，但无法推断两端温度。
         half_range = mean(ranges) / 2 if ranges else None
 

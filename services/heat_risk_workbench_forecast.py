@@ -8,7 +8,7 @@ import requests
 from flask import current_app
 
 from core.weather_cache import WeatherCacheEntry
-from utils.parsers import parse_finite_number
+from core.weather_values import forecast_extremes
 from core.time_utils import ensure_utc_aware, today_local, utcnow
 
 logger = logging.getLogger(__name__)
@@ -30,16 +30,16 @@ def validated_forecast(entries, source, start_date=None, days=7, demo=False):
         dates = [entry[key] for key in ("forecast_date", "date") if entry.get(key) is not None]
         if not dates or any(str(value) != expected_date for value in dates):
             return []
-        high = parse_finite_number(entry.get("temperature_max"))
-        low = parse_finite_number(entry.get("temperature_min"))
-        if high is None or low is None or high < low:
+        temperatures = forecast_extremes(entry)
+        if temperatures is None:
             return []
+        high, low = temperatures
         result.append({**entry, "forecast_date": expected_date, "temperature_max": high, "temperature_min": low})
     return result
 
 
 def _fetch_openmeteo(location):
-    """只读真实逐日预报，不沿用通用预报链路里的缺温默认值。"""
+    """工作台单独取七日极值，不参与多供应商融合。"""
     from core.weather import get_weather_fetcher
 
     fetcher = get_weather_fetcher()
@@ -93,7 +93,7 @@ def get_openmeteo_forecast_with_cache(location):
     ttl_minutes = current_app.config.get("FORECAST_CACHE_TTL_MINUTES", 20)
     cache = WeatherCacheEntry(location, days=7, source="Open-Meteo")
     now = utcnow()
-    for cached in cache.candidates(ttl_minutes, allow_mock=False, allow_expired=_failure_cooldown_active, clock=utcnow):
+    for cached in cache.candidates(ttl_minutes, allow_expired=_failure_cooldown_active, clock=utcnow):
         if _failure_cooldown_active(cached, now):
             return []
         forecast = validated_forecast(cached, "Open-Meteo")
@@ -117,7 +117,9 @@ def get_openmeteo_forecast_with_cache(location):
 
 def get_workbench_forecast(location):
     """主源与备用源均不合格时返回空预报，演示入口独立标注。"""
-    from core.weather import get_demo_forecast_data, get_qweather_forecast_with_cache, is_demo_mode
+    from core.weather import (
+        get_demo_forecast_data, get_qweather_forecast_with_cache, is_current_qweather_response, is_demo_mode,
+    )
 
     if is_demo_mode():
         forecast = validated_forecast(get_demo_forecast_data(7), "Demo", demo=True)
@@ -126,12 +128,7 @@ def get_workbench_forecast(location):
     else:
         try:
             primary, _, meta = get_qweather_forecast_with_cache(location, days=7)
-            meta = meta or {}
-            expired = bool(meta.get("stale"))
-            if meta.get("expires_at"):
-                expires_at = datetime.fromisoformat(str(meta["expires_at"]).replace("Z", "+00:00"))
-                expired = expired or ensure_utc_aware(expires_at) <= utcnow()
-            forecast = [] if expired else validated_forecast(primary, "QWeather")
+            forecast = validated_forecast(primary, "QWeather") if is_current_qweather_response(meta or {}) else []
         except Exception as exc:
             logger.warning("工作台主预报不可用: %s", type(exc).__name__)
             forecast = []

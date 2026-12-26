@@ -92,11 +92,33 @@ def openmeteo_condition(weather_code, default='多云'):
     return weather_map.get(int(code), default)
 
 
+def forecast_extremes(day):
+    """完整日极值必须成对可读且最高不低于最低。"""
+    high = parse_finite_number(day.get('temperature_max'))
+    low = parse_finite_number(day.get('temperature_min'))
+    if high is None or low is None or high < low:
+        return None
+    return high, low
+
+
+def is_live_forecast_day(day):
+    """通用预报接受单源和融合结果。历史均温记录不必补造日极值。"""
+    if not isinstance(day, dict) or day.get('is_mock') or day.get('is_demo'):
+        return False
+    if day.get('data_source') not in ('QWeather', 'Open-Meteo', 'QWeather+Open-Meteo'):
+        return False
+    if day.get('temperature_max') is None and day.get('temperature_min') is None:
+        return any(parse_finite_number(day.get(key)) is not None
+                   for key in ('temperature_ensemble_mean', 'temperature_mean'))
+    return forecast_extremes(day) is not None
+
+
 def is_qweather_forecast_day(day):
     """严格预报逐日核验来源和四个数值。天数和日期连续性由调用方按窗口检查。"""
     return (
         isinstance(day, dict) and day.get('data_source') == 'QWeather'
         and not day.get('is_mock') and not day.get('is_demo')
-        and all(parse_finite_number(day.get(key)) is not None
-                for key in ('temperature_max', 'temperature_min', 'temperature_mean', 'humidity'))
+        and forecast_extremes(day) is not None
+        and parse_finite_number(day.get('temperature_mean')) is not None
+        and parse_finite_number(day.get('humidity')) is not None
     )

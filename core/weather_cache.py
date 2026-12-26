@@ -84,7 +84,7 @@ class WeatherCacheEntry:
         ).limit(1)
         return connection.execute(query).first()
 
-    def candidates(self, ttl_minutes, *, allow_mock=True, allow_expired=None, clock=utcnow):
+    def candidates(self, ttl_minutes, *, allow_expired=None, clock=utcnow):
         """逐层交给调用方校验。只有未命中或调用方拒绝 Redis 内容时才查库。"""
         self._client = redis_cache.get_client()
         payload, self._observed_raw = redis_cache.read_json_with_raw(self._client, self._redis_key)
@@ -95,7 +95,7 @@ class WeatherCacheEntry:
                 if connection is None:
                     return
                 row = self._load(connection)
-            if row is None or not row.fetched_at or (not allow_mock and row.is_mock):
+            if row is None or not row.fetched_at or row.is_mock:
                 return
             payload = safe_json_loads(row.payload, None)
             if payload is None:
@@ -109,9 +109,9 @@ class WeatherCacheEntry:
         except Exception as exc:
             logger.warning('天气缓存读取失败，已跳过: %s', type(exc).__name__)
 
-    def stage(self, connection, payload, fetched_at, *, is_mock=False):
+    def stage(self, connection, payload, fetched_at):
         """在指定事务内写缓存行。后台预热须和对应日报一起提交或回滚。"""
-        values = dict(payload=json.dumps(payload, ensure_ascii=False), fetched_at=fetched_at, is_mock=is_mock)
+        values = dict(payload=json.dumps(payload, ensure_ascii=False), fetched_at=fetched_at, is_mock=False)
         table = self._table
         timestamp = table.c.fetched_at
         # 等待供应商期间预热可能已完成。只替换读过的版本，遇到并发变化最多再读一次。
@@ -129,11 +129,11 @@ class WeatherCacheEntry:
                 return True
         return False
 
-    def publish(self, payload, fetched_at, ttl_seconds, *, is_mock=False):
+    def publish(self, payload, fetched_at, ttl_seconds):
         """前台缓存不得提交或回滚调用方的修改，也不在等待供应商时持有连接。"""
         try:
             with _cache_connection(write=True) as connection:
-                if connection is not None and not self.stage(connection, payload, fetched_at, is_mock=is_mock):
+                if connection is not None and not self.stage(connection, payload, fetched_at):
                     return
         except IntegrityError:
             # 并发插入已抢先落库，不把当前响应发布到另一层。
