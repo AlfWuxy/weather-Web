@@ -1,0 +1,91 @@
+"""照护行动和升级共用当天的首次登记快照。"""
+import json
+from datetime import date, timedelta
+from unittest.mock import Mock
+
+import pytest
+
+from core.db_models import DailyStatus, Pair, User
+from services.user import caregiver_service
+
+
+STATUS_DATE = date(2026, 7, 12)
+
+
+@pytest.fixture
+def pair(client, db_session, monkeypatch):
+    caregiver = User(username='daily-caregiver', role='caregiver', password_hash='unused')
+    db_session.add(caregiver)
+    db_session.flush()
+    pair = Pair(caregiver_id=caregiver.id, elder_code='daily-elder', short_code='61000001',
+                community_code='登记社区', location_query=' 101240215 ')
+    db_session.add(pair)
+    db_session.commit()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(caregiver.id)
+        session['_fresh'] = True
+        session['_csrf_token'] = 'daily-csrf'
+    monkeypatch.setattr(caregiver_service, 'today_local', lambda: STATUS_DATE)
+    return pair
+
+
+def _log_action(client, pair_id):
+    return client.post(f'/caregiver/pair/{pair_id}/action-log', data={
+        'csrf_token': 'daily-csrf', 'caregiver_actions': 'remind', 'caregiver_note': '完成提醒',
+    })
+
+
+def _escalate(client, pair_id):
+    return client.post('/caregiver/relay/escalate', data={'csrf_token': 'daily-csrf', 'pair_id': pair_id})
+
+
+@pytest.mark.parametrize('first,second', [(_log_action, _escalate), (_escalate, _log_action)],
+                         ids=['action-first', 'relay-first'])
+@pytest.mark.parametrize('risk_label', [None, '高风险'])
+def test_daily_record_follows_pair_and_date(client, db_session, pair, monkeypatch, first, second, risk_label):
+    other = Pair(caregiver_id=pair.caregiver_id, elder_code='other-elder', short_code='61000002',
+                 community_code=pair.community_code)
+    db_session.add(other)
+    db_session.flush()
+    db_session.add_all([
+        DailyStatus(pair_id=other.id, status_date=STATUS_DATE, community_code=other.community_code),
+        DailyStatus(pair_id=pair.id, status_date=STATUS_DATE - timedelta(days=1), community_code=pair.community_code),
+    ])
+    db_session.commit()
+    load_risk = Mock(return_value=(None, None, risk_label))
+    monkeypatch.setattr(caregiver_service, 'load_heat_risk', load_risk)
+
+    assert first(client, pair.id).status_code == 302
+    initial = DailyStatus.query.filter_by(pair_id=pair.id, status_date=STATUS_DATE).one()
+    initial_id = initial.id
+    assert initial.community_code == '登记社区'
+    assert initial.risk_level == risk_label
+    load_risk.assert_called_once_with('101240215')
+
+    pair.community_code = '迁入社区'
+    db_session.commit()
+    assert second(client, pair.id).status_code == 302
+    db_session.expire_all()
+    final = DailyStatus.query.filter_by(pair_id=pair.id, status_date=STATUS_DATE).one()
+    assert final.id == initial_id
+    assert final.community_code == '登记社区'
+    assert final.risk_level == risk_label
+    assert final.relay_stage == 'caregiver'
+    assert json.loads(final.caregiver_actions) == ['remind']
+    assert final.caregiver_note == '完成提醒'
+    load_risk.assert_called_once_with('101240215')
+
+    expected_action = ('success', '行动记录已保存。')
+    if first is _log_action and risk_label is None:
+        expected_action = ('warning', '行动记录已保存。天气更新后会补充今日风险。')
+    with client.session_transaction() as session:
+        assert sorted(session['_flashes']) == sorted([expected_action, ('success', '升级已记录（照护人）')])
+
+
+def test_failed_action_does_not_commit_an_empty_daily_record(client, db_session, pair, monkeypatch):
+    monkeypatch.setattr(caregiver_service, 'load_heat_risk', lambda _: (None, None, None))
+    monkeypatch.setattr(caregiver_service, 'json_or_none', Mock(side_effect=ValueError('模拟行动写入失败')))
+    with pytest.raises(ValueError, match='模拟行动写入失败'):
+        _log_action(client, pair.id)
+    db_session.rollback()
+    assert DailyStatus.query.filter_by(pair_id=pair.id, status_date=STATUS_DATE).count() == 0

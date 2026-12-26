@@ -421,6 +421,24 @@ def caregiver_pair_detail(pair_id):
     )
 
 
+def _get_or_create_daily_status(pair, status_date):
+    """首次登记时保存归属社区及可用风险，随本次照护操作一起提交。"""
+    status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
+    if status is not None:
+        return status, False
+
+    location = normalize_location_name(pair.location_query or pair.community_code)
+    _, _, risk_label = load_heat_risk(location)
+    status = DailyStatus(
+        pair_id=pair.id,
+        status_date=status_date,
+        community_code=pair.community_code,
+        risk_level=risk_label,
+    )
+    db.session.add(status)
+    return status, True
+
+
 def caregiver_action_log(pair_id):
     """照护行动记录"""
     if not _require_roles('caregiver', 'admin'):
@@ -434,20 +452,8 @@ def caregiver_action_log(pair_id):
         query = query.filter_by(caregiver_id=current_user.id)
     pair = query.first_or_404()
 
-    status_date = today_local()
-    status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
-    weather_waiting = False
-    if not status:
-        location = normalize_location_name(pair.location_query or pair.community_code)
-        _weather_data, _heat_result, risk_label = load_heat_risk(location)
-        weather_waiting = risk_label is None
-        status = DailyStatus(
-            pair_id=pair.id,
-            status_date=status_date,
-            community_code=pair.community_code,
-            risk_level=risk_label
-        )
-        db.session.add(status)
+    status, created = _get_or_create_daily_status(pair, today_local())
+    weather_waiting = created and status.risk_level is None
 
     allowed_actions = {item['id'] for item in CARE_ACTION_OPTIONS}
     actions = [item for item in request.form.getlist('caregiver_actions') if item in allowed_actions]
@@ -557,18 +563,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
     pair = query.first_or_404()
 
     status_date = today_local()
-    status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
-
-    if not status:
-        location = normalize_location_name(pair.location_query or pair.community_code)
-        _weather_data, _heat_result, risk_label = load_heat_risk(location)
-        status = DailyStatus(
-            pair_id=pair.id,
-            status_date=status_date,
-            community_code=pair.community_code,
-            risk_level=risk_label
-        )
-        db.session.add(status)
+    status, _ = _get_or_create_daily_status(pair, status_date)
 
     stages = RELAY_STAGE_ORDER
     current_stage = status.relay_stage or 'none'
