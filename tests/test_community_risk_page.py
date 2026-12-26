@@ -50,6 +50,8 @@ def test_community_risk_page_has_academic_sections(admin_client):
     assert 'Impact × Likelihood' in html
     assert '公平性分层（脆弱社区优先）' in html
     assert 'id="layerSelect"' in html
+    map_script = re.search(r'<script src="([^"]*/static/js/community-risk-map\.js(?:\?[^"]*)?)"></script>', html)
+    assert map_script and admin_client.get(map_script.group(1)).status_code == 200
     assert '社区风险明细' in html
     assert '项目综合风险等级 0-4' in html
     visible_html = re.sub(r'<script\b[^>]*>.*?</script>', '', html, flags=re.DOTALL)
@@ -65,6 +67,15 @@ def test_community_risk_page_has_academic_sections(admin_client):
     assert '社区排序将在天气更新后显示' in html
     assert '加载失败：' not in html
     assert 'BaselineVisits' in html
+
+
+def test_community_map_sdk_loads_asynchronously_only_if_configured(admin_client, app):
+    app.config['AMAP_JS_API_KEY'] = ''
+    assert 'id="community-map-sdk"' not in admin_client.get('/community-risk').get_data(as_text=True)
+    app.config['AMAP_JS_API_KEY'] = 'a' * 32
+    html = admin_client.get('/community-risk').get_data(as_text=True)
+    sdk = re.search(r'<script\b[^>]*\bid="community-map-sdk"[^>]*>', html)
+    assert sdk and re.search(r'\sasync(?:\s|>)', sdk.group())
 
 
 def test_community_risk_api_returns_extended_fields(admin_client, db_session):
