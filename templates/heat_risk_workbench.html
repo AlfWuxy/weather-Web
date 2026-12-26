@@ -7,7 +7,7 @@
 
 {% block extra_css %}
 <link rel="stylesheet" href="{{ url_for('static', filename='vendor/leaflet/dist/leaflet.css') }}">
-<link rel="stylesheet" href="{{ workbench_css_url | default(url_for('static', filename='css/heat-risk-workbench.css')) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/heat-risk-workbench.css') }}">
 {% endblock %}
 
 {% block content %}
@@ -258,5 +258,5 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='vendor/leaflet/dist/leaflet.js') }}"></script>
-<script src="{{ workbench_js_url | default(url_for('static', filename='js/heat-risk-workbench.js')) }}"></script>
+<script src="{{ url_for('static', filename='js/heat-risk-workbench.js') }}"></script>
 {% endblock %}

@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
 """Request/response hooks and template helpers."""
-import os
+import hashlib
 import json
 import logging
+import os
 import secrets
 import time
 from datetime import datetime
+from pathlib import Path
+from stat import S_ISREG
 
-from flask import g, jsonify, request, url_for as flask_url_for
+from flask import g, jsonify, request
 from flask_login import current_user
+from jinja2.utils import LRUCache
 
 from core.metric_explanations import (
     get_metric_explanation_groups,
@@ -25,6 +29,8 @@ logger = logging.getLogger(__name__)
 
 MAX_JSON_BYTES = 10 * 1024
 MAX_JSON_DEPTH = 5
+# Windows 的 ctime 可能记录创建时间，恢复 mtime 后需要重读内容才能确认版本。
+_HAS_STAT_CHANGE_TIME = os.name == 'posix'
 
 
 def _redact_sensitive_path(path):
@@ -58,6 +64,47 @@ def _exceeds_json_depth(value, max_depth, current_depth=1):
 
 def _valid_key_length(value):
     return isinstance(value, str) and 20 <= len(value) <= 100
+
+
+def _asset_revision(info):
+    # 文件替换、原位改写或在发布时恢复修改时间，都要重新核对内容。
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _static_asset_version(root, filename, versions):
+    relative = Path(filename)
+    if relative.anchor or not relative.name or '..' in relative.parts:
+        return None
+    # 静态目录由部署维护；请求只能为其中未经符号链接跳转的文件生成版本。
+    base = Path(root)
+    candidate = base / relative
+    path = candidate.resolve(strict=True)
+    if path != candidate:
+        # 部署根本身可以是发布链接；一般的绝对目录只需解析一次。
+        base = base.resolve(strict=True)
+        candidate = base / relative
+    if path != candidate or not path.is_relative_to(base):
+        return None
+    info = path.stat()
+    if not S_ISREG(info.st_mode):
+        return None
+    if path.suffix.lower() not in ('.css', '.js'):
+        return int(info.st_mtime)
+
+    revision = _asset_revision(info)
+    cached = versions.get(revision) if _HAS_STAT_CHANGE_TIME else None
+    if cached is not None:
+        return cached
+    with path.open('rb') as asset:
+        if _asset_revision(os.fstat(asset.fileno())) != revision:
+            return None
+        version = hashlib.file_digest(asset, 'sha256').hexdigest()[:12]
+        # 校验读取期间的版本，避免缓存发布时写到一半的文件。
+        if _asset_revision(os.fstat(asset.fileno())) != revision:
+            return None
+    if _HAS_STAT_CHANGE_TIME:
+        versions[revision] = version
+    return version
 
 
 def register_hooks(app):
@@ -152,26 +199,23 @@ def register_hooks(app):
             return []
         return parsed
 
-    def _versioned_static_url_for(endpoint, **values):
-        """Append a cache-busting `v=` parameter for static assets.
+    static_versions = LRUCache(256)
 
-        This allows us to set longer cache headers on /static without risking
-        stale assets after deployments.
-        """
-        if endpoint == 'static':
-            filename = values.get('filename')
-            if filename:
-                try:
-                    file_path = os.path.join(app.static_folder, filename)
-                    values['v'] = int(os.stat(file_path).st_mtime)
-                except OSError:
-                    # If file missing (e.g. optional assets), fall back to plain url_for.
-                    pass
-        return flask_url_for(endpoint, **values)
-
-    @app.context_processor
-    def override_url_for():
-        return dict(url_for=_versioned_static_url_for)
+    @app.url_defaults
+    def add_static_version(endpoint, values):
+        """让 Python 与模板生成的站内静态链接共用同一版本。"""
+        if endpoint != 'static' or 'v' in values or not app.static_folder:
+            return
+        filename = values.get('filename')
+        if not isinstance(filename, (str, os.PathLike)):
+            return
+        try:
+            version = _static_asset_version(app.static_folder, filename, static_versions)
+        except (OSError, ValueError, RuntimeError):
+            # 可选资源缺失或无法读取时保留 Flask 生成的原链接。
+            return
+        if version is not None:
+            values['v'] = version
 
     @app.context_processor
     def inject_now():

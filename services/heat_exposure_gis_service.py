@@ -426,19 +426,11 @@ def build_public_geojson(
 def render_heat_exposure_gis():
     """渲染登录后的学术 GIS 原型。"""
     # 构建器无需 Flask 环境，页面依赖在渲染时再加载。
-    from flask import current_app, render_template, url_for
+    from flask import render_template, url_for
 
-    static_path = Path(current_app.static_folder) / PUBLIC_GEOJSON_FILENAME
-    try:
-        static_version = int(static_path.stat().st_mtime)
-    except OSError:
-        static_version = None
-    url_values = {"filename": PUBLIC_GEOJSON_FILENAME}
-    if static_version is not None:
-        url_values["v"] = static_version
     return render_template(
         "heat_exposure_gis.html",
-        gis_data_url=url_for("static", **url_values),
+        gis_data_url=url_for("static", filename=PUBLIC_GEOJSON_FILENAME),
         default_cell_id=DEFAULT_CELL_ID,
     )
 
