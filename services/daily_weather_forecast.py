@@ -1,26 +1,34 @@
 """逐日预报的供应商字段、按日期融合和离散度计算。不处理请求、配额或缓存。"""
 from statistics import mean, pstdev
 
-from core.weather_values import openmeteo_condition
+from core.weather_values import condition_text, openmeteo_condition
 from utils.parsers import parse_finite_number
 
 
+def _daily_temperatures(maximum, minimum):
+    """缺温日保留在请求窗口里，避免后续有效预报的提前期被缩短。"""
+    high = parse_finite_number(maximum)
+    low = parse_finite_number(minimum)
+    average = None
+    if high is not None and low is not None and high >= low:
+        average = round((high + low) / 2, 2)
+    return {
+        'temperature_max': high,
+        'temperature_min': low,
+        'temperature_mean': average,
+    }
+
+
 def normalize_qweather_day(day):
-    """将和风天气 daily 条目标准化为统一结构"""
-    tmax = parse_finite_number(day.get('tempMax'))
-    tmin = parse_finite_number(day.get('tempMin'))
-    humidity = parse_finite_number(day.get('humidity'))
-    temperature_mean = round((tmax + tmin) / 2, 2) if tmax is not None and tmin is not None else None
+    """将和风天气 daily 条目标准化为统一结构。"""
     return {
         'date': day.get('fxDate', ''),
-        'temperature_max': tmax,
-        'temperature_min': tmin,
-        'temperature_mean': temperature_mean,
-        'condition': day.get('textDay', '晴'),
-        'condition_night': day.get('textNight', '晴'),
-        'humidity': humidity,
+        **_daily_temperatures(day.get('tempMax'), day.get('tempMin')),
+        'condition': condition_text(day.get('textDay')),
+        'condition_night': condition_text(day.get('textNight')),
+        'humidity': parse_finite_number(day.get('humidity')),
         'wind_dir': day.get('windDirDay', ''),
-        'wind_speed': parse_finite_number(day.get('windSpeedDay'), 3.0),
+        'wind_speed': parse_finite_number(day.get('windSpeedDay')),
         'uv_index': day.get('uvIndex', ''),
         'sunrise': day.get('sunrise', ''),
         'sunset': day.get('sunset', ''),
@@ -32,23 +40,23 @@ def normalize_qweather_day(day):
 
 def normalize_openmeteo_days(daily, days):
     """按天气源原始日期下标配对各列，保留缺少可选列的预报日。"""
-    dates = daily.get('time') or []
-    tmax_list = daily.get('temperature_2m_max') or []
-    tmin_list = daily.get('temperature_2m_min') or []
-    pop_list = daily.get('precipitation_probability_max') or []
-    code_list = daily.get('weather_code') or []
+    if not isinstance(daily, dict):
+        return []
+
+    required = ('time', 'temperature_2m_max', 'temperature_2m_min')
+    if not all(isinstance(daily.get(name), list) for name in required):
+        return []
+
+    def value(name, index):
+        column = daily.get(name)
+        return column[index] if isinstance(column, list) and index < len(column) else None
 
     entries = []
-    max_len = min(days, len(dates), len(tmax_list), len(tmin_list))
-    for idx in range(max_len):
-        tmax = parse_finite_number(tmax_list[idx], 25.0)
-        tmin = parse_finite_number(tmin_list[idx], 15.0)
-        condition = openmeteo_condition(code_list[idx] if idx < len(code_list) else None)
+    for idx, date in enumerate(daily['time'][:days]):
+        condition = openmeteo_condition(value('weather_code', idx), default='未知')
         entries.append({
-            'date': dates[idx],
-            'temperature_max': tmax,
-            'temperature_min': tmin,
-            'temperature_mean': round((tmax + tmin) / 2, 2),
+            'date': date,
+            **_daily_temperatures(value('temperature_2m_max', idx), value('temperature_2m_min', idx)),
             'condition': condition,
             'condition_night': condition,
             'humidity': None,
@@ -57,7 +65,7 @@ def normalize_openmeteo_days(daily, days):
             'uv_index': '',
             'sunrise': '',
             'sunset': '',
-            'precip_probability': parse_finite_number(pop_list[idx] if idx < len(pop_list) else None),
+            'precip_probability': parse_finite_number(value('precipitation_probability_max', idx)),
             'data_source': 'Open-Meteo',
             'is_mock': False,
         })
@@ -88,7 +96,7 @@ def merge_daily_forecasts(qweather_forecast, openmeteo_forecast, days=7):
     for provider, entries in (('QWeather', qweather_forecast), ('Open-Meteo', openmeteo_forecast)):
         for item in entries or ():
             date = item.get('date') or item.get('forecast_date')
-            if date:
+            if isinstance(date, str) and date:
                 by_date.setdefault(date, {})[provider] = item
 
     merged = []
@@ -114,19 +122,18 @@ def merge_daily_forecasts(qweather_forecast, openmeteo_forecast, days=7):
         for src in sources:
             tmax = parse_finite_number(src.get('temperature_max'))
             tmin = parse_finite_number(src.get('temperature_min'))
-            if tmax is not None and tmin is not None:
+            if tmax is not None and tmin is not None and tmax >= tmin:
                 ranges.append(max(2.0, tmax - tmin))
-        diurnal_range = mean(ranges) if ranges else 8.0
-        tmax_ens = ensemble_mean + diurnal_range / 2
-        tmin_ens = ensemble_mean - diurnal_range / 2
+        # 旧调用方可以只给日均温。此时仍有均值和分位数，但无法推断两端温度。
+        half_range = mean(ranges) / 2 if ranges else None
 
         predictability_score, predictability_label = _predictability_from_spread(ensemble_std, lead_day=idx)
 
         merged.append({
             'date': date,
             'forecast_date': date,
-            'temperature_max': round(tmax_ens, 1),
-            'temperature_min': round(tmin_ens, 1),
+            'temperature_max': round(ensemble_mean + half_range, 1) if half_range is not None else None,
+            'temperature_min': round(ensemble_mean - half_range, 1) if half_range is not None else None,
             'temperature_ensemble_mean': round(ensemble_mean, 2),
             'temperature_ensemble_p10': round(p10, 2),
             'temperature_ensemble_p50': round(ensemble_mean, 2),
@@ -136,8 +143,8 @@ def merge_daily_forecasts(qweather_forecast, openmeteo_forecast, days=7):
             'model_names': list(model_names),
             'predictability_score': predictability_score,
             'predictability_label': predictability_label,
-            'condition': primary.get('condition', '多云'),
-            'condition_night': primary.get('condition_night', '多云'),
+            'condition': condition_text(primary.get('condition')),
+            'condition_night': condition_text(primary.get('condition_night')),
             'humidity': primary.get('humidity'),
             'wind_dir': primary.get('wind_dir', ''),
             'wind_speed': primary.get('wind_speed'),

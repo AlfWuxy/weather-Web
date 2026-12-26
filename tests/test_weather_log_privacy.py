@@ -95,7 +95,7 @@ def test_auth_diagnostics_across_weather_and_warning_paths(provider, monkeypatch
     forecast = service.get_qweather_daily_forecast(CITY, days=1)
     assert forecast['success'] is False and forecast['daily'] == []
     assert forecast['meta']['error'] == str(error)
-    assert len(service.get_weather_forecast(CITY, days=1)) == 1
+    assert service.get_weather_forecast(CITY, days=1) == []
     assert warning_service.get_qweather_warnings(CITY) == []
     assert auth.call_count == 7 and not http.called and not budget.called
     assert getattr(g, 'external_api_timings', []) == []
@@ -153,7 +153,7 @@ def test_daily_errors_keep_public_metadata_and_shared_fallback(provider, caplog)
         'source': 'QWeather', 'location': CITY, 'location_code': LOCATION,
         'error': f'qweather_{CODE}', 'error_message': f'未知错误(代码:{CODE})',
     }}
-    assert len(service.get_weather_forecast(CITY, days=1)) == 1
+    assert service.get_weather_forecast(CITY, days=1) == []
     _check_timings(http, ('qweather_forecast_only', 200), ('qweather_forecast', 200))
     _private_logs(caplog)
 
@@ -180,7 +180,7 @@ def test_unusable_fallback_location_skips_both_requests(provider, caplog):
     service.qweather_key = ''
     service.canonical_location = CITY
     assert service.get_current_weather(CITY)['is_mock'] is True
-    assert len(service.get_weather_forecast(CITY, days=1)) == 1
+    assert service.get_weather_forecast(CITY, days=1) == []
     assert not http.called
     _private_logs(caplog)
 

@@ -6,7 +6,7 @@
 import logging
 import os
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime
 import time
 from urllib.parse import urlsplit
 from flask import current_app, has_app_context
@@ -834,10 +834,7 @@ class WeatherService:
         }
     
     def get_weather_forecast(self, city="都昌", days=7):
-        """
-        获取未来天气预报 - 使用和风天气7天预报API
-        如果API调用失败，返回模拟数据
-        """
+        """合并最多七天的供应商预报。没有有效预报时返回空列表。"""
         logger = logging.getLogger(__name__)
         # 限制最多7天
         days = min(days, 7)
@@ -880,47 +877,9 @@ class WeatherService:
                 "多模型融合预报成功: days=%s qweather=%s openmeteo=%s",
                 len(merged), len(qweather_forecast), len(openmeteo_forecast)
             )
-            return merged
-
-        if qweather_forecast:
-            return qweather_forecast
-        if openmeteo_forecast:
-            return openmeteo_forecast
-
-        # 返回模拟预报数据
-        logger.warning("所有预报源均不可用，使用模拟预报")
-        return self._get_mock_forecast(days)
-    
-    def _get_mock_forecast(self, days=7):
-        """生成模拟的天气预报数据"""
-        import random
-        
-        forecast = []
-        base_temp = random.uniform(10, 25)
-        
-        base_date = today_local()
-        for i in range(days):
-            date = base_date + timedelta(days=i)
-            temp_variation = random.uniform(-3, 3)
-            
-            forecast.append({
-                'date': date.strftime('%Y-%m-%d'),
-                'temperature_max': round(base_temp + temp_variation + random.uniform(3, 8), 1),
-                'temperature_min': round(base_temp + temp_variation - random.uniform(2, 5), 1),
-                'condition': random.choice(['晴', '多云', '阴', '小雨', '晴转多云']),
-                'condition_night': random.choice(['晴', '多云', '阴']),
-                'humidity': round(random.uniform(40, 80), 0),
-                'wind_dir': random.choice(['东风', '南风', '西风', '北风', '东南风']),
-                'wind_speed': round(random.uniform(1, 8), 1),
-                'uv_index': str(random.randint(1, 10)),
-                'sunrise': '06:30',
-                'sunset': '18:00'
-            })
-            
-            # 温度有一定连续性
-            base_temp += random.uniform(-2, 2)
-        
-        return forecast
+        else:
+            logger.warning("无可验证的逐日预报")
+        return merged
 
     def analyze_weather_disease_correlation(self, weather_conditions, disease_records):
         """

@@ -41,7 +41,7 @@ def test_qweather_current_and_air_keep_valid_fields(
     assert tuple(result[key] for key in ('pressure', 'wind_speed', 'feels_like', 'aqi', 'pm25')) == expected
 
 
-def test_qweather_optional_daily_fields_use_their_own_defaults(provider):
+def test_qweather_missing_wind_and_description_are_unknown_but_zero_is_real(provider):
     service, response = provider
     daily = [{'fxDate': '2026-07-10', 'tempMax': '8', 'tempMin': '0', 'humidity': '60',
               'windSpeedDay': 'inf', 'pop': True},
@@ -50,18 +50,26 @@ def test_qweather_optional_daily_fields_use_their_own_defaults(provider):
     response.json.return_value = {'code': '200', 'daily': daily}
     result = service.get_qweather_daily_forecast('合成地点', days=2)
     assert result['success'] is True
-    assert [(row['wind_speed'], row['precip_probability']) for row in result['daily']] == [(3, None), (0, 0)]
+    assert [(row['wind_speed'], row['precip_probability']) for row in result['daily']] == [(None, None), (0, 0)]
+    for row in result['daily']:
+        assert row['condition'] == row['condition_night'] == '未知'
 
 
-def test_openmeteo_daily_preserves_temperature_fallback_and_zero(provider):
+def test_openmeteo_daily_preserves_slots_without_filling_missing_temperatures(provider):
     service, response = provider
     response.json.return_value = {'daily': {
-        'time': ['2026-07-10', '2026-07-11'], 'temperature_2m_max': ['inf', '0'],
-        'temperature_2m_min': [False, '-1.4'], 'precipitation_probability_max': [True, '0'],
+        'time': ['2026-07-10', '2026-07-11', '2026-07-12', '2026-07-13'],
+        'temperature_2m_max': ['inf', '0', 25, 25], 'temperature_2m_min': [15, '-1.4', False, 15],
+        'precipitation_probability_max': [80, '0', True], 'weather_code': [95, 0],
     }}
-    rows = service._get_openmeteo_forecast('合成地点', days=2)
-    assert [(r['temperature_max'], r['temperature_min'], r['temperature_mean'], r['precip_probability'])
-            for r in rows] == [(25, 15, 20, None), (0, -1.4, -0.7, 0)]
+    rows = service._get_openmeteo_forecast('合成地点', days=4)
+    assert [(r['date'], r['temperature_max'], r['temperature_min'], r['temperature_mean'],
+             r['precip_probability'], r['condition']) for r in rows] == [
+        ('2026-07-10', None, 15, None, 80, '雷阵雨'),
+        ('2026-07-11', 0, -1.4, -0.7, 0, '晴'),
+        ('2026-07-12', 25, None, None, None, '未知'),
+        ('2026-07-13', 25, 15, 20, None, '未知'),
+    ]
 
 
 def test_openmeteo_current_uses_hourly_when_daily_extremes_are_invalid(provider, monkeypatch):
@@ -277,3 +285,92 @@ def test_rain_windows_require_consecutive_hours(times, expected_windows):
         'end_time': times[-1] if expected_windows == 1 else times[0],
         'max_probability': 80 if expected_windows == 1 else 70,
     }
+
+
+def test_mean_only_ensemble_keeps_statistics_without_inventing_extremes_or_weather():
+    from services.daily_weather_forecast import merge_daily_forecasts
+
+    day, = merge_daily_forecasts([{'date': '2026-07-10', 'temperature_mean': 0}], [])
+    assert day['temperature_ensemble_mean'] == 0
+    assert day['temperature_max'] is None and day['temperature_min'] is None
+    assert day['condition'] == day['condition_night'] == '未知'
+
+
+@pytest.mark.parametrize('description', [None, False, '   ', 42, ['晴']])
+def test_daily_description_requires_weather_text(description):
+    from services.daily_weather_forecast import normalize_qweather_day
+
+    day = normalize_qweather_day({'textDay': description, 'textNight': ' 多云 ', 'windSpeedDay': '0'})
+    assert day['condition'] == '未知'
+    assert day['condition_night'] == '多云'
+    assert day['wind_speed'] == 0
+
+
+def test_missing_days_cannot_move_a_late_forecast_to_the_start_of_the_window():
+    from services.daily_weather_forecast import merge_daily_forecasts, normalize_openmeteo_days
+
+    dates = [f'2026-07-{day:02}' for day in range(1, 8)]
+    days = normalize_openmeteo_days({
+        'time': dates, 'temperature_2m_max': [None] * 6 + [25], 'temperature_2m_min': [None] * 6 + [15],
+    }, 7)
+    seventh, = merge_daily_forecasts([], days)
+    assert seventh['date'] == dates[-1]
+    assert seventh['predictability_score'] == 82
+    assert merge_daily_forecasts([{'date': d} for d in dates], days) == [seventh]
+
+
+@pytest.mark.parametrize('field', ['temperature_2m_max', 'temperature_2m_min', 'time'])
+def test_openmeteo_column_cannot_be_a_string(field):
+    from services.daily_weather_forecast import normalize_openmeteo_days
+
+    columns = {'time': ['2026-07-10', '2026-07-11'], 'temperature_2m_max': [2, 5],
+               'temperature_2m_min': [1, 5]}
+    columns[field] = '25'
+    assert normalize_openmeteo_days(columns, 2) == []
+
+
+def test_generic_daily_forecast_rejects_invalid_extremes_and_failed_sources(provider, monkeypatch):
+    service, _ = provider
+    invalid = {'daily': [{'fxDate': '2026-07-01', 'tempMax': '15', 'tempMin': '25', 'humidity': '60'}]}
+    monkeypatch.setattr(service, '_request_qweather_daily', lambda *_args: (invalid, None))
+    service.use_openmeteo_fallback = False
+    assert service.get_qweather_daily_forecast(days=1)['success'] is False
+    assert service.get_weather_forecast(days=1) == []
+    monkeypatch.setattr(service, '_request_qweather_daily', lambda *_args: (None, 'invalid_json'))
+    assert service.get_weather_forecast(days=1) == []
+
+
+def test_missing_first_date_cannot_extend_the_requested_window():
+    from services.daily_weather_forecast import merge_daily_forecasts, normalize_openmeteo_days
+
+    days = normalize_openmeteo_days({
+        'time': ['2026-02-01', '2026-02-02'], 'temperature_2m_max': [None, 25], 'temperature_2m_min': [15, 15],
+    }, 2)
+    later = [{'date': '2026-02-03', 'temperature_mean': 0}]
+    only, = merge_daily_forecasts(later, days, days=2)
+    assert only['date'] == '2026-02-02' and only['predictability_score'] == 97
+
+
+@pytest.mark.parametrize('missing', [[], [None]])
+def test_short_temperature_columns_keep_the_last_day_in_the_window(missing):
+    from services.daily_weather_forecast import merge_daily_forecasts, normalize_openmeteo_days
+
+    days = normalize_openmeteo_days({
+        'time': ['2026-02-01', '2026-02-02'],
+        'temperature_2m_max': [25] + missing, 'temperature_2m_min': [15, 11],
+    }, 2)
+    assert [row['temperature_mean'] for row in days] == [20, None]
+    later = [{'date': '2026-02-03', 'temperature_mean': 0}]
+    only, = merge_daily_forecasts(later, days, days=2)
+    assert only['date'] == '2026-02-01'
+
+
+def test_mean_remains_usable_when_reported_extremes_are_inverted():
+    from services.daily_weather_forecast import merge_daily_forecasts
+
+    day, = merge_daily_forecasts([{
+        'date': '2026-02-01', 'temperature_mean': 20,
+        'temperature_max': 15, 'temperature_min': 25,
+    }], [])
+    assert day['temperature_ensemble_mean'] == 20
+    assert day['temperature_max'] is None and day['temperature_min'] is None
