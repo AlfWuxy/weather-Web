@@ -282,6 +282,35 @@ def _build_pair_management_context(caregiver_mode=False):
     return context
 
 
+def _submit_pair_form(return_endpoint, failure_log):
+    """处理网页绑定表单，结果返回提交入口对应的页面。"""
+    location_query = sanitize_input(request.form.get('location_query'), max_length=200)
+    if not location_query:
+        # 旧表单使用社区字段，保留其原有长度上限。
+        location_query = sanitize_input(request.form.get('community_code'), max_length=100)
+    location_query = (location_query or '').strip()
+    if not location_query:
+        flash('请填写老人所在地（支持任意中文地点）', 'error')
+        return redirect(url_for(return_endpoint))
+
+    member_id = request.form.get('member_id', type=int)
+    if member_id:
+        member = FamilyMember.query.filter_by(id=member_id, user_id=current_user.id).first()
+        if not member:
+            member_id = None
+
+    try:
+        pair = _create_pair(location_query, member_id=member_id)
+    except ResourceLimitError as exc:
+        flash(str(exc), 'error')
+    except Exception as exc:
+        logger.warning("%s，异常类型=%s", failure_log, type(exc).__name__)
+        flash('创建失败，请检查输入后重试。', 'error')
+    else:
+        return redirect(url_for(return_endpoint, created=pair.id))
+    return redirect(url_for(return_endpoint))
+
+
 def pair_management():
     """照护绑定管理"""
     if is_guest_user(current_user):
@@ -289,35 +318,7 @@ def pair_management():
         return redirect(url_for('user.user_dashboard'))
 
     if request.method == 'POST':
-        location_query = sanitize_input(request.form.get('location_query'), max_length=200)
-        if not location_query:
-            # backward-compatible name
-            location_query = sanitize_input(request.form.get('community_code'), max_length=100)
-        location_query = (location_query or '').strip()
-        if not location_query:
-            flash('请填写老人所在地（支持任意中文地点）', 'error')
-            return redirect(url_for('user.pair_management'))
-
-        member_id = request.form.get('member_id')
-        try:
-            member_id = int(member_id) if member_id and str(member_id).strip() else None
-        except (TypeError, ValueError):
-            member_id = None
-        if member_id:
-            member = FamilyMember.query.filter_by(id=member_id, user_id=current_user.id).first()
-            if not member:
-                member_id = None
-
-        try:
-            pair = _create_pair(location_query, member_id=member_id)
-        except ResourceLimitError as exc:
-            flash(str(exc), 'error')
-            return redirect(url_for('user.pair_management'))
-        except Exception as exc:
-            logger.warning("创建绑定失败，异常类型=%s", type(exc).__name__)
-            flash('创建失败，请检查输入后重试。', 'error')
-            return redirect(url_for('user.pair_management'))
-        return redirect(url_for('user.pair_management', created=pair.id))
+        return _submit_pair_form('user.pair_management', '创建绑定失败')
 
     context = _build_pair_management_context()
     return render_template('pair_management.html', **context)
@@ -341,34 +342,7 @@ def caregiver_pair_create():
         flash('游客模式无法创建绑定', 'error')
         return redirect(url_for('user.caregiver_dashboard'))
 
-    location_query = sanitize_input(request.form.get('location_query'), max_length=200)
-    if not location_query:
-        location_query = sanitize_input(request.form.get('community_code'), max_length=100)
-    location_query = (location_query or '').strip()
-    if not location_query:
-        flash('请填写老人所在地（支持任意中文地点）', 'error')
-        return redirect(url_for('user.caregiver_dashboard'))
-
-    member_id = request.form.get('member_id')
-    try:
-        member_id = int(member_id) if member_id and str(member_id).strip() else None
-    except (TypeError, ValueError):
-        member_id = None
-    if member_id:
-        member = FamilyMember.query.filter_by(id=member_id, user_id=current_user.id).first()
-        if not member:
-            member_id = None
-
-    try:
-        pair = _create_pair(location_query, member_id=member_id)
-    except ResourceLimitError as exc:
-        flash(str(exc), 'error')
-        return redirect(url_for('user.caregiver_dashboard'))
-    except Exception as exc:
-        logger.warning("照护端创建绑定失败，异常类型=%s", type(exc).__name__)
-        flash('创建失败，请检查输入后重试。', 'error')
-        return redirect(url_for('user.caregiver_dashboard'))
-    return redirect(url_for('user.caregiver_dashboard', created=pair.id))
+    return _submit_pair_form('user.caregiver_dashboard', '照护端创建绑定失败')
 
 
 def caregiver_pair_detail(pair_id):
