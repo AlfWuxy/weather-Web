@@ -30,7 +30,8 @@ from services.care_guidance import (
     WEATHER_WAITING_LABEL, action_plan, assess_heat_weather, heat_weather_available, load_heat_risk,
 )
 from services.pairing import (
-    build_pair_action_link, create_pair_link_record, create_pair_record, members_for_caregiver_pairs,
+    build_pair_action_link, build_pair_action_links, create_pair_link_record, create_pair_record,
+    members_for_caregiver_pairs,
 )
 from services.location_resolver import resolve_location
 from utils.audit_log import log_security_event
@@ -207,7 +208,11 @@ def _build_pair_management_context(caregiver_mode=False):
     local_deadline = datetime.combine(status_date, datetime.min.time()).replace(hour=20)
     deadline = local_datetime_to_utc(local_deadline)
 
+    action_links = build_pair_action_links(current_user.id, pair_ids)
     for pair in pairs:
+        action_link = action_links.get(pair.id)
+        if action_link is None:
+            continue
         status = status_map.get(pair.id)
 
         label = (pair.location_query or pair.community_code or '').strip()
@@ -223,7 +228,6 @@ def _build_pair_management_context(caregiver_mode=False):
         if relay_stage and relay_stage != 'none':
             relay_stage_label = RELAY_STAGE_LABELS.get(relay_stage, relay_stage)
         member = member_map.get(pair.member_id) if getattr(pair, 'member_id', None) else None
-        action_link = build_pair_action_link(pair)
         reminder_message = (
             _build_caregiver_message(
                 pair,
