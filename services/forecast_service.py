@@ -16,6 +16,7 @@ from scipy import stats
 import json
 from pathlib import Path
 import os
+import threading
 import logging
 from core.time_utils import today_local, now_local
 from services.forecast_summary import build_forecast_summary, finite_float
@@ -920,12 +921,15 @@ class ForecastService:
 
 # 单例实例
 _forecast_service = None
+_forecast_service_lock = threading.Lock()
 
 def get_forecast_service():
     """获取预报服务单例"""
     global _forecast_service
     if _forecast_service is None:
-        _forecast_service = ForecastService()
+        with _forecast_service_lock:
+            if _forecast_service is None:
+                _forecast_service = ForecastService()
     return _forecast_service
 
 

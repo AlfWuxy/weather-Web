@@ -20,6 +20,7 @@ import pandas as pd
 import numpy as np
 import json
 import os
+import threading
 from pathlib import Path
 
 
@@ -1168,12 +1169,15 @@ class DLNMRiskService:
 
 # 单例实例
 _dlnm_service = None
+_dlnm_service_lock = threading.Lock()
 
 def get_dlnm_service():
     """获取DLNM服务单例"""
     global _dlnm_service
     if _dlnm_service is None:
-        _dlnm_service = DLNMRiskService()
+        with _dlnm_service_lock:
+            if _dlnm_service is None:
+                _dlnm_service = DLNMRiskService()
     return _dlnm_service
 
 
