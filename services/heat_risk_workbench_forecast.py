@@ -102,7 +102,7 @@ def get_openmeteo_forecast_with_cache(location):
     try:
         forecast = validated_forecast(_fetch_openmeteo(location), "Open-Meteo")
     except Exception as exc:
-        logger.warning("工作台备用预报不可用: %s", exc)
+        logger.warning("工作台备用预报不可用: %s", type(exc).__name__)
         forecast = []
     now = utcnow()
     # 异常、空结果和无效温度均进入同一冷却，不将失败伪装成有效预报。
@@ -133,7 +133,7 @@ def get_workbench_forecast(location):
                 expired = expired or ensure_utc_aware(expires_at) <= utcnow()
             forecast = [] if expired else validated_forecast(primary, "QWeather")
         except Exception as exc:
-            logger.warning("工作台主预报不可用: %s", exc)
+            logger.warning("工作台主预报不可用: %s", type(exc).__name__)
             forecast = []
         if forecast:
             return forecast, "ok", "和风天气 7 天预报", ""

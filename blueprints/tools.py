@@ -341,7 +341,7 @@ def forecast_7day():
                     if isinstance(item, dict)
                 ] or None
         except Exception as exc:
-            current_app.logger.warning("7天健康预测生成失败，仅展示和风天气: %s", exc)
+            current_app.logger.warning("7天健康预测生成失败，仅展示和风天气: %s", type(exc).__name__)
         forecast_days = build_forecast_cards(qweather_days, health_forecasts, start_date)
         if not forecast_days:
             forecast_error = '7 天天气正在更新，预报暂不显示。请稍后重试。'
