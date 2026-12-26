@@ -236,7 +236,7 @@ def get_or_build_community_risk_result(cache_params, builder):
         try:
             acquired = client.set(lock_key, token, nx=True, ex=_cache_lock_seconds())
         except Exception as exc:
-            logger.warning("社区风险缓存加锁失败，退回本地计算: %s", exc)
+            logger.warning("社区风险缓存加锁失败，退回本地计算: %s", type(exc).__name__)
             client = None
         else:
             if not acquired:
@@ -268,7 +268,7 @@ def get_or_build_community_risk_result(cache_params, builder):
                                     json.dumps(payload, ensure_ascii=False), *expected_raw)
             completed = True
         except Exception as exc:
-            logger.warning("社区风险共享缓存写入未确认，本次直接返回: %s", exc)
+            logger.warning("社区风险共享缓存写入未确认，本次直接返回: %s", type(exc).__name__)
             published = False
         if published:
             _set_local_cache(cache_key, payload, ttl_seconds)
@@ -277,5 +277,5 @@ def get_or_build_community_risk_result(cache_params, builder):
         if not completed:
             try:
                 client.eval(_FINISH_LEASE, 1, lock_key, token)
-            except Exception:
-                logger.debug("社区风险缓存解锁失败", exc_info=True)
+            except Exception as exc:
+                logger.debug("社区风险缓存解锁失败: %s", type(exc).__name__)

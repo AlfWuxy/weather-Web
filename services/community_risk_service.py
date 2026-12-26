@@ -272,7 +272,7 @@ class CommunityRiskService:
                 'source': 'community_table',
                 'message': f'已从 Community 表加载 {len(loaded_profiles)} 个社区档案。',
             }
-        except Exception:
+        except Exception as exc:
             self._profiles = {}
             self._profile_status = {
                 'available': False,
@@ -280,7 +280,7 @@ class CommunityRiskService:
                 'source': 'community_table',
                 'message': 'Community 表当前无法读取，本次不生成社区风险排名。',
             }
-            current_app.logger.exception('Community 表查询或档案加载失败')
+            current_app.logger.error('Community 表查询或档案加载失败: %s', type(exc).__name__)
 
     def _profile_from_row(self, comm):
         population = comm.population or 100
@@ -864,8 +864,8 @@ class CommunityRiskService:
             try:
                 row = Community.query.filter_by(name=community_name).first()
                 profile = self._profile_from_row(row) if row is not None and row.name == community_name else None
-            except Exception:
-                current_app.logger.exception('Community 表单个档案读取失败')
+            except Exception as exc:
+                current_app.logger.error('Community 表单个档案读取失败: %s', type(exc).__name__)
                 return None
         else:
             profile = self.community_profiles.get(community_name)
