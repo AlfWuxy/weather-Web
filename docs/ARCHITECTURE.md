@@ -16,6 +16,10 @@ flowchart LR
     Weather --> ProviderAPI[供应商请求与额度] --> Providers[和风 / Open-Meteo]
     ProviderAPI --> Daily[逐日标准化与集合统计] --> Values
     Care & Weather --> DB[(SQLAlchemy / SQLite)]
+    Care --> Links[配对归属与行动链接] --> DB
+    Care & API --> Trigger[日极值提醒]
+    Jobs --> Push[按地点组织推送] --> Trigger
+    Push --> DB & Providers
     Cache & ProviderAPI --> Redis[(可选 Redis)]
     Jobs[CLI / pipelines] --> Weather & DB
     APIWeb & API --> Usage[core.usage 客户端事件] --> DB
@@ -168,6 +172,17 @@ flowchart LR
 | 区分事件操作者和成员归属 | 客户端上报由 `record_client_event` 按账号验证。服务端从已授权配对派生的操作在业务提交前调用 `pair_event_references`，事件写入时再次核验原配对与成员。换绑时保留原配对号，成员字段留空。管理员代办记管理员账号。公开确认、求助和复盘按配对照护人归因，无法据此确定点击者。业务和埋点独立提交 |
 | 复用现有页面入口 | `templates/base.html` 决定加载顺序，`core/hooks.py` 为未指定 `v` 的 `url_for('static', …)` 地址生成版本。`static/vendor/bootstrap-icons/` 同步保留发行字体、样式和许可。`scripts/ui_smoke_server.py` 用临时数据库及合成账号验收，`scripts/check_responsive_ui.cjs` 验证可见内容、真实点击和回焦。npm 依赖放在 `scripts/node_modules/`，浏览器程序使用 Playwright 缓存路径 |
 | 保留有用的诊断并限制日志内容 | `services/qweather_auth.py` 定义可写日志的认证错误码。本轮覆盖的天气、预报与工作台异常记录操作与安全类型。模板解析失败不打印原文，接口的兼容错误字段由各自契约验证 |
+
+### 预警、配对与投递的改动边界
+
+| 决策 | 依据和限制 |
+| --- | --- |
+| `services/weather_alerts.py:care_temperature_trigger` 只判日极值 | 两端同时达线时高温优先。小程序长者列表要求可信的和风实况和双侧极值。网页配对卡还要求湿度和热风险计算成功。推送允许单侧极值，有官方预警时优先采用官方文案。各端保留原精度。即时极端天气与慢病评分各有判据 |
+| 配对服务按页面顺序签发行动链接 | `services/pairing.py:build_pair_action_links` 按当前照护人及本页编号批读，返回链接字典。复用以批读时的归属和有效记录为准，补发前再查归属及最新记录。单条入口供已验权的详情、横幅和转述使用。公开访问另验有效性。读后撤销可能使本页链接过期，刷新时重新选择 |
+| 推送接收码和开关同一次写入 | `User.set_push_preferences` 由网页和小程序调用。最后一次成功提交决定两列。网页分开保存基本资料和推送，新表单携带 `profile_owner_id`，标记与当前账号不匹配时拒绝保存。无标记旧客户端仍按当前登录账号接受显式推送字段。页面归属校验只作一致性检查，身份和权限仍以服务端为准 |
+| 地点解析与投递分两次查权限 | `services/push/dispatch.py` 先取活跃编号，轮到每条时按主键查当前配对。成员须属当前照护人、开启提醒且允许家庭可见。纯地点配对另行保留。临发时按同一用户和地点复核候选及账户开关，取当前接收码。增加逐条读取是为避免等待前一个地点时继续使用旧授权，无法收回已发起的外部请求 |
+| 有限的日志字段 | `core/hooks.py` 按已匹配的 Flask 模板记路径，无匹配时记 `<unmatched>`。问答保留 HTTP 状态和耗时，社区、通知、健康指标和后台日期等失败只记录操作和异常类型。不要把异常对象、原始路径和供应商响应头传入这些日志 |
+| 连接归创建方，测试依运行环境分开 | `migrations/env.py` 仅在独立建应用的分支退出上下文后释放自建池，外部传入的连接和事务由调用方关闭。Windows 启动器依赖就绪后调用 `init-db --if-new`，仅为新建的本地 SQLite 建表。已存在的非空库跳过这步，零字节文件中止。应用仍按原配置初始化管理员。源码专属检查由默认 CI 执行，发布目录排除 `source_checkout` |
 
 ### 重建工程地图
 
