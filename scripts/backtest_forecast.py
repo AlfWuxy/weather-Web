@@ -12,27 +12,12 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from services.forecast_service import ForecastService
-
-
-def _load_daily_visits():
-    base_dir = Path(__file__).resolve().parents[1]
-    env_path = os.getenv("MEDICAL_DATA_PATH")
-    data_path = Path(env_path) if env_path else (base_dir / "data" / "research" / "数据.xlsx")
-    if not data_path.exists():
-        raise FileNotFoundError(f"medical data not found: {data_path}")
-
-    df = pd.read_excel(data_path, header=None, usecols=[5])
-    df.columns = ["visit_time"]
-    df["visit_time"] = pd.to_datetime(df["visit_time"])
-    df["date"] = df["visit_time"].dt.date
-    daily = df.groupby("date").size().sort_index()
-    return daily
+from services.forecast_service import ForecastService, read_daily_visit_counts
 
 
 def backtest(max_days=None):
-    svc = ForecastService()
-    daily_visits = _load_daily_visits()
+    daily_visits = read_daily_visit_counts()
+    svc = ForecastService(daily_visit_counts=daily_visits)
 
     if svc.weather_history is None or svc.weather_history.empty:
         raise RuntimeError("weather history is empty; cannot backtest")
