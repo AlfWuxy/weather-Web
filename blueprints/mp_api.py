@@ -133,6 +133,33 @@ def me_patch():
     return jsonify({"success": True, "data": {"wxpusher_uid": user.wxpusher_uid, "push_enabled": bool(user.push_enabled)}})
 
 
+def _elder_today(location):
+    """按长者列表的展示规则汇总一个地点的当日天气。"""
+    weather_data, _ = get_weather_with_cache(location)
+    if not isinstance(weather_data, dict):
+        weather_data = {}
+    tmax_value = parse_finite_number(weather_data.get("temperature_max"))
+    tmin_value = parse_finite_number(weather_data.get("temperature_min"))
+    weather_available = (
+        is_qweather_online_weather(weather_data)
+        and tmax_value is not None
+        and tmin_value is not None
+    )
+    trigger = None
+    if weather_available:
+        if tmax_value >= 35:
+            trigger = "heat"
+        elif tmin_value <= 5:
+            trigger = "cold"
+    return {
+        "trigger": trigger,
+        "temperature_max": tmax_value if weather_available else None,
+        "temperature_min": tmin_value if weather_available else None,
+        "weather_available": weather_available,
+        "is_mock": bool(weather_data.get("is_mock")),
+    }
+
+
 @bp.route("/elders", endpoint="elders_list")
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_MP_READ", "120 per minute"), key_func=_mp_rate_limit_key)
 @require_api_token
@@ -157,27 +184,16 @@ def elders_list():
     )
     member_map = {m.id: m for m in members}
 
+    locations_by_label = {}
+    today_by_location = {}
     result = []
     for p in pairs:
         label = (p.location_query or p.community_code or "").strip()
-        resolved = resolve_location(label)
-        code = resolved.get("location_code") or ""
-        weather_data, _ = get_weather_with_cache(code or label)
-        if not isinstance(weather_data, dict):
-            weather_data = {}
-        trigger = None
-        tmax_value = parse_finite_number(weather_data.get("temperature_max"))
-        tmin_value = parse_finite_number(weather_data.get("temperature_min"))
-        weather_available = (
-            is_qweather_online_weather(weather_data)
-            and tmax_value is not None
-            and tmin_value is not None
-        )
-        if weather_available:
-            if tmax_value >= 35:
-                trigger = "heat"
-            elif tmin_value <= 5:
-                trigger = "cold"
+        if label not in locations_by_label:
+            locations_by_label[label] = resolve_location(label).get("location_code") or label
+        location = locations_by_label[label]
+        if location not in today_by_location:
+            today_by_location[location] = _elder_today(location)
 
         member = member_map.get(p.member_id) if p.member_id else None
         result.append(
@@ -197,13 +213,7 @@ def elders_list():
                     if member
                     else None
                 ),
-                "today": {
-                    "trigger": trigger,
-                    "temperature_max": tmax_value if weather_available else None,
-                    "temperature_min": tmin_value if weather_available else None,
-                    "weather_available": weather_available,
-                    "is_mock": bool(weather_data.get("is_mock")),
-                },
+                "today": today_by_location[location],
             }
         )
 
