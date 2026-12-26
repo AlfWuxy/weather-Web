@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """一条命令在临时空库上运行真实浏览器回归，结束后关闭站点并删除合成数据。"""
+from datetime import timedelta
 from importlib import import_module
 import logging
 import os
@@ -86,6 +87,28 @@ def isolate(state, database, violations, node):
     return browser_env
 
 
+def dashboard_reading_sample(_sender, template, context, **_extra):
+    """只给明确选择布局样本的合成账号填充本次渲染，不写入天气源、预警或缓存。"""
+    from flask import request
+    from flask_login import current_user
+
+    if (template.name != 'user_dashboard.html' or request.endpoint != 'user.user_dashboard'
+            or request.args.get('ui_qa_forecast') != '1' or getattr(current_user, 'username', None) != 'qa_user'):
+        return
+    from core.time_utils import today_local
+    from services.forecast_cards import build_forecast_cards
+
+    start = today_local()
+    days = [{'date': (start + timedelta(days=offset)).isoformat(), 'condition': '合成预报样本',
+             'temperature_min': 20, 'temperature_max': 28, 'humidity': 60} for offset in range(7)]
+    scores = [{'date': day['date'], 'composite_exposure': {'score': 52}, 'probability_high_visits': 45,
+               'predictability': {'score': 60}} for day in days]
+    context['forecast_days'] = build_forecast_cards(days, scores, start)
+    context['alerts'] = [{'alert_type': '合成预警', 'alert_level': '样本', 'location': '合成社区',
+                          'alert_date_local': start.isoformat(), 'is_high': False,
+                          'description': '合成预警详情，用于核对家人阅读较长提醒时的字号和换行。'}]
+
+
 def fixture_app(database, password):
     # NumPy 1.26 在首次导入 testing 时探测处理器指令集。界面测试不需要运行系统命令。
     run = subprocess.run
@@ -103,6 +126,7 @@ def fixture_app(database, password):
         from core.app import create_app
         app = create_app()
 
+    from flask import before_render_template
     from blueprints import public
     from core.db_models import Community, CoolingResource, FamilyMember, MedicalRecord, Pair, User
     from core.extensions import db
@@ -138,6 +162,7 @@ def fixture_app(database, password):
                     db.session.add(Pair(id=1, caregiver_id=user.id, member_id=member.id, community_code=community,
                                         location_query='116.20,29.27', elder_code='qa_elder', short_code='123456'))
         db.session.commit()
+    before_render_template.connect(dashboard_reading_sample, sender=app)
     return app
 
 

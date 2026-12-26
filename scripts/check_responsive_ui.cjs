@@ -14,9 +14,10 @@ const screens = [
 ];
 const publicPages = ['/', '/entry', '/login', '/register', '/risk', '/cooling', '/transparency',
     '/about/trust-network', '/action', '/elder'];
+const dashboardSample = '/dashboard?ui_qa_forecast=1';
 // 首项是各角色走真实登录表单后的默认落点，后续项覆盖不同类型的正文和控件。
 const rolePages = {
-    user: ['/dashboard', '/', '/elder-mode', '/family-members', '/profile', '/pairs', '/ai-qa'],
+    user: ['/dashboard', dashboardSample, '/', '/elder-mode', '/family-members', '/profile', '/pairs', '/ai-qa'],
     caregiver: ['/caregiver', '/caregiver/pair/1'],
     community: ['/community', '/community-risk'],
     admin: ['/admin', '/admin/users'],
@@ -48,7 +49,7 @@ async function visit(page, path) {
         page.goto(origin + path),
     ]);
     assert.equal(response?.status(), 200, path + ' 的 HTTP 状态');
-    assert.equal(new URL(page.url()).pathname, path, '页面发生意外跳转');
+    assert.equal(page.url(), origin + path, '页面发生意外跳转');
     if (offlineRisk) {
         assert.equal(offlineRisk.status(), 503);
         const body = await offlineRisk.json();
@@ -181,6 +182,46 @@ async function largeText(page, path, width) {
     } finally {
         await setLargeText(page, width < 992, false);
     }
+}
+
+async function missingForecast(page) {
+    const panel = page.locator('.yl-panel-forecast');
+    await panel.getByText('暂无实时 7 日预报', { exact: true }).waitFor();
+    assert.equal(await panel.locator('.day').count(), 0, '普通首页误用了合成预报');
+    assert.equal(await page.getByText(/^合成预警详情/).count(), 0, '普通首页误用了合成预警');
+}
+
+async function dashboardDetails(page, width) {
+    const alerts = page.locator('.yl-panel-alerts');
+    const days = page.locator('.yl-panel-forecast .day');
+    assert.equal(await days.count(), 7, '合成预览需展示七张日卡');
+    const day = days.first();
+    const note = day.locator(':scope > :has([data-metric-info="forecast_visit_probability"])');
+    assert.match(await note.innerText(), /高负荷[\s\S]*可预报性/);
+    // 按实际文案和卡片结构定位，旧版模板上的固定字号也应能被检查发现。
+    const samples = [
+        ['预警说明', alerts.getByText(/^合成预警详情/)], ['预警日期和地点', alerts.locator('.meta')],
+        ['逐日天气', day.getByText('合成预报样本', { exact: true })],
+        ['高负荷与可预报性', note],
+        ['星期', day.locator('.dow')], ['温度', day.locator('.t')], ['风险标签', day.locator('.rk')],
+    ];
+    const sizes = () => Promise.all(samples.map(async ([, element]) => {
+        await element.waitFor({ state: 'visible' });
+        return element.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+    }));
+    const before = await sizes();
+    await setLargeText(page, width < 992, true);
+    try {
+        const after = await sizes();
+        const unchanged = samples.flatMap(([name], i) =>
+            after[i] > before[i] ? [] : [name + ' ' + before[i] + '→' + after[i] + 'px']);
+        assert.deepEqual(unchanged, [], '普通用户首页的大字模式未放大以下内容');
+        await layout(page, width);
+    } finally {
+        await setLargeText(page, width < 992, false);
+    }
+    await visit(page, '/dashboard');
+    await missingForecast(page);
 }
 
 async function login(page, role) {
@@ -348,6 +389,8 @@ async function inspect(browser, engine, width, height) {
                 await check(role + ' ' + path, async () => {
                     if (path !== landing) await visit(page, path);
                     await layout(page, width);
+                    if (role === 'user' && path === '/dashboard') await missingForecast(page);
+                    if (path === dashboardSample) await dashboardDetails(page, width);
                     if (path === '/ai-qa') await questionDialog(page);
                     if (path === '/caregiver') await careFeedback(page);
                     if (role === 'user' && ['/', '/elder-mode'].includes(path)) await largeText(page, path, width);

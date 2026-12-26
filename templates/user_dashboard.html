@@ -196,7 +196,7 @@
                     <div class="body">
                         <strong>{{ a.alert_type }} · {{ a.alert_level }}</strong>
                         <div class="meta">{{ a.alert_date_local }} · {{ a.location }}</div>
-                        {% if a.description %}<div class="mt-1" style="font-size:.88rem; color:var(--yl-ink-soft);">{{ a.description }}</div>{% endif %}
+                        {% if a.description %}<div class="yl-alert-description mt-1">{{ a.description }}</div>{% endif %}
                     </div>
                 </div>
                 {% endfor %}
@@ -350,11 +350,11 @@
                     <div class="day" data-risk="{{ d.risk_level or 'low' }}">
                         <div class="dow">{{ d.dow }}</div>
                         <div class="t">{{ d.temp_high }}° / {{ d.temp_low }}°</div>
-                        <div class="mt-1" style="font-size:.78rem; color:var(--yl-muted);">{{ d.condition }}</div>
+                        <div class="yl-forecast-condition mt-1">{{ d.condition }}</div>
                         <span class="rk {{ d.risk_level or 'unknown' }}">{{ d.risk_label or '待计算' }}</span>
                         {{ metric_info('forecast_exposure_score', d.exposure_context) }}
                         {% if d.probability_high_visits is not none or d.predictability_score is not none %}
-                        <div class="mt-1" style="font-size:.7rem; line-height:1.35; color:var(--yl-muted);">
+                        <div class="yl-forecast-note mt-1">
                             {% if d.probability_high_visits is not none %}
                                 高负荷 {{ d.probability_high_visits|round(0) }}% {{ metric_info('forecast_visit_probability', d.visit_context) }}
                             {% endif %}

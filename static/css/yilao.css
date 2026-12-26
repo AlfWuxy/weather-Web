@@ -1066,6 +1066,11 @@ a:hover { color: var(--yl-orange-500); }
 .yl-alert-list .level-high .dot { background: var(--yl-danger); }
 .yl-alert-list .yl-alert-item .body strong { display: block; color: var(--yl-ink); }
 .yl-alert-list .yl-alert-item .body .meta { font-size: .78rem; color: var(--yl-muted); }
+.dashboard-page .yl-panel-alerts .body {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.dashboard-page .yl-panel-alerts .yl-alert-description { font-size: .88rem; color: var(--yl-ink-soft); }
 
 /* 行动清单 */
 .yl-action-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
@@ -1105,6 +1110,9 @@ a:hover { color: var(--yl-orange-500); }
 .yl-forecast-row .day .rk.mid  { background: var(--yl-warn-50); color: #8A5A12; }
 .yl-forecast-row .day .rk.high { background: var(--yl-danger-50); color: var(--yl-danger); }
 .yl-forecast-row .day .rk.unknown { background: #F0F1F3; color: var(--yl-muted); }
+.dashboard-page .yl-panel-forecast .day { overflow-wrap: anywhere; }
+.dashboard-page .yl-panel-forecast .yl-forecast-condition { font-size: .78rem; color: var(--yl-muted); }
+.dashboard-page .yl-panel-forecast .yl-forecast-note { font-size: .7rem; line-height: 1.35; color: var(--yl-muted); }
 
 /* ============================================================
    pair_management 专用
@@ -1225,6 +1233,14 @@ body.elder-mode .badge { font-size: .9rem; padding: 6px 14px; }
 body.elder-mode .text-muted { color: var(--yl-ink-soft) !important; }
 body.elder-mode .yl-hero-today .today-temp { font-size: 6rem; }
 body.elder-mode .card .card-body { padding: 1.5rem 1.75rem; }
+
+/* 首页预警和逐日预测同时遵守站内大字与浏览器字号偏好。 */
+body.dashboard-page.elder-mode .yl-panel-alerts .yl-alert-description { font-size: max(1rem, 1em); }
+body.dashboard-page.elder-mode .yl-panel-alerts .meta,
+body.dashboard-page.elder-mode .yl-panel-forecast :is(.dow, .yl-forecast-condition, .rk, .yl-forecast-note, .why-tip) {
+    font-size: max(.9rem, .9em);
+}
+body.dashboard-page.elder-mode .yl-panel-forecast .t { font-size: max(1.1rem, 1.1em); }
 
 /* ============================================================
    Animations
