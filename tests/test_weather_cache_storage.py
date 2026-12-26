@@ -9,7 +9,7 @@ from sqlalchemy.pool import SingletonThreadPool, StaticPool
 
 from core import weather
 from core.extensions import db
-from core.db_models import ForecastCache, User, WeatherCache
+from core.db_models import ForecastCache, User, WeatherCache, WeatherData
 from core.time_utils import today_local, utcnow
 from services import heat_risk_workbench_forecast as workbench
 from services.pipelines import sync_weather_cache as warmer
@@ -364,3 +364,70 @@ def test_refresh_rechecks_the_row_changed_after_select(app, db_session, source, 
         event.remove(db.engine, 'before_cursor_execute', replace_before_write)
     assert interleaved
     assert json.loads(WeatherCache.query.one().payload) == json.loads(cache.get(key)) == latest
+
+
+@pytest.mark.parametrize('observation', [
+    {'temperature': 30, 'data_source': 'Mock', 'is_mock': True},
+    {'temperature': 30, 'data_source': 'QWeather', 'is_demo': True},
+    {'temperature': 30, 'data_source': 'QWeather', 'is_mock': True},
+    {'temperature': 30, 'source': 'Mock'},
+    {'temperature': 30}, {'temperature': False, 'data_source': 'Open-Meteo'},
+])
+def test_unverified_weather_cannot_enter_real_pages_or_daily_data(
+    app, client, db_session, source, observation, monkeypatch
+):
+    source.get_current_weather.return_value = observation
+    for prefix in ('/api', '/api/v1'):
+        payload = client.get(prefix + '/weather/current').get_json()
+        assert payload == {'success': False, 'message': '暂无天气数据'}
+    monkeypatch.setattr(warmer, 'WeatherService', lambda: source)
+    assert warmer.sync_weather_cache(['都昌县'], app=app)['updated'] == 0
+    assert WeatherCache.query.count() == WeatherData.query.count() == 0
+
+
+@pytest.mark.parametrize('provider', ['QWeather', 'Open-Meteo'])
+def test_old_mock_cache_does_not_hide_a_live_zero_reading(app, db_session, source, provider):
+    cache = app.extensions['redis_client'] = Mock()
+    cache.get.return_value = json.dumps({'data_source': 'Mock', 'temperature': 20})
+    db_session.add(WeatherCache(location='都昌县', payload='{"data_source":"QWeather","temperature":38}',
+                                fetched_at=utcnow(), is_mock=True))
+    db_session.commit()
+    source.get_current_weather.return_value = {'source': provider, 'temperature': 0}
+    observation, hit = weather.get_weather_with_cache('都昌县')
+    assert not hit and observation == source.get_current_weather.return_value
+    assert weather.is_qweather_online_weather(observation) == (provider == 'QWeather')
+    assert WeatherCache.query.one().is_mock is False
+
+
+def test_explicit_demo_skips_all_current_weather_storage(app, db_session, source):
+    app.config['DEMO_MODE'] = True
+    observation, hit = weather.get_weather_with_cache('都昌县')
+    assert not hit and observation['is_demo'] and observation['is_mock']
+    source.get_current_weather.assert_not_called()
+    assert WeatherCache.query.count() == WeatherData.query.count() == 0
+
+
+@pytest.mark.parametrize('fields, expected', [
+    ({'data_source': 'Open-Meteo', 'aqi': 0, 'pm25': 0, 'aqi_estimated': True}, (None, None)),
+    ({'data_source': 'QWeather', 'aqi': 501, 'pm25': -1}, (None, None)),
+    ({'data_source': 'QWeather', 'aqi': 0, 'pm25': 0}, (0, 0)),
+])
+def test_air_quality_on_fresh_cache_and_prewarm_paths(
+    client, app, db_session, source, monkeypatch, fields, expected
+):
+    observation = {'temperature': 0, 'humidity': 50, **fields}
+    source.get_current_weather.return_value = observation.copy()
+    for prefix, hit in (('/api', False), ('/api/v1', True)):
+        data = client.get(prefix + '/weather/current').get_json()['data']
+        assert data['from_cache'] is hit
+        assert (data['aqi'], data['pm25']) == expected
+    # 旧缓存可能已经保存了占位值，读取时仍要检查，不能修改供应商返回对象。
+    cache = app.extensions['redis_client'] = Mock()
+    cache.get.return_value = json.dumps(observation)
+    cached, hit = weather.get_weather_with_cache('都昌县')
+    assert hit and (cached['aqi'], cached['pm25']) == expected
+    monkeypatch.setattr(warmer, 'WeatherService', lambda: source)
+    assert warmer.sync_weather_cache(['都昌县'], app=app)['updated'] == 1
+    daily = WeatherData.query.one()
+    assert (daily.aqi, daily.pm25) == expected
+    assert source.get_current_weather.return_value == observation

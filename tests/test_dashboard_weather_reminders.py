@@ -149,7 +149,8 @@ def test_legacy_duplicate_rows_keep_distinct_web_and_collection_selection(
         rows = WeatherData.query.order_by(WeatherData.id).all()
         assert [row.pressure for row in rows] == [900, 901 if used_cache else 1000]
 
-        assert write_daily_observation('都昌', OBSERVATION_TIME.date(), {'data_source': 'Open-Meteo', 'pressure': 990})
+        live = {'data_source': 'Open-Meteo', 'temperature': 24, 'pressure': 990}
+        assert write_daily_observation('都昌', OBSERVATION_TIME.date(), live)
         db_session.flush()
         db_session.expire_all()
         assert [row.pressure for row in rows] == [990, 901 if used_cache else 1000]

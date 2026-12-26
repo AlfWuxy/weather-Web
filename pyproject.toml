@@ -8,6 +8,7 @@ select = ["E9", "F821", "F822", "F823", "B006", "F401"]
 [tool.mypy]
 python_version = "3.12"
 files = [
+    "core/weather_values.py",
     "services/alert_evaluation.py",
     "services/analysis_statistics.py",
     "services/care_activity.py",

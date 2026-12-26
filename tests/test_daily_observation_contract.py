@@ -28,9 +28,12 @@ def _read(db_session):
                          ids=['true', 'false', 'nan', 'infinite', 'overflow'])
 def test_invalid_measurements_do_not_turn_into_daily_values(db_session, invalid):
     weather = {**dict.fromkeys(NUMBERS, invalid), 'data_source': 'Open-Meteo', 'weather_condition': False}
-    assert write_daily_observation(LOCATION, DAY, weather)
+    assert not write_daily_observation(LOCATION, DAY, weather)
+    assert WeatherData.query.count() == 0
+    assert write_daily_observation(LOCATION, DAY, {**weather, 'temperature': 0})
     row = _read(db_session)
-    assert [getattr(row, field) for field in NUMBERS] == [None] * len(NUMBERS)
+    assert row.temperature == 0
+    assert all(getattr(row, key) is None for key in NUMBERS if key != 'temperature')
     assert row.weather_condition is None
 
 
@@ -85,3 +88,13 @@ def test_writer_honors_overwrite_and_caller_rollback(db_session):
     assert _read(db_session).pressure == 990
     db_session.rollback()
     assert _read(db_session).pressure == 1002
+
+
+@pytest.mark.parametrize('changes', [
+    {'is_mock': True}, {'is_demo': True}, {'data_source': 'Mock'},
+    {'data_source': ''}, {'data_source': 'unknown'}, {'temperature': None},
+])
+def test_daily_writer_never_replaces_history_with_unverified_sources(db_session, changes):
+    assert write_daily_observation(LOCATION, DAY, MILD)
+    assert not write_daily_observation(LOCATION, DAY, {**MILD, 'temperature': 39, **changes})
+    assert _read(db_session).temperature == 24

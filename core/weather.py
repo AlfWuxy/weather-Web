@@ -12,6 +12,11 @@ from core.extensions import db
 from core.db_models import Community, WeatherData
 from core.time_utils import forecast_date, today_local, utcnow
 from core.weather_cache import WeatherCacheEntry
+from core.weather_values import (
+    current_observation,
+    is_qweather_online_weather as is_qweather_online_weather,
+    weather_source_label as weather_source_label,
+)
 from utils.parsers import parse_bool, parse_finite_number
 
 logger = logging.getLogger(__name__)
@@ -72,38 +77,6 @@ def get_demo_weather_data():
         'is_demo': True,
         'data_source': 'Demo'
     }
-
-
-def weather_source_label(weather_data):
-    """返回显式天气来源标签，缺少 provenance 时保持未知。"""
-    if not isinstance(weather_data, dict):
-        return ''
-    source = str(weather_data.get('data_source') or weather_data.get('source') or '').strip()
-    if source:
-        return source
-    if weather_data.get('is_demo'):
-        return 'Demo'
-    if weather_data.get('is_mock'):
-        return 'Mock'
-    return ''
-
-
-def is_qweather_online_weather(weather_data):
-    """判断当前天气是否可用于生产风险计算。"""
-    if not isinstance(weather_data, dict):
-        return False
-    if weather_data.get('is_mock') or weather_data.get('is_demo'):
-        return False
-    if parse_finite_number(weather_data.get('temperature')) is None:
-        return False
-    # 旧实况可以只有气温，日极值获取失败时允许为空。已提供的观测仍须有效。
-    if 'humidity' in weather_data and parse_finite_number(weather_data['humidity']) is None:
-        return False
-    for field in ('temperature_max', 'temperature_min'):
-        value = weather_data.get(field)
-        if value is not None and parse_finite_number(value) is None:
-            return False
-    return weather_source_label(weather_data) == 'QWeather'
 
 
 def get_demo_forecast_data(days=7):
@@ -249,11 +222,6 @@ def _weather_cache_location(location):
     return normalized
 
 
-def _valid_current_observation(payload):
-    # 此处检查缓存结构。是否允许用于健康提醒仍由各入口校验来源。
-    return isinstance(payload, dict) and parse_finite_number(payload.get('temperature')) is not None
-
-
 def _valid_forecast_list(payload):
     # [] 是已有预报接口的有效空结果，缓存损坏则应继续查下一层。
     return isinstance(payload, list) and all(isinstance(day, dict) for day in payload)
@@ -269,9 +237,10 @@ def get_weather_with_cache(location, ttl_minutes=None):
     ttl_seconds = max(int(ttl_minutes * 60), 60)
     now = utcnow()
     cache = WeatherCacheEntry(location)
-    for payload in cache.candidates(ttl_minutes):
-        if _valid_current_observation(payload):
-            return payload, True
+    for payload in cache.candidates(ttl_minutes, allow_mock=False):
+        observed = current_observation(payload)
+        if observed is not None:
+            return observed, True
     weather_service = get_weather_fetcher()
     try:
         if weather_service is None:
@@ -280,9 +249,10 @@ def get_weather_with_cache(location, ttl_minutes=None):
     except Exception as exc:
         logger.warning("获取天气失败，实况暂不可用: %s", exc)
         weather_data = None
-    if not _valid_current_observation(weather_data):
+    weather_data = current_observation(weather_data)
+    if weather_data is None:
         return {}, False
-    cache.publish(weather_data, now, ttl_seconds, is_mock=bool(weather_data.get('is_mock')))
+    cache.publish(weather_data, now, ttl_seconds)
     return weather_data, False
 
 

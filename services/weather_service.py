@@ -22,6 +22,7 @@ from services.qweather_auth import (
 from services.qweather_budget import reserve_qweather_request
 from services.weather_alerts import generate_weather_alert, identify_extreme_weather
 from core.time_utils import today_local
+from core.weather_values import condition_text, observed_aqi, observed_pm25
 from utils.parsers import parse_finite_number
 
 class WeatherService:
@@ -237,7 +238,7 @@ class WeatherService:
                     'temperature_range_confidence': 'none',
                     'humidity': humidity_val,
                     'pressure': parse_finite_number(now.get('pressure')),
-                    'weather_condition': now.get('text', '晴'),
+                    'weather_condition': condition_text(now.get('text')),
                     'wind_speed': parse_finite_number(now.get('windSpeed')),
                     'wind_dir': now.get('windDir', ''),
                     'feels_like': parse_finite_number(now.get('feelsLike'), temp_val),
@@ -364,8 +365,8 @@ class WeatherService:
 
             result = {}
             if local_index:
-                aqi = parse_finite_number(local_index.get('aqi'))
-                if aqi is not None and 0 <= aqi <= 500:
+                aqi = observed_aqi(local_index.get('aqi'))
+                if aqi is not None:
                     result['aqi'] = int(round(aqi))
                 category = str(local_index.get('category') or '').strip()
                 if category:
@@ -381,10 +382,10 @@ class WeatherService:
                 None,
             )
             concentration = pm25_item.get('concentration') if pm25_item else None
-            pm25 = parse_finite_number(
+            pm25 = observed_pm25(
                 concentration.get('value') if isinstance(concentration, dict) else None
             )
-            if pm25 is not None and pm25 >= 0:
+            if pm25 is not None:
                 result['pm25'] = pm25
             return result
         except requests.exceptions.Timeout:
@@ -430,11 +431,16 @@ class WeatherService:
                 data = response.json()
                 current = data.get('current', {})
                 
-                # 天气代码转中文
-                weather_code = current.get('weather_code', 0)
-                weather_condition = self._weather_code_to_text(weather_code)
+                temp = parse_finite_number(current.get('temperature_2m'))
+                if temp is None:
+                    return None
 
-                temp = current.get('temperature_2m', 20)
+                def measurement(name):
+                    value = parse_finite_number(current.get(name))
+                    return round(value, 1) if value is not None else None
+
+                code = current.get('weather_code')
+                weather_condition = self._weather_code_to_text(code, default='未知')
                 daily = data.get('daily', {})
                 tmax_list = daily.get('temperature_2m_max') or []
                 tmin_list = daily.get('temperature_2m_min') or []
@@ -467,10 +473,10 @@ class WeatherService:
                     'temperature_estimated': temp_estimated,
                     'temperature_range_source': temp_range_source,
                     'temperature_range_confidence': temp_range_confidence,
-                    'humidity': round(current.get('relative_humidity_2m', 60), 1),
-                    'pressure': round(current.get('surface_pressure', 1013), 1),
+                    'humidity': measurement('relative_humidity_2m'),
+                    'pressure': measurement('surface_pressure'),
                     'weather_condition': weather_condition,
-                    'wind_speed': round(current.get('wind_speed_10m', 3), 1),
+                    'wind_speed': measurement('wind_speed_10m'),
                     'pm25': 0,  # Open-Meteo不提供空气质量数据，0表示未知
                     'aqi': 0,  # 同上，0 而非真实值
                     'aqi_estimated': True,  # 标记为非真实 AQI，下游可据此降权或隐藏
@@ -483,7 +489,7 @@ class WeatherService:
             logger.warning("Open-Meteo API调用失败: %s", e)
         return None
 
-    def _weather_code_to_text(self, weather_code):
+    def _weather_code_to_text(self, weather_code, default='多云'):
         """Open-Meteo 天气代码转中文描述"""
         weather_map = {
             0: '晴', 1: '晴', 2: '多云', 3: '阴',
@@ -491,11 +497,8 @@ class WeatherService:
             61: '小雨', 63: '中雨', 65: '大雨', 71: '小雪', 73: '中雪', 75: '大雪',
             80: '阵雨', 81: '阵雨', 82: '暴雨', 95: '雷阵雨', 96: '雷雨夹冰雹', 99: '强雷雨'
         }
-        try:
-            code = int(weather_code)
-        except Exception:
-            return '多云'
-        return weather_map.get(code, '多云')
+        # 直接按数值匹配，避免把 1.5 等异常码截成有效天气码。
+        return weather_map.get(parse_finite_number(weather_code), default)
 
     def _temperature_range_confidence(self, sample_count):
         """按样本点数量评估温差推导置信度。"""

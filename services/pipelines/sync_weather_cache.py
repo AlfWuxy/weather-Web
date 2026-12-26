@@ -13,6 +13,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.constants import DEFAULT_CITY_LABEL  # noqa: E402
 from core.weather_cache import WeatherCacheEntry  # noqa: E402
+from core.weather_values import current_observation  # noqa: E402
 from core.extensions import db  # noqa: E402
 from core.weather import normalize_location_name  # noqa: E402
 from core.time_utils import today_local, utcnow  # noqa: E402
@@ -61,18 +62,16 @@ def sync_weather_cache(locations=None, update_daily=True, *, app=None):
 
         for location in locations:
             try:
-                weather_data = weather_service.get_current_weather(location)
+                weather_data = current_observation(weather_service.get_current_weather(location))
             except Exception as exc:
                 logger.exception("Weather sync failed for %s: %s", location, exc)
                 db.session.rollback()
                 continue
-            if not weather_data:
+            if weather_data is None:
                 logger.warning("No weather data returned for %s", location)
                 continue
             try:
-                if not WeatherCacheEntry(location).stage(
-                    db.session.connection(), weather_data, fetched_at, is_mock=bool(weather_data.get('is_mock')),
-                ):
+                if not WeatherCacheEntry(location).stage(db.session.connection(), weather_data, fetched_at):
                     db.session.rollback()
                     continue
                 if update_daily:

@@ -157,6 +157,7 @@ def test_operational_wrappers_lead_to_their_pipeline_modules():
 # 纯计算只依赖数值库和明确列出的同层计算。不能放行整个标准库中的数据库、网络和进程模块。
 CALCULATION_DEPENDENCIES = {
     'utils.statistics': set(),
+    'core.weather_values': set(),
     'services.analysis_statistics': {'utils.statistics'},
     'services.community_history': set(),
     'services.community_ranking': {'services.community_history'},

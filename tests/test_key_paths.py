@@ -15,8 +15,8 @@ def _dummy_weather_payload():
         'wind_speed': 1.8,
         'pm25': 20,
         'aqi': 40,
-        'is_mock': True,
-        'data_source': 'Mock'
+        'is_mock': False,
+        'data_source': 'QWeather'
     }
 
 

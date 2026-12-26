@@ -3,20 +3,15 @@
 import math
 
 from core.time_utils import forecast_date
-from core.weather import is_qweather_online_weather
-from utils.parsers import parse_finite_number, parse_float
+from core.weather_values import is_qweather_online_weather, observed_air_quality
+from utils.parsers import parse_float
 
 
 def forecast_weather_context(weather_data):
     """提取可验证和风实况的有限空气质量值，供未来日风险计算复用。"""
     if not is_qweather_online_weather(weather_data):
         return {}
-    context = {}
-    for field in ('pm25', 'aqi'):
-        value = parse_finite_number(weather_data.get(field))
-        if value is not None:
-            context[field] = value
-    return context
+    return {key: value for key, value in observed_air_quality(weather_data).items() if value is not None}
 
 
 def score_level(score):

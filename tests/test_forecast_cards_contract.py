@@ -50,6 +50,9 @@ def forecasts(monkeypatch):
                  {'aqi': 0.0}, id='overflow-keeps-zero'),
     ({'data_source': 'QWeather', 'temperature': 3, 'aqi': 'Inf', 'pm25': 0}, {'pm25': 0.0}),
     ({'data_source': 'QWeather', 'temperature': 3, 'aqi': 9, 'is_mock': True}, {}),
+    ({'data_source': 'QWeather', 'temperature': 12, 'temperature_max': 20, 'temperature_min': 8,
+      'humidity': 60, 'aqi': 99.6, 'pm25': -2}, {'aqi': 99.6}),
+    ({'data_source': 'QWeather', 'temperature': 12, 'aqi': 501, 'pm25': 0}, {'pm25': 0.0}),
     ({'data_source': 'other', 'temperature': 3, 'pm25': 4}, {}),
     ({'data_source': 'QWeather', 'temperature': None, 'aqi': 8}, {}),
 ])

@@ -37,6 +37,7 @@ def test_qweather_current_and_air_keep_valid_fields(
     ]
     result = service.get_current_weather('合成地点')
     assert result['data_source'] == 'QWeather' and result['temperature'] == 18.5
+    assert result['weather_condition'] == '未知'
     assert tuple(result[key] for key in ('pressure', 'wind_speed', 'feels_like', 'aqi', 'pm25')) == expected
 
 
@@ -117,3 +118,43 @@ def test_excluded_member_does_not_supply_weather_or_widen_the_range(provider):
     assert day['model_names'] == ['Open-Meteo']
     assert day['data_source'] == 'Open-Meteo'
     assert (day['temperature_max'], day['temperature_min'], day['condition']) == (12, 8, '雨')
+
+
+@pytest.mark.parametrize('current', [{}, {'temperature_2m': False}, {'temperature_2m': 'Inf'},
+                                     {'temperature_2m': 10**450}])
+def test_openmeteo_does_not_manufacture_missing_current_temperature(provider, current):
+    service, response = provider
+    response.json.return_value = {'current': current,
+                                  'daily': {'temperature_2m_max': [4], 'temperature_2m_min': [-2]}}
+    assert service._get_openmeteo_weather('都昌') is None
+
+
+@pytest.mark.parametrize('weather_code', [None, 777, True, 1.5])
+def test_openmeteo_reports_missing_optional_measurements_separately(provider, weather_code):
+    service, response = provider
+    response.json.return_value = {'current': {'temperature_2m': 0, 'wind_speed_10m': False, 'weather_code': weather_code},
+                                  'daily': {'temperature_2m_max': [4], 'temperature_2m_min': [-2]}}
+    observation = service._get_openmeteo_weather('都昌')
+    assert observation['temperature'] == 0
+    for key in ('humidity', 'wind_speed', 'pressure'):
+        assert observation[key] is None
+    assert observation['weather_condition'] == '未知'
+
+
+@pytest.mark.parametrize('description,expected', [
+    (True, '未知'), (['晴'], '未知'), ('   ', '未知'), ('小雨', '小雨'),
+])
+def test_qweather_and_historical_cache_require_text_description(provider, monkeypatch, description, expected):
+    from core.weather_values import current_observation
+
+    service, response = provider
+    monkeypatch.setattr(service, '_resolve_qweather_current_temperature_range',
+                        lambda _location: (22, 15, 'daily', 'high'))
+    monkeypatch.setattr(service, '_get_qweather_air_quality', lambda *args, **kwargs: {})
+    response.json.return_value = {'code': '200', 'now': {'temp': '18', 'humidity': 50, 'text': description}}
+    observation = service.get_current_weather('合成地点')
+    assert observation['data_source'] == 'QWeather'
+    assert observation['weather_condition'] == expected
+    cache = {**observation, 'weather_condition': description}
+    assert current_observation(cache)['weather_condition'] == expected
+    assert cache['weather_condition'] == description
