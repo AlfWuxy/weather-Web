@@ -250,9 +250,7 @@
                     </button>
                 </div>
             </form>
-            <div class="alert alert-warning mt-3 mb-0 d-none" id="weatherUnavailableAlert" role="alert">
-                天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。
-            </div>
+            <div class="alert alert-warning mt-3 mb-0 d-none" id="weatherUnavailableAlert" role="alert"></div>
         </div>
     </div>
 
@@ -497,6 +495,8 @@
 <script>
 const communities = {{ communities|tojson|safe }};
 const communityCoords = {{ community_coords|tojson|safe }};
+
+const riskNotice = document.getElementById('weatherUnavailableAlert');
 
 let riskMap = null;
 let riskRows = [];
@@ -764,17 +764,20 @@ function describeRiskMapPoint(row, layerKey) {
     };
 }
 
-function renderRanking(rankings, layerKey) {
-    const container = document.getElementById('community-list');
-    clearElement(container);
+function showRankingNotice(text, className) {
+    const notice = document.createElement('div');
+    notice.className = className + ' p-3';
+    notice.textContent = text;
+    document.getElementById('community-list').replaceChildren(notice);
+}
 
+function renderRanking(rankings, layerKey) {
     if (!rankings || rankings.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'text-muted p-3';
-        empty.textContent = '暂无社区风险数据';
-        container.appendChild(empty);
+        showRankingNotice('暂无社区风险数据', 'text-muted');
         return;
     }
+    const container = document.getElementById('community-list');
+    clearElement(container);
 
     rankings.forEach((row, index) => {
         const style = getLayerStyle(row, layerKey);
@@ -1142,13 +1145,15 @@ function renderCharts(rankings, summary) {
     });
 }
 
-function clearUnavailableRisk() {
+function showUnavailableRisk(statusText, alertText, rankingText) {
     riskRows = [];
     riskMap?.render();
     destroyCharts();
 
-    const waiting = '天气更新中';
-    document.getElementById('analysisMeta').textContent = waiting;
+    riskNotice.textContent = alertText;
+    riskNotice.classList.remove('d-none');
+    showRankingNotice(rankingText, 'text-warning');
+    document.getElementById('analysisMeta').textContent = statusText;
     document.querySelectorAll('.community-risk-page .cr-kpi .value').forEach(value => {
         value.textContent = '--';
     });
@@ -1157,25 +1162,20 @@ function clearUnavailableRisk() {
         const cell = document.createElement('td');
         cell.colSpan = columns;
         cell.className = 'text-muted';
-        cell.textContent = waiting;
+        cell.textContent = statusText;
         row.appendChild(cell);
         document.getElementById(id).replaceChildren(row);
     }
-    document.getElementById('equityPriorityList').textContent = waiting;
-    document.getElementById('managementSuggestions').textContent = waiting;
-    renderMethodology([waiting]);
+    document.getElementById('equityPriorityList').textContent = statusText;
+    document.getElementById('managementSuggestions').textContent = statusText;
+    renderMethodology([statusText]);
 }
 
-function loadRiskMap() {
+async function loadRiskMap() {
     const requestId = ++latestRiskRequest;
     const analysisDate = document.getElementById('analysisDate').value;
     const windowDays = document.getElementById('windowDays').value;
     const disease = document.getElementById('diseaseFilter').value;
-    const weatherAlert = document.getElementById('weatherUnavailableAlert');
-    if (weatherAlert) {
-        weatherAlert.classList.add('d-none');
-        weatherAlert.textContent = '天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。';
-    }
 
     const payload = {
         analysis_date: analysisDate,
@@ -1183,25 +1183,31 @@ function loadRiskMap() {
         disease: disease || ''
     };
 
-    fetch('/api/community/risk-map-v2', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(payload)
-    })
-    .then(async response => {
+    try {
+        const response = await fetch('/api/community/risk-map-v2', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(payload)
+        });
         const data = await response.json();
-        if (!response.ok && data && data.error === 'weather_unavailable') {
-            const err = new Error(data.message || '天气正在更新，社区风险暂不显示。请稍后再试。');
-            err.code = data.error;
-            throw err;
-        }
-        return data;
-    })
-    .then(data => {
         if (requestId !== latestRiskRequest) return;
-        if (!data || !data.success) {
-            throw new Error(data && data.message ? data.message : '风险数据请求失败');
+        if (!response.ok || !data?.success) {
+            if (data?.error === 'weather_unavailable') {
+                showUnavailableRisk('天气更新中', '天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。',
+                    '社区排序将在天气更新后显示。');
+                return;
+            }
+            throw new Error('社区风险请求失败');
         }
+        // 旧版正常结果没有可用性标记。社区数、覆盖率和超额就诊数均可能合法为零。
+        if (data.summary?.data_available === false) {
+            showUnavailableRisk('社区数据暂不可用', '当前范围内暂无可用于分析的社区数据，请稍后再试。',
+                '社区数据可用后将显示排名。');
+            return;
+        }
+
+        riskNotice.classList.add('d-none');
+        riskNotice.textContent = '';
 
         const layerKey = document.getElementById('layerSelect').value;
         riskRows = Array.isArray(data.rankings) ? data.rankings : [];
@@ -1215,24 +1221,11 @@ function loadRiskMap() {
         renderCharts(riskRows, data.summary || {});
         renderMethodology(data.methodology || []);
         renderSuggestions(data.management_suggestions || []);
-    })
-    .catch(error => {
+    } catch {
         if (requestId !== latestRiskRequest) return;
-        if (error.code === 'weather_unavailable') {
-            clearUnavailableRisk();
-            if (weatherAlert) weatherAlert.classList.remove('d-none');
-        } else {
-            console.warn('社区风险地图当前不可用:', error);
-        }
-        const list = document.getElementById('community-list');
-        clearElement(list);
-        const div = document.createElement('div');
-        div.className = error.code === 'weather_unavailable' ? 'text-warning p-3' : 'text-danger p-3';
-        div.textContent = error.code === 'weather_unavailable'
-            ? '社区排序将在天气更新后显示。'
-            : '暂时无法加载社区风险，请稍后再试。';
-        list.appendChild(div);
-    });
+        console.warn('社区风险地图加载失败');
+        showRankingNotice('暂时无法加载社区风险，请稍后再试。', 'text-danger');
+    }
 }
 
 const filterForm = document.getElementById('riskFilterForm');

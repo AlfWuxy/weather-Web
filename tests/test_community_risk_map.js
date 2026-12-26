@@ -27,7 +27,10 @@ class Element {
         this.style = {};
         this.attributes = {};
         this.events = new Map();
-        this.classList = { add() {}, remove() {} };
+        const classes = new Set();
+        this.classList = {
+            add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name)
+        };
     }
     get firstChild() { return this.children[0]; }
     get textContent() { return (this._text || '') + this.children.map(child => child.textContent).join(''); }
@@ -48,6 +51,8 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata) {
         return nodes.get(id);
     }
     element('layerSelect').value = 'risk_index';
+    element('weatherUnavailableAlert').classList.add('d-none');
+    const warnings = [];
     const layers = new Set();
     const centers = [];
     const opened = [];
@@ -85,7 +90,7 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata) {
             getElementById(id) { return id === 'community-map-sdk' && sdkState === 'missing' ? null : element(id); },
             querySelectorAll() { return [...nodes].filter(([id]) => id.startsWith('kpi')).map(([, node]) => node); }
         },
-        console: { warn() {} },
+        console: { warn(...parts) { warnings.push(parts.map(String).join(' ')); } },
         fetch(url) {
             assert.equal(url, '/api/community/risk-map-v2');
             return new Promise(resolve => requests.push(resolve));
@@ -117,17 +122,17 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata) {
         }
     }
     if (sdkState === 'ready' || sdkState === 'draw-failure') complete();
-    async function reply(data, index = 0) {
+    async function reply(data, index = 0, ok = !data.error) {
         const [resolve] = requests.splice(index, 1);
         assert.ok(resolve, '应当有一次社区风险请求待返回');
-        resolve({ ok: !data.error, json: async () => data });
+        resolve({ ok, json: async () => data });
         await new Promise(finish => setImmediate(finish));
     }
     function sdkLoaded() {
         sandbox.AMap = sdk;
         element('community-map-sdk').fire('load');
     }
-    return { element, layers, centers, opened, requests, charts, reply, sdkLoaded, mapReady: () => complete() };
+    return { element, layers, centers, opened, requests, charts, warnings, reply, sdkLoaded, mapReady: () => complete() };
 }
 
 function layerBadges(view) {
@@ -458,6 +463,123 @@ test('天气撤回时清除统计、矩阵、优先行动、图表及本次计�
     await view.reply({ success: true, rankings: [], summary: { total_communities: 0, heatrisk_counts: {} } });
     assert.equal(view.element('kpiCommunities').textContent, '0');
     assert.equal(view.element('kpiHighRisk').textContent, '0');
+});
+
+function noCommunityResult(cacheHit) {
+    return {
+        success: true, cache_hit: cacheHit, rankings: [],
+        summary: { data_available: false, data_status: 'community_table_empty', data_message: '内部诊断样本',
+            total_communities: 0, total_expected_excess: 0, historical_component_available: false },
+        impact_likelihood_matrix: { impact_levels: ['low', 'medium', 'high', 'very_high'],
+            likelihood_levels: ['low', 'medium', 'high', 'very_high'], counts: {} },
+        methodology: ['内部诊断样本'], management_suggestions: []
+    };
+}
+
+for (const cacheHit of [false, true]) {
+    test((cacheHit ? '缓存' : '新计算') + '的成功响应明确无社区数据时撤回旧分析，下一份有效零值正常显示', async () => {
+        const view = page('ready', true);
+        await view.reply({
+            success: true, rankings: rows, summary: { total_communities: 3, heatrisk_counts: {'4': 1},
+                data_coverage_ratio: 0.7, equity_priority_count: 2, hotspot_counts: {'热点(95%)': 2},
+                median_uncertainty_index: 12, total_expected_excess: 4 },
+            equity_stratification: { quartiles: [{stratum: 'Q4'}], priority_communities: [{community: '前次社区'}] },
+            methodology: ['前次计算说明'], management_suggestions: [{category: '前次分类', advice: '前次行动建议'}]
+        });
+        const oldDetail = view.element('detailTableBody').children[1];
+        const oldRanking = view.element('community-list').children[1];
+        const legend = layerLegend(view);
+        assert.equal(view.layers.size, 4);
+        assert.equal(view.charts.size, 2);
+        oldRanking.fire('click');
+        const popup = view.opened.at(-1);
+        const oldContent = ['impactLikelihoodBody', 'equityQuartileBody', 'equityPriorityList', 'managementSuggestions', 'methodologyList']
+            .map(id => [id, view.element(id).firstChild]);
+
+        const result = noCommunityResult(cacheHit);
+        if (cacheHit) {
+            // 即使旧缓存附带了多余的行和诊断文案，也应按明确的不可用标记处理。
+            result.rankings = [{ ...rows[1], community: '内部档案样本' }];
+            result.management_suggestions = [{category: '内部诊断样本', advice: '内部诊断样本'}];
+        }
+        view.element('riskFilterForm').fire('submit');
+        await view.reply(result);
+        assert.equal(view.element('analysisMeta').textContent, '社区数据暂不可用');
+        const alert = view.element('weatherUnavailableAlert');
+        assert.equal(alert.classList.contains('d-none'), false);
+        assert.match(alert.textContent, /社区数据/);
+        assert.doesNotMatch(alert.textContent, /天气|内部/);
+        assert.deepEqual(layerLegend(view), legend);
+        assert.equal(view.layers.size, 0);
+        assert.equal(popup.closed, true);
+        assert.equal(view.charts.size, 0);
+        for (const id of ['Communities', 'HighRisk', 'EquityPriority', 'Hotspot', 'Coverage', 'Uncertainty', 'Excess']) {
+            assert.equal(view.element('kpi' + id).textContent, '--');
+        }
+        for (const [id, oldNode] of [...oldContent, ['detailTableBody', oldDetail], ['community-list', oldRanking]]) {
+            const node = view.element(id);
+            assert.ok(!node.children.includes(oldNode));
+            assert.match(node.textContent, /社区数据/);
+            assert.doesNotMatch(node.textContent, /前次|内部/);
+        }
+        view.element('layerSelect').fire('change');
+        oldDetail.fire('click');
+        oldRanking.fire('click');
+        assert.equal(view.opened.length, 1);
+        assert.equal(view.layers.size, 0);
+
+        view.element('riskFilterForm').fire('submit');
+        await view.reply({
+            success: true, rankings: [{ ...rows[1], risk_index: 0, heatrisk_level: 0, svi_percentile: 0 }],
+            summary: { data_available: true, total_communities: 1, heatrisk_counts: {'0': 1},
+                total_expected_excess: 0, data_coverage_ratio: 0 }
+        });
+        assert.equal(alert.classList.contains('d-none'), true);
+        assert.equal(view.element('kpiHighRisk').textContent, '0');
+        assert.equal(view.element('kpiExcess').textContent, '0.0');
+        assert.equal(view.element('kpiCoverage').textContent, '0.0%');
+        assert.equal(view.element('detailTableBody').firstChild.children[3].textContent, '0.0');
+        assert.equal(view.layers.size, 2);
+        assert.equal(view.charts.size, 2);
+    });
+}
+
+test('迟到的成功或无社区数据缓存不能改变最新结果', async () => {
+    const view = page('ready', true);
+    const form = view.element('riskFilterForm');
+    form.fire('submit');
+    await view.reply(noCommunityResult(false), 1);
+    await view.reply({ success: true, cache_hit: true, rankings: rows });
+    assert.equal(view.element('analysisMeta').textContent, '社区数据暂不可用');
+    assert.equal(view.charts.size, 0);
+    assert.equal(view.layers.size, 0);
+
+    form.fire('submit');
+    form.fire('submit');
+    await view.reply({ success: true, rankings: rows, summary: { total_communities: 3 } }, 1);
+    await view.reply(noCommunityResult(true));
+    assert.equal(view.element('kpiCommunities').textContent, '3');
+    assert.equal(view.layers.size, 4);
+    assert.equal(view.charts.size, 2);
+    assert.equal(view.element('weatherUnavailableAlert').classList.contains('d-none'), true);
+});
+
+test('HTTP 错误正文不能发布新排名，接口诊断不回显到页面或控制台', async () => {
+    const view = page('ready', true);
+    await view.reply({ success: true, rankings: rows, summary: { total_communities: 3 } });
+    const oldDetail = view.element('detailTableBody').children[1];
+    for (const response of [
+        { success: true, rankings: [{ ...rows[1], community: '内部档案样本' }], message: '内部诊断样本' },
+        { success: false, message: '内部诊断样本' }
+    ]) {
+        view.element('riskFilterForm').fire('submit');
+        await view.reply(response, 0, false);
+        assert.equal(view.element('detailTableBody').children[1], oldDetail);
+        assert.equal(view.layers.size, 4);
+        assert.match(view.element('community-list').textContent, /暂时无法加载/);
+        assert.doesNotMatch(view.element('community-list').textContent, /内部/);
+        assert.doesNotMatch(view.warnings.join(' '), /内部/);
+    }
 });
 
 test('绘制中断仍显示本次排名和指标', async () => {
