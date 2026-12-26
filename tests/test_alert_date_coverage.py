@@ -86,6 +86,9 @@ def test_page_reads_both_global_extremes_once_and_uses_local_dates(
         }
     aggregate_queries = [sql for sql in queries if 'min(' in sql or 'max(' in sql]
     assert len(aggregate_queries) == 2, aggregate_queries
+    detail, = [sql for sql in queries if 'weather_alerts.description' in sql]
+    for field in ('affected_communities', 'disease_correlation'):
+        assert (f'weather_alerts.{field}' in detail) == (page == '/alerts/history')
     for column in ('weather_alerts.alert_date', 'medical_records.visit_time'):
         assert any(f'min({column})' in sql and f'max({column})' in sql for sql in aggregate_queries)
 

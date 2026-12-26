@@ -6,7 +6,8 @@ from core.db_models import MedicalRecord, WeatherAlert
 from core.extensions import db
 from core.time_utils import date_to_utc_end, date_to_utc_start, today_local, utc_to_local_date
 from services.analysis_statistics import percentile
-from utils.parsers import parse_date
+from utils.parsers import bounded_int, parse_date
+from utils.validators import sanitize_input
 
 
 THRESHOLD_QUANTILES = (0.75, 0.80, 0.85, 0.90, 0.95)
@@ -278,3 +279,48 @@ def resolve_alert_report_window(start_raw, end_raw, latest_alert, *, auto_days, 
     if start > end:
         return end, start, False, True
     return start, end, False, False
+
+
+def _filtered_alerts(start, end, location, alert_type, level, *, history):
+    period = WeatherAlert.query.filter(
+        WeatherAlert.alert_date >= date_to_utc_start(start),
+        WeatherAlert.alert_date <= date_to_utc_end(end),
+    )
+
+    def options(column):
+        return [value for (value,) in period.with_entities(column).distinct().order_by(column) if value]
+
+    query = period
+    if location:
+        query = query.filter(WeatherAlert.location.contains(location))
+    if alert_type:
+        query = query.filter(WeatherAlert.alert_type == alert_type)
+    if level:
+        query = query.filter(WeatherAlert.alert_level == level)
+    columns = [WeatherAlert.id, WeatherAlert.alert_date, WeatherAlert.location, WeatherAlert.alert_type,
+               WeatherAlert.alert_level, WeatherAlert.description]
+    if history:
+        columns.extend([WeatherAlert.affected_communities, WeatherAlert.disease_correlation])
+    return (query.with_entities(*columns).order_by(WeatherAlert.alert_date.desc()).all(),
+            options(WeatherAlert.alert_type), options(WeatherAlert.alert_level))
+
+
+class AlertReport:
+    """读取一个报表窗口。两个管理员页面共享筛选、选项和样本，历史页还需要两列详情。"""
+
+    def __init__(self, values, *, history):
+        self.location = sanitize_input(values.get('location'), max_length=100)
+        self.alert_type = sanitize_input(values.get('alert_type'), max_length=60)
+        self.alert_level = sanitize_input(values.get('alert_level'), max_length=30)
+        self.follow_days = bounded_int(values.get('follow_days'), 3, minimum=1, maximum=7)
+        self.min_days = bounded_int(values.get('min_days'), 7, minimum=3, maximum=45)
+        self.threshold_q = threshold_quantile(values.get('threshold_q'))
+        self.coverage = load_alert_date_coverage()
+        self.start, self.end, self.auto_range, self.date_swapped = resolve_alert_report_window(
+            values.get('start_date'), values.get('end_date'), self.coverage['alert_max'],
+            auto_days=60 if history else 90, default_days=30 if history else 90,
+        )
+        self.alerts, self.type_options, self.level_options = _filtered_alerts(
+            self.start, self.end, self.location, self.alert_type, self.alert_level, history=history,
+        )
+        self.samples = VisitBaselines.load(self.start, self.end, self.follow_days)

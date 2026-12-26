@@ -6,22 +6,18 @@ from datetime import timedelta
 from flask import render_template, request
 
 from core.auth import admin_page_required
-from core.db_models import WeatherAlert
-from core.time_utils import date_to_utc_end, date_to_utc_start, utc_to_local_date
+from core.time_utils import utc_to_local_date
 from services.alert_evaluation import (
-    THRESHOLD_QUANTILES, VisitBaselines, threshold_quantile,
+    AlertReport, THRESHOLD_QUANTILES,
     action_from_alert_semantics,
     alert_cap_semantics,
     certainty_to_probability,
     compute_contingency_scores,
     impact_bucket_from_severity,
     likelihood_bucket_from_certainty,
-    load_alert_date_coverage,
-    resolve_alert_report_window,
     safe_ratio,
 )
 from services.analysis_statistics import ProbabilityObservation, brier_score_from_pairs, roc_auc_from_pairs
-from utils.parsers import bounded_int
 from utils.validators import sanitize_input
 
 
@@ -31,24 +27,26 @@ CERTAINTY_LABELS = {'Observed': '已发生', 'Likely': '较可能', 'Possible': 
 URGENCY_LABELS = {'Immediate': '立即', 'Expected': '预期', 'Future': '后续', 'Past': '已过', 'Unknown': '未知'}
 
 
-def _filtered_alerts(start, end, location, alert_type, level):
-    period = WeatherAlert.query.filter(
-        WeatherAlert.alert_date >= date_to_utc_start(start),
-        WeatherAlert.alert_date <= date_to_utc_end(end),
-    )
+def _filter_context(report):
+    return {
+        'start_date': report.start.strftime('%Y-%m-%d'),
+        'end_date': report.end.strftime('%Y-%m-%d'),
+        'location_filter': report.location, 'alert_type_filter': report.alert_type,
+        'alert_level_filter': report.alert_level, 'follow_days': report.follow_days,
+        'min_days': report.min_days, 'threshold_q': report.threshold_q,
+        'threshold_q_options': THRESHOLD_QUANTILES,
+        'follow_days_options': [1, 2, 3, 5, 7], 'min_days_options': [3, 5, 7, 14, 21],
+        'alert_type_options': report.type_options, 'alert_level_options': report.level_options,
+    }
 
-    def options(column):
-        return [value for (value,) in period.with_entities(column).distinct().order_by(column) if value]
 
-    query = period
-    if location:
-        query = query.filter(WeatherAlert.location.contains(location))
-    if alert_type:
-        query = query.filter(WeatherAlert.alert_type == alert_type)
-    if level:
-        query = query.filter(WeatherAlert.alert_level == level)
-    return (query.order_by(WeatherAlert.alert_date.desc()).all(),
-            options(WeatherAlert.alert_type), options(WeatherAlert.alert_level))
+def _date_notes(report):
+    notes = []
+    if report.auto_range:
+        notes.append("已自动定位到最近有预警记录的时间区间")
+    if report.date_swapped:
+        notes.append("开始日期晚于结束日期，系统已自动交换")
+    return notes
 
 
 def _append_no_overlap_note(notes, coverage):
@@ -76,35 +74,18 @@ def _json_loads_safe(raw_text, default):
 @admin_page_required
 def alerts_history():
     """预警历史记录（预警-实况核验）"""
-    location_filter = sanitize_input(request.values.get('location'), max_length=100)
-    alert_type_filter = sanitize_input(request.values.get('alert_type'), max_length=60)
-    alert_level_filter = sanitize_input(request.values.get('alert_level'), max_length=30)
+    report = AlertReport(request.values, history=True)
     outcome_filter = sanitize_input(request.values.get('outcome'), max_length=20) or 'all'
     if outcome_filter not in {'all', 'hit', 'false_alarm', 'insufficient'}:
         outcome_filter = 'all'
 
-    follow_days = bounded_int(request.values.get('follow_days'), 3, minimum=1, maximum=7)
-    min_days = bounded_int(request.values.get('min_days'), 7, minimum=3, maximum=45)
-    threshold_q = threshold_quantile(request.values.get('threshold_q'))
-
-    coverage = load_alert_date_coverage()
-    start_date, end_date, auto_range, date_swapped = resolve_alert_report_window(
-        request.values.get('start_date'), request.values.get('end_date'), coverage['alert_max'],
-        auto_days=60, default_days=30,
-    )
-
-    alert_rows, alert_type_options, alert_level_options = _filtered_alerts(
-        start_date, end_date, location_filter, alert_type_filter, alert_level_filter,
-    )
-    samples = VisitBaselines.load(start_date, end_date, follow_days)
-
     timeline_rows = []
     pre_rows = []
-    for alert in alert_rows:
+    for alert in report.alerts:
         alert_day = utc_to_local_date(alert.alert_date)
         location_key = (alert.location or '').strip() or '未知'
-        baseline = samples.for_location(location_key)
-        observation = baseline.observe(alert_day, follow_days, threshold_q, min_days)
+        baseline = report.samples.for_location(location_key)
+        observation = baseline.observe(alert_day, report.follow_days, report.threshold_q, report.min_days)
 
         severity, certainty, urgency = alert_cap_semantics(
             alert.alert_level, alert.alert_type, alert.description
@@ -197,24 +178,24 @@ def alerts_history():
     matched_events = 0
     total_events = 0
     for key in key_set:
-        baseline = samples.for_event(key)
+        baseline = report.samples.for_event(key)
         if baseline is None:
             continue
-        threshold = baseline.threshold(threshold_q, min_days)
+        threshold = baseline.threshold(report.threshold_q, report.min_days)
         if threshold is None or threshold <= 0:
             continue
         day_map, key_label = baseline.daily, baseline.label
 
         alert_days = sorted(alert_days_by_key.get(key, set()))
-        cursor = start_date
-        while cursor <= end_date:
+        cursor = report.start
+        while cursor <= report.end:
             visits = day_map.get(cursor, 0)
             if visits >= threshold:
                 total_events += 1
                 matched = False
                 for alert_day in alert_days:
                     delta_days = (cursor - alert_day).days
-                    if 0 <= delta_days <= follow_days:
+                    if 0 <= delta_days <= report.follow_days:
                         matched = True
                         break
                 if matched:
@@ -256,8 +237,8 @@ def alerts_history():
         if row['outcome'] == 'hit':
             hits_by_day[day] = hits_by_day.get(day, 0) + 1
 
-    cursor = start_date
-    while cursor <= end_date:
+    cursor = report.start
+    while cursor <= report.end:
         trend_labels.append(cursor.strftime('%m-%d'))
         trend_alerts.append(alerts_by_day.get(cursor, 0))
         trend_hits.append(hits_by_day.get(cursor, 0))
@@ -317,38 +298,22 @@ def alerts_history():
         reverse=True
     )[:5]
 
-    data_notes = []
-    if auto_range:
-        data_notes.append("已自动定位到最近有预警记录的时间区间")
-    if date_swapped:
-        data_notes.append("开始日期晚于结束日期，系统已自动交换")
+    data_notes = _date_notes(report)
     if total_alerts == 0:
         data_notes.append("当前筛选条件下无预警记录")
-    if samples.county.observed_days and not evaluable_count:
+    if report.samples.county.observed_days and not evaluable_count:
         data_notes.append("病例样本不足，当前预警均无法核验")
-    if not samples.county.observed_days:
+    if not report.samples.county.observed_days:
         data_notes.append("当前窗口无门诊记录，无法进行实况核验")
     global_fallback_count = sum(1 for row in rows if row['using_global'])
     if global_fallback_count > 0:
         data_notes.append(f"{global_fallback_count} 条预警无对应社区病例，使用全局基线核验")
-    _append_no_overlap_note(data_notes, coverage)
+    _append_no_overlap_note(data_notes, report.coverage)
 
     return render_template(
         'alerts_history.html',
-        start_date=start_date.strftime('%Y-%m-%d'),
-        end_date=end_date.strftime('%Y-%m-%d'),
-        location_filter=location_filter,
-        alert_type_filter=alert_type_filter,
-        alert_level_filter=alert_level_filter,
+        **_filter_context(report),
         outcome_filter=outcome_filter,
-        follow_days=follow_days,
-        min_days=min_days,
-        threshold_q=threshold_q,
-        threshold_q_options=THRESHOLD_QUANTILES,
-        follow_days_options=[1, 2, 3, 5, 7],
-        min_days_options=[3, 5, 7, 14, 21],
-        alert_type_options=alert_type_options,
-        alert_level_options=alert_level_options,
         rows=rows,
         row_detail_payload=row_detail_payload,
         top_risk_alerts=top_risk_alerts,
@@ -368,9 +333,9 @@ def alerts_history():
             'matched_events': matched_events,
             'miss_count': miss_count,
             'pod': pod,
-            'ground_truth_overlap': coverage['has_overlap'],
-            'overlap_start': coverage['overlap_start'],
-            'overlap_end': coverage['overlap_end']
+            'ground_truth_overlap': report.coverage['has_overlap'],
+            'overlap_start': report.coverage['overlap_start'],
+            'overlap_end': report.coverage['overlap_end']
         },
         chart_payload={
             'outcome': {
@@ -394,24 +359,7 @@ def alerts_history():
 @admin_page_required
 def alerts_accuracy():
     """预警准确率统计（分类核验 + 可靠性 + 阈值敏感性）"""
-    location_filter = sanitize_input(request.values.get('location'), max_length=100)
-    alert_type_filter = sanitize_input(request.values.get('alert_type'), max_length=60)
-    alert_level_filter = sanitize_input(request.values.get('alert_level'), max_length=30)
-
-    follow_days = bounded_int(request.values.get('follow_days'), 3, minimum=1, maximum=7)
-    min_days = bounded_int(request.values.get('min_days'), 7, minimum=3, maximum=45)
-    threshold_q = threshold_quantile(request.values.get('threshold_q'))
-
-    coverage = load_alert_date_coverage()
-    start_date, end_date, auto_range, date_swapped = resolve_alert_report_window(
-        request.values.get('start_date'), request.values.get('end_date'), coverage['alert_max'],
-        auto_days=90, default_days=90,
-    )
-
-    alert_rows, alert_type_options, alert_level_options = _filtered_alerts(
-        start_date, end_date, location_filter, alert_type_filter, alert_level_filter,
-    )
-    samples = VisitBaselines.load(start_date, end_date, follow_days)
+    report = AlertReport(request.values, history=False)
 
     lead_bucket_labels = ['当天', '+24h', '+48h', '+72h', '>72h']
 
@@ -429,7 +377,7 @@ def alerts_accuracy():
         return '>72h'
 
     def evaluate_quantile(q_value, include_rows=False):
-        total_alerts = len(alert_rows)
+        total_alerts = len(report.alerts)
         evaluable_alerts = 0
         hit_alerts = 0
         false_alarm_alerts = 0
@@ -448,11 +396,11 @@ def alerts_accuracy():
         certainty_groups = {}
         rows = []
 
-        for alert in alert_rows:
+        for alert in report.alerts:
             alert_day = utc_to_local_date(alert.alert_date)
             location_key = (alert.location or '').strip() or '未知'
-            baseline = samples.for_location(location_key)
-            observation = baseline.observe(alert_day, follow_days, q_value, min_days)
+            baseline = report.samples.for_location(location_key)
+            observation = baseline.observe(alert_day, report.follow_days, q_value, report.min_days)
 
             severity, certainty, urgency = alert_cap_semantics(
                 alert.alert_level, alert.alert_type, alert.description
@@ -579,9 +527,9 @@ def alerts_accuracy():
         for key, alert_days in alert_days_by_key.items():
             warned_set = set()
             for alert_day in alert_days:
-                for offset in range(follow_days + 1):
+                for offset in range(report.follow_days + 1):
                     day = alert_day + timedelta(days=offset)
-                    if start_date <= day <= end_date:
+                    if report.start <= day <= report.end:
                         warned_set.add(day)
             warned_days_by_key[key] = warned_set
 
@@ -595,16 +543,16 @@ def alerts_accuracy():
         warned_events_by_day = defaultdict(int)
 
         for key, warned_days in warned_days_by_key.items():
-            baseline = samples.for_event(key)
+            baseline = report.samples.for_event(key)
             if baseline is None:
                 continue
-            threshold = baseline.threshold(q_value, min_days)
+            threshold = baseline.threshold(q_value, report.min_days)
             if threshold is None or threshold <= 0:
                 continue
             day_map, key_label = baseline.daily, baseline.label
 
-            cursor = start_date
-            while cursor <= end_date:
+            cursor = report.start
+            while cursor <= report.end:
                 visits = day_map.get(cursor, 0)
                 observed = visits >= threshold
                 warned = cursor in warned_days
@@ -783,8 +731,8 @@ def alerts_accuracy():
             'warned_events': []
         }
         if include_rows:
-            cursor = start_date
-            while cursor <= end_date:
+            cursor = report.start
+            while cursor <= report.end:
                 trend['labels'].append(cursor.strftime('%m-%d'))
                 trend['alerts'].append(alerts_by_day.get(cursor, 0))
                 trend['hits'].append(hit_alerts_by_day.get(cursor, 0))
@@ -837,9 +785,9 @@ def alerts_accuracy():
     for q_value in THRESHOLD_QUANTILES:
         evaluations[q_value] = evaluate_quantile(
             q_value,
-            include_rows=(q_value == threshold_q)
+            include_rows=(q_value == report.threshold_q)
         )
-    selected = evaluations[threshold_q]
+    selected = evaluations[report.threshold_q]
 
     def ratio_to_percent(value):
         return (value * 100.0) if value is not None else None
@@ -882,8 +830,7 @@ def alerts_accuracy():
             'labels': [item['label'] for item in selected['lead_buckets']],
             'counts': [item['count'] for item in selected['lead_buckets']]
         },
-        'trend': selected['trend']
-        ,
+        'trend': selected['trend'],
         'weekly_calibration': {
             'labels': [item['week_key'] for item in selected['weekly_calibration_rows']],
             'brier': [item['brier_score'] for item in selected['weekly_calibration_rows']],
@@ -923,38 +870,22 @@ def alerts_accuracy():
     }
 
     contingency = selected['contingency']
-    data_notes = []
-    if auto_range:
-        data_notes.append("已自动定位到最近有预警记录的时间区间")
-    if date_swapped:
-        data_notes.append("开始日期晚于结束日期，系统已自动交换")
-    if not alert_rows:
+    data_notes = _date_notes(report)
+    if not report.alerts:
         data_notes.append("当前筛选条件下无预警记录")
-    if not samples.county.observed_days:
+    if not report.samples.county.observed_days:
         data_notes.append("当前窗口无门诊记录，无法进行实况核验")
-    if samples.county.observed_days and selected['evaluable_alerts'] == 0 and alert_rows:
+    if report.samples.county.observed_days and selected['evaluable_alerts'] == 0 and report.alerts:
         data_notes.append("病例样本不足或阈值不可用，当前预警无法进入标准核验")
     if selected['global_fallback_count'] > 0:
         data_notes.append(f"{selected['global_fallback_count']} 条预警无对应社区病例，已回退到全局基线")
     if contingency['total'] == 0 and selected['evaluable_alerts'] > 0:
         data_notes.append("当前评估窗口未形成可用于日级混淆矩阵的样本网格")
-    _append_no_overlap_note(data_notes, coverage)
+    _append_no_overlap_note(data_notes, report.coverage)
 
     return render_template(
         'alerts_accuracy.html',
-        start_date=start_date.strftime('%Y-%m-%d'),
-        end_date=end_date.strftime('%Y-%m-%d'),
-        location_filter=location_filter,
-        alert_type_filter=alert_type_filter,
-        alert_level_filter=alert_level_filter,
-        follow_days=follow_days,
-        min_days=min_days,
-        threshold_q=threshold_q,
-        follow_days_options=[1, 2, 3, 5, 7],
-        min_days_options=[3, 5, 7, 14, 21],
-        threshold_q_options=THRESHOLD_QUANTILES,
-        alert_type_options=alert_type_options,
-        alert_level_options=alert_level_options,
+        **_filter_context(report),
         rows=selected['rows'],
         contingency=contingency,
         data_summary=data_summary,
@@ -968,7 +899,6 @@ def alerts_accuracy():
         top_false_alerts=selected['top_false_alerts'],
         miss_rows=selected['miss_rows'],
         event_rows=selected['event_rows'],
-        chart_payload=chart_payload
-        ,
-        overlap_meta=coverage
+        chart_payload=chart_payload,
+        overlap_meta=report.coverage
     )
