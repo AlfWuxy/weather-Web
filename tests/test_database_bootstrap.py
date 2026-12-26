@@ -22,36 +22,6 @@ from sqlalchemy import URL, create_engine, event, inspect
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
 
-@pytest.fixture
-def make_test_app(monkeypatch, request):
-    """为每个临时 SQLite 应用登记独立的引擎清理。"""
-    monkeypatch.setenv('SECRET_KEY', 'database-bootstrap-test-secret-key')
-    monkeypatch.setenv('PAIR_TOKEN_PEPPER', 'database-bootstrap-test-pair-pepper')
-    monkeypatch.setenv('DEBUG', 'true')
-    monkeypatch.setenv('DEMO_MODE', '1')
-    monkeypatch.setenv('RATE_LIMIT_STORAGE_URI', 'memory://')
-    monkeypatch.setenv('REDIS_URL', '')
-    monkeypatch.setenv('QWEATHER_KEY', '')
-    monkeypatch.setenv('QWEATHER_API_BASE', '')
-    monkeypatch.setenv('AMAP_KEY', '')
-    monkeypatch.setenv('SILICONFLOW_API_KEY', '')
-    monkeypatch.setenv('SENTRY_DSN', '')
-    monkeypatch.delenv('DEFAULT_ADMIN_USERNAME', raising=False)
-    monkeypatch.delenv('DEFAULT_ADMIN_PASSWORD', raising=False)
-
-    from core.app import create_app
-    from core.extensions import db
-
-    def make(database_path):
-        monkeypatch.setenv('DATABASE_URI', f'sqlite:///{database_path.as_posix()}')
-        app = create_app()
-        with app.app_context():
-            request.addfinalizer(db.engine.dispose)
-        return app
-
-    return make
-
-
 def _assert_schema_is_at_head(app):
     """确认模型表已经创建，且 Alembic 版本位于当前 head。"""
     from core.extensions import db

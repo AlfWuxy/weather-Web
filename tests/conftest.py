@@ -43,6 +43,27 @@ def setup_test_environment(monkeypatch, tmp_path, request):
         monkeypatch.setenv(key, value)
 
 
+@pytest.fixture
+def make_test_app(monkeypatch, request):
+    """为每个临时 SQLite 应用登记独立的引擎清理。"""
+    monkeypatch.setenv('PAIR_TOKEN_PEPPER', 'database-bootstrap-test-pair-pepper')
+    monkeypatch.setenv('QWEATHER_API_BASE', '')
+    monkeypatch.setenv('DEFAULT_ADMIN_USERNAME', '')
+    monkeypatch.setenv('DEFAULT_ADMIN_PASSWORD', '')
+
+    from core.app import create_app
+    from core.extensions import db
+
+    def make(database_path):
+        monkeypatch.setenv('DATABASE_URI', f'sqlite:///{database_path.as_posix()}')
+        app = create_app()
+        with app.app_context():
+            request.addfinalizer(db.engine.dispose)
+        return app
+
+    return make
+
+
 @pytest.fixture(scope='function')
 def app():
     """
