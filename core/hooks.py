@@ -24,11 +24,13 @@ from core.weather import (
     get_user_location_value,
     normalize_location_name
 )
+from utils.parsers import safe_json_loads
 
 logger = logging.getLogger(__name__)
 
 MAX_JSON_BYTES = 10 * 1024
 MAX_JSON_DEPTH = 5
+_INVALID_TEMPLATE_JSON = object()
 # Windows 的 ctime 可能记录创建时间，恢复 mtime 后需要重读内容才能确认版本。
 _HAS_STAT_CHANGE_TIME = os.name == 'posix'
 
@@ -184,18 +186,22 @@ def register_hooks(app):
         """将JSON字符串转换为Python对象"""
         if not value:
             return []
-        raw = value if isinstance(value, (str, bytes, bytearray)) else str(value)
-        raw_bytes = raw.encode('utf-8') if isinstance(raw, str) else raw
-        if len(raw_bytes) > MAX_JSON_BYTES:
-            logger.warning("JSON payload too large: %s bytes", len(raw_bytes))
-            return []
         try:
-            parsed = json.loads(raw)
-        except (json.JSONDecodeError, TypeError, ValueError) as exc:
-            logger.warning("JSON parse failed: %s, value: %s", exc, str(value)[:100])
+            raw = value if isinstance(value, (str, bytes, bytearray)) else str(value)
+            size = len(raw.encode('utf-8')) if isinstance(raw, str) else len(raw)
+        except (TypeError, ValueError, RecursionError):
+            logger.warning("模板 JSON 编码无效")
+            return []
+        if size > MAX_JSON_BYTES:
+            logger.warning("模板 JSON 超过字节上限")
+            return []
+        # 单独标记解析失败，保留合法的 null、空对象和空数组。
+        parsed = safe_json_loads(raw, _INVALID_TEMPLATE_JSON)
+        if parsed is _INVALID_TEMPLATE_JSON:
+            logger.warning("模板 JSON 解析失败")
             return []
         if _exceeds_json_depth(parsed, MAX_JSON_DEPTH):
-            logger.warning("JSON depth exceeds %s", MAX_JSON_DEPTH)
+            logger.warning("模板 JSON 超过深度上限")
             return []
         return parsed
 

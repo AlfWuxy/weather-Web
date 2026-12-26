@@ -59,8 +59,48 @@ def test_utcnow_naive_returns_naive():
 
 def test_from_json_filter_size_limit(app):
     filter_fn = app.jinja_env.filters['from_json']
-    payload = json.dumps({'data': 'a' * (10 * 1024 + 1)})
-    assert filter_fn(payload) == []
+    # 引号占两个字节，其余字符每个占两个 UTF-8 字节。
+    text = 'é' * ((10 * 1024 - 2) // 2)
+    payload = json.dumps(text, ensure_ascii=False)
+    assert len(payload.encode('utf-8')) == 10 * 1024
+    assert filter_fn(payload) == text
+    assert filter_fn(payload + ' ') == []
+
+
+def test_from_json_filter_preserves_values_and_input_types(app, caplog):
+    filter_fn = app.jinja_env.filters['from_json']
+    for raw, expected in (
+        (None, []), (0, []), ('null', None), ('false', False),
+        ('0', 0), ('""', ''), ('[]', []), ('{}', {}),
+        (b'[1]', [1]), (bytearray(b'{"k": 2}'), {'k': 2}),
+        (7, 7),
+    ):
+        result = filter_fn(raw)
+        assert result == expected and type(result) is type(expected)
+    assert not caplog.records
+
+
+@pytest.mark.parametrize('raw', [
+    '{"SYNTHETIC_FIELD":',
+    b'SYNTHETIC_FIELD' + bytes([255]),
+    'SYNTHETIC_FIELD' + chr(0xD800),
+])
+def test_from_json_filter_invalid_input_never_logs_field(app, caplog, raw):
+    assert app.jinja_env.filters['from_json'](raw) == []
+    assert any(record.name == 'core.hooks' for record in caplog.records)
+    assert 'SYNTHETIC_FIELD' not in caplog.text
+
+
+@pytest.mark.parametrize('error', [ValueError, RecursionError])
+def test_from_json_filter_keeps_decoder_details_out_of_logs(app, caplog, error):
+    from unittest.mock import patch
+
+    # 模拟解码器携带字段内容的异常，避免依赖解释器的递归上限。
+    with patch('json.loads', side_effect=error('SYNTHETIC_DECODER_DETAIL')):
+        assert app.jinja_env.filters['from_json']('"SYNTHETIC_FIELD"') == []
+    assert any(record.name == 'core.hooks' for record in caplog.records)
+    assert 'SYNTHETIC_FIELD' not in caplog.text
+    assert 'SYNTHETIC_DECODER_DETAIL' not in caplog.text
 
 
 def test_from_json_filter_depth_limit(app):
