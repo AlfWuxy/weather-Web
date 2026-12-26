@@ -12,15 +12,17 @@ from datetime import timedelta
 from flask import current_app
 from core.constants import GUEST_ID_PREFIX
 
-from core.db_models import ApiToken, UsageEvent, User
+from core.db_models import ApiToken, FamilyMember, Pair, UsageEvent, User
 from core.analytics_privacy import sanitize_analytics_meta
 from core.extensions import db
+from core.input_limits import validate_event_meta
 from core.security import hash_identifier
 from core.time_utils import utcnow
+from utils.validators import sanitize_input
 
 logger = logging.getLogger(__name__)
 
-PILOT_EVENT_TYPES = {
+PILOT_EVENT_TYPES = frozenset({
     'pair_created',
     'elder_profile_created',
     'elder_profile_updated',
@@ -33,7 +35,7 @@ PILOT_EVENT_TYPES = {
     'help_flagged',
     'checkin_confirmed',
     'wxoa_land',
-}
+})
 
 
 def create_api_token(user_id, name=None):
@@ -87,6 +89,39 @@ def api_token_ttl_days():
 
 # 保留账户服务已使用的函数入口，共享模型的撤销事务。
 revoke_api_tokens = ApiToken.revoke_for_user
+
+
+def _event_reference(model, value, **scope):
+    """关联是可选字段，格式错误或越权时只记录事件，不关联该对象。"""
+    try:
+        identifier = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not identifier:
+        return None
+    return db.session.query(model.id).filter_by(id=identifier, **scope).scalar()
+
+
+def record_client_event(payload, *, user_id, source, role=None):
+    """按已认证的渠道和账号处理客户端事件。只返回输入错误码，写入沿用尽力记录语义。"""
+    if not isinstance(payload, dict):
+        return 'invalid_payload'
+    event_type = sanitize_input(payload.get('event_type'), max_length=50)
+    if event_type not in PILOT_EVENT_TYPES:
+        return 'invalid_event_type'
+    try:
+        meta = validate_event_meta(payload.get('meta'))
+    except ValueError as exc:
+        return str(exc)
+
+    # 仅网页管理员可关联他人的配对。成员始终限于本人，小程序令牌没有管理员特例。
+    scope = {} if source == 'web' and role == 'admin' else {'caregiver_id': user_id}
+    log_usage_event(
+        event_type, user_id=user_id, source=source, meta=meta,
+        pair_id=_event_reference(Pair, payload.get('pair_id'), **scope),
+        member_id=_event_reference(FamilyMember, payload.get('member_id'), user_id=user_id),
+    )
+    return None
 
 
 def log_usage_event(event_type, user_id=None, pair_id=None, member_id=None, source='web', meta=None):

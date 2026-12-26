@@ -345,3 +345,58 @@ def test_guest_events_preserved_as_anonymous_with_foreign_keys(app, client, db_s
     rows = UsageEvent.query.order_by(UsageEvent.id).all()
     assert {row.event_type for row in rows} >= {'wxoa_land', 'template_view'}
     assert all(row.user_id is None for row in rows)
+
+
+@pytest.mark.parametrize('channel, role, may_link_other_pair', [
+    ('web', 'user', False), ('web', 'admin', True),
+    ('miniprogram', 'user', False), ('miniprogram', 'admin', False),
+])
+def test_client_event_uses_authenticated_scope_and_channel(
+    client, db_session, channel, role, may_link_other_pair,
+):
+    from core.db_models import FamilyMember, Pair, UsageEvent, User
+    from core.usage import create_api_token
+
+    actor = User(username='event-actor', role=role, password_hash='unused')
+    other = User(username='event-other', role='caregiver', password_hash='unused')
+    db_session.add_all([actor, other])
+    db_session.flush()
+    pairs, members = [], []
+    for i, owner in enumerate((actor, other)):
+        pairs.append(Pair(caregiver_id=owner.id, community_code='测试社区',
+                          elder_code=f'event-pair-{i}', short_code=f'ev{i}'))
+        members.append(FamilyMember(user_id=owner.id, name=f'测试成员{i}'))
+    db_session.add_all(pairs + members)
+    db_session.commit()
+    if channel == 'web':
+        _login(client, actor.id)
+        route, headers = '/api/v1/events', {'X-CSRF-Token': 'identity-csrf'}
+        invalid = 'invalid event_type'
+    else:
+        token = create_api_token(actor.id)
+        route, headers = '/mp/api/v1/events', {'Authorization': f'Bearer {token}'}
+        invalid = 'invalid_event_type'
+
+    before = UsageEvent.query.count()
+    for payload, message in [(['other'], 'invalid_payload'), ({}, invalid), ([], invalid)]:
+        response = client.post(route, headers=headers, json=payload)
+        assert response.status_code == 400
+        assert response.get_json() == {'success': False, 'error': message}
+    assert UsageEvent.query.count() == before
+
+    for pair_id, member_id, expected_pair, expected_member in (
+        (str(pairs[0].id), members[0].id, pairs[0].id, members[0].id),
+        (pairs[1].id, members[1].id, pairs[1].id if may_link_other_pair else None, None),
+        ('invalid', [], None, None),
+        (0, None, None, None),
+    ):
+        response = client.post(route, headers=headers, json={
+            'event_type': 'template_view', 'source': 'ignored', 'user_id': other.id,
+            'pair_id': pair_id, 'member_id': member_id,
+        })
+        assert response.status_code == 200 and response.get_json() == {'success': True}
+        event = UsageEvent.query.order_by(UsageEvent.id.desc()).first()
+        assert (event.user_id, event.source, event.pair_id, event.member_id) == (
+            actor.id, channel, expected_pair, expected_member,
+        )
+    assert UsageEvent.query.count() == before + 4

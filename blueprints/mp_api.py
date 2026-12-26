@@ -22,8 +22,7 @@ from core.db_models import FamilyMember, FamilyMemberProfile, Pair, User
 from core.extensions import db, limiter
 from core.security import hash_identifier
 from core.time_utils import utcnow
-from core.usage import PILOT_EVENT_TYPES, log_usage_event, verify_api_token
-from core.input_limits import validate_event_meta
+from core.usage import log_usage_event, record_client_event, verify_api_token
 from core.resource_budget import ResourceLimitError, setting
 from core.weather import get_weather_with_cache, is_qweather_online_weather
 from services.location_resolver import resolve_location
@@ -363,46 +362,7 @@ def events():
         payload = request.get_json(silent=True) or {}
     except RecursionError:
         return jsonify({'success': False, 'error': 'meta_too_deep'}), 400
-    if not isinstance(payload, dict):
-        return jsonify({'success': False, 'error': 'invalid_payload'}), 400
-    event_type = sanitize_input(payload.get("event_type"), max_length=50) or ""
-    if event_type not in PILOT_EVENT_TYPES:
-        return jsonify({"success": False, "error": "invalid_event_type"}), 400
-    pair_id = payload.get("pair_id")
-    member_id = payload.get("member_id")
-    try:
-        meta = validate_event_meta(payload.get("meta"))
-    except ValueError as exc:
-        return jsonify({"success": False, "error": str(exc)}), 400
-
-    resolved_pair_id = None
-    if pair_id is not None:
-        try:
-            pair_id_int = int(pair_id)
-        except Exception:
-            pair_id_int = None
-        if pair_id_int:
-            pair = _pair_for_user(pair_id_int)
-            if pair:
-                resolved_pair_id = pair.id
-
-    resolved_member_id = None
-    if member_id is not None:
-        try:
-            member_id_int = int(member_id)
-        except Exception:
-            member_id_int = None
-        if member_id_int:
-            member = FamilyMember.query.filter_by(id=member_id_int, user_id=g.api_user_id).first()
-            if member:
-                resolved_member_id = member.id
-
-    log_usage_event(
-        event_type,
-        user_id=g.api_user_id,
-        pair_id=resolved_pair_id,
-        member_id=resolved_member_id,
-        source="miniprogram",
-        meta=meta,
-    )
+    error = record_client_event(payload, user_id=g.api_user_id, source="miniprogram")
+    if error:
+        return jsonify({"success": False, "error": error}), 400
     return jsonify({"success": True})
