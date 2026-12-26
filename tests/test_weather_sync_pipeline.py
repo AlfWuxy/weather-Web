@@ -61,6 +61,15 @@ def _install_pipeline_weather(monkeypatch, pipeline, payload):
     )
 
 
+@pytest.fixture
+def owner(db_session):
+    """为每个管线用例准备一个仅用于关联配对的照护人。"""
+    caregiver = User(username='weather-sync-caregiver', role='caregiver', password_hash='unused')
+    db_session.add(caregiver)
+    db_session.flush()
+    return caregiver
+
+
 def _create_pair(db_session, owner, code, status='active', community='同步测试社区'):
     pair = Pair(
         caregiver_id=owner.id,
@@ -413,15 +422,12 @@ def test_sync_daily_weather_writes_complete_qweather(
 def test_sync_action_daily_skips_untrusted_weather_without_writes(
     app,
     db_session,
+    owner,
     monkeypatch,
     payload,
     reason,
 ):
     """行动同步遇到非可信天气时不得落天气、风险或社区聚合。"""
-    owner = User(username=f'action-owner-{reason}', role='caregiver')
-    owner.set_password('test-password')
-    db_session.add(owner)
-    db_session.flush()
     _create_pair(db_session, owner, f'91{len(reason):06d}')
     db_session.commit()
 
@@ -447,14 +453,10 @@ def test_sync_action_daily_skips_untrusted_weather_without_writes(
 def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     app,
     db_session,
+    owner,
     monkeypatch,
 ):
     """聚合只统计 active Pair，并把 backup 计入升级链。"""
-    owner = User(username='active-aggregation-owner', role='caregiver')
-    owner.set_password('test-password')
-    db_session.add(owner)
-    db_session.flush()
-
     active_backup = _create_pair(db_session, owner, '92000001')
     active_caregiver = _create_pair(db_session, owner, '92000002')
     inactive_emergency = _create_pair(
@@ -518,11 +520,9 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
 
 
 @pytest.mark.parametrize(('size', 'max_reads'), [(4, 2), (1001, 4)])
-def test_sync_action_daily_bounds_status_reads(app, db_session, monkeypatch, size, max_reads):
-    owner = User(username='batch-owner', role='caregiver')
-    owner.set_password('test-password')
-    db_session.add(owner)
-    db_session.flush()
+def test_sync_action_daily_bounds_status_reads(
+    app, db_session, owner, monkeypatch, size, max_reads,
+):
     db_session.add_all([
         Pair(caregiver_id=owner.id, community_code='批量社区', elder_code=f'batch-{i}', short_code=f'{i:08d}')
         for i in range(size)
@@ -563,14 +563,10 @@ def test_sync_action_daily_bounds_status_reads(app, db_session, monkeypatch, siz
     ('新社区', True, ['新社区'], 5),
 ])
 def test_sync_action_daily_preserves_registered_community(
-    app, db_session, monkeypatch, scope, overwrite, expected_calls, updated,
+    app, db_session, owner, monkeypatch, scope, overwrite, expected_calls, updated,
 ):
     day = date(2026, 7, 14)
     previous = date(2026, 7, 13)
-    owner = User(username='move-owner', role='caregiver')
-    owner.set_password('test-password')
-    db_session.add(owner)
-    db_session.flush()
     moved = _create_pair(db_session, owner, '93000001', community='新社区').id
     blank = _create_pair(db_session, owner, '93000002', community='新社区').id
     fresh = _create_pair(db_session, owner, '93000003', community='新社区').id
@@ -626,13 +622,9 @@ def test_sync_action_daily_preserves_registered_community(
 
 @pytest.mark.parametrize('concurrent_change', ['insert', 'fill', 'insert_empty_after_partial_batch'])
 def test_sync_action_daily_keeps_concurrent_care_risk(
-    app, db_session, monkeypatch, concurrent_change,
+    app, db_session, owner, monkeypatch, concurrent_change,
 ):
     day, community = date(2026, 7, 15), '并发社区'
-    owner = User(username='concurrent-care', role='caregiver')
-    owner.set_password('test-password')
-    db_session.add(owner)
-    db_session.flush()
     first = _create_pair(db_session, owner, '94000001', community=community).id
     mixed = concurrent_change == 'insert_empty_after_partial_batch'
     if mixed:
@@ -699,13 +691,9 @@ def test_sync_action_daily_keeps_concurrent_care_risk(
     ('高风险', False, 0), ('高风险', True, 2), (None, False, 2),
 ])
 def test_weather_fetch_leaves_care_writes_available(
-    app, db_session, monkeypatch, prior_risk, overwrite, updated,
+    app, db_session, owner, monkeypatch, prior_risk, overwrite, updated,
 ):
     day = date(2026, 7, 15)
-    owner = User(username='weather-wait-care', role='caregiver')
-    owner.set_password('test-password')
-    db_session.add(owner)
-    db_session.flush()
     pairs = {}
     for i, code in enumerate(('合成甲社区', '合成乙社区')):
         pair = _create_pair(db_session, owner, f'9600000{i}', community=code)
@@ -734,13 +722,11 @@ def test_weather_fetch_leaves_care_writes_available(
     assert DailyStatus.query.filter_by(pair_id=pairs[calls[1]], status_date=day).one().help_flag
 
 
-def test_weather_fetch_preserves_a_later_observation_from_another_writer(app, db_session, monkeypatch):
+def test_weather_fetch_preserves_a_later_observation_from_another_writer(
+    app, db_session, owner, monkeypatch,
+):
     day = date(2026, 7, 15)
     initial = dict(VALID_QWEATHER, temperature=25, temperature_max=28, temperature_min=20)
-    owner = User(username='weather-refresh-owner', role='caregiver')
-    owner.set_password('test-password')
-    db_session.add(owner)
-    db_session.flush()
     for i, code in enumerate(('实况甲社区', '实况乙社区')):
         pair = _create_pair(db_session, owner, f'9700000{i}', community=code)
         db_session.add(DailyStatus(pair_id=pair.id, status_date=day, community_code=code, risk_level='低风险'))
@@ -765,12 +751,10 @@ def test_weather_fetch_preserves_a_later_observation_from_another_writer(app, db
     assert (row.temperature_max, row.is_extreme, row.extreme_type) == (40.0, True, '高温')
 
 
-def test_sync_action_daily_rolls_back_prior_batches_on_unrelated_constraint(app, db_session, monkeypatch):
+def test_sync_action_daily_rolls_back_prior_batches_on_unrelated_constraint(
+    app, db_session, owner, monkeypatch,
+):
     day, community = date(2026, 7, 15), '回滚社区'
-    owner = User(username='rollback-care', role='caregiver')
-    owner.set_password('test-password')
-    db_session.add(owner)
-    db_session.flush()
     for code in ('95000001', '95000002'):
         _create_pair(db_session, owner, code, community=community)
     pipeline.write_daily_observation(community, day, VALID_QWEATHER)
@@ -789,15 +773,13 @@ def test_sync_action_daily_rolls_back_prior_batches_on_unrelated_constraint(app,
 
 
 @pytest.mark.parametrize('entry', ['daily', 'action', 'cache'])
-def test_daily_writers_agree_on_extreme_weather_and_clear_old_labels(app, db_session, monkeypatch, entry):
+def test_daily_writers_agree_on_extreme_weather_and_clear_old_labels(
+    app, db_session, owner, monkeypatch, entry,
+):
     from services.pipelines import sync_weather_cache as cache
     from core.time_utils import today_local
 
     label, day = app.config['DEFAULT_CITY'], today_local()
-    owner = User(username='daily-writer', role='caregiver')
-    owner.set_password('synthetic-test')
-    db_session.add(owner)
-    db_session.flush()
     _create_pair(db_session, owner, '92000999', community=label)
     db_session.commit()
 
