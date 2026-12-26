@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.db_models import DailyStatus, Pair, User
+from core.db_models import Community, CommunityDaily, DailyStatus, Pair, User
 from services.user import caregiver_service
 
 
@@ -89,3 +89,24 @@ def test_failed_action_does_not_commit_an_empty_daily_record(client, db_session,
         _log_action(client, pair.id)
     db_session.rollback()
     assert DailyStatus.query.filter_by(pair_id=pair.id, status_date=STATUS_DATE).count() == 0
+
+
+@pytest.mark.parametrize('role,paths', [
+    ('caregiver', ('/pairs', '/caregiver')),
+    ('community', ('/community', '/community/测试社区')),
+])
+def test_empty_care_pages_do_not_seed_demo_records(app, client, db_session, role, paths):
+    app.config['DEMO_MODE'] = True
+    user = User(username='daily-viewer', role=role, password_hash='unused', community='测试社区',
+                authorized_community='测试社区' if role == 'community' else None)
+    db_session.add_all([user, Community(name='测试社区')])
+    db_session.commit()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(user.id)
+        session['_fresh'] = True
+
+    for path in paths:
+        assert client.get(path).status_code == 200
+        assert Pair.query.count() == 0
+        assert DailyStatus.query.count() == 0
+        assert CommunityDaily.query.count() == 0
