@@ -218,3 +218,27 @@ def test_legacy_thresholds_in_completion_and_medication_list(
     assert ' '.join(cells[5].split()) == conditions
     db_session.expire_all()
     assert profile.weather_thresholds == reminder.weather_triggers == stored
+
+
+@pytest.mark.parametrize(('observations', 'expected'), [
+    ({'temperature': 7, 'humidity': 60, 'aqi': 8}, '天气：7°C / 湿度 60% / AQI 8'),
+    ({'temperature': '0'}, '天气：0.0°C / 湿度 -- / AQI --'),
+    ({'temperature': '8.25', 'humidity': '0', 'aqi': 0}, '天气：8.2°C / 湿度 0.0% / AQI 0'),
+    ({'temperature': 7.0, 'humidity': 60.0, 'aqi': True}, '天气：7.0°C / 湿度 60.0% / AQI --'),
+    ({'temperature': 0, 'is_demo': True}, '天气更新中'),
+    ({'temperature': False}, '天气更新中'),
+])
+def test_family_detail_displays_only_available_measurements(
+    authenticated_client, db_session, monkeypatch, observations, expected
+):
+    from core.db_models import FamilyMember, User
+
+    member = FamilyMember(user_id=User.query.filter_by(username='testuser').one().id, name='临时成员')
+    db_session.add(member)
+    db_session.commit()
+    monkeypatch.setattr('blueprints.health.get_weather_with_cache', lambda _: (
+        {'data_source': 'QWeather', **observations}, True
+    ))
+    response = authenticated_client.get(f'/family-members/{member.id}')
+    assert response.status_code == 200
+    assert expected in response.get_data(as_text=True)

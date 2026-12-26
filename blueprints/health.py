@@ -24,12 +24,27 @@ from core.time_utils import today_local
 from core.usage import log_usage_event
 from core.weather import ensure_user_location_valid, get_weather_with_cache, is_qweather_online_weather
 from core.db_models import FamilyMember, FamilyMemberProfile, HealthDiary, MedicationReminder, WeatherData
-from utils.parsers import json_or_none, parse_int, parse_date, safe_json_loads
+from utils.parsers import json_or_none, parse_date, parse_finite_number, parse_int, safe_json_loads
 from utils.validators import sanitize_input, validate_gender
 
 logger = logging.getLogger(__name__)
 
 bp = Blueprint('health', __name__)
+
+
+def _family_weather(location):
+    """旧版实况可能只有气温，提醒和页面都只使用已提供的有效观测。"""
+    data, _ = get_weather_with_cache(location)
+    if not is_qweather_online_weather(data):
+        return None
+    # 已校验的整数和浮点数保留原格式，字符串转数值后才能在模板中四舍五入。
+    weather = SimpleNamespace(**data)
+    for field in ('temperature', 'humidity'):
+        value = data.get(field)
+        setattr(weather, field, float(value) if isinstance(value, str) else value)
+    if parse_finite_number(data.get('aqi')) is None:
+        weather.aqi = None
+    return weather
 
 
 def _empty_family_member():
@@ -129,9 +144,8 @@ def family_members():
     profile_map = {p.member_id: p for p in profiles}
 
     user_location = ensure_user_location_valid()
-    weather_data, _ = get_weather_with_cache(user_location)
-    weather_available = is_qweather_online_weather(weather_data)
-    weather = SimpleNamespace(**weather_data) if weather_available else None
+    weather = _family_weather(user_location)
+    weather_available = weather is not None
 
     member_cards = []
     risk_counts = {'low': 0, 'medium': 0, 'high': 0}
@@ -367,9 +381,8 @@ def family_member_detail(member_id):
         MedicationReminder.created_at.desc()
     ).all()
     user_location = ensure_user_location_valid()
-    weather_data, _ = get_weather_with_cache(user_location)
-    weather_available = is_qweather_online_weather(weather_data)
-    weather = SimpleNamespace(**weather_data) if weather_available else None
+    weather = _family_weather(user_location)
+    weather_available = weather is not None
     alerts = []
     if profile_ctx['alert_enabled'] and weather_available:
         alerts = member_weather_triggered(profile, weather)
