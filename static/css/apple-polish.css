@@ -300,7 +300,51 @@ body.motion-ready[data-motion~="m1"] .yl-feature-icon {
     padding: 0;
 }
 
+/* 顶栏是桌面菜单的定位容器，剩余高度随缩放和可见视口更新。 */
+.navbar .nav-link {
+    transition: background-color .18s ease, color .18s ease;
+}
+
+@media (min-width: 992px) {
+    .app-desktop-nav,
+    .app-more-menu {
+        position: static;
+    }
+
+    .app-mega-menu {
+        top: calc(100% + 8px);
+        width: min(880px, calc(100vw - 48px));
+        max-height: var(--app-menu-room, calc(100vh - 112px));
+        padding: 24px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+    }
+
+    .app-mega-grid {
+        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    }
+}
+
 @media (max-width: 991.98px) {
+    .navbar .navbar-toggler {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 44px;
+        min-height: 44px;
+    }
+
+    #appNavDrawer {
+        max-width: calc(100vw - 16px);
+        border-radius: 24px 0 0 24px;
+        background: #fff;
+    }
+
+    #appNavDrawer .offcanvas-body {
+        padding-bottom: max(24px, env(safe-area-inset-bottom));
+        overscroll-behavior: contain;
+    }
+
     #appNavDrawer .nav-link {
         display: flex;
         align-items: center;

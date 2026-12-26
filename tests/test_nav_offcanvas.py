@@ -258,8 +258,12 @@ def test_login_required_message_is_warning(client):
     assert 'alert-warning' in body
 
 
-def test_more_menu_escape_only_restores_focus_when_open(client):
+def test_more_menu_uses_shared_navigation_script(client, db_session):
+    _set_logged_in_user(client, db_session, username='menu_user', role='user')
     body = client.get('/').get_data(as_text=True)
 
-    assert "event.key === 'Escape' && menuRoot.classList.contains('is-open')" in body
-    assert 'trigger.focus();' in body
+    assert 'aria-controls="appMegaMenu"' in body
+    assert 'id="appMegaMenu"' in body
+    assert 'class="navbar-toggler-icon"' in body
+    assert body.count('/static/js/navigation.js') == 1
+    assert client.get('/static/js/navigation.js').status_code == 200

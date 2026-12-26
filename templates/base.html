@@ -240,7 +240,7 @@
                 {% endif %}
 
                 <button class="navbar-toggler d-lg-none" type="button" data-bs-toggle="offcanvas" data-bs-target="#appNavDrawer" aria-controls="appNavDrawer" aria-label="打开菜单">
-                    <i class="bi bi-list" style="font-size:1.4rem;"></i>
+                    <span class="navbar-toggler-icon" aria-hidden="true"></span>
                 </button>
             </div>
         </div>
@@ -502,80 +502,7 @@
         })();
     </script>
 
-    <script>
-        (function() {
-            const menuRoot = document.getElementById('appMoreMenu');
-            if (!menuRoot) return;
-
-            const trigger = menuRoot.querySelector('[data-nav-more-trigger="desktop"]');
-            const panel = document.getElementById('appMegaMenu');
-            let closeTimer = null;
-            let pinnedOpen = false;
-
-            function setOpen(nextOpen) {
-                menuRoot.classList.toggle('is-open', nextOpen);
-                if (trigger) {
-                    trigger.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
-                }
-                if (panel) {
-                    panel.setAttribute('aria-hidden', nextOpen ? 'false' : 'true');
-                }
-            }
-
-            function clearCloseTimer() {
-                if (closeTimer !== null) {
-                    clearTimeout(closeTimer);
-                    closeTimer = null;
-                }
-            }
-
-            function scheduleClose() {
-                clearCloseTimer();
-                closeTimer = window.setTimeout(function() {
-                    if (pinnedOpen) return;
-                    setOpen(false);
-                }, 120);
-            }
-
-            menuRoot.addEventListener('mouseenter', function() {
-                clearCloseTimer();
-                setOpen(true);
-            });
-
-            menuRoot.addEventListener('mouseleave', function() {
-                if (!pinnedOpen) {
-                    scheduleClose();
-                }
-            });
-
-            if (trigger) {
-                trigger.addEventListener('click', function(event) {
-                    event.preventDefault();
-                    clearCloseTimer();
-                    pinnedOpen = !pinnedOpen;
-                    setOpen(pinnedOpen);
-                });
-            }
-
-            document.addEventListener('pointerdown', function(event) {
-                if (!menuRoot.contains(event.target)) {
-                    pinnedOpen = false;
-                    setOpen(false);
-                }
-            });
-
-            document.addEventListener('keydown', function(event) {
-                if (event.key === 'Escape' && menuRoot.classList.contains('is-open')) {
-                    event.preventDefault();
-                    pinnedOpen = false;
-                    setOpen(false);
-                    if (trigger) {
-                        trigger.focus();
-                    }
-                }
-            });
-        })();
-    </script>
+    <script src="{{ url_for('static', filename='js/navigation.js') }}"></script>
 
     <script>
         (function() {
