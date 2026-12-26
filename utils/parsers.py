@@ -3,7 +3,6 @@
 数据解析工具 - 从 app.py 和 services 提取
 
 统一的解析函数，消除重复代码。
-所有函数保持原有行为不变。
 """
 import json
 import math
@@ -166,16 +165,15 @@ def get_age_group_name(age):
     return names[group] if 0 <= group < len(names) else '未知'
 
 
-def safe_json_loads(value, default=None):
-    """安全解析JSON"""
-    if default is None:
-        default = {}
-    if not value:
-        return default
+_DEFAULT_JSON_OBJECT = object()
+
+
+def safe_json_loads(value, default=_DEFAULT_JSON_OBJECT):
+    """省略默认值时沿用空字典。显式传入 None 可区分解析失败与合法空集合。"""
     try:
         return json.loads(value)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return default
+    except (TypeError, ValueError, RecursionError):
+        return {} if default is _DEFAULT_JSON_OBJECT else default
 
 
 def compact_dict(data):

@@ -193,7 +193,7 @@ def _wait_for_redis_cache(client, cache_key, ttl_seconds):
     deadline = _now_ts() + _cache_wait_seconds()
     while _now_ts() < deadline:
         time.sleep(0.12)
-        payload = redis_cache.read_json(client, cache_key, None)
+        payload = redis_cache.read_json(client, cache_key)
         if payload is not None:
             _set_local_cache(cache_key, payload, ttl_seconds)
             return payload
@@ -220,7 +220,7 @@ def get_or_build_community_risk_result(cache_params, builder):
         return local_payload, True
 
     client = redis_cache.get_client()
-    redis_payload = redis_cache.read_json(client, cache_key, None)
+    redis_payload = redis_cache.read_json(client, cache_key)
     if redis_payload is not None:
         _set_local_cache(cache_key, redis_payload, ttl_seconds)
         return redis_payload, True
@@ -249,7 +249,7 @@ def get_or_build_community_risk_result(cache_params, builder):
     completed = False
     try:
         # 先完成的任务可能在首次读取与取得租约之间已经发布。
-        redis_payload = redis_cache.read_json(client, cache_key, None)
+        redis_payload = redis_cache.read_json(client, cache_key)
         if redis_payload is not None:
             _set_local_cache(cache_key, redis_payload, ttl_seconds)
             return redis_payload, True

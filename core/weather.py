@@ -255,6 +255,16 @@ def _weather_cache_location(location):
     return normalized
 
 
+def _valid_current_observation(payload):
+    # 此处检查缓存结构。是否允许用于健康提醒仍由各入口校验来源。
+    return isinstance(payload, dict) and parse_finite_number(payload.get('temperature')) is not None
+
+
+def _valid_forecast_list(payload):
+    # [] 是已有预报接口的有效空结果，缓存损坏则应继续查下一层。
+    return isinstance(payload, list) and all(isinstance(day, dict) for day in payload)
+
+
 def get_weather_with_cache(location, ttl_minutes=None):
     """获取带缓存的天气数据"""
     if is_demo_mode():
@@ -265,8 +275,8 @@ def get_weather_with_cache(location, ttl_minutes=None):
     ttl_seconds = max(int(ttl_minutes * 60), 60)
     redis_client = redis_cache.get_client()
     redis_key = _redis_cache_key('weather:current', location)
-    redis_payload = redis_cache.read_json(redis_client, redis_key, {})
-    if redis_payload is not None:
+    redis_payload = redis_cache.read_json(redis_client, redis_key)
+    if _valid_current_observation(redis_payload):
         return redis_payload, True
     now = utcnow()
     cache = None
@@ -278,7 +288,9 @@ def get_weather_with_cache(location, ttl_minutes=None):
         if cache and cache.fetched_at:
             # 确保从数据库读取的 datetime 是 UTC aware 的
             if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
-                return safe_json_loads(cache.payload, {}), True
+                payload = safe_json_loads(cache.payload, None)
+                if _valid_current_observation(payload):
+                    return payload, True
     except Exception as exc:
         logger.warning("天气缓存不可用，已跳过缓存: %s", exc)
         db.session.rollback()
@@ -288,10 +300,10 @@ def get_weather_with_cache(location, ttl_minutes=None):
             raise RuntimeError("Weather fetcher not configured")
         weather_data = weather_service.get_current_weather(location)
     except Exception as exc:
-        logger.warning("获取天气失败，使用默认数据: %s", exc)
+        logger.warning("获取天气失败，实况暂不可用: %s", exc)
         weather_data = None
-    if not weather_data:
-        weather_data = get_fallback_weather_data()
+    if not _valid_current_observation(weather_data):
+        return {}, False
     try:
         redis_cache.write_json(redis_client, redis_key, ttl_seconds, weather_data)
         if cache:
@@ -339,8 +351,8 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
     ttl_seconds = max(int(ttl_minutes * 60), 60)
     redis_client = redis_cache.get_client()
     redis_key = _redis_cache_key('weather:forecast', location, days)
-    redis_payload = redis_cache.read_json(redis_client, redis_key, [])
-    if redis_payload is not None:
+    redis_payload = redis_cache.read_json(redis_client, redis_key)
+    if _valid_forecast_list(redis_payload):
         return redis_payload, True
     now = utcnow()
     cache = None
@@ -352,7 +364,9 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
         if cache and cache.fetched_at:
             # 确保从数据库读取的 datetime 是 UTC aware 的
             if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
-                return safe_json_loads(cache.payload, []), True
+                payload = safe_json_loads(cache.payload, None)
+                if _valid_forecast_list(payload):
+                    return payload, True
     except Exception as exc:
         logger.warning("预报缓存不可用，已跳过缓存: %s", exc)
         db.session.rollback()
@@ -364,7 +378,7 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
     except Exception as exc:
         logger.warning("获取天气预报失败，使用兜底数据: %s", exc)
         forecast_data = []
-    if not forecast_data:
+    if not _valid_forecast_list(forecast_data):
         forecast_data = []
     try:
         redis_cache.write_json(redis_client, redis_key, ttl_seconds, forecast_data)
@@ -417,8 +431,8 @@ def _parse_qweather_only_cache_payload(payload, days, expected_start_date=None):
     if not isinstance(payload, dict):
         return None, None
     forecast_data = payload.get('daily') or payload.get('forecast')
-    meta = payload.get('meta') or {}
-    if not _valid_qweather_only_forecast(
+    meta = payload.get('meta', {})
+    if not isinstance(meta, dict) or not _valid_qweather_only_forecast(
         forecast_data,
         days=days,
         expected_start_date=expected_start_date,
@@ -444,7 +458,7 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
     expected_start_date = today_local()
     redis_client = redis_cache.get_client()
     redis_key = _redis_cache_key('weather:qweather_forecast', location, days)
-    redis_payload = redis_cache.read_json(redis_client, redis_key, {})
+    redis_payload = redis_cache.read_json(redis_client, redis_key)
     forecast_data, meta = _parse_qweather_only_cache_payload(
         redis_payload,
         days,
@@ -482,6 +496,8 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
         result = weather_service.get_qweather_daily_forecast(location, days=days)
         if isinstance(result, dict):
             forecast_data = result.get('daily') or []
+            if result.get('meta') is not None and not isinstance(result['meta'], dict):
+                return [], False, {'source': 'QWeather', 'error': 'qweather_data_incomplete'}
             meta = result.get('meta') or meta
             if not result.get('success') and not forecast_data:
                 return [], False, meta

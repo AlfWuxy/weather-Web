@@ -98,6 +98,131 @@ class FakeRedis:
         self.store[key] = value
 
 
+def test_json_fallback_distinguishes_an_explicit_cache_miss():
+    from unittest.mock import patch
+
+    from utils.parsers import safe_json_loads
+
+    for payload in ('{', b'\xff'):
+        assert safe_json_loads(payload) == {}
+        assert safe_json_loads(payload, None) is None
+        assert safe_json_loads(payload, []) == []
+    assert safe_json_loads('[]', None) == []
+    # 递归深度随解释器和测试环境变化，直接模拟解码器拒绝过深的嵌套。
+    with patch('utils.parsers.json.loads', side_effect=RecursionError):
+        assert safe_json_loads('[[0]]', None) is None
+
+
+@pytest.mark.parametrize('damaged', ['{', 'null', '[]', 'false', '{}', '{"temperature":true}'])
+def test_corrupt_minute_cache_falls_back_to_valid_local_observation(app, db_session, damaged):
+    from core.db_models import WeatherCache
+    from core.time_utils import utcnow
+    from core.weather import get_weather_with_cache, register_weather_fetcher
+
+    app.config['DEMO_MODE'] = False
+    client = app.extensions['redis_client'] = FakeRedis()
+    client.store['weather:current:都昌县'] = damaged
+    cached = {'data_source': 'QWeather', 'temperature': 0}
+    db_session.add(WeatherCache(location='都昌县', fetched_at=utcnow(), payload=json.dumps(cached)))
+    db_session.commit()
+    fetcher = DummyWeatherFetcher()
+    register_weather_fetcher(fetcher)
+    assert get_weather_with_cache('都昌') == (cached, True)
+    assert fetcher.calls == 0
+    assert 'redis_unavailable' not in app.extensions
+
+
+@pytest.mark.parametrize('damaged', ['{', 'null', '{}', '[1]', '["bad-day"]'])
+def test_bad_redis_and_database_forecasts_are_replaced_once(app, db_session, damaged):
+    from core.db_models import ForecastCache
+    from core.time_utils import utcnow
+    from core.weather import get_forecast_with_cache, register_weather_fetcher
+
+    app.config['DEMO_MODE'] = False
+    client = app.extensions['redis_client'] = FakeRedis()
+    key = 'weather:forecast:都昌县:2'
+    client.store[key] = damaged
+    db_session.add(ForecastCache(location='都昌县', days=2, fetched_at=utcnow(), payload=damaged))
+    db_session.commit()
+    fetcher = DummyWeatherFetcher()
+    register_weather_fetcher(fetcher)
+    data, hit = get_forecast_with_cache('都昌', days=2)
+    assert not hit and len(data) == 2
+    assert get_forecast_with_cache('都昌', days=2) == (data, True)
+    assert fetcher.forecast_calls == 1
+    assert json.loads(ForecastCache.query.one().payload) == json.loads(client.store[key]) == data
+
+
+def test_valid_empty_forecast_is_a_hit_in_both_layers(app, db_session):
+    from core.db_models import ForecastCache
+    from core.time_utils import utcnow
+    from core.weather import get_forecast_with_cache, register_weather_fetcher
+
+    app.config['DEMO_MODE'] = False
+    client = app.extensions['redis_client'] = FakeRedis()
+    fetcher = DummyWeatherFetcher()
+    register_weather_fetcher(fetcher)
+    key = 'weather:forecast:都昌县:2'
+    client.store[key] = '[]'
+    assert get_forecast_with_cache('都昌', days=2) == ([], True)
+    del client.store[key]
+    db_session.add(ForecastCache(location='都昌县', days=2, fetched_at=utcnow(), payload='[]'))
+    db_session.commit()
+    assert get_forecast_with_cache('都昌', days=2) == ([], True)
+    assert fetcher.forecast_calls == 0
+
+
+def test_qweather_cache_metadata_must_be_an_object(app, db_session):
+    from core.weather import get_qweather_forecast_with_cache, register_weather_fetcher
+
+    app.config['DEMO_MODE'] = False
+    client = app.extensions['redis_client'] = FakeRedis()
+    fetcher = DummyWeatherFetcher()
+    register_weather_fetcher(fetcher)
+    key = 'weather:qweather_forecast:都昌县:1'
+    payload = DummyWeatherFetcher().get_qweather_daily_forecast('都昌', days=1)
+    client.store[key] = json.dumps({**payload, 'meta': ['invalid']})
+    data, hit, meta = get_qweather_forecast_with_cache('都昌', days=1)
+    assert not hit and data == payload['daily'] and meta == payload['meta']
+    client.store.clear()
+    assert get_qweather_forecast_with_cache('都昌', days=1) == (data, True, meta)
+    assert fetcher.qweather_forecast_calls == 1
+
+
+@pytest.mark.parametrize('value', [None, {}, {'temperature': None}, {'temperature': True}, ['wrong']])
+def test_invalid_current_observation_is_neither_published_nor_cached(
+    client, app, db_session, monkeypatch, value
+):
+    from core.db_models import WeatherCache
+    from core.weather import register_weather_fetcher
+
+    app.config['DEMO_MODE'] = False
+    redis = app.extensions['redis_client'] = FakeRedis()
+    fetcher = DummyWeatherFetcher()
+    monkeypatch.setattr(fetcher, 'get_current_weather', lambda _: value)
+    register_weather_fetcher(fetcher)
+    for prefix in ('/api', '/api/v1'):
+        response = client.get(prefix + '/weather/current')
+        assert response.get_json() == {'success': False, 'message': '暂无天气数据'}
+    assert not redis.store and WeatherCache.query.count() == 0
+
+
+def test_bad_provider_meta_cannot_bypass_forecast_expiry(app, db_session, monkeypatch):
+    from core.db_models import ForecastCache
+    from core.weather import get_qweather_forecast_with_cache, register_weather_fetcher
+
+    app.config['DEMO_MODE'] = False
+    redis = app.extensions['redis_client'] = FakeRedis()
+    fetcher = DummyWeatherFetcher()
+    payload = fetcher.get_qweather_daily_forecast('都昌', days=1)
+    payload['meta'] = ['invalid']
+    monkeypatch.setattr(fetcher, 'get_qweather_daily_forecast', lambda *a, **kw: payload)
+    register_weather_fetcher(fetcher)
+    data, hit, meta = get_qweather_forecast_with_cache('都昌', days=1)
+    assert data == [] and not hit and meta.get('error') == 'qweather_data_incomplete'
+    assert not redis.store and ForecastCache.query.count() == 0
+
+
 def test_weather_cache_db_roundtrip(app, db_session):
     from core.weather import get_weather_with_cache, register_weather_fetcher
 

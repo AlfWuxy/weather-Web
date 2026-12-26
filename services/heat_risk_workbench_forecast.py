@@ -104,7 +104,7 @@ def get_openmeteo_forecast_with_cache(location):
     redis_key = f"weather:{cache_location}:7"
     redis_client = redis_cache.get_client()
     now = utcnow()
-    cached = redis_cache.read_json(redis_client, redis_key, [])
+    cached = redis_cache.read_json(redis_client, redis_key)
     if _failure_cooldown_active(cached, now):
         return []
     forecast = validated_forecast(cached, "Open-Meteo")
