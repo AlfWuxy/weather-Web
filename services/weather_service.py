@@ -26,6 +26,17 @@ from core.weather_values import (
 from services.daily_weather_forecast import merge_daily_forecasts, normalize_openmeteo_days, normalize_qweather_day
 from utils.parsers import parse_finite_number
 
+_QWEATHER_ERROR_MESSAGES = {
+    '400': '请求错误',
+    '401': 'API认证无效或过期',
+    '402': '超过访问次数限制',
+    '403': '无访问权限',
+    '404': '查询的数据不存在',
+    '500': '服务器内部错误',
+    '204': '请求成功，但无数据返回',
+}
+
+
 class WeatherService:
     """天气服务类"""
 
@@ -204,8 +215,7 @@ class WeatherService:
                 try:
                     weather_data = weather_response.json()
                 except Exception as json_error:
-                    logger.warning("JSON解析失败: %s，尝试备用API", json_error)
-                    logger.debug("响应内容: %s", weather_response.text[:200])
+                    logger.warning("JSON解析失败: %s，尝试备用API", type(json_error).__name__)
                     return self._get_fallback_weather(city, logger)
                 
                 # 检查返回状态
@@ -215,10 +225,9 @@ class WeatherService:
                         invalidate_qweather_token()
                     if code is None:
                         logger.warning("和风天气API响应格式异常，尝试备用API")
-                        logger.debug("响应内容: %s", str(weather_data)[:200])
                     else:
-                        error_msg = self._get_error_message(code)
-                        logger.warning("和风天气API返回错误[%s]: %s，尝试备用API", code, error_msg)
+                        error_kind = _QWEATHER_ERROR_MESSAGES.get(str(code), '未知供应商错误')
+                        logger.warning("和风天气API返回错误 (%s)，尝试备用API", error_kind)
                     return self._get_fallback_weather(city, logger)
                 
                 # 解析天气数据
@@ -266,19 +275,19 @@ class WeatherService:
                 if air_quality:
                     result.update(air_quality)
                 
-                logger.info("成功获取%s的真实天气数据 (温度: %s°C)", city, result['temperature'])
+                logger.info("成功获取和风实况天气")
                 return result
                     
             except QWeatherAuthError as auth_error:
-                logger.warning("和风天气认证失败: %s，尝试备用API", auth_error)
+                logger.warning("和风天气认证失败: %s，尝试备用API", type(auth_error).__name__)
             except requests.exceptions.Timeout:
                 logger.warning("和风天气API请求超时，尝试备用API")
             except requests.exceptions.ConnectionError:
                 logger.warning("网络连接失败，尝试备用API")
             except requests.exceptions.RequestException as e:
-                logger.warning("和风天气API请求异常: %s，尝试备用API", e)
+                logger.warning("和风天气API请求异常: %s，尝试备用API", type(e).__name__)
             except Exception as e:
-                logger.exception("和风天气API调用失败: %s，尝试备用API", e)
+                logger.error("和风天气API调用失败: %s，尝试备用API", type(e).__name__)
         else:
             logger.warning("未配置和风天气API，尝试备用API")
         
@@ -286,16 +295,7 @@ class WeatherService:
     
     def _get_error_message(self, code):
         """获取错误码对应的说明"""
-        error_codes = {
-            '400': '请求错误',
-            '401': 'API认证无效或过期',
-            '402': '超过访问次数限制',
-            '403': '无访问权限',
-            '404': '查询的数据不存在',
-            '500': '服务器内部错误',
-            '204': '请求成功，但无数据返回'
-        }
-        return error_codes.get(str(code), f'未知错误(代码:{code})')
+        return _QWEATHER_ERROR_MESSAGES.get(str(code), f'未知错误(代码:{code})')
 
     def _get_qweather_air_quality(self, location, logger=None):
         """调用新版空气质量接口，返回本地标准 AQI 与 PM2.5。"""
@@ -396,9 +396,9 @@ class WeatherService:
         except requests.exceptions.ConnectionError:
             logger.debug("空气质量 v1 网络连接失败")
         except requests.exceptions.RequestException as air_error:
-            logger.debug("空气质量 v1 请求失败: %s", air_error)
+            logger.debug("空气质量 v1 请求失败: %s", type(air_error).__name__)
         except Exception as air_error:
-            logger.debug("空气质量 v1 解析失败: %s", air_error)
+            logger.debug("空气质量 v1 解析失败: %s", type(air_error).__name__)
         return {}
     
     def _get_openmeteo_weather(self, city="都昌"):
@@ -408,7 +408,7 @@ class WeatherService:
             location = self._get_location(city)
             parsed = self._parse_lon_lat(location)
             if not parsed:
-                logger.info("Open-Meteo兜底跳过：location不是经纬度格式: %s", str(location)[:32])
+                logger.info("Open-Meteo兜底跳过：地点格式无效")
                 return None
             lon, lat = parsed
             
@@ -489,7 +489,7 @@ class WeatherService:
                 logger.info("Open-Meteo API调用成功")
                 return result
         except Exception as e:
-            logger.warning("Open-Meteo API调用失败: %s", e)
+            logger.warning("Open-Meteo API调用失败: %s", type(e).__name__)
         return None
 
     def _temperature_range_confidence(self, sample_count):
@@ -556,7 +556,7 @@ class WeatherService:
             temps = [item.get('temp') for item in hourly if isinstance(item, dict)]
             return self._derive_temperature_range(temps)
         except Exception as exc:
-            logger.debug("获取和风 hourly 高低温失败: %s", exc)
+            logger.debug("获取和风 hourly 高低温失败: %s", type(exc).__name__)
             return None, None, 'none'
 
     def _get_openmeteo_hourly_extremes(self, lon, lat):
@@ -594,7 +594,7 @@ class WeatherService:
             selected = today_temps if len(today_temps) >= 4 else temps
             return self._derive_temperature_range(selected)
         except Exception as exc:
-            logger.debug("获取 Open-Meteo hourly 高低温失败: %s", exc)
+            logger.debug("获取 Open-Meteo hourly 高低温失败: %s", type(exc).__name__)
             return None, None, 'none'
 
     def _resolve_qweather_current_temperature_range(self, location):
@@ -609,6 +609,7 @@ class WeatherService:
 
     def _request_qweather_daily(self, location, purpose):
         """三种用途共用一次签名、额度预占与请求。各入口自行判断字段完整性。"""
+        logger = logging.getLogger(__name__)
         budget, timing = {
             'current_range': ('weather_7d_current_range', 'qweather_daily_for_now'),
             'forecast_only': ('weather_7d_forecast', 'qweather_forecast_only'),
@@ -616,6 +617,7 @@ class WeatherService:
         }[purpose]
         headers = self._qweather_headers()
         if not reserve_qweather_request(budget):
+            logger.warning("%s 未获得和风请求额度", timing)
             return None, {'error': 'qweather_budget_exhausted'}
 
         start_ts = time.perf_counter()
@@ -626,16 +628,21 @@ class WeatherService:
         if response.status_code != 200:
             if response.status_code == 401:
                 invalidate_qweather_token()
+            logger.warning("%s HTTP 状态码 %s", timing, response.status_code)
             return None, {'error': f'http_{response.status_code}'}
         try:
             payload = response.json()
-        except Exception:
+        except Exception as exc:
+            logger.warning("%s JSON 解析失败 (%s)", timing, type(exc).__name__)
             # 解码器也可能抛出递归深度异常，严格预报统一报告原有错误码。
             return None, {'error': 'invalid_json'}
         code = payload.get('code')
         if code != '200':
             if str(code) == '401':
                 invalidate_qweather_token()
+            # 对外元数据保留历史错误码。日志只使用已知分类，避免打印供应商原值。
+            error_kind = _QWEATHER_ERROR_MESSAGES.get(str(code), '未知供应商错误')
+            logger.warning("%s 和风响应错误 (%s)", timing, error_kind)
             return None, {
                 'error': f'qweather_{code or "unknown"}',
                 'error_message': self._get_error_message(code or 'unknown'),
@@ -661,7 +668,7 @@ class WeatherService:
                 return None, None
             return round(tmax, 1), round(tmin, 1)
         except Exception as exc:
-            logger.debug("获取当日高低温失败（将回退估算）: %s", exc)
+            logger.debug("获取当日高低温失败（将回退估算）: %s", type(exc).__name__)
             return None, None
 
     def get_qweather_daily_forecast(self, city="都昌", days=7):
@@ -685,7 +692,6 @@ class WeatherService:
             payload, error = self._request_qweather_daily(location, 'forecast_only')
             if error:
                 meta.update(error)
-                logger.warning("和风独立预报获取失败: %s", error['error'])
                 return {'success': False, 'daily': [], 'meta': meta}
 
             daily = [
@@ -701,12 +707,12 @@ class WeatherService:
             data_complete = len(daily) == days and all(is_qweather_forecast_day(day) for day in daily)
             if not data_complete:
                 meta['error'] = 'qweather_data_incomplete'
-                logger.warning("和风-only预报关键字段不完整，整组数据不进入缓存: city=%s count=%s", city, len(daily))
+                logger.warning("和风-only预报关键字段不完整，整组数据不进入缓存: count=%s", len(daily))
                 return {'success': False, 'daily': [], 'meta': meta}
             return {'success': True, 'daily': daily, 'meta': meta}
         except QWeatherAuthError as auth_error:
             meta['error'] = str(auth_error)
-            logger.warning("和风-only预报认证失败: %s", auth_error)
+            logger.warning("和风-only预报认证失败: %s", type(auth_error).__name__)
         except requests.exceptions.Timeout:
             meta['error'] = 'timeout'
             logger.warning("和风-only预报请求超时")
@@ -715,10 +721,10 @@ class WeatherService:
             logger.warning("和风-only预报网络连接失败")
         except requests.exceptions.RequestException as exc:
             meta['error'] = 'request_exception'
-            logger.warning("和风-only预报请求异常: %s", exc)
+            logger.warning("和风-only预报请求异常: %s", type(exc).__name__)
         except Exception as exc:
             meta['error'] = 'exception'
-            logger.exception("和风-only预报调用失败: %s", exc)
+            logger.error("和风-only预报调用失败: %s", type(exc).__name__)
         return {'success': False, 'daily': [], 'meta': meta}
 
     def _get_openmeteo_forecast(self, city="都昌", days=7):
@@ -728,7 +734,7 @@ class WeatherService:
             location = self._get_location(city)
             parsed = self._parse_lon_lat(location)
             if not parsed:
-                logger.info("Open-Meteo逐日预报跳过：location不是经纬度格式: %s", str(location)[:32])
+                logger.info("Open-Meteo逐日预报跳过：地点格式无效")
                 return []
             lon, lat = parsed
 
@@ -751,7 +757,7 @@ class WeatherService:
 
             return normalize_openmeteo_days(response.json().get('daily') or {}, days)
         except Exception as exc:
-            logger.warning("Open-Meteo逐日预报调用失败: %s", exc)
+            logger.warning("Open-Meteo逐日预报调用失败: %s", type(exc).__name__)
             return []
 
     def get_short_term_nowcast(self, city="都昌", hours=6):
@@ -853,7 +859,7 @@ class WeatherService:
                 'replay': replay_meta
             }
         except Exception as exc:
-            logger.warning("Open-Meteo短临时间轴调用失败: %s", exc)
+            logger.warning("Open-Meteo短临时间轴调用失败: %s", type(exc).__name__)
             return {
                 'available': False,
                 'source': 'Open-Meteo',
@@ -893,26 +899,25 @@ class WeatherService:
                 location = self._get_location(city)
 
                 data, error = self._request_qweather_daily(location, 'ensemble')
-                if error:
-                    logger.warning("和风预报获取失败: %s", error['error'])
-                elif 'daily' in data:
-                    qweather_forecast = [
-                        normalize_qweather_day(day)
-                        for day in data['daily'][:days]
-                    ]
-                    logger.info("成功获取%s的和风%s天预报数据", city, len(qweather_forecast))
-                else:
-                    logger.warning("和风预报缺少逐日数据")
+                if error is None:
+                    if 'daily' in data:
+                        qweather_forecast = [
+                            normalize_qweather_day(day)
+                            for day in data['daily'][:days]
+                        ]
+                        logger.info("成功获取和风逐日预报: count=%s", len(qweather_forecast))
+                    else:
+                        logger.warning("和风预报缺少逐日数据")
             except QWeatherAuthError as auth_error:
-                logger.warning("和风预报认证失败: %s", auth_error)
+                logger.warning("和风预报认证失败: %s", type(auth_error).__name__)
             except requests.exceptions.Timeout:
                 logger.warning("和风预报请求超时")
             except requests.exceptions.ConnectionError:
                 logger.warning("和风预报网络连接失败")
             except requests.exceptions.RequestException as e:
-                logger.warning("和风预报请求异常: %s", e)
+                logger.warning("和风预报请求异常: %s", type(e).__name__)
             except Exception as e:
-                logger.exception("和风预报调用失败: %s", e)
+                logger.error("和风预报调用失败: %s", type(e).__name__)
         else:
             logger.info("未配置和风预报Key，跳过和风源")
 
@@ -924,8 +929,8 @@ class WeatherService:
         merged = merge_daily_forecasts(qweather_forecast, openmeteo_forecast, days=days)
         if merged:
             logger.info(
-                "多模型融合预报成功: city=%s days=%s qweather=%s openmeteo=%s",
-                city, len(merged), len(qweather_forecast), len(openmeteo_forecast)
+                "多模型融合预报成功: days=%s qweather=%s openmeteo=%s",
+                len(merged), len(qweather_forecast), len(openmeteo_forecast)
             )
             return merged
 

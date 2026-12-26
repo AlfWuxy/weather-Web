@@ -19,7 +19,7 @@ def validate_risk_weather(weather_data, context):
         return None
     source = weather_source_label(weather_data)
     is_mock = weather_data.get('is_mock') if isinstance(weather_data, dict) else None
-    logger.warning("%s rejected non-QWeather weather data: source=%s is_mock=%s", context, source, is_mock)
+    logger.warning("%s rejected non-QWeather weather data", context)
     return jsonify({
         'success': False,
         'error': 'weather_unavailable',

@@ -220,14 +220,9 @@ def _dashboard_metric_cards(user_id):
 
 def _dashboard_forecast_days(location, start_date, current_weather=None):
     """首页 7 日预测只使用和风实时预报，失败时不展示演示风险。"""
-    qweather_days, _, meta = get_qweather_forecast_with_cache(location, days=7)
+    qweather_days, _from_cache, _meta = get_qweather_forecast_with_cache(location, days=7)
     if len(qweather_days or []) < 7:
-        logger.warning(
-            "首页和风7日预报不可用: location=%s meta=%s count=%s",
-            location,
-            meta,
-            len(qweather_days or []),
-        )
+        logger.warning("首页和风7日预报不可用: count=%s", len(qweather_days or []))
         return []
 
     health_forecasts = []
@@ -238,7 +233,7 @@ def _dashboard_forecast_days(location, start_date, current_weather=None):
             context=forecast_weather_context(current_weather),
         )
     except Exception as exc:
-        logger.warning("首页7日健康预测生成失败，仅展示和风天气: %s", exc)
+        logger.warning("首页7日健康预测生成失败，仅展示和风天气: %s", type(exc).__name__)
     return build_forecast_cards(qweather_days, health_forecasts, start_date)
 
 
@@ -268,7 +263,7 @@ def user_dashboard(force_elder=False):
         try:
             extreme_result = identify_extreme_weather(weather_data)
         except Exception as exc:
-            logger.warning("极端天气识别失败，已跳过: %s", exc)
+            logger.warning("极端天气识别失败，已跳过: %s", type(exc).__name__)
             extreme_result = {'is_extreme': False, 'conditions': []}
 
     weather = WeatherData.query.filter_by(

@@ -106,7 +106,7 @@ def get_location_options():
         communities = Community.query.with_entities(Community.name).all()
         options.update([c[0] for c in communities if c and c[0]])
     except Exception as exc:
-        logger.warning("Failed to load community locations: %s", exc)
+        logger.warning("Failed to load community locations: %s", type(exc).__name__)
     options = {opt.strip() for opt in options if opt and isinstance(opt, str)}
     default_city = current_app.config.get('DEFAULT_CITY', DEFAULT_CITY_LABEL) or DEFAULT_CITY_LABEL
     options.update({default_city, DEFAULT_CITY_LABEL})
@@ -158,7 +158,7 @@ def normalize_location_name(location):
         if Community.query.filter_by(name=location).first():
             return location
     except Exception as exc:
-        logger.warning("Failed to validate community location: %s", exc)
+        logger.warning("Failed to validate community location: %s", type(exc).__name__)
     return default_city
 
 
@@ -190,7 +190,7 @@ def ensure_user_location_valid():
                 if should_commit:
                     db.session.commit()
             except Exception as exc:
-                logger.warning("更新用户定位失败: %s", exc)
+                logger.warning("更新用户定位失败: %s", type(exc).__name__)
                 db.session.rollback()
                 # 不抛出异常，允许继续使用 normalized 值
     return normalized
@@ -248,7 +248,7 @@ def get_weather_with_cache(location, ttl_minutes=None):
             raise RuntimeError("Weather fetcher not configured")
         weather_data = weather_service.get_current_weather(location)
     except Exception as exc:
-        logger.warning("获取天气失败，实况暂不可用: %s", exc)
+        logger.warning("获取天气失败，实况暂不可用: %s", type(exc).__name__)
         weather_data = None
     weather_data = current_observation(weather_data)
     if weather_data is None:
@@ -292,7 +292,7 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
             raise RuntimeError("Weather fetcher not configured")
         forecast_data = weather_service.get_weather_forecast(location, days=days)
     except Exception as exc:
-        logger.warning("获取天气预报失败，使用兜底数据: %s", exc)
+        logger.warning("获取天气预报失败，使用兜底数据: %s", type(exc).__name__)
         forecast_data = []
     if not _valid_forecast_list(forecast_data):
         forecast_data = []
@@ -370,7 +370,7 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
         else:
             forecast_data = result or []
     except Exception as exc:
-        logger.warning("获取和风-only预报失败: %s", exc)
+        logger.warning("获取和风-only预报失败: %s", type(exc).__name__)
         return [], False, {'source': 'QWeather', 'error': 'fetch_failed'}
 
     if not _valid_qweather_only_forecast(

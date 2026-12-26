@@ -64,11 +64,11 @@ def sync_weather_cache(locations=None, update_daily=True, *, app=None):
             try:
                 weather_data = current_observation(weather_service.get_current_weather(location))
             except Exception as exc:
-                logger.exception("Weather sync failed for %s: %s", location, exc)
+                logger.error("Weather sync failed: %s", type(exc).__name__)
                 db.session.rollback()
                 continue
             if weather_data is None:
-                logger.warning("No weather data returned for %s", location)
+                logger.warning("No weather data returned")
                 continue
             try:
                 if not WeatherCacheEntry(location).stage(db.session.connection(), weather_data, fetched_at):
@@ -78,7 +78,7 @@ def sync_weather_cache(locations=None, update_daily=True, *, app=None):
                     write_daily_observation(location, target_date, weather_data)
                 db.session.commit()
             except Exception as exc:
-                logger.exception("Weather cache upsert failed for %s: %s", location, exc)
+                logger.error("Weather cache upsert failed: %s", type(exc).__name__)
                 db.session.rollback()
                 continue
             updated += 1

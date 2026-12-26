@@ -128,7 +128,7 @@ def _get_cached_warnings(location_code):
                 if _valid_warning_list(parsed):
                     return parsed
         except Exception as exc:
-            logger.warning("和风预警 Redis 缓存读取失败: %s", exc)
+            logger.warning("和风预警 Redis 缓存读取失败: %s", type(exc).__name__)
 
     cache = _local_warning_cache()
     return cache.get(cache_key) if cache is not None else _CACHE_MISS
@@ -149,7 +149,7 @@ def _set_cached_warnings(location_code, warnings):
         try:
             client.setex(cache_key, ttl_seconds, payload)
         except Exception as exc:
-            logger.warning("和风预警 Redis 缓存写入失败: %s", exc)
+            logger.warning("和风预警 Redis 缓存写入失败: %s", type(exc).__name__)
 
     cache = _local_warning_cache()
     if cache is not None:
@@ -210,7 +210,7 @@ def get_qweather_warnings(location_code: str) -> List[Dict[str, Any]]:
     try:
         headers = get_qweather_request_headers(api_base=api_base)
     except QWeatherAuthError as exc:
-        logger.warning("QWeather warning auth failed: %s", exc)
+        logger.warning("QWeather warning auth failed: %s", type(exc).__name__)
         return []
 
     if not reserve_qweather_request("warning_now"):
@@ -224,11 +224,11 @@ def get_qweather_warnings(location_code: str) -> List[Dict[str, Any]]:
         if resp.status_code != 200:
             if resp.status_code == 401:
                 invalidate_qweather_token()
-            logger.info("QWeather warning http=%s for location=%s", resp.status_code, location_code)
+            logger.info("QWeather warning http=%s", resp.status_code)
             return []
         payload = resp.json()
     except Exception as exc:
-        logger.info("QWeather warning fetch failed for %s: %s", location_code, exc)
+        logger.info("QWeather warning fetch failed: %s", type(exc).__name__)
         return []
 
     try:
@@ -239,8 +239,8 @@ def get_qweather_warnings(location_code: str) -> List[Dict[str, Any]]:
         raw_list = _provider_warning_items(payload)
         if raw_list is None:
             return []
-    except (AttributeError, TypeError, ValueError):
-        logger.debug("预警数据解析异常", exc_info=True)
+    except (AttributeError, TypeError, ValueError) as exc:
+        logger.debug("预警数据解析异常: %s", type(exc).__name__)
         return []
 
     normalized: List[Dict[str, Any]] = []
