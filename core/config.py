@@ -61,6 +61,11 @@ def validate_production_config():
 
     生产环境缺少必需配置时会抛出 RuntimeError。
     """
+    _validate_config_and_resolve_database_uri()
+
+
+def _validate_config_and_resolve_database_uri():
+    """通过配置校验后，返回已经检查过目录的数据库 URI。"""
     errors = []
     debug_value = parse_bool(os.getenv('DEBUG'), default=False)
     secret_key_env = (os.getenv('SECRET_KEY') or '').strip()
@@ -111,6 +116,7 @@ def validate_production_config():
             "\n".join(f"  - {err}" for err in errors) +
             "\n\n请参考 .env.example 文件配置环境变量。"
         )
+    return database_uri
 
 
 def _configure_sentry(app, logger):
@@ -183,11 +189,13 @@ def configure_app(app, logger):
     redis_url = _normalized_env_value('REDIS_URL', '')
     weather_cache_redis_url = _normalized_env_value('WEATHER_CACHE_REDIS_URL', redis_url)
 
-    validate_production_config()
-
-    database_uri = resolve_database_uri()
+    database_uri = _validate_config_and_resolve_database_uri()
     app.config['SQLALCHEMY_DATABASE_URI'] = database_uri
-    app.config['SQLALCHEMY_ENGINE_OPTIONS'] = resolve_engine_options(database_uri)
+    engine_options = resolve_engine_options(database_uri)
+    if engine_options:
+        app.config['SQLALCHEMY_ENGINE_OPTIONS'] = engine_options
+    else:
+        app.config.pop('SQLALCHEMY_ENGINE_OPTIONS', None)
 
     app.config['DEBUG'] = bool(debug_value)
 
@@ -391,16 +399,6 @@ def configure_app(app, logger):
     )
 
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-
-    if not app.config.get('SQLALCHEMY_DATABASE_URI', '').startswith('sqlite'):
-        app.config.setdefault('SQLALCHEMY_ENGINE_OPTIONS', {
-            'pool_pre_ping': True,
-            'pool_size': 10,
-            'pool_recycle': 3600,
-            'max_overflow': 20
-        })
-    else:
-        app.config.pop('SQLALCHEMY_ENGINE_OPTIONS', None)
 
     if qweather_auth_mode == 'disabled':
         logger.warning("QWeather 已禁用，天气API将使用 Open-Meteo 或规则兜底。")
