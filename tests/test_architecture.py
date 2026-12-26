@@ -174,6 +174,7 @@ NUMERIC_IMPORTS = {
     'dataclasses': {'dataclass'},
     'datetime': {'date', 'timedelta'},
     'typing': {'TypedDict'},
+    'utils.parsers': {'parse_finite_number'},
     'numpy': {'array', 'clip', 'count_nonzero', 'dot', 'isfinite', 'mean', 'median', 'std'},
 }
 
@@ -185,7 +186,8 @@ def _calculation_violations(source, dependencies):
                if isinstance(node, ast.Import) for item in node.names}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            if all(item.name in allowed for item in node.names):
+            # 项目工具只放行具名纯函数，整包导入会把其他解析器带过边界。
+            if all(item.name in allowed and item.name != 'utils.parsers' for item in node.names):
                 continue
         elif isinstance(node, ast.ImportFrom):
             members = NUMERIC_IMPORTS.get(node.module)
@@ -214,6 +216,9 @@ def test_numeric_and_weather_rules_do_not_import_runtime_infrastructure(module):
     'from services.community_history import percentile_ranks',
     'from dataclasses import sys',
     'from numpy import genfromtxt as load',
+    'from utils.parsers import parse_float',
+    'import utils.parsers\nutils.parsers.parse_float(1)',
+    'import utils.parsers as inputs\ninputs.parse_float(1)',
     'import numpy as n\nn.savez("data")',
     'open("data")',
     '__import__("flask")',

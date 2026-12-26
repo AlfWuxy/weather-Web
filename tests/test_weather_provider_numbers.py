@@ -1,0 +1,119 @@
+"""离线供应商响应通过实际天气服务解析，核对可选观测与历史回退。"""
+from unittest.mock import Mock
+
+import pytest
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    from services import weather_service
+
+    service = weather_service.WeatherService()
+    service.api_base_url = 'https://weather.invalid/v7'
+    service.canonical_location = '116.2,29.27'
+    service.qweather_key = 'synthetic'
+    response = Mock(status_code=200)
+    monkeypatch.setattr(weather_service.requests, 'get', Mock(return_value=response))
+    monkeypatch.setattr(weather_service, 'reserve_qweather_request', lambda _endpoint: True)
+    monkeypatch.setattr(weather_service, '_record_external_api_timing', lambda *_args: None)
+    return service, response
+
+
+@pytest.mark.parametrize('pressure,wind,feels_like,aqi,pm25,expected', [
+    ('NaN', False, 'inf', True, False, (None, None, 18.5, None, None)),
+    ('0', 0, '0', '0', 0, (0.0, 0.0, 0.0, 0, 0.0)),
+    (10**450, '-inf', True, 501, '-0.5', (None, None, 18.5, None, None)),
+], ids=['invalid-optional', 'zero', 'range-and-overflow'])
+def test_qweather_current_and_air_keep_valid_fields(
+        provider, monkeypatch, pressure, wind, feels_like, aqi, pm25, expected):
+    service, response = provider
+    monkeypatch.setattr(service, '_resolve_qweather_current_temperature_range',
+                        lambda _location: (22, 15, 'daily', 'high'))
+    response.json.side_effect = [
+        {'code': '200', 'now': {'temp': '18.5', 'humidity': '0', 'pressure': pressure,
+                                 'windSpeed': wind, 'feelsLike': feels_like}},
+        {'indexes': [{'code': 'cn-mee', 'aqi': aqi}],
+         'pollutants': [{'code': 'pm2p5', 'concentration': {'value': pm25}}]},
+    ]
+    result = service.get_current_weather('合成地点')
+    assert result['data_source'] == 'QWeather' and result['temperature'] == 18.5
+    assert tuple(result[key] for key in ('pressure', 'wind_speed', 'feels_like', 'aqi', 'pm25')) == expected
+
+
+def test_qweather_optional_daily_fields_use_their_own_defaults(provider):
+    service, response = provider
+    daily = [{'fxDate': '2026-07-10', 'tempMax': '8', 'tempMin': '0', 'humidity': '60',
+              'windSpeedDay': 'inf', 'pop': True},
+             {'fxDate': '2026-07-11', 'tempMax': '8', 'tempMin': '0', 'humidity': '60',
+              'windSpeedDay': '0', 'pop': '0'}]
+    response.json.return_value = {'code': '200', 'daily': daily}
+    result = service.get_qweather_daily_forecast('合成地点', days=2)
+    assert result['success'] is True
+    assert [(row['wind_speed'], row['precip_probability']) for row in result['daily']] == [(3, None), (0, 0)]
+
+
+def test_openmeteo_daily_preserves_temperature_fallback_and_zero(provider):
+    service, response = provider
+    response.json.return_value = {'daily': {
+        'time': ['2026-07-10', '2026-07-11'], 'temperature_2m_max': ['inf', '0'],
+        'temperature_2m_min': [False, '-1.4'], 'precipitation_probability_max': [True, '0'],
+    }}
+    rows = service._get_openmeteo_forecast('合成地点', days=2)
+    assert [(r['temperature_max'], r['temperature_min'], r['temperature_mean'], r['precip_probability'])
+            for r in rows] == [(25, 15, 20, None), (0, -1.4, -0.7, 0)]
+
+
+def test_openmeteo_current_uses_hourly_when_daily_extremes_are_invalid(provider, monkeypatch):
+    service, response = provider
+    response.json.return_value = {'current': {'temperature_2m': 0},
+                                  'daily': {'temperature_2m_max': ['NaN'], 'temperature_2m_min': [False]}}
+    hourly = Mock(return_value=(4, -2, 'medium'))
+    monkeypatch.setattr(service, '_get_openmeteo_hourly_extremes', hourly)
+    result = service._get_openmeteo_weather('合成地点')
+    hourly.assert_called_once_with(116.2, 29.27)
+    assert (result['temperature_max'], result['temperature_min'], result['temperature_range_source']) == (4, -2, 'hourly')
+
+
+def test_openmeteo_nowcast_handles_missing_values_and_uses_rounded_rain_window(provider):
+    service, response = provider
+    response.json.return_value = {'hourly': {
+        'time': ['08:00', '09:00'], 'precipitation_probability': [True, '39.96'],
+        'precipitation': ['NaN', '0'], 'temperature_2m': ['inf', '-2.55'],
+    }}
+    result = service.get_short_term_nowcast(hours=2)
+    assert [(r['precipitation_probability'], r['precipitation_mm'], r['temperature'], r['risk_level'])
+            for r in result['timeline']] == [(0, 0, 0, '低'), (40, 0, -2.5, '低')]
+    assert result['rain_windows'] == [{'start_time': '09:00', 'end_time': '09:00', 'max_probability': 40}]
+
+
+def test_multimodel_mean_ignores_invalid_samples_but_keeps_zero(provider):
+    service, _ = provider
+    qweather = [{'date': '2026-07-10', 'temperature_mean': '0', 'temperature_max': 6, 'temperature_min': -2},
+                {'date': '2026-07-11', 'temperature_mean': True}]
+    openmeteo = [{'date': '2026-07-10', 'temperature_mean': 'inf', 'temperature_max': 'inf', 'temperature_min': 0},
+                 {'date': '2026-07-11', 'temperature_mean': 10**450}]
+    rows = service._merge_multimodel_forecast(qweather, openmeteo)
+    assert rows[0]['model_names'] == ['QWeather']
+    assert rows[0]['data_source'] == 'QWeather'
+    assert [(r['date'], r['model_count'], r['temperature_ensemble_mean'],
+             r['temperature_max'], r['temperature_min']) for r in rows] == [('2026-07-10', 1, 0, 4, -4)]
+
+
+def test_respiratory_risk_excludes_invalid_aqi(provider):
+    service, _ = provider
+    profile = {'chronic_diseases': ['呼吸系统疾病']}
+    assert service.calculate_risk_index({'aqi': 'inf'}, profile)['risk_score'] == 0
+    assert service.calculate_risk_index({'aqi': '101'}, profile)['risk_score'] == 40
+
+
+def test_excluded_member_does_not_supply_weather_or_widen_the_range(provider):
+    service, _ = provider
+    qweather = [{'date': '2026-07-10', 'temperature_mean': False, 'temperature_max': 35,
+                 'temperature_min': 0, 'condition': '晴'}]
+    openmeteo = [{'date': '2026-07-10', 'temperature_mean': 10, 'temperature_max': 12,
+                  'temperature_min': 8, 'condition': '雨'}]
+    day, = service._merge_multimodel_forecast(qweather, openmeteo)
+    assert day['model_count'] == 1
+    assert day['model_names'] == ['Open-Meteo']
+    assert day['data_source'] == 'Open-Meteo'
+    assert (day['temperature_max'], day['temperature_min'], day['condition']) == (12, 8, '雨')

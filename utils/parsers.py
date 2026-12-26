@@ -7,6 +7,7 @@
 import json
 import math
 from datetime import datetime
+from typing import overload
 
 
 def parse_int(value, default=None):
@@ -39,15 +40,23 @@ def parse_float(value, default=None):
         return default
 
 
-def parse_finite_number(value: float | str | None) -> float | None:
-    """解析必填测量值。JSON 布尔量不能充当 0 或 1。"""
+@overload
+def parse_finite_number(value: float | str | None, default: float) -> float: ...
+
+
+@overload
+def parse_finite_number(value: float | str | None, default: float | None = None) -> float | None: ...
+
+
+def parse_finite_number(value: float | str | None, default: float | None = None) -> float | None:
+    """解析有限测量值，失败时保留调用方指定的缺测语义。JSON 布尔量不能充当 0 或 1。"""
     if value is None or isinstance(value, bool):
-        return None
+        return default
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) else None
+        return default
+    return number if math.isfinite(number) else default
 
 
 def parse_bool(value, default=False):

@@ -1,4 +1,6 @@
 """天气条件、预警等级及公开服务兼容入口。"""
+import pytest
+
 from services.weather_alerts import generate_weather_alert, identify_extreme_weather
 
 
@@ -21,3 +23,19 @@ def test_legacy_weather_methods_share_the_rule_functions():
 
     assert WeatherService.identify_extreme_weather is identify_extreme_weather
     assert WeatherService.generate_weather_alert is generate_weather_alert
+
+
+@pytest.mark.parametrize('field,value', [
+    ('temperature', '-inf'), ('humidity', float('inf')), ('wind_speed', 'inf'),
+    ('aqi', float('inf')), ('temperature_min', False), ('temperature_min', 10**450),
+])
+def test_invalid_observations_do_not_trigger_alerts(field, value):
+    weather = {'temperature': '0', 'humidity': '50.5', 'wind_speed': 0,
+               'temperature_max': '22', 'temperature_min': '20', field: value}
+    assert identify_extreme_weather(weather) == {'is_extreme': False, 'conditions': []}
+    assert generate_weather_alert('合成地点', weather) is None
+
+
+def test_usable_zero_still_triggers_large_temperature_range():
+    result = identify_extreme_weather({'temperature_max': '16', 'temperature_min': '0'})
+    assert [item['type'] for item in result['conditions']] == ['温差过大']

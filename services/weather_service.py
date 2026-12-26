@@ -20,7 +20,7 @@ from services.qweather_auth import (
     is_qweather_configured,
 )
 from services.qweather_budget import reserve_qweather_request
-from services.weather_alerts import generate_weather_alert, identify_extreme_weather, parse_weather_number
+from services.weather_alerts import generate_weather_alert, identify_extreme_weather
 from core.time_utils import today_local
 from utils.parsers import parse_finite_number
 
@@ -236,11 +236,11 @@ class WeatherService:
                     'temperature_range_source': 'unavailable',
                     'temperature_range_confidence': 'none',
                     'humidity': humidity_val,
-                    'pressure': parse_weather_number(now.get('pressure')),
+                    'pressure': parse_finite_number(now.get('pressure')),
                     'weather_condition': now.get('text', '晴'),
-                    'wind_speed': parse_weather_number(now.get('windSpeed')),
+                    'wind_speed': parse_finite_number(now.get('windSpeed')),
                     'wind_dir': now.get('windDir', ''),
-                    'feels_like': parse_weather_number(now.get('feelsLike'), temp_val),
+                    'feels_like': parse_finite_number(now.get('feelsLike'), temp_val),
                     'pm25': None,
                     'aqi': None,
                     'location': city,
@@ -364,8 +364,8 @@ class WeatherService:
 
             result = {}
             if local_index:
-                aqi = parse_weather_number(local_index.get('aqi'))
-                if aqi is not None and math.isfinite(aqi) and 0 <= aqi <= 500:
+                aqi = parse_finite_number(local_index.get('aqi'))
+                if aqi is not None and 0 <= aqi <= 500:
                     result['aqi'] = int(round(aqi))
                 category = str(local_index.get('category') or '').strip()
                 if category:
@@ -381,10 +381,10 @@ class WeatherService:
                 None,
             )
             concentration = pm25_item.get('concentration') if pm25_item else None
-            pm25 = parse_weather_number(
+            pm25 = parse_finite_number(
                 concentration.get('value') if isinstance(concentration, dict) else None
             )
-            if pm25 is not None and math.isfinite(pm25) and pm25 >= 0:
+            if pm25 is not None and pm25 >= 0:
                 result['pm25'] = pm25
             return result
         except requests.exceptions.Timeout:
@@ -438,8 +438,8 @@ class WeatherService:
                 daily = data.get('daily', {})
                 tmax_list = daily.get('temperature_2m_max') or []
                 tmin_list = daily.get('temperature_2m_min') or []
-                tmax_daily = parse_weather_number(tmax_list[0]) if tmax_list else None
-                tmin_daily = parse_weather_number(tmin_list[0]) if tmin_list else None
+                tmax_daily = parse_finite_number(tmax_list[0]) if tmax_list else None
+                tmin_daily = parse_finite_number(tmin_list[0]) if tmin_list else None
                 if tmax_daily is not None and tmin_daily is not None:
                     tmax = round(tmax_daily, 1)
                     tmin = round(tmin_daily, 1)
@@ -703,11 +703,11 @@ class WeatherService:
             'condition_night': day.get('textNight', '晴'),
             'humidity': humidity,
             'wind_dir': day.get('windDirDay', ''),
-            'wind_speed': parse_weather_number(day.get('windSpeedDay'), 3.0),
+            'wind_speed': parse_finite_number(day.get('windSpeedDay'), 3.0),
             'uv_index': day.get('uvIndex', ''),
             'sunrise': day.get('sunrise', ''),
             'sunset': day.get('sunset', ''),
-            'precip_probability': parse_weather_number(day.get('pop')),
+            'precip_probability': parse_finite_number(day.get('pop')),
             'data_source': 'QWeather',
             'is_mock': False,
         }
@@ -816,8 +816,8 @@ class WeatherService:
             entries = []
             max_len = min(days, len(dates), len(tmax_list), len(tmin_list))
             for idx in range(max_len):
-                tmax = parse_weather_number(tmax_list[idx], 25.0)
-                tmin = parse_weather_number(tmin_list[idx], 15.0)
+                tmax = parse_finite_number(tmax_list[idx], 25.0)
+                tmin = parse_finite_number(tmin_list[idx], 15.0)
                 entries.append({
                     'date': dates[idx],
                     'temperature_max': tmax,
@@ -831,7 +831,7 @@ class WeatherService:
                     'uv_index': '',
                     'sunrise': '',
                     'sunset': '',
-                    'precip_probability': parse_weather_number(pop_list[idx] if idx < len(pop_list) else None),
+                    'precip_probability': parse_finite_number(pop_list[idx] if idx < len(pop_list) else None),
                     'data_source': 'Open-Meteo',
                     'is_mock': False,
                 })
@@ -859,20 +859,17 @@ class WeatherService:
         merged = []
         for idx, date in enumerate(ordered_dates, start=1):
             row = by_date[date]
-            qw = row.get('qweather')
-            om = row.get('openmeteo')
-
-            model_entries = []
-            model_names = []
-            if qw:
-                model_entries.append(qw.get('temperature_mean'))
-                model_names.append('QWeather')
-            if om:
-                model_entries.append(om.get('temperature_mean'))
-                model_names.append('Open-Meteo')
-            model_means = [parse_weather_number(v) for v in model_entries if parse_weather_number(v) is not None]
-            if not model_means:
+            # 名称、均温、温差和说明都来自同一组有效成员，保持和风优先的顺序。
+            members = []
+            for key, name in (('qweather', 'QWeather'), ('openmeteo', 'Open-Meteo')):
+                entry = row.get(key)
+                value = parse_finite_number(entry.get('temperature_mean')) if entry else None
+                if value is not None:
+                    members.append((name, entry, value))
+            if not members:
                 continue
+            model_names, sources, model_means = zip(*members)
+            primary = sources[0]
 
             ensemble_mean = mean(model_means)
             ensemble_std = pstdev(model_means) if len(model_means) > 1 else 0.0
@@ -881,11 +878,9 @@ class WeatherService:
 
             # 对昼夜温差做平均，以便保留 max/min 兼容字段
             ranges = []
-            for src in (qw, om):
-                if not src:
-                    continue
-                tmax = parse_weather_number(src.get('temperature_max'))
-                tmin = parse_weather_number(src.get('temperature_min'))
+            for src in sources:
+                tmax = parse_finite_number(src.get('temperature_max'))
+                tmin = parse_finite_number(src.get('temperature_min'))
                 if tmax is not None and tmin is not None:
                     ranges.append(max(2.0, tmax - tmin))
             diurnal_range = mean(ranges) if ranges else 8.0
@@ -905,19 +900,19 @@ class WeatherService:
                 'temperature_ensemble_p90': round(p90, 2),
                 'temperature_ensemble_std': round(ensemble_std, 3),
                 'model_count': len(model_means),
-                'model_names': model_names,
+                'model_names': list(model_names),
                 'predictability_score': predictability_score,
                 'predictability_label': predictability_label,
-                'condition': (qw or om or {}).get('condition', '多云'),
-                'condition_night': (qw or om or {}).get('condition_night', '多云'),
-                'humidity': (qw or om or {}).get('humidity'),
-                'wind_dir': (qw or om or {}).get('wind_dir', ''),
-                'wind_speed': (qw or om or {}).get('wind_speed'),
-                'uv_index': (qw or om or {}).get('uv_index', ''),
-                'sunrise': (qw or om or {}).get('sunrise', ''),
-                'sunset': (qw or om or {}).get('sunset', ''),
-                'precip_probability': (qw or om or {}).get('precip_probability'),
-                'data_source': '+'.join(model_names) if len(model_names) > 1 else model_names[0],
+                'condition': primary.get('condition', '多云'),
+                'condition_night': primary.get('condition_night', '多云'),
+                'humidity': primary.get('humidity'),
+                'wind_dir': primary.get('wind_dir', ''),
+                'wind_speed': primary.get('wind_speed'),
+                'uv_index': primary.get('uv_index', ''),
+                'sunrise': primary.get('sunrise', ''),
+                'sunset': primary.get('sunset', ''),
+                'precip_probability': primary.get('precip_probability'),
+                'data_source': '+'.join(model_names),
                 'is_mock': False,
             })
         return merged
@@ -971,12 +966,12 @@ class WeatherService:
             size = min(hours, len(times), len(pops), len(precs), len(temps))
             timeline = []
             for i in range(size):
-                pop = parse_weather_number(pops[i], 0.0) or 0.0
+                pop = parse_finite_number(pops[i]) or 0.0
                 entry = {
                     'time': str(times[i]),
                     'precipitation_probability': round(pop, 1),
-                    'precipitation_mm': round(parse_weather_number(precs[i], 0.0) or 0.0, 2),
-                    'temperature': round(parse_weather_number(temps[i], 0.0) or 0.0, 1),
+                    'precipitation_mm': round(parse_finite_number(precs[i]) or 0.0, 2),
+                    'temperature': round(parse_finite_number(temps[i]) or 0.0, 1),
                     'condition': self._weather_code_to_text(wcodes[i] if i < len(wcodes) else None),
                     'risk_level': '高' if pop >= 70 else '中' if pop >= 40 else '低'
                 }
@@ -987,7 +982,7 @@ class WeatherService:
             rain_windows = []
             current_window = None
             for item in timeline:
-                prob = parse_weather_number(item.get('precipitation_probability'), 0.0) or 0.0
+                prob = item['precipitation_probability']
                 raining = prob >= rain_threshold
                 if raining and current_window is None:
                     current_window = {
@@ -1196,8 +1191,9 @@ class WeatherService:
         
         # 特定疾病与天气的关联
         chronic_diseases = user_health_profile.get('chronic_diseases', [])
+        aqi = parse_finite_number(weather_data.get('aqi'), 0.0)
         for disease in chronic_diseases:
-            if '呼吸' in disease and (parse_weather_number(weather_data.get('aqi'), 0.0) > 100):
+            if '呼吸' in disease and aqi > 100:
                 risk_score += 20
             if '心血管' in disease and abs(weather_data.get('temperature', 20) - 20) > 10:
                 risk_score += 20

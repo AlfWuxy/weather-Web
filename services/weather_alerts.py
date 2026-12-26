@@ -1,11 +1,6 @@
 """极端天气、气象预警等级与对应行动文案。输入为已有观测，无需供应商配置。"""
 
-
-def parse_weather_number(value, default=None):
-    try:
-        return float(value)
-    except Exception:
-        return default
+from utils.parsers import parse_finite_number
 
 
 def identify_extreme_weather(weather_data):
@@ -20,9 +15,9 @@ def identify_extreme_weather(weather_data):
     - 重度污染：AQI>200
     """
     extreme_conditions = []
-    temp_now = parse_weather_number(weather_data.get('temperature'), 0.0)
-    humidity = parse_weather_number(weather_data.get('humidity'), 0.0)
-    wind_speed = parse_weather_number(weather_data.get('wind_speed'), 0.0)
+    temp_now = parse_finite_number(weather_data.get('temperature'), 0.0)
+    humidity = parse_finite_number(weather_data.get('humidity'), 0.0)
+    wind_speed = parse_finite_number(weather_data.get('wind_speed'), 0.0)
 
     # 高温
     if temp_now > 35:
@@ -41,8 +36,8 @@ def identify_extreme_weather(weather_data):
         })
 
     # 温差大（处理 None 值，避免 TypeError）
-    temp_max = parse_weather_number(weather_data.get('temperature_max'))
-    temp_min = parse_weather_number(weather_data.get('temperature_min'))
+    temp_max = parse_finite_number(weather_data.get('temperature_max'))
+    temp_min = parse_finite_number(weather_data.get('temperature_min'))
     temp_range_source = str(weather_data.get('temperature_range_source') or '').strip().lower()
     temp_range_confidence = str(weather_data.get('temperature_range_confidence') or '').strip().lower()
     if temp_max is not None and temp_min is not None:
@@ -82,7 +77,7 @@ def identify_extreme_weather(weather_data):
         })
 
     # 空气污染
-    aqi = parse_weather_number(weather_data.get('aqi'), 0.0)
+    aqi = parse_finite_number(weather_data.get('aqi'), 0.0)
     if aqi > 200:
         extreme_conditions.append({
             'type': '重度空气污染',
