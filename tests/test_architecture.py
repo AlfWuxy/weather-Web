@@ -257,6 +257,7 @@ CALCULATION_DEPENDENCIES = {
     'utils.statistics': set(),
     'core.community_levels': set(),
     'core.weather_values': set(),
+    'services.alert_evaluation': {'services.analysis_statistics'},
     'services.analysis_statistics': {'utils.statistics'},
     'services.community_history': set(),
     'services.daily_weather_forecast': {'core.weather_values'},

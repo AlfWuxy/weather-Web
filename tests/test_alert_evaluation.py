@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.alert_evaluation import VisitBaselines, threshold_quantile
+from services.alert_evaluation import threshold_quantile
+from services.alert_reports import VisitBaselines
 from services.analysis_statistics import brier_score_from_pairs, corr_with_ci, roc_auc_from_pairs, rr_with_ci
 
 

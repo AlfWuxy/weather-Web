@@ -8,7 +8,7 @@ from flask import render_template, request
 from core.auth import admin_page_required
 from core.time_utils import utc_to_local_date
 from services.alert_evaluation import (
-    AlertReport, THRESHOLD_QUANTILES,
+    THRESHOLD_QUANTILES,
     action_from_alert_semantics,
     alert_cap_semantics,
     certainty_to_probability,
@@ -17,6 +17,7 @@ from services.alert_evaluation import (
     likelihood_bucket_from_certainty,
     safe_ratio,
 )
+from services.alert_reports import AlertReport
 from services.analysis_statistics import ProbabilityObservation, brier_score_from_pairs, roc_auc_from_pairs
 from utils.validators import sanitize_input
 
