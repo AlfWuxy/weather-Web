@@ -193,7 +193,7 @@ def _wait_for_redis_cache(client, cache_key, ttl_seconds):
     deadline = _now_ts() + _cache_wait_seconds()
     while _now_ts() < deadline:
         time.sleep(0.12)
-        payload = redis_cache.read_json(client, cache_key, None)
+        payload = redis_cache.read_json(client, cache_key)
         if payload is not None:
             _set_local_cache(cache_key, payload, ttl_seconds)
             return payload
@@ -205,7 +205,12 @@ _FINISH_LEASE = """
 local owner = redis.call('GET', KEYS[1])
 if owner and owner ~= ARGV[1] then return 0 end
 if #KEYS == 1 then return redis.call('DEL', KEYS[1]) end
-local published = redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[2], 'NX')
+local mode = 'NX'
+-- 只有原租约仍有效且损坏原文未变时，才允许替换已有值。
+if owner == ARGV[1] and ARGV[4] and redis.pcall('GET', KEYS[2]) == ARGV[4] then
+    mode = 'XX'
+end
+local published = redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[2], mode)
 if owner then redis.call('DEL', KEYS[1]) end
 return published and 1 or 0
 """
@@ -220,7 +225,7 @@ def get_or_build_community_risk_result(cache_params, builder):
         return local_payload, True
 
     client = redis_cache.get_client()
-    redis_payload = redis_cache.read_json(client, cache_key, None)
+    redis_payload = redis_cache.read_json(client, cache_key)
     if redis_payload is not None:
         _set_local_cache(cache_key, redis_payload, ttl_seconds)
         return redis_payload, True
@@ -243,20 +248,24 @@ def get_or_build_community_risk_result(cache_params, builder):
 
     if client is None:
         payload = builder()
-        _set_local_cache(cache_key, payload, ttl_seconds)
+        if payload is not None:
+            _set_local_cache(cache_key, payload, ttl_seconds)
         return payload, False
 
     completed = False
     try:
         # 先完成的任务可能在首次读取与取得租约之间已经发布。
-        redis_payload = redis_cache.read_json(client, cache_key, None)
+        redis_payload, observed_raw = redis_cache.read_json_with_raw(client, cache_key)
         if redis_payload is not None:
             _set_local_cache(cache_key, redis_payload, ttl_seconds)
             return redis_payload, True
         payload = builder()
+        if payload is None:
+            return None, False
+        expected_raw = (observed_raw,) if observed_raw is not None else ()
         try:
             published = client.eval(_FINISH_LEASE, 2, lock_key, cache_key, token, ttl_seconds,
-                                    json.dumps(payload, ensure_ascii=False))
+                                    json.dumps(payload, ensure_ascii=False), *expected_raw)
             completed = True
         except Exception as exc:
             logger.warning("社区风险共享缓存写入未确认，本次直接返回: %s", exc)

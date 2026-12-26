@@ -14,7 +14,7 @@ from core.security import (
     verify_pair_token,
 )
 from core.time_utils import today_local, utcnow, ensure_utc_aware
-from core.usage import log_usage_event
+from core.usage import log_usage_event, pair_event_references
 from core.weather import get_weather_with_cache, normalize_location_name
 from core.db_models import (
     CoolingResource,
@@ -32,11 +32,19 @@ from services.care_guidance import (
     assess_heat_weather,
     heat_weather_available,
     personal_heat_levels,
+    valid_action_selection,
 )
 from services.heat_action_service import HeatActionService
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
 from utils.validators import sanitize_input
+
+
+DEBRIEF_QUESTIONS = (
+    ('question_1', '今天行动完成度', ('完成', '部分完成', '未完成')),
+    ('question_2', '主要支持来源', ('家人', '邻里', '社区服务', '无')),
+    ('question_3', '是否需要更多支持', ('需要', '不需要', '不确定')),
+)
 
 
 def _short_code_guard_config():
@@ -278,6 +286,7 @@ def _render_action_page(
         confirm_action=confirm_action,
         help_action=help_action,
         debrief_action=debrief_action,
+        debrief_questions=DEBRIEF_QUESTIONS,
         focus_debrief=focus_debrief
     )
 
@@ -439,25 +448,31 @@ def _submitted_pair(token):
 
 
 def handle_action_confirm(token=None):
-    pair, token, failure = _submitted_pair(token)
+    # 绑定核验可能暂记令牌首次使用时间，勾选无效时不应写入。
+    with db.session.no_autoflush:
+        pair, token, failure = _submitted_pair(token)
     if failure is not None:
         return failure
+    actions_done = request.form.getlist('actions_done')
+    if 'actions_done' in request.files or not valid_action_selection(actions_done):
+        db.session.rollback()
+        flash('行动选项无效，请重新输入短码或打开原行动链接。', 'error')
+        return redirect(url_for('public.action_check'))
+    action_count = len(actions_done)
     status_date = today_local()
     status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
         pair, status_date
     )
-    actions_done = request.form.getlist('actions_done')
-    status.actions_done_count = len(actions_done)
+    status.actions_done_count = action_count
     status.confirmed_at = utcnow()
     pair.last_active_at = utcnow()
+    event_refs = pair_event_references(pair, user_id=pair.caregiver_id)
     db.session.commit()
     log_usage_event(
         'checkin_confirmed',
-        user_id=pair.caregiver_id,
-        pair_id=pair.id,
-        member_id=getattr(pair, 'member_id', None),
+        **event_refs,
         source='web',
-        meta={'actions_done_count': len(actions_done)},
+        meta={'actions_done_count': action_count},
     )
     refresh_community_daily(pair.community_code, status_date)
     flash('已记录今日确认。', 'success')
@@ -486,12 +501,11 @@ def handle_action_help(token=None):
     if not status.relay_stage or status.relay_stage == 'none':
         status.relay_stage = 'caregiver'
     pair.last_active_at = utcnow()
+    event_refs = pair_event_references(pair, user_id=pair.caregiver_id)
     db.session.commit()
     log_usage_event(
         'help_flagged',
-        user_id=pair.caregiver_id,
-        pair_id=pair.id,
-        member_id=getattr(pair, 'member_id', None),
+        **event_refs,
         source='web',
         meta={'relay_stage': status.relay_stage},
     )
@@ -510,14 +524,31 @@ def handle_action_help(token=None):
     )
 
 
+def _debrief_answers():
+    answers = {}
+    for name, _, options in DEBRIEF_QUESTIONS:
+        values = request.form.getlist(name)
+        if len(values) > 1 or name in request.files:
+            return None
+        value = values[0] if values else ''
+        if value and value not in options:
+            return None
+        answers[name] = value or None
+    return answers
+
+
 def handle_action_debrief(token=None, focus_debrief=False):
-    pair, token, failure = _submitted_pair(token)
+    # 绑定核验可能暂记首次令牌使用时间；合法答案与其同一事务提交。
+    with db.session.no_autoflush:
+        pair, token, failure = _submitted_pair(token)
     if failure is not None:
         return failure
+    answers = _debrief_answers()
+    if answers is None:
+        db.session.rollback()
+        flash('复盘选项无效，请重新输入短码或打开原行动链接。', 'error')
+        return redirect(url_for('public.action_check'))
     status_date = today_local()
-    q1 = sanitize_input(request.form.get('question_1'), max_length=200)
-    q2 = sanitize_input(request.form.get('question_2'), max_length=200)
-    q3 = sanitize_input(request.form.get('question_3'), max_length=200)
     difficulty = sanitize_input(request.form.get('difficulty'), max_length=500)
     optin = request.form.get('debrief_optin') == '1'
 
@@ -534,19 +565,17 @@ def handle_action_debrief(token=None, focus_debrief=False):
         )
         db.session.add(debrief)
 
-    debrief.question_1 = q1
-    debrief.question_2 = q2
-    debrief.question_3 = q3
+    for name, value in answers.items():
+        setattr(debrief, name, value)
     debrief.difficulty = difficulty
 
     status = _get_or_create_daily_status(pair, status_date, None)
     status.debrief_optin = optin
+    event_refs = pair_event_references(pair, user_id=pair.caregiver_id)
     db.session.commit()
     log_usage_event(
         'feedback_submitted',
-        user_id=pair.caregiver_id,
-        pair_id=pair.id,
-        member_id=getattr(pair, 'member_id', None),
+        **event_refs,
         source='web',
         meta={'optin': bool(optin), 'difficulty_len': len(difficulty or '')},
     )

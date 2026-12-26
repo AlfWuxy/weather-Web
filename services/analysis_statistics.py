@@ -3,6 +3,8 @@ import math
 from collections.abc import Sequence
 from typing import TypedDict
 
+from utils.statistics import pearson_corr as pearson_corr
+
 
 class ProbabilityObservation(TypedDict):
     probability: float
@@ -14,20 +16,6 @@ def brier_score_from_pairs(pairs: Sequence[ProbabilityObservation]) -> float | N
     if not pairs:
         return None
     return sum((row['probability'] - row['observed']) ** 2 for row in pairs) / len(pairs)
-
-
-def pearson_corr(x_values, y_values):
-    """计算皮尔逊相关系数"""
-    if not x_values or not y_values or len(x_values) != len(y_values) or len(x_values) < 2:
-        return None
-    x_mean = sum(x_values) / len(x_values)
-    y_mean = sum(y_values) / len(y_values)
-    num = sum((x - x_mean) * (y - y_mean) for x, y in zip(x_values, y_values))
-    den_x = math.sqrt(sum((x - x_mean) ** 2 for x in x_values))
-    den_y = math.sqrt(sum((y - y_mean) ** 2 for y in y_values))
-    if den_x == 0 or den_y == 0:
-        return None
-    return num / (den_x * den_y)
 
 
 def percentile(values, q, *, leading_zeros=0):

@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Sync minute-level weather cache for all locations."""
 import argparse
-import json
 import logging
 import os
 from pathlib import Path
@@ -12,17 +11,16 @@ if str(ROOT_DIR) not in sys.path:
     # 兼容旧定时任务和手工命令从任意目录直接执行脚本。
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.app import create_app  # noqa: E402
 from core.constants import DEFAULT_CITY_LABEL  # noqa: E402
-from core.db_models import WeatherCache  # noqa: E402
+from core.weather_cache import WeatherCacheEntry  # noqa: E402
+from core.weather_values import current_observation  # noqa: E402
 from core.extensions import db  # noqa: E402
 from core.weather import normalize_location_name  # noqa: E402
 from core.time_utils import today_local, utcnow  # noqa: E402
-from services.pipelines.weather_observation import write_daily_observation  # noqa: E402
+from services.weather_observation import write_daily_observation  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
 
 logger = logging.getLogger(__name__)
-app = create_app(register_blueprints=False)
 
 
 def _dedupe_locations(locations):
@@ -37,24 +35,6 @@ def _dedupe_locations(locations):
         yield normalized
 
 
-def _upsert_cache(location, weather_data, fetched_at):
-    payload = json.dumps(weather_data, ensure_ascii=False)
-    cache = WeatherCache.query.filter_by(location=location).first()
-    if cache:
-        cache.payload = payload
-        cache.fetched_at = fetched_at
-        cache.is_mock = bool(weather_data.get('is_mock'))
-        return cache
-    cache = WeatherCache(
-        location=location,
-        fetched_at=fetched_at,
-        payload=payload,
-        is_mock=bool(weather_data.get('is_mock'))
-    )
-    db.session.add(cache)
-    return cache
-
-
 def _resolve_locations(locations):
     if locations:
         return locations
@@ -65,7 +45,11 @@ def _resolve_locations(locations):
     return [DEFAULT_CITY_LABEL]
 
 
-def sync_weather_cache(locations=None, update_daily=True):
+def sync_weather_cache(locations=None, update_daily=True, *, app=None):
+    if app is None:
+        from core.app import create_app
+
+        app = create_app(register_blueprints=False)
     with app.app_context():
         locations = list(_dedupe_locations(_resolve_locations(locations)))
         if not locations:
@@ -78,21 +62,23 @@ def sync_weather_cache(locations=None, update_daily=True):
 
         for location in locations:
             try:
-                weather_data = weather_service.get_current_weather(location)
+                weather_data = current_observation(weather_service.get_current_weather(location))
             except Exception as exc:
-                logger.exception("Weather sync failed for %s: %s", location, exc)
+                logger.error("Weather sync failed: %s", type(exc).__name__)
                 db.session.rollback()
                 continue
-            if not weather_data:
-                logger.warning("No weather data returned for %s", location)
+            if weather_data is None:
+                logger.warning("No weather data returned")
                 continue
             try:
-                _upsert_cache(location, weather_data, fetched_at)
+                if not WeatherCacheEntry(location).stage(db.session.connection(), weather_data, fetched_at):
+                    db.session.rollback()
+                    continue
                 if update_daily:
                     write_daily_observation(location, target_date, weather_data)
                 db.session.commit()
             except Exception as exc:
-                logger.exception("Weather cache upsert failed for %s: %s", location, exc)
+                logger.error("Weather cache upsert failed: %s", type(exc).__name__)
                 db.session.rollback()
                 continue
             updated += 1

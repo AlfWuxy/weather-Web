@@ -1,42 +1,25 @@
-const { boundToken } = require('../../utils/binding');
-const { api } = require('../../utils/request');
+const { boundPage } = require('../../utils/binding');
 
-Page({
+Page(boundPage({
   data: {
-    pairId: null,
-    loading: false,
-    warnings: [],
-    location: {},
-    weather: {},
+    pairId: null, loading: false, loadError: false, warnings: null, location: {}, weather: {},
   },
 
-  async onLoad(options) {
-    const pairId = options.pair_id ? parseInt(options.pair_id, 10) : null;
-    this.setData({ pairId });
-    if (pairId) {
-      await this.loadAlerts(pairId);
-    }
+  onLoad(options) {
+    this.setData({ pairId: options.pair_id ? parseInt(options.pair_id, 10) : null });
   },
 
-  async loadAlerts(pairId) {
-    const token = boundToken();
-    if (!token) {
-      wx.reLaunch({ url: '/pages/bind-token/index' });
-      return;
-    }
-    this.setData({ loading: true });
-    try {
-      const data = await api({ method: 'GET', path: `/mp/api/v1/alerts?pair_id=${pairId}`, token });
-      this.setData({
-        warnings: data.warnings || [],
-        location: data.location || {},
-        weather: data.weather || {},
-      });
-    } catch (e) {
-      wx.showToast({ title: '加载失败', icon: 'none' });
-    } finally {
-      this.setData({ loading: false });
-    }
+  refresh() {
+    if (this.data.pairId) return this.loadAlerts(this.data.pairId);
+    this.setData({ loadError: true });
   },
-});
 
+  loadAlerts(pairId) {
+    const request = this.beginRequest({ warnings: null, location: {}, weather: {} });
+    if (!request) return;
+    return request.run({ method: 'GET', path: `/mp/api/v1/alerts?pair_id=${pairId}` }, (data) => {
+      if (!data || !Array.isArray(data.warnings)) throw new Error('invalid_alerts');
+      this.setData({ warnings: data.warnings, location: data.location || {}, weather: data.weather || {} });
+    });
+  },
+}));

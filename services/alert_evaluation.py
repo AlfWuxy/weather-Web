@@ -2,9 +2,11 @@
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from core.db_models import MedicalRecord
-from core.time_utils import date_to_utc_end, date_to_utc_start, utc_to_local_date
+from core.db_models import MedicalRecord, WeatherAlert
+from core.extensions import db
+from core.time_utils import date_to_utc_end, date_to_utc_start, today_local, utc_to_local_date
 from services.analysis_statistics import percentile
+from utils.parsers import parse_date
 
 
 THRESHOLD_QUANTILES = (0.75, 0.80, 0.85, 0.90, 0.95)
@@ -250,3 +252,29 @@ def compute_date_overlap(start_a, end_a, start_b, end_b):
     overlap_start = max(start_a, start_b)
     overlap_end = min(end_a, end_b)
     return overlap_start, overlap_end, overlap_start <= overlap_end
+
+
+def load_alert_date_coverage():
+    """分别聚合预警与就诊的 UTC 起止时刻，再按应用时区取本地日期。"""
+    def local_bounds(column):
+        first, last = db.session.query(db.func.min(column), db.func.max(column)).filter(column.isnot(None)).one()
+        return utc_to_local_date(first), utc_to_local_date(last)
+
+    alert_min, alert_max = local_bounds(WeatherAlert.alert_date)
+    record_min, record_max = local_bounds(MedicalRecord.visit_time)
+    start, end, exists = compute_date_overlap(alert_min, alert_max, record_min, record_max)
+    return {
+        'has_overlap': exists, 'overlap_start': start, 'overlap_end': end,
+        'alert_min': alert_min, 'alert_max': alert_max, 'record_min': record_min, 'record_max': record_max,
+    }
+
+
+def resolve_alert_report_window(start_raw, end_raw, latest_alert, *, auto_days, default_days):
+    """无日期输入时定位最近预警；已填写的无效日期沿用手动窗口的缺省值。"""
+    if not start_raw and not end_raw and latest_alert is not None:
+        return latest_alert - timedelta(days=auto_days), latest_alert, True, False
+    end = parse_date(end_raw) or today_local()
+    start = parse_date(start_raw) or end - timedelta(days=default_days)
+    if start > end:
+        return end, start, False, True
+    return start, end, False, False

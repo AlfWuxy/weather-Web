@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
 from datetime import date
+from functools import partial
+
+import pytest
 
 
 def test_community_risk_api_reuses_cached_result(admin_client, monkeypatch):
@@ -308,7 +311,8 @@ def test_expired_lease_can_publish_when_no_worker_has_taken_over(app, isolated_r
         assert get_or_build_community_risk_result(params, lambda: None) == ('slow', True)
 
 
-def test_failed_second_read_cannot_overwrite_previous_result(app, isolated_redis_client, monkeypatch):
+@pytest.mark.parametrize('initial,stored', [(None, '"first"'), ('broken', 'broken')])
+def test_failed_second_read_cannot_overwrite_previous_result(app, isolated_redis_client, monkeypatch, initial, stored):
     from redis.exceptions import TimeoutError
     from services.community_risk_cache import _build_cache_key, get_or_build_community_risk_result
 
@@ -316,6 +320,8 @@ def test_failed_second_read_cannot_overwrite_previous_result(app, isolated_redis
     client = isolated_redis_client
     cache_key = _build_cache_key(params)
     app.extensions['redis_client'] = client
+    if initial is not None:
+        client.setex(cache_key, 60, initial)
     original_get = client.get
     reads = 0
 
@@ -323,15 +329,106 @@ def test_failed_second_read_cannot_overwrite_previous_result(app, isolated_redis
         nonlocal reads
         reads += 1
         if reads == 2:
-            client.setex(cache_key, 60, '"first"')
+            client.setex(cache_key, 60, stored)
             raise TimeoutError('模拟读取超时')
         return original_get(key)
 
     monkeypatch.setattr(client, 'get', read_with_one_timeout)
     with app.app_context():
         assert get_or_build_community_risk_result(params, lambda: 'second') == ('second', False)
-        assert client.get(cache_key) == '"first"'
+        assert client.get(cache_key) == stored
         assert client.get(cache_key + ':lock') is None
+
+
+@pytest.fixture
+def shared_result_cache(app, isolated_redis_client):
+    from services import community_risk_cache as cache
+
+    app.config['COMMUNITY_RISK_CACHE_TTL_SECONDS'] = 120
+    app.extensions['redis_client'] = isolated_redis_client
+    params = {'test': '共享结果'}
+    with app.app_context():
+        yield isolated_redis_client, cache._build_cache_key(params), partial(cache.get_or_build_community_risk_result, params)
+
+
+@pytest.mark.parametrize('raw', ['{', '', 'null'])
+def test_rebuild_replaces_corrupt_value_seen_under_lease(shared_result_cache, monkeypatch, raw):
+    from services.community_risk_cache import clear_local_community_risk_cache
+
+    client, key, get_or_build = shared_result_cache
+    client.set(key, 'first-invalid')
+    acquire = client.set
+
+    def acquire_with_changed_data(*args, **kwargs):
+        acquired = acquire(*args, **kwargs)
+        client.setex(key, 30, raw)
+        return acquired
+
+    monkeypatch.setattr(client, 'set', acquire_with_changed_data)
+    assert get_or_build(lambda: 'repaired') == ('repaired', False)
+    assert client.get(key) == '"repaired"'
+    assert 90 < client.ttl(key) <= 120
+    assert client.get(key + ':lock') is None
+    clear_local_community_risk_cache()
+    assert get_or_build(lambda: pytest.fail('共享结果不应重复计算')) == ('repaired', True)
+
+
+@pytest.mark.parametrize('raw,value', [('{}', {}), ('[]', []), ('false', False), ('0', 0), ('""', '')])
+def test_valid_empty_shared_values_are_hits(shared_result_cache, raw, value):
+    client, key, get_or_build = shared_result_cache
+    client.set(key, raw)
+    result, hit = get_or_build(lambda: pytest.fail('合法空值不应重建'))
+    assert hit and result == value and type(result) is type(value)
+    assert client.get(key) == raw and client.ttl(key) == -1
+
+
+@pytest.mark.parametrize('next_owner', [None, 'other-owner'])
+def test_expired_lease_cannot_repair_existing_data(shared_result_cache, next_owner):
+    client, key, get_or_build = shared_result_cache
+    lock = key + ':lock'
+    client.set(key, 'broken')
+
+    def build_after_expiry():
+        client.pexpire(lock, 0)
+        if next_owner:
+            client.set(lock, next_owner, ex=60)
+        return 'slow'
+
+    assert get_or_build(build_after_expiry) == ('slow', False)
+    assert client.get(key) == 'broken' and client.get(lock) == next_owner
+
+
+@pytest.mark.parametrize('replacement', ['"published"', 'new-invalid'])
+def test_changed_data_survives_corrupt_repair(shared_result_cache, replacement):
+    client, key, get_or_build = shared_result_cache
+    client.set(key, 'broken')
+
+    def build_while_data_changes():
+        client.setex(key, 30, replacement)
+        return 'older'
+
+    assert get_or_build(build_while_data_changes) == ('older', False)
+    assert client.get(key) == replacement and client.get(key + ':lock') is None
+
+
+@pytest.mark.parametrize('initial', [None, 'broken'])
+def test_none_result_leaves_shared_cache_untouched(shared_result_cache, initial):
+    client, key, get_or_build = shared_result_cache
+    if initial is not None:
+        client.set(key, initial)
+    assert get_or_build(lambda: None) == (None, False)
+    assert client.get(key) == initial and client.get(key + ':lock') is None
+
+
+def test_none_result_does_not_evict_local_data(app, monkeypatch):
+    from services import community_risk_cache as cache
+
+    app.extensions['redis_client'] = None
+    monkeypatch.setattr(cache, '_LOCAL_CACHE_MAX_ITEMS', 1)
+    with app.app_context():
+        assert cache.get_or_build_community_risk_result({'key': 1}, lambda: 'ok') == ('ok', False)
+        assert cache.get_or_build_community_risk_result({'key': 2}, lambda: None) == (None, False)
+        assert cache.get_or_build_community_risk_result({'key': 1}, lambda: 'again') == ('ok', True)
 
 
 def test_factory_applies_deployment_cache_settings(monkeypatch):

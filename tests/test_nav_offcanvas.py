@@ -258,8 +258,28 @@ def test_login_required_message_is_warning(client):
     assert 'alert-warning' in body
 
 
-def test_more_menu_escape_only_restores_focus_when_open(client):
+def test_more_menu_uses_shared_navigation_script(client, db_session):
+    _set_logged_in_user(client, db_session, username='menu_user', role='user')
     body = client.get('/').get_data(as_text=True)
 
-    assert "event.key === 'Escape' && menuRoot.classList.contains('is-open')" in body
-    assert 'trigger.focus();' in body
+    assert 'aria-controls="appMegaMenu"' in body
+    assert 'id="appMegaMenu"' in body
+    assert 'class="navbar-toggler-icon"' in body
+    assert body.count('/static/js/navigation.js') == 1
+    assert client.get('/static/js/navigation.js').status_code == 200
+
+
+@pytest.mark.parametrize(('role', 'enabled', 'shown'), [
+    ('user', True, True), ('guest', True, False), ('user', False, False),
+])
+def test_large_text_switches_follow_profile_access(client, db_session, monkeypatch, role, enabled, shown):
+    monkeypatch.setitem(client.application.config, 'FEATURE_ELDER_MODE', enabled)
+    _set_logged_in_user(client, db_session, username='text_size', role=role)
+    response = client.get('/')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+
+    assert body.count('data-elder-mode') == (2 if shown else 0)
+    for name in ('elderModeDesktop', 'elderModeToggle'):
+        assert body.count(f'id="{name}"') == int(shown)
+        assert body.count(f'for="{name}"') == int(shown)

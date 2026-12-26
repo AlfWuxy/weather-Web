@@ -8,6 +8,7 @@ select = ["E9", "F821", "F822", "F823", "B006", "F401"]
 [tool.mypy]
 python_version = "3.12"
 files = [
+    "core/weather_values.py",
     "services/alert_evaluation.py",
     "services/analysis_statistics.py",
     "services/care_activity.py",
@@ -15,11 +16,14 @@ files = [
     "services/community_history.py",
     "services/community_ranking.py",
     "services/community_risk_inputs.py",
+    "services/daily_weather_forecast.py",
     "services/exposure_analysis.py",
     "services/forecast_summary.py",
     "services/heat_risk_grid.py",
+    "services/precipitation_nowcast.py",
     "services/weather_alerts.py",
     "utils/parsers.py",
+    "utils/statistics.py",
 ]
 follow_imports = "skip"
 check_untyped_defs = true

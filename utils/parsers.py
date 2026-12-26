@@ -3,11 +3,11 @@
 数据解析工具 - 从 app.py 和 services 提取
 
 统一的解析函数，消除重复代码。
-所有函数保持原有行为不变。
 """
 import json
 import math
 from datetime import datetime
+from typing import overload
 
 
 def parse_int(value, default=None):
@@ -40,15 +40,23 @@ def parse_float(value, default=None):
         return default
 
 
-def parse_finite_number(value: float | str | None) -> float | None:
-    """解析必填测量值。JSON 布尔量不能充当 0 或 1。"""
+@overload
+def parse_finite_number(value: float | str | None, default: float) -> float: ...
+
+
+@overload
+def parse_finite_number(value: float | str | None, default: float | None = None) -> float | None: ...
+
+
+def parse_finite_number(value: float | str | None, default: float | None = None) -> float | None:
+    """解析有限测量值，失败时保留调用方指定的缺测语义。JSON 布尔量不能充当 0 或 1。"""
     if value is None or isinstance(value, bool):
-        return None
+        return default
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) else None
+        return default
+    return number if math.isfinite(number) else default
 
 
 def parse_bool(value, default=False):
@@ -166,16 +174,15 @@ def get_age_group_name(age):
     return names[group] if 0 <= group < len(names) else '未知'
 
 
-def safe_json_loads(value, default=None):
-    """安全解析JSON"""
-    if default is None:
-        default = {}
-    if not value:
-        return default
+_DEFAULT_JSON_OBJECT = object()
+
+
+def safe_json_loads(value, default=_DEFAULT_JSON_OBJECT):
+    """省略默认值时沿用空字典。显式传入 None 可区分解析失败与合法空集合。"""
     try:
         return json.loads(value)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return default
+    except (TypeError, ValueError, RecursionError):
+        return {} if default is _DEFAULT_JSON_OBJECT else default
 
 
 def compact_dict(data):

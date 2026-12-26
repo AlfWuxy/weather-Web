@@ -492,35 +492,16 @@
 </script>
 {% endif %}
 {% if amap_key %}
-<script src="https://webapi.amap.com/maps?v=2.0&key={{ amap_key|urlencode }}&plugin=AMap.Scale,AMap.ToolBar"></script>
+<script id="community-map-sdk" async src="https://webapi.amap.com/maps?v=2.0&key={{ amap_key|urlencode }}&plugin=AMap.Scale,AMap.ToolBar"></script>
 {% endif %}
+<script src="{{ url_for('static', filename='js/community-risk-map.js') }}"></script>
 <script>
 const communities = {{ communities|tojson|safe }};
 const communityCoords = {{ community_coords|tojson|safe }};
 
-let map = null;
-if (typeof AMap !== 'undefined') {
-    map = new AMap.Map('map', {
-        zoom: 12,
-        center: [116.2, 29.27],
-        mapStyle: 'amap://styles/normal',
-        viewMode: '2D'
-    });
-
-    AMap.plugin(['AMap.Scale', 'AMap.ToolBar'], function() {
-        map.addControl(new AMap.Scale());
-        map.addControl(new AMap.ToolBar());
-    });
-} else {
-    const mapContainer = document.getElementById('map');
-    if (mapContainer) {
-        mapContainer.innerHTML = '<div class="h-100 d-flex align-items-center justify-content-center text-center text-muted p-4"><div><i class="bi bi-map fs-2 d-block mb-2"></i>地图密钥未配置，风险表格与指标仍可正常查看。</div></div>';
-    }
-}
-
-let riskOverlays = [];
+let riskMap = null;
 let riskRows = [];
-let riskCoords = {};
+let latestRiskRequest = 0;
 let riskLevelChart = null;
 let vulnScatterChart = null;
 
@@ -585,84 +566,6 @@ function clearElement(element) {
     while (element && element.firstChild) {
         element.removeChild(element.firstChild);
     }
-}
-
-function haversineDistanceMeters(coordA, coordB) {
-    if (!coordA || !coordB) return null;
-    const lon1 = toNumber(coordA[0], null);
-    const lat1 = toNumber(coordA[1], null);
-    const lon2 = toNumber(coordB[0], null);
-    const lat2 = toNumber(coordB[1], null);
-    if (lon1 === null || lat1 === null || lon2 === null || lat2 === null) {
-        return null;
-    }
-    const toRad = (deg) => deg * Math.PI / 180;
-    const dLat = toRad(lat2 - lat1);
-    const dLon = toRad(lon2 - lon1);
-    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
-        + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2))
-        * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return 6371000 * c;
-}
-
-function computeCircleRadii(candidates) {
-    // 目标：每个村庄尽量覆盖更大范围，同时严格避免重叠
-    // 1) 先按风险/人口给目标半径
-    // 2) 再受“最近邻间距的一半”约束
-    // 3) 最后做迭代缩放，消除数值误差导致的重叠
-    const count = candidates.length;
-    const radii = new Array(count).fill(0);
-    if (!count) {
-        return radii;
-    }
-
-    const safetyGap = 26; // 米，圈与圈留出最小安全间隙
-    const absoluteMax = 2200; // 米，防止圈过大影响可读性
-    const absoluteMin = 35; // 米，保证可见
-
-    for (let i = 0; i < count; i += 1) {
-        const row = candidates[i].row || {};
-        const risk = toNumber(row.risk_index, 55) || 55;
-        const population = Math.max(0, toNumber(row.population, 0) || 0);
-
-        // 风险和人口越大，目标覆盖半径越大（但后续会被无重叠约束裁剪）
-        const target = 360 + Math.min(980, risk * 7.0) + Math.min(520, Math.sqrt(population) * 3.4);
-
-        let nearest = null;
-        for (let j = 0; j < count; j += 1) {
-            if (i === j) continue;
-            const d = haversineDistanceMeters(candidates[i].coords, candidates[j].coords);
-            if (d === null) continue;
-            if (nearest === null || d < nearest) {
-                nearest = d;
-            }
-        }
-        const noOverlapCap = nearest === null ? absoluteMax : Math.max(0, nearest / 2 - safetyGap);
-        radii[i] = Math.max(absoluteMin, Math.min(target, noOverlapCap, absoluteMax));
-    }
-
-    // 迭代校正：成对检查，一旦发现重叠就等比例收缩双方
-    for (let iter = 0; iter < 8; iter += 1) {
-        let changed = false;
-        for (let i = 0; i < count; i += 1) {
-            for (let j = i + 1; j < count; j += 1) {
-                const d = haversineDistanceMeters(candidates[i].coords, candidates[j].coords);
-                if (d === null || d <= 0) continue;
-                const limit = Math.max(0, d - safetyGap);
-                const sum = radii[i] + radii[j];
-                if (sum > limit) {
-                    const scale = limit / sum;
-                    radii[i] = Math.max(absoluteMin, radii[i] * scale);
-                    radii[j] = Math.max(absoluteMin, radii[j] * scale);
-                    changed = true;
-                }
-            }
-        }
-        if (!changed) break;
-    }
-
-    return radii;
 }
 
 function getCoordForCommunity(name, row) {
@@ -839,113 +742,26 @@ function buildInfoWindowHtml(row, style) {
     ].join('');
 }
 
-function clearRiskOverlays() {
-    if (!map) {
-        riskOverlays = [];
-        riskCoords = {};
-        return;
-    }
-    riskOverlays.forEach(item => {
-        if (item.circle) {
-            map.remove(item.circle);
-        }
-        if (item.marker) {
-            map.remove(item.marker);
-        }
-    });
-    riskOverlays = [];
-    riskCoords = {};
-}
+function describeRiskMapPoint(row, layerKey) {
+    const coords = getCoordForCommunity(row.community, row);
+    if (!row.community || !coords || !coords.every(Number.isFinite)) return null;
 
-function addRiskOverlays(rankings, layerKey) {
-    clearRiskOverlays();
-    if (!map || typeof AMap === 'undefined') {
-        return;
-    }
-
-    const candidates = [];
-    rankings.forEach(row => {
-        const coords = getCoordForCommunity(row.community, row);
-        if (!coords || coords.length !== 2 || !Number.isFinite(coords[0]) || !Number.isFinite(coords[1])) {
-            return;
-        }
-        candidates.push({ row, coords });
-    });
-
-    const radii = computeCircleRadii(candidates);
-
-    const points = [];
-    candidates.forEach((item, index) => {
-        const row = item.row;
-        const coords = item.coords;
-
-        const style = getLayerStyle(row, layerKey);
-        const radius = Math.max(20, toNumber(radii[index], 120) || 120);
-        const circle = new AMap.Circle({
-            center: coords,
-            radius: radius,
-            strokeColor: style.color,
-            strokeWeight: 2,
-            strokeOpacity: 0.9,
-            fillColor: style.color,
-            fillOpacity: 0.24,
-            zIndex: 60
-        });
-
-        const shortName = safeText(row.community, '').slice(0, 4);
-        const markerHtml = [
-            `<div style="background:${style.color};color:#fff;border:2px solid #fff;border-radius:16px;`,
-            'padding:4px 8px;font-size:11px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,0.3);',
-            'text-align:center;min-width:58px;">',
-            `<div>${escapeHtml(shortName)}</div>`,
-            `<div style="font-size:10px;opacity:0.9;">${escapeHtml(style.valueText)}</div>`,
-            '</div>'
-        ].join('');
-
-        const marker = new AMap.Marker({
-            position: coords,
-            offset: new AMap.Pixel(-30, -20),
-            content: markerHtml,
-            zIndex: 120
-        });
-
-        const infoWindow = new AMap.InfoWindow({
-            isCustom: false,
-            offset: new AMap.Pixel(0, -25),
-            content: buildInfoWindowHtml(row, style)
-        });
-
-        marker.on('click', () => infoWindow.open(map, coords));
-        circle.on('click', () => infoWindow.open(map, coords));
-
-        map.add([circle, marker]);
-        riskOverlays.push({ circle, marker, coords, infoWindow, community: row.community });
-        riskCoords[row.community] = coords;
-        points.push(coords);
-    });
-
-    if (points.length > 0) {
-        map.setFitView();
-    }
-}
-
-function focusOnCommunity(communityName, index) {
-    if (!map) {
-        return;
-    }
-    let coords = null;
-    if (riskOverlays[index] && riskOverlays[index].coords) {
-        coords = riskOverlays[index].coords;
-    } else if (communityName && riskCoords[communityName]) {
-        coords = riskCoords[communityName];
-    }
-
-    if (coords && coords.length === 2) {
-        map.setZoomAndCenter(14, coords);
-        if (riskOverlays[index] && riskOverlays[index].infoWindow) {
-            riskOverlays[index].infoWindow.open(map, coords);
-        }
-    }
+    const style = getLayerStyle(row, layerKey);
+    const shortName = safeText(row.community, '').slice(0, 4);
+    const markerHtml = [
+        `<div style="background:${style.color};color:#fff;border:2px solid #fff;border-radius:16px;`,
+        'padding:4px 8px;font-size:11px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,0.3);',
+        'text-align:center;min-width:58px;">',
+        `<div>${escapeHtml(shortName)}</div>`,
+        `<div style="font-size:10px;opacity:0.9;">${escapeHtml(style.valueText)}</div>`,
+        '</div>'
+    ].join('');
+    return {
+        community: row.community, coords, color: style.color,
+        risk: toNumber(row.risk_index, 55),
+        population: Math.max(0, toNumber(row.population, 0) || 0),
+        markerHtml, popupHtml: buildInfoWindowHtml(row, style)
+    };
 }
 
 function renderRanking(rankings, layerKey) {
@@ -1002,7 +818,7 @@ function renderRanking(rankings, layerKey) {
 
         item.appendChild(title);
         item.appendChild(info);
-        item.addEventListener('click', () => focusOnCommunity(row.community, index));
+        item.addEventListener('click', () => riskMap?.focus(row.community));
         container.appendChild(item);
     });
 }
@@ -1165,7 +981,7 @@ function renderDetailTable(rankings) {
     rankings.forEach((row, idx) => {
         const tr = document.createElement('tr');
         tr.style.cursor = 'pointer';
-        tr.addEventListener('click', () => focusOnCommunity(row.community, idx));
+        tr.addEventListener('click', () => riskMap?.focus(row.community));
 
         const sirText = row.sir === null || row.sir === undefined ? '--' : formatNumber(row.sir, 2);
         const ciText = (row.ci_low === null || row.ci_low === undefined || row.ci_high === null || row.ci_high === undefined)
@@ -1322,11 +1138,35 @@ function renderCharts(rankings, summary) {
     });
 }
 
+function clearUnavailableRisk() {
+    riskRows = [];
+    riskMap?.render();
+    destroyCharts();
+
+    const waiting = '天气更新中';
+    document.getElementById('analysisMeta').textContent = waiting;
+    document.querySelectorAll('.community-risk-page .cr-kpi .value').forEach(value => {
+        value.textContent = '--';
+    });
+    for (const [id, columns] of [['detailTableBody', 13], ['impactLikelihoodBody', 5], ['equityQuartileBody', 5]]) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = columns;
+        cell.className = 'text-muted';
+        cell.textContent = waiting;
+        row.appendChild(cell);
+        document.getElementById(id).replaceChildren(row);
+    }
+    document.getElementById('equityPriorityList').textContent = waiting;
+    document.getElementById('managementSuggestions').textContent = waiting;
+    renderMethodology([waiting]);
+}
+
 function loadRiskMap() {
+    const requestId = ++latestRiskRequest;
     const analysisDate = document.getElementById('analysisDate').value;
     const windowDays = document.getElementById('windowDays').value;
     const disease = document.getElementById('diseaseFilter').value;
-    const layerKey = document.getElementById('layerSelect').value;
     const weatherAlert = document.getElementById('weatherUnavailableAlert');
     if (weatherAlert) {
         weatherAlert.classList.add('d-none');
@@ -1354,13 +1194,15 @@ function loadRiskMap() {
         return data;
     })
     .then(data => {
+        if (requestId !== latestRiskRequest) return;
         if (!data || !data.success) {
             throw new Error(data && data.message ? data.message : '风险数据请求失败');
         }
 
+        const layerKey = document.getElementById('layerSelect').value;
         riskRows = Array.isArray(data.rankings) ? data.rankings : [];
         renderLayerLegend(layerKey);
-        addRiskOverlays(riskRows, layerKey);
+        riskMap?.render();
         renderRanking(riskRows, layerKey);
         renderSummary(data.summary || {});
         renderImpactLikelihoodMatrix(data.impact_likelihood_matrix || {});
@@ -1371,16 +1213,12 @@ function loadRiskMap() {
         renderSuggestions(data.management_suggestions || []);
     })
     .catch(error => {
-        if (error.code !== 'weather_unavailable') {
+        if (requestId !== latestRiskRequest) return;
+        if (error.code === 'weather_unavailable') {
+            clearUnavailableRisk();
+            if (weatherAlert) weatherAlert.classList.remove('d-none');
+        } else {
             console.warn('社区风险地图当前不可用:', error);
-        }
-        if (weatherAlert && error.code === 'weather_unavailable') {
-            weatherAlert.textContent = '天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。';
-            weatherAlert.classList.remove('d-none');
-        }
-        const meta = document.getElementById('analysisMeta');
-        if (meta && error.code === 'weather_unavailable') {
-            meta.textContent = '天气更新中';
         }
         const list = document.getElementById('community-list');
         clearElement(list);
@@ -1406,20 +1244,17 @@ if (layerSelect) {
     layerSelect.addEventListener('change', function() {
         renderLayerLegend(this.value);
         if (riskRows && riskRows.length > 0) {
-            addRiskOverlays(riskRows, this.value);
+            riskMap?.render();
             renderRanking(riskRows, this.value);
         }
     });
 }
 
-if (map) {
-    map.on('complete', function() {
-        renderLayerLegend('risk_index');
-        loadRiskMap();
-    });
-} else {
-    renderLayerLegend('risk_index');
-    loadRiskMap();
-}
+renderLayerLegend(layerSelect.value);
+loadRiskMap();
+riskMap = window.createCommunityRiskMap?.(() => {
+    const layerKey = layerSelect.value;
+    return riskRows.map(row => describeRiskMapPoint(row, layerKey)).filter(Boolean);
+});
 </script>
 {% endblock %}

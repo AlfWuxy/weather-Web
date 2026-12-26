@@ -2,7 +2,6 @@
 """User dashboard routes."""
 import json
 import logging
-import math
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -19,7 +18,6 @@ from core.weather import (
     get_qweather_forecast_with_cache,
     get_weather_with_cache,
     is_demo_mode,
-    is_qweather_online_weather,
     resolve_weather_city_label
 )
 from core.db_models import (
@@ -27,12 +25,12 @@ from core.db_models import (
     FamilyMemberProfile,
     HealthRiskAssessment,
     MedicationReminder,
-    Notification,
     WeatherAlert,
     WeatherData
 )
-from services.forecast_cards import build_forecast_cards
+from services.forecast_cards import build_forecast_cards, forecast_weather_context
 from services.forecast_service import get_forecast_service
+from services.weather_observation import apply_daily_observation, normalize_daily_weather
 from utils.parsers import safe_json_loads
 
 from services.care_guidance import action_plan, assess_heat_weather, heat_weather_available
@@ -118,23 +116,33 @@ def _dashboard_alert_card(alert):
     }
 
 
+def _create_dashboard_alert(location, alert_locations, observed):
+    """按首页的地点别名和六小时窗口去重，返回这次新增的预警。"""
+    recent = WeatherAlert.query.filter(
+        WeatherAlert.location.in_(alert_locations),
+        WeatherAlert.alert_date >= utcnow() - timedelta(hours=6)
+    ).first()
+    if recent:
+        return None
+    alert = generate_weather_alert(location, observed)
+    if not alert:
+        return None
+    row = WeatherAlert(
+        alert_date=utcnow(), location=alert['location'],
+        alert_type=alert['alert_type'], alert_level=alert['alert_level'],
+        description=alert['description'], affected_communities=json.dumps([location]),
+        disease_correlation=json.dumps({})
+    )
+    db.session.add(row)
+    db.session.commit()
+    return row
+
+
 def _parse_float(value):
     try:
         return float(value)
     except (TypeError, ValueError):
         return None
-
-
-def _forecast_weather_context(weather_data):
-    """提取真实和风实况中的有限空气质量值，供未来日代理链使用。"""
-    if not is_qweather_online_weather(weather_data):
-        return {}
-    context = {}
-    for field in ('pm25', 'aqi'):
-        value = _parse_float((weather_data or {}).get(field))
-        if value is not None and math.isfinite(value):
-            context[field] = value
-    return context
 
 
 def _parse_systolic(value):
@@ -211,14 +219,9 @@ def _dashboard_metric_cards(user_id):
 
 def _dashboard_forecast_days(location, start_date, current_weather=None):
     """首页 7 日预测只使用和风实时预报，失败时不展示演示风险。"""
-    qweather_days, _, meta = get_qweather_forecast_with_cache(location, days=7)
+    qweather_days, _from_cache, _meta = get_qweather_forecast_with_cache(location, days=7)
     if len(qweather_days or []) < 7:
-        logger.warning(
-            "首页和风7日预报不可用: location=%s meta=%s count=%s",
-            location,
-            meta,
-            len(qweather_days or []),
-        )
+        logger.warning("首页和风7日预报不可用: count=%s", len(qweather_days or []))
         return []
 
     health_forecasts = []
@@ -226,10 +229,10 @@ def _dashboard_forecast_days(location, start_date, current_weather=None):
         health_forecasts, _ = get_forecast_service().generate_7day_forecast(
             qweather_days,
             start_date=start_date,
-            context=_forecast_weather_context(current_weather),
+            context=forecast_weather_context(current_weather),
         )
     except Exception as exc:
-        logger.warning("首页7日健康预测生成失败，仅展示和风天气: %s", exc)
+        logger.warning("首页7日健康预测生成失败，仅展示和风天气: %s", type(exc).__name__)
     return build_forecast_cards(qweather_days, health_forecasts, start_date)
 
 
@@ -255,10 +258,11 @@ def user_dashboard(force_elder=False):
     if not weather_available:
         extreme_result = {'is_extreme': False, 'conditions': []}
     else:
+        weather_data = normalize_daily_weather(weather_data)
         try:
             extreme_result = identify_extreme_weather(weather_data)
         except Exception as exc:
-            logger.warning("极端天气识别失败，已跳过: %s", exc)
+            logger.warning("极端天气识别失败，已跳过: %s", type(exc).__name__)
             extreme_result = {'is_extreme': False, 'conditions': []}
 
     weather = WeatherData.query.filter_by(
@@ -266,27 +270,13 @@ def user_dashboard(force_elder=False):
         location=user_location
     ).order_by(WeatherData.id.desc()).first()
 
-    if weather_available and (not weather or not used_cache):
-        if not weather:
+    reused_daily_weather = used_cache and weather is not None
+    if weather_available and not reused_daily_weather:
+        if weather is None:
             weather = WeatherData(date=today, location=user_location)
             db.session.add(weather)
-        weather.temperature = weather_data.get('temperature')
-        weather.temperature_max = weather_data.get('temperature_max')
-        weather.temperature_min = weather_data.get('temperature_min')
-        weather.humidity = weather_data.get('humidity')
-        weather.pressure = weather_data.get('pressure')
-        weather.weather_condition = weather_data.get('weather_condition')
-        weather.wind_speed = weather_data.get('wind_speed')
-        weather.pm25 = weather_data.get('pm25')
-        weather.aqi = weather_data.get('aqi')
-        weather.is_extreme = extreme_result['is_extreme']
-        weather.extreme_type = '、'.join([c['type'] for c in extreme_result['conditions']]) if extreme_result['is_extreme'] else None
+        apply_daily_observation(weather, weather_data, extreme=extreme_result)
         db.session.commit()
-
-    if weather_available and not weather:
-        weather = SimpleNamespace(**weather_data)
-        weather.is_extreme = extreme_result['is_extreme']
-        weather.extreme_type = '、'.join([c['type'] for c in extreme_result['conditions']]) if extreme_result['is_extreme'] else None
 
     if not weather_available:
         heat_result = None
@@ -295,44 +285,19 @@ def user_dashboard(force_elder=False):
     else:
         heat_result, heat_risk_label = assess_heat_weather(user_location, weather_data)
         heat_actions = action_plan(heat_risk_label)
-    dashboard_hero_theme = _dashboard_hero_theme(
-        getattr(weather, 'temperature', None) if weather_available else None
-    )
-    dashboard_metric_cards = [] if is_guest else _dashboard_metric_cards(current_user.id)
-    forecast_days = _dashboard_forecast_days(user_location, today, weather_data)
+    if not elder_mode:
+        dashboard_hero_theme = _dashboard_hero_theme(
+            getattr(weather, 'temperature', None) if weather_available else None
+        )
+        dashboard_metric_cards = [] if is_guest else _dashboard_metric_cards(current_user.id)
+        forecast_days = _dashboard_forecast_days(user_location, today, weather_data)
 
     # 如果是极端天气，生成预警（避免重复）
     if weather_available and extreme_result['is_extreme'] and not used_cache:
-        recent_alert = WeatherAlert.query.filter(
-            WeatherAlert.location.in_(alert_locations),
-            WeatherAlert.alert_date >= utcnow() - timedelta(hours=6)
-        ).first()
-        if not recent_alert:
-            alert = generate_weather_alert(user_location, weather_data)
-            if alert:
-                weather_alert = WeatherAlert(
-                    alert_date=utcnow(),
-                    location=alert['location'],
-                    alert_type=alert['alert_type'],
-                    alert_level=alert['alert_level'],
-                    description=alert['description'],
-                    affected_communities=json.dumps([user_location]),
-                    disease_correlation=json.dumps({})
-                )
-                db.session.add(weather_alert)
-                db.session.commit()
+        _create_dashboard_alert(user_location, alert_locations, weather_data)
 
-    # 获取最新风险评估
-    if is_guest:
-        latest_assessment = get_guest_assessment()
-    else:
-        latest_assessment = HealthRiskAssessment.query.filter_by(
-            user_id=current_user.id
-        ).order_by(HealthRiskAssessment.assessment_date.desc()).first()
-
-    assessment_explain = {}
-    if latest_assessment and getattr(latest_assessment, 'explain', None):
-        assessment_explain = safe_json_loads(latest_assessment.explain, {})
+    # 游客先读取自己的临时评估，体验已失效时及时退出。
+    latest_assessment = get_guest_assessment() if elder_mode and is_guest else None
 
     # 获取天气预警（最近24小时）
     alerts = WeatherAlert.query.filter(
@@ -342,37 +307,23 @@ def user_dashboard(force_elder=False):
 
     # 如果没有预警但有极端天气，创建预警
     if weather_available and not alerts and weather and weather.is_extreme:
-        weather_data = {
-            'temperature': weather.temperature,
-            'temperature_max': weather.temperature_max,
-            'temperature_min': weather.temperature_min,
-            'humidity': weather.humidity,
-            'aqi': weather.aqi,
-            'wind_speed': weather.wind_speed,
-        }
-        recent_alert = WeatherAlert.query.filter(
-            WeatherAlert.location.in_(alert_locations),
-            WeatherAlert.alert_date >= utcnow() - timedelta(hours=6)
-        ).first()
-        if not recent_alert:
-            alert = generate_weather_alert(user_location, weather_data)
-            if alert:
-                weather_alert = WeatherAlert(
-                    alert_date=utcnow(),
-                    location=alert['location'],
-                    alert_type=alert['alert_type'],
-                    alert_level=alert['alert_level'],
-                    description=alert['description'],
-                    affected_communities=json.dumps([user_location]),
-                    disease_correlation=json.dumps({})
-                )
-                db.session.add(weather_alert)
-                db.session.commit()
-                alerts = [weather_alert]
+        alert_weather = weather_data
+        if reused_daily_weather:
+            # 仅沿用旧日行时才从归档重建，先排除旧库可能保存的无效观测。
+            alert_weather = normalize_daily_weather({
+                'temperature': weather.temperature,
+                'temperature_max': weather.temperature_max,
+                'temperature_min': weather.temperature_min,
+                'humidity': weather.humidity, 'aqi': weather.aqi, 'wind_speed': weather.wind_speed,
+            })
+        created = _create_dashboard_alert(user_location, alert_locations, alert_weather)
+        if created is not None:
+            alerts = [created]
 
-    # 用药提醒（根据天气触发）
-    reminders = []
-    if not is_guest and weather_available and weather:
+    # 根据天气更新用药提醒的触发时间。
+    if not is_guest and weather_available:
+        # 分钟缓存与当天归档可能来自不同观测，提醒只使用本次返回的实况。
+        observed_weather = SimpleNamespace(**weather_data)
         now = utcnow()
         reminders_query = MedicationReminder.query.filter_by(
             user_id=current_user.id,
@@ -387,28 +338,24 @@ def user_dashboard(force_elder=False):
             else:
                 if not current_user.has_chronic_disease:
                     continue
-            triggered, reason = reminder_triggered(reminder, weather)
+            triggered, _ = reminder_triggered(reminder, observed_weather)
             if triggered:
                 last_notified = reminder.last_notified_at
                 if not last_notified or last_notified.date() != now.date():
                     reminder.last_notified_at = now
                     updated = True
-                reminders.append({
-                    'medicine_name': reminder.medicine_name,
-                    'dosage': reminder.dosage,
-                    'time_of_day': reminder.time_of_day,
-                    'reason': reason
-                })
         if updated:
             db.session.commit()
 
-    notifications = []
-    if current_app.config.get('FEATURE_NOTIFICATIONS') and not is_guest:
-        notifications = Notification.query.filter_by(user_id=current_user.id).order_by(
-            Notification.created_at.desc()
-        ).limit(5).all()
-
     if elder_mode:
+        # 在预警和用药提醒提交后读取，避免渲染时再查一次过期的评估对象。
+        if not is_guest:
+            latest_assessment = HealthRiskAssessment.query.filter_by(
+                user_id=current_user.id
+            ).order_by(HealthRiskAssessment.assessment_date.desc()).first()
+        assessment_explain = {}
+        if latest_assessment and getattr(latest_assessment, 'explain', None):
+            assessment_explain = safe_json_loads(latest_assessment.explain, {})
         elder_actions = []
         explain_block = assessment_explain.get('explain') if isinstance(assessment_explain, dict) else None
         if explain_block and explain_block.get('actions'):
@@ -457,8 +404,6 @@ def user_dashboard(force_elder=False):
                          weather_is_mock=weather_is_mock,
                          weather_available=weather_available,
                          demo_mode=demo_mode,
-                         assessment=latest_assessment,
-                         assessment_explain=assessment_explain,
                          heat_result=heat_result,
                          heat_risk_label=heat_risk_label,
                          heat_actions=heat_actions,
@@ -466,8 +411,6 @@ def user_dashboard(force_elder=False):
                          dashboard_metric_cards=dashboard_metric_cards,
                          forecast_days=forecast_days,
                          alerts=alert_cards,
-                         reminders=reminders,
-                         notifications=notifications,
                          is_guest=is_guest)
 
 

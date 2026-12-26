@@ -71,7 +71,7 @@ def weather_nowcast():
     try:
         nowcast = weather_service.get_short_term_nowcast(location, hours=hours)
     except (ValueError, TypeError, RuntimeError, OSError) as exc:
-        logger.warning("Nowcast fetch failed: %s", exc)
+        logger.warning("Nowcast fetch failed: %s", type(exc).__name__)
         nowcast = {'available': False, 'timeline': [], 'reason': 'fetch_failed'}
 
     return jsonify({'success': True, 'data': nowcast})
@@ -118,7 +118,7 @@ def forecast_7day():
             else:
                 city = ensure_user_location_valid()
             try:
-                weather_forecast, _, forecast_meta = get_qweather_forecast_with_cache(city, days=7)
+                weather_forecast, _from_cache, _meta = get_qweather_forecast_with_cache(city, days=7)
                 # 当前空气质量作为复合暴露的背景场（小时级无稳定AQI预报时）
                 current_weather, _ = get_weather_with_cache(city)
                 invalid_weather_response = validate_risk_weather(current_weather, 'forecast_7day')
@@ -131,19 +131,14 @@ def forecast_7day():
                 forecast_temps = [f for f in weather_forecast if isinstance(f, dict)]
                 forecast_start_date = today_local()
             except (ValueError, TypeError, RuntimeError, OSError) as exc:
-                logger.warning("Forecast cache unavailable: %s", exc)
+                logger.warning("Forecast cache unavailable: %s", type(exc).__name__)
                 return jsonify({
                     'success': False,
                     'error': 'forecast_unavailable',
                     'message': '天气预报暂不可用，请稍后重试'
                 }), 503
             if len(forecast_temps) != 7:
-                logger.warning(
-                    "QWeather forecast data incomplete for city=%s, count=%s, meta=%s",
-                    city,
-                    len(forecast_temps),
-                    forecast_meta,
-                )
+                logger.warning("QWeather forecast data incomplete, count=%s", len(forecast_temps))
                 return jsonify({
                     'success': False,
                     'error': 'forecast_data_incomplete',
@@ -235,15 +230,10 @@ def comprehensive_alert():
         extreme_events = dlnm.identify_extreme_weather_events(temperature)
 
         # 获取7天预报：综合预警只使用和风天气，避免 mock 或融合缓存抬高风险。
-        weather_forecast, _, forecast_meta = get_qweather_forecast_with_cache(city, days=7)
+        weather_forecast, _from_cache, _meta = get_qweather_forecast_with_cache(city, days=7)
         forecast_temps = [f for f in weather_forecast if isinstance(f, dict)]
         if len(forecast_temps) != 7:
-            logger.warning(
-                "综合预警和风7日预报不可用: city=%s count=%s meta=%s",
-                city,
-                len(forecast_temps),
-                forecast_meta,
-            )
+            logger.warning("综合预警和风7日预报不可用: count=%s", len(forecast_temps))
             return jsonify({
                 'success': False,
                 'error': 'forecast_data_incomplete',

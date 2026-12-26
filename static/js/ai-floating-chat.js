@@ -1,6 +1,6 @@
 (function() {
     const chatRoot = document.getElementById('ai-floating-chat');
-    if (!chatRoot) {
+    if (!chatRoot || chatRoot.dataset.aiChatReady === '1') {
         return;
     }
 
@@ -12,6 +12,7 @@
     };
     const MAX_HISTORY = 10;
 
+    const pageOpenButton = document.getElementById('openAiChat');
     const toggleButton = chatRoot.querySelector('.ai-chat-toggle');
     const closeButton = chatRoot.querySelector('.ai-chat-close');
     const chatWindow = chatRoot.querySelector('.ai-chat-window');
@@ -130,9 +131,7 @@
                     focusWithoutScrolling(target || chatWindow);
                 }, 120);
             }
-        }
-
-        if (!open) {
+        } else {
             window.clearTimeout(focusTimer);
             focusTimer = null;
             skipToggle = false;
@@ -188,31 +187,36 @@
         chatRoot.dataset.positioned = '1';
     }
 
+    function openChat(opener) {
+        setOpen(true, {
+            returnFocusTarget: opener && opener !== document.body ? opener : toggleButton
+        });
+    }
+
+    function closeChat() {
+        setOpen(false, { restoreFocus: true });
+    }
+
     function handleToggle() {
         if (skipToggle) {
             skipToggle = false;
             return;
         }
-        const isOpen = chatRoot.classList.contains('open');
-        setOpen(!isOpen, {
-            focusInput: !isOpen,
-            restoreFocus: isOpen,
-            returnFocusTarget: toggleButton
-        });
+        if (chatRoot.classList.contains('open')) {
+            closeChat();
+        } else {
+            openChat(toggleButton);
+        }
     }
 
     function handleDocumentClick(event) {
-        if (!chatRoot.classList.contains('open')) {
-            return;
+        // 独立页的按钮在浮窗外，同一次点击只能执行打开或关闭其中一个动作。
+        if (pageOpenButton && pageOpenButton.contains(event.target)) {
+            openChat(pageOpenButton);
+        } else if (chatRoot.classList.contains('open') && !isMobileView() && !chatRoot.contains(event.target)) {
+            // 点击浮窗外时保留用户刚刚选择的焦点目标。
+            setOpen(false, { restoreFocus: false });
         }
-        if (isMobileView()) {
-            return;
-        }
-        if (chatRoot.contains(event.target)) {
-            return;
-        }
-        // 点击浮窗外时保留用户刚刚选择的焦点目标。
-        setOpen(false, { restoreFocus: false });
     }
 
     function handleDocumentKeyDown(event) {
@@ -220,7 +224,7 @@
             return;
         }
         event.preventDefault();
-        setOpen(false, { restoreFocus: true });
+        closeChat();
     }
 
     function sendMessage() {
@@ -356,13 +360,12 @@
         // 恢复上次状态时不抢走页面原有焦点。
         setOpen(open, {
             focusInput: false,
-            persist: false,
-            returnFocusTarget: toggleButton
+            persist: false
         });
     }
 
     toggleButton.addEventListener('click', handleToggle);
-    closeButton.addEventListener('click', () => setOpen(false, { restoreFocus: true }));
+    closeButton.addEventListener('click', closeChat);
     sendButton.addEventListener('click', sendMessage);
     inputEl.addEventListener('keydown', handleKeyDown);
     document.addEventListener('click', handleDocumentClick);
@@ -383,17 +386,10 @@
     });
 
     window.AIChat = {
-        open: function() {
-            const active = document.activeElement;
-            setOpen(true, {
-                focusInput: true,
-                returnFocusTarget: active && active !== document.body ? active : toggleButton
-            });
-        },
-        close: function() {
-            setOpen(false, { restoreFocus: true });
-        }
+        open: () => openChat(document.activeElement),
+        close: closeChat
     };
 
     initState();
+    chatRoot.dataset.aiChatReady = '1';
 })();

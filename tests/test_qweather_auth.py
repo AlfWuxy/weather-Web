@@ -300,7 +300,6 @@ def test_daily_request_preserves_consumer_policies(monkeypatch, status, code, er
     monkeypatch.setattr(weather, 'reserve_qweather_request', lambda key: calls.append(key) or status is not None)
     monkeypatch.setattr(weather, 'invalidate_qweather_token', lambda: calls.append('invalidate'))
     monkeypatch.setattr(weather, '_record_external_api_timing', lambda name, ms, http: calls.append((name, http)))
-    monkeypatch.setattr(service, '_get_mock_forecast', lambda days: ['fallback'])
 
     class Response:
         status_code = status
@@ -340,4 +339,4 @@ def test_daily_request_preserves_consumer_policies(monkeypatch, status, code, er
         elif code == '200':
             assert result[0]['model_names'] == ['QWeather']
         else:
-            assert result == ['fallback']
+            assert result == []

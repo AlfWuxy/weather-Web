@@ -63,6 +63,7 @@ html, body {
     overflow-x: hidden;
 }
 body { font-size: 15px; line-height: 1.6; }
+body:is([data-viewport-tier="compact"], [data-viewport-tier="tight"]) { font-size: 14px; }
 main.page-shell {
     width: 100%;
     max-width: 100%;
@@ -1065,6 +1066,11 @@ a:hover { color: var(--yl-orange-500); }
 .yl-alert-list .level-high .dot { background: var(--yl-danger); }
 .yl-alert-list .yl-alert-item .body strong { display: block; color: var(--yl-ink); }
 .yl-alert-list .yl-alert-item .body .meta { font-size: .78rem; color: var(--yl-muted); }
+.dashboard-page .yl-panel-alerts .body {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.dashboard-page .yl-panel-alerts .yl-alert-description { font-size: .88rem; color: var(--yl-ink-soft); }
 
 /* 行动清单 */
 .yl-action-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
@@ -1104,6 +1110,9 @@ a:hover { color: var(--yl-orange-500); }
 .yl-forecast-row .day .rk.mid  { background: var(--yl-warn-50); color: #8A5A12; }
 .yl-forecast-row .day .rk.high { background: var(--yl-danger-50); color: var(--yl-danger); }
 .yl-forecast-row .day .rk.unknown { background: #F0F1F3; color: var(--yl-muted); }
+.dashboard-page .yl-panel-forecast .day { overflow-wrap: anywhere; }
+.dashboard-page .yl-panel-forecast .yl-forecast-condition { font-size: .78rem; color: var(--yl-muted); }
+.dashboard-page .yl-panel-forecast .yl-forecast-note { font-size: .7rem; line-height: 1.35; color: var(--yl-muted); }
 
 /* ============================================================
    pair_management 专用
@@ -1200,12 +1209,15 @@ a:hover { color: var(--yl-orange-500); }
    ============================================================ */
 body.elder-mode {
     font-size: 18px;
+    /* 页面自带的大标题可以更大，窄屏时也遵守大字偏好的下限。 */
+    --yl-large-h1: 2.4rem;
+    --yl-large-h2: 1.8rem;
     --yl-radius-lg: 22px;
     --yl-radius: 16px;
     --yl-radius-sm: 12px;
 }
-body.elder-mode h1 { font-size: 2.4rem; }
-body.elder-mode h2 { font-size: 1.8rem; }
+body.elder-mode h1 { font-size: var(--yl-large-h1); }
+body.elder-mode h2 { font-size: var(--yl-large-h2); }
 body.elder-mode h3 { font-size: 1.45rem; }
 body.elder-mode h4 { font-size: 1.25rem; }
 body.elder-mode h5 { font-size: 1.15rem; }
@@ -1221,6 +1233,14 @@ body.elder-mode .badge { font-size: .9rem; padding: 6px 14px; }
 body.elder-mode .text-muted { color: var(--yl-ink-soft) !important; }
 body.elder-mode .yl-hero-today .today-temp { font-size: 6rem; }
 body.elder-mode .card .card-body { padding: 1.5rem 1.75rem; }
+
+/* 首页预警和逐日预测同时遵守站内大字与浏览器字号偏好。 */
+body.dashboard-page.elder-mode .yl-panel-alerts .yl-alert-description { font-size: max(1rem, 1em); }
+body.dashboard-page.elder-mode .yl-panel-alerts .meta,
+body.dashboard-page.elder-mode .yl-panel-forecast :is(.dow, .yl-forecast-condition, .rk, .yl-forecast-note, .why-tip) {
+    font-size: max(.9rem, .9em);
+}
+body.dashboard-page.elder-mode .yl-panel-forecast .t { font-size: max(1.1rem, 1.1em); }
 
 /* ============================================================
    Animations
@@ -1256,9 +1276,6 @@ body.elder-mode .card .card-body { padding: 1.5rem 1.75rem; }
     }
 }
 
-body[data-viewport-tier="compact"] {
-    font-size: 14px;
-}
 body[data-viewport-tier="compact"] .navbar .container-fluid,
 body[data-viewport-tier="compact"] main.page-shell {
     padding-left: 14px !important;
@@ -1356,9 +1373,6 @@ body[data-viewport-tier="compact"] .yl-forecast-row .day {
     min-width: 0;
 }
 
-body[data-viewport-tier="tight"] {
-    font-size: 14px;
-}
 body[data-viewport-tier="tight"] .navbar .container-fluid,
 body[data-viewport-tier="tight"] main.page-shell {
     padding-left: 12px !important;
@@ -1851,7 +1865,7 @@ body.elder-focus-page main.page-shell {
     font-size: 1.05rem;
     font-weight: 700;
 }
-.yl-elder-status h1 {
+.elder-focus-page .yl-elder-status h1 {
     margin: 12px 0 16px;
     font-size: clamp(2.8rem, 7vw, 6rem);
     line-height: 1;
@@ -1898,10 +1912,8 @@ body.elder-focus-page main.page-shell {
     border-radius: 22px;
     background: #FFFFFF;
 }
-.yl-elder-section-head h2,
-.yl-elder-help-card h2,
-.yl-elder-call-card h2 {
-    font-size: clamp(1.55rem, 3vw, 2.5rem);
+.elder-focus-page .yl-elder-shell h2 {
+    font-size: clamp(var(--yl-large-h2, 1.55rem), 3vw, 2.5rem);
     line-height: 1.1;
     margin-bottom: 8px;
 }
@@ -1939,7 +1951,7 @@ body.elder-focus-page main.page-shell {
 }
 .yl-elder-action p {
     margin: 5px 0 0;
-    font-size: 1.08rem;
+    font-size: max(1.08rem, 1.08em);
 }
 .yl-elder-help-grid {
     display: grid;
@@ -1956,7 +1968,7 @@ body.elder-focus-page main.page-shell {
 .yl-elder-help-card p,
 .yl-elder-call-card p {
     color: #39454F;
-    font-size: 1.12rem;
+    font-size: max(1.12rem, 1.12em);
     line-height: 1.65;
 }
 .yl-elder-call-card .btn {
@@ -2036,7 +2048,7 @@ body.elder-focus-page main.page-shell {
     .yl-elder-call-card {
         border-radius: 18px;
     }
-    .yl-elder-status h1 {
+    .elder-focus-page .yl-elder-status h1 {
         font-size: clamp(2.4rem, 14vw, 3.6rem);
     }
 }
@@ -2069,6 +2081,11 @@ body.elder-focus-page main.page-shell {
     line-height: 1;
     vertical-align: -.08rem;
     cursor: help;
+}
+
+:is(.elder-focus-page, .elder-mode) .yl-metric-info {
+    min-width: 44px;
+    min-height: 44px;
 }
 
 .yl-metric-info:hover {

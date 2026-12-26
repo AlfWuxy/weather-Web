@@ -10,12 +10,11 @@ from core.constants import CHRONIC_OPTIONS, GUEST_ID_PREFIX
 from core.extensions import limiter
 from core.guest import is_guest_user
 from core.security import rate_limit_key
-from services.guest_experience import GuestExperienceError, get_experience, mutate_experience
+from services.guest_experience import ACTION_OPTIONS, GuestExperienceError, get_experience, mutate_experience
 
 
 bp = Blueprint('guest_experience', __name__, url_prefix='/experience')
 VIEWS = frozenset({'overview', 'profile', 'family', 'checkin', 'diary', 'medications'})
-ACTION_OPTIONS = [('drink_water', '补水'), ('rest', '休息'), ('contact', '联系家人')]
 OPERATION_FIELDS = {
     'profile': {'username', 'age', 'gender', 'community', 'has_chronic_disease', 'chronic_diseases'},
     'member_save': {'id', 'name', 'age', 'relationship'},

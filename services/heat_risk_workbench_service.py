@@ -752,16 +752,6 @@ def daily_payload_for_request():
 # 页面
 # ---------------------------------------------------------------------------
 
-def _versioned_static(filename: str) -> str:
-    from flask import url_for
-
-    try:
-        version = int(static_asset_path(filename).stat().st_mtime)
-    except OSError:
-        return url_for("static", filename=filename)
-    return url_for("static", filename=filename, v=version)
-
-
 def gis_ui_mode(request_args, config) -> str:
     """回滚开关：HEAT_EXPOSURE_GIS_UI=legacy 或 ?ui=legacy 显示旧版页面。"""
     requested = (request_args.get("ui") or "").strip().lower()
@@ -778,10 +768,8 @@ def render_heat_risk_workbench():
 
     return render_template(
         "heat_risk_workbench.html",
-        gis_data_url=_versioned_static(CELLS_GEOJSON_FILENAME),
-        workbench_data_url=_versioned_static(WORKBENCH_FILENAME),
-        workbench_js_url=_versioned_static("js/heat-risk-workbench.js"),
-        workbench_css_url=_versioned_static("css/heat-risk-workbench.css"),
+        gis_data_url=url_for("static", filename=CELLS_GEOJSON_FILENAME),
+        workbench_data_url=url_for("static", filename=WORKBENCH_FILENAME),
         daily_url=url_for("user.heat_exposure_gis_daily"),
         default_cell_id=DEFAULT_CELL_ID,
         tianditu_key=current_app.config.get("TIANDITU_TK") or "",

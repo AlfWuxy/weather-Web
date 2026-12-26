@@ -12,7 +12,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
 
     steps:
       - name: 检出代码
@@ -50,38 +50,16 @@ jobs:
         shell: bash
         run: |
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            git diff --check "origin/${GITHUB_BASE_REF}...HEAD"
+            diff_check=(git diff --check "origin/${GITHUB_BASE_REF}...HEAD")
           else
-            git show --check --oneline --no-renames HEAD
+            diff_check=(git show --check --oneline --no-renames HEAD)
           fi
-
-          forbidden=$(
-            git ls-files \
-              | grep -E '(^\.env($|\.)|^\.claude/|^\.superpowers/|^\.playwright-cli/|^output/|^backups/| 2\.|\.DS_Store$)' \
-              | grep -v '^\.env\.example$' \
-              || true
-          )
-          if [ -n "$forbidden" ]; then
-            printf '发现禁止提交的文件：\n%s\n' "$forbidden" >&2
-            exit 1
-          fi
-
-          if git grep -nE \
-            '(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|BEGIN (RSA|OPENSSH|EC) PRIVATE KEY)' \
-            -- . ':(exclude)tests/**' ':(exclude).github/workflows/ci.yml'; then
-            echo '发现疑似真实密钥或私钥。' >&2
-            exit 1
-          fi
-
-          oversized=0
-          while IFS= read -r -d '' file; do
-            bytes=$(wc -c < "$file")
-            if [ "$bytes" -gt 10485760 ]; then
-              echo "文件超过 10 MB: $file ($bytes bytes)" >&2
-              oversized=1
-            fi
-          done < <(git ls-files -z)
-          test "$oversized" -eq 0
+          "${diff_check[@]}" >/dev/null 2>&1 || {
+            status=$?
+            echo 'Git 差分检查失败，请在本地运行 git diff --check 或 git show --check HEAD 复查。' >&2
+            exit "$status"
+          }
+          python3 scripts/repo_lint.py --ci
 
       - name: 准备真实 Redis 契约测试
         run: |
@@ -107,3 +85,24 @@ jobs:
 
       - name: 运行前端与小程序安全回归
         run: node --test tests/test_*.js
+
+      - name: 安装锁定的界面验收工具与浏览器
+        run: |
+          npm ci --prefix scripts --include=dev --ignore-scripts --no-audit --no-fund
+          scripts/node_modules/.bin/playwright install --with-deps chromium firefox webkit
+
+      - name: 在临时本机站点验收布局和操作
+        run: python scripts/ui_smoke_server.py
+
+  windows-start:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 在临时目录离线验收 Windows 启动器
+        run: python -X utf8 -B scripts/check_windows_start.py

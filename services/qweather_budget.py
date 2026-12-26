@@ -24,6 +24,49 @@ _LOCAL_TOTALS = defaultdict(int)
 _LOCAL_ENDPOINTS = defaultdict(lambda: defaultdict(int))
 _BLOCKED_LOGGED = set()
 
+_RESERVE_MONTHLY_BUDGET = """
+-- Redis 计数器是有符号 64 位整数；用十进制字符串比较，避免 Lua 浮点数舍入。
+local MAX_COUNT = '9223372036854775807'
+local function less(a, b)
+    if #a == #b then return a < b end
+    return #a < #b
+end
+local function valid_count(value)
+    return (value == '0' or value:match('^[1-9]%d*$')) and not less(MAX_COUNT, value)
+end
+
+local total_raw = redis.call('GET', KEYS[1])
+local total = total_raw or '0'
+if not valid_count(total) then return redis.error_reply('ERR invalid budget total') end
+if not less(total, ARGV[2]) then return 0 end
+
+-- Lua 运行时错误不会回滚此前的写入，先读满本次涉及的键和字段。
+local count = redis.call('HGET', KEYS[2], ARGV[1]) or '0'
+local hash_ttl = redis.call('PTTL', KEYS[2])
+if not valid_count(count) or less(total, count) or total == MAX_COUNT then
+    return redis.error_reply('ERR invalid budget endpoint count or counter capacity')
+end
+if (not total_raw and hash_ttl ~= -2) or (total ~= '0' and hash_ttl == -2) then
+    return redis.error_reply('ERR incomplete budget keys')
+end
+
+-- 沿用已有总量的到期日。缺失时优先使用端点的到期日，再取本月配置。
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl < 0 then ttl = hash_ttl end
+if ttl < 0 then ttl = tonumber(ARGV[3]) end
+ttl = math.max(1, ttl)
+if redis.acl_check_cmd and not (
+    redis.acl_check_cmd('INCR', KEYS[1]) and redis.acl_check_cmd('HINCRBY', KEYS[2], ARGV[1], 1)
+    and redis.acl_check_cmd('PEXPIRE', KEYS[1], ttl) and redis.acl_check_cmd('PEXPIRE', KEYS[2], ttl)
+) then return redis.error_reply('NOPERM budget reservation commands are not permitted') end
+
+redis.call('INCR', KEYS[1])
+redis.call('HINCRBY', KEYS[2], ARGV[1], 1)
+redis.call('PEXPIRE', KEYS[1], ttl)
+redis.call('PEXPIRE', KEYS[2], ttl)
+return 1
+"""
+
 
 def _config_value(key, default=None):
     if has_app_context():
@@ -93,7 +136,7 @@ def get_qweather_redis_client():
 
         client = redis.Redis.from_url(redis_url, decode_responses=True)
     except Exception as exc:
-        logger.warning("和风天气预算 Redis 初始化失败: %s", exc)
+        logger.warning("和风天气预算 Redis 初始化失败，异常类型=%s", type(exc).__name__)
         return None
     current_app.extensions[_REDIS_CLIENT_EXTENSION_KEY] = client
     return client
@@ -122,6 +165,24 @@ def _reserve_local(month, endpoint, limit):
         return True
 
 
+def _reserve_redis_once(client, total_key, endpoint_key, endpoint, limit, ttl_seconds):
+    """从共享池独占一条连接发一次非幂等命令，避免 redis-py 超时后重发。"""
+    pool = client.connection_pool
+    connection = pool.get_connection("EVAL")
+    try:
+        connection.send_command(
+            "EVAL", _RESERVE_MONTHLY_BUDGET, 2, total_key, endpoint_key,
+            endpoint, limit, ttl_seconds * 1000,
+        )
+        return client.parse_response(connection, "EVAL")
+    except BaseException:
+        # 若响应未读完，先断开再还池，下一位调用方才能读到自己的回复。
+        connection.disconnect()
+        raise
+    finally:
+        pool.release(connection)
+
+
 def reserve_qweather_request(endpoint):
     """在发出一次和风请求前预占月度额度。"""
     endpoint = str(endpoint or "unknown").strip() or "unknown"
@@ -137,28 +198,22 @@ def reserve_qweather_request(endpoint):
     if client is not None:
         total_key, endpoint_key = _redis_budget_keys(month)
         try:
-            count = int(client.incr(total_key))
-            if count == 1:
-                ttl = _seconds_until_expiry(now)
-                client.expire(total_key, ttl)
-            if count > limit:
-                try:
-                    client.decr(total_key)
-                except Exception:
-                    pass
+            reserved = _reserve_redis_once(
+                client, total_key, endpoint_key, endpoint, limit, _seconds_until_expiry(now),
+            )
+            if reserved == 1:
+                return True
+            if reserved == 0:
                 _log_blocked_once(month, limit, "redis")
                 return False
-            client.hincrby(endpoint_key, endpoint, 1)
-            if count == 1:
-                client.expire(endpoint_key, ttl)
-            return True
+            raise ValueError("无法识别的 Redis 预算预占结果")
         except Exception as exc:
-            logger.error("和风天气预算 Redis 计数失败: %s", exc)
+            # 回复丢失时服务端可能已完成计数，此处不重试预占。
+            logger.error("和风天气预算 Redis 预占未确认，异常类型=%s", type(exc).__name__)
             if redis_configured and _fail_closed():
-                _log_blocked_once(month, limit, "redis-unavailable")
+                _log_blocked_once(month, limit, "redis-error")
                 return False
-
-    if redis_configured and _fail_closed():
+    elif redis_configured and _fail_closed():
         _log_blocked_once(month, limit, "redis-unavailable")
         return False
 
@@ -174,8 +229,9 @@ def get_qweather_budget_snapshot():
     if client is not None:
         try:
             total_key, endpoint_key = _redis_budget_keys(month)
-            total = int(client.get(total_key) or 0)
-            endpoints = client.hgetall(endpoint_key) or {}
+            with client.pipeline(transaction=True) as pipe:
+                total_value, endpoints = pipe.get(total_key).hgetall(endpoint_key).execute()
+            total = int(total_value or 0)
             return {
                 "month": month,
                 "limit": limit,
@@ -185,7 +241,7 @@ def get_qweather_budget_snapshot():
                 "endpoints": {key: int(value) for key, value in endpoints.items()},
             }
         except Exception as exc:
-            logger.warning("读取和风天气预算快照失败: %s", exc)
+            logger.warning("读取和风天气预算快照失败，异常类型=%s", type(exc).__name__)
 
     with _LOCAL_LOCK:
         total = int(_LOCAL_TOTALS.get(month, 0))

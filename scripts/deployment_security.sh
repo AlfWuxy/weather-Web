@@ -64,7 +64,7 @@ upload_files() {
         --exclude 'instance' --exclude 'storage' --exclude 'logs' --exclude 'health_weather.db' \
         --exclude 'data/research/*.xlsx' --exclude 'data/research/*.xls' \
         --exclude '.git' --exclude '.claude' --exclude '.superpowers' --exclude '.pytest_cache' \
-        --exclude '.playwright-cli' --exclude '.vscode' --exclude '.DS_Store' \
+        --exclude '/scripts/node_modules/' --exclude '.playwright-cli' --exclude '.vscode' --exclude '.DS_Store' \
         --exclude 'venv' --exclude '.venv*' --exclude '.env*' --exclude 'backups' \
         --exclude 'tmp' --exclude 'output' --exclude 'blueprints/tools 2.py' --exclude=/analysis/ \
         -e "$SSH_RSYNC" "$LOCAL_DIR/" "$DEPLOY_LOGIN@$SERVER:$PROJECT_DIR/"

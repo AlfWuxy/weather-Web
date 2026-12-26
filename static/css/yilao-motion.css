@@ -3,15 +3,6 @@
    只控制入场、hover、按压和数字滚动,不改变现有颜色和布局。
    ================================================================ */
 
-@media (prefers-reduced-motion: reduce) {
-    body.motion-ready[data-motion] * {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        scroll-behavior: auto !important;
-        transition-duration: 0.01ms !important;
-    }
-}
-
 /* M1: 呼吸式入场 */
 body.motion-ready[data-motion~="m1"] .yl-fade-up,
 body.motion-ready[data-motion~="m1"] .yl-section,
@@ -46,13 +37,6 @@ body.motion-ready[data-motion~="m1"] .hero-kicker i {
     50% { transform: scale(1.04); }
 }
 
-body.motion-ready[data-motion~="m1"] [data-words] .word {
-    display: inline-block;
-    opacity: 0;
-    transform: translateY(8px);
-    animation: yl-motion-word-rise .5s cubic-bezier(.2, .8, .2, 1) forwards;
-}
-
 body.motion-ready[data-motion~="m1"] .yl-parallax-media img {
     transform: scale(1.04);
     transition: transform 1.2s cubic-bezier(.2, .8, .2, 1);
@@ -62,13 +46,6 @@ body.motion-ready[data-motion~="m1"] .yl-parallax-media.in-view img,
 body.motion-ready[data-motion~="m1"] .yl-story-row.in-view .yl-parallax-media img,
 body.motion-ready[data-motion~="m1"] .yl-lifestyle-hero.in-view .yl-parallax-media img {
     transform: scale(1);
-}
-
-@keyframes yl-motion-word-rise {
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
 }
 
 /* M4: 全站触感反馈 */

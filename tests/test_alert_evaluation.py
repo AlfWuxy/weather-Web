@@ -56,3 +56,20 @@ def test_sparse_communities_store_only_observed_days_and_match_padded_quantiles(
         original = [0] * 999 + [sum(sample.daily.values())]
         for q in (0, 0.5, 0.90, 0.9995, 1):
             assert sample.threshold(q, 1) == percentile(original, q)
+
+
+@pytest.mark.parametrize('left,right,expected', [
+    ([], [], None), ([1], [1], None), ([1, 2], [1], None),
+    ([3, 3], [2, 4], None), ([1, 2, 3], [3, 2, 1], -1.0),
+    ([1, 2, 3], [1, 0, 1], 0.0),
+])
+def test_pearson_legacy_entry_points_share_the_calculation(left, right, expected):
+    from core import analytics, helpers
+    from services import analysis_statistics
+
+    assert analytics.pearson_corr is helpers.pearson_corr is analysis_statistics.pearson_corr
+    result = analytics.pearson_corr(left, right)
+    if expected is None:
+        assert result is None
+    else:
+        assert result == pytest.approx(expected)

@@ -8,10 +8,11 @@ from core.auth import admin_page_required
 from core.constants import DEFAULT_CITY_LABEL
 from core.db_models import Community, MedicalRecord, WeatherData
 from core.extensions import db
-from core.time_utils import date_to_utc_end, date_to_utc_start, today_local, utc_to_local_date
+from core.time_utils import today_local, utc_to_local_date
 from services.analysis_statistics import gini, pearson_corr, percentile, rr_with_ci
+from services.analysis_visits import daily_visit_counts, iter_community_visit_days
 from services.exposure_analysis import ExposureSeries, assess_signal
-from utils.parsers import bounded_int, parse_date
+from utils.parsers import bounded_int, parse_date, parse_finite_number
 from utils.validators import sanitize_input
 
 
@@ -79,36 +80,6 @@ def _latest_weather_date(location):
     return latest
 
 
-def _normalize_gender(raw_gender):
-    if raw_gender is None:
-        return ''
-    value = str(raw_gender).strip().lower()
-    if value in {'male', 'm', 'man'}:
-        return 'male'
-    if value in {'female', 'f', 'woman'}:
-        return 'female'
-    if '男' in value and '女' not in value:
-        return 'male'
-    if '女' in value and '男' not in value:
-        return 'female'
-    return value
-
-
-def _record_matches_stratum(age, gender, stratum):
-    if stratum == 'all':
-        return True
-    if stratum == 'elderly':
-        return age is not None and age >= 65
-    if stratum == 'non_elderly':
-        return age is not None and age < 65
-    normalized = _normalize_gender(gender)
-    if stratum == 'male':
-        return normalized == 'male'
-    if stratum == 'female':
-        return normalized == 'female'
-    return True
-
-
 def _build_daily_weather(records):
     weather_by_date = {}
     for row in records:
@@ -119,18 +90,23 @@ def _build_daily_weather(records):
             'hum_sum': 0.0,
             'hum_n': 0
         })
-        if row.temperature is not None:
-            bucket['temp_sum'] += row.temperature
+        temperature = parse_finite_number(row.temperature)
+        humidity = parse_finite_number(row.humidity)
+        if temperature is not None:
+            bucket['temp_sum'] += temperature
             bucket['temp_n'] += 1
-        if row.humidity is not None:
-            bucket['hum_sum'] += row.humidity
+        if humidity is not None:
+            bucket['hum_sum'] += humidity
             bucket['hum_n'] += 1
 
     daily_avg = {}
     for day, values in weather_by_date.items():
         temp = values['temp_sum'] / values['temp_n'] if values['temp_n'] else None
         humidity = values['hum_sum'] / values['hum_n'] if values['hum_n'] else None
-        daily_avg[day] = {'temperature': temp, 'humidity': humidity}
+        daily_avg[day] = {
+            'temperature': parse_finite_number(temp),
+            'humidity': parse_finite_number(humidity)
+        }
     return daily_avg
 
 
@@ -178,22 +154,7 @@ def analysis_history():
     ).distinct().order_by(MedicalRecord.disease_category).all()
     diseases = [d[0] for d in diseases]
 
-    # 统计每日病例
-    record_query = MedicalRecord.query.filter(
-        MedicalRecord.visit_time.isnot(None),
-        MedicalRecord.visit_time >= date_to_utc_start(start_date),
-        MedicalRecord.visit_time <= date_to_utc_end(end_date)
-    )
-    if community_filter:
-        record_query = record_query.filter(MedicalRecord.community == community_filter)
-    if disease_filter:
-        record_query = record_query.filter(MedicalRecord.disease_category == disease_filter)
-
-    records = record_query.all()
-    visits_by_date = {}
-    for record in records:
-        date_key = utc_to_local_date(record.visit_time)
-        visits_by_date[date_key] = visits_by_date.get(date_key, 0) + 1
+    visits_by_date = daily_visit_counts(start_date, end_date, community_filter, disease_filter)
 
     # 天气数据（按日平均）
     weather_records, weather_location, used_fallback = _load_weather_records(
@@ -202,24 +163,7 @@ def analysis_history():
     default_city = _default_city()
     weather_source = _weather_source_label(weather_location, default_city)
 
-    weather_by_date = {}
-    weather_counts = {}
-    for w in weather_records:
-        date_key = w.date
-        if date_key not in weather_by_date:
-            weather_by_date[date_key] = {
-                'temperature': 0,
-                'humidity': 0
-            }
-            weather_counts[date_key] = 0
-        weather_by_date[date_key]['temperature'] += w.temperature or 0
-        weather_by_date[date_key]['humidity'] += w.humidity or 0
-        weather_counts[date_key] += 1
-
-    for date_key, count in weather_counts.items():
-        if count > 0:
-            weather_by_date[date_key]['temperature'] /= count
-            weather_by_date[date_key]['humidity'] /= count
+    weather_by_date = _build_daily_weather(weather_records)
 
     dates = []
     visits = []
@@ -329,27 +273,7 @@ def _load_exposure_series(lookback):
     ).distinct().order_by(MedicalRecord.disease_category).all()
     diseases = [d[0] for d in diseases]
 
-    record_query = MedicalRecord.query.filter(
-        MedicalRecord.visit_time.isnot(None),
-        MedicalRecord.visit_time >= date_to_utc_start(start_date),
-        MedicalRecord.visit_time <= date_to_utc_end(end_date)
-    )
-    if community_filter:
-        record_query = record_query.filter(MedicalRecord.community == community_filter)
-    if disease_filter:
-        record_query = record_query.filter(MedicalRecord.disease_category == disease_filter)
-
-    daily_counts = {}
-    record_rows = record_query.with_entities(
-        MedicalRecord.visit_time,
-        MedicalRecord.age,
-        MedicalRecord.gender
-    ).all()
-    for record in record_rows:
-        if not _record_matches_stratum(record.age, record.gender, stratum):
-            continue
-        date_key = utc_to_local_date(record.visit_time)
-        daily_counts[date_key] = daily_counts.get(date_key, 0) + 1
+    daily_counts = daily_visit_counts(start_date, end_date, community_filter, disease_filter, stratum)
 
     lag_start_date = start_date - timedelta(days=lookback)
     weather_records, weather_location, used_fallback = _load_weather_records(
@@ -496,30 +420,12 @@ def analysis_community_compare():
     ).distinct().order_by(MedicalRecord.disease_category).all()
     diseases = [d[0] for d in diseases]
 
-    record_query = MedicalRecord.query.filter(
-        MedicalRecord.visit_time.isnot(None),
-        MedicalRecord.visit_time >= date_to_utc_start(start_date),
-        MedicalRecord.visit_time <= date_to_utc_end(end_date)
-    )
-    if disease_filter:
-        record_query = record_query.filter(MedicalRecord.disease_category == disease_filter)
-
-    records = record_query.with_entities(
-        MedicalRecord.community,
-        MedicalRecord.visit_time,
-        MedicalRecord.age,
-        MedicalRecord.gender
-    ).all()
-
     unknown_community_label = '未标注社区'
     visits_by_community = {}
     visit_days_by_community = {}
     filtered_record_count = 0
-    for row in records:
-        if not _record_matches_stratum(row.age, row.gender, stratum):
-            continue
-        community_name = (row.community or '').strip() or unknown_community_label
-        day = utc_to_local_date(row.visit_time)
+    for community, day in iter_community_visit_days(start_date, end_date, disease_filter, stratum):
+        community_name = (community or '').strip() or unknown_community_label
         visits_by_community[community_name] = visits_by_community.get(community_name, 0) + 1
         visit_days_by_community.setdefault(community_name, set()).add(day)
         filtered_record_count += 1

@@ -14,7 +14,7 @@ from core.weather import (
     get_weather_with_cache,
     normalize_location_name,
 )
-from core.usage import log_usage_event
+from core.usage import log_usage_event, pair_event_references
 from core.resource_budget import ResourceLimitError, setting
 from services.care_activity import (
     AUTO_ESCALATE_STAGE,
@@ -29,7 +29,9 @@ from services.care_activity import (
 from services.care_guidance import (
     WEATHER_WAITING_LABEL, action_plan, assess_heat_weather, heat_weather_available, load_heat_risk,
 )
-from services.pairing import build_pair_action_link, create_pair_link_record, create_pair_record
+from services.pairing import (
+    build_pair_action_link, create_pair_link_record, create_pair_record, members_for_caregiver_pairs,
+)
 from services.location_resolver import resolve_location
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
@@ -167,14 +169,22 @@ def _build_pair_management_context(caregiver_mode=False):
         if label not in resolved_by_label:
             resolved_by_label[label] = resolve_location(label)
     communities = Community.query.order_by(Community.name).all()
+    # 成员读取失败会回滚会话，须先完成这两处读取，再升级状态或生成行动链接。
     family_members = []
     try:
-        family_members = FamilyMember.query.filter_by(user_id=current_user.id).order_by(
-            FamilyMember.created_at.desc()
-        ).all()
-    except Exception:
+        family_members = FamilyMember.query.with_entities(
+            FamilyMember.id, FamilyMember.name, FamilyMember.relation,
+        ).filter_by(user_id=current_user.id).order_by(FamilyMember.created_at.desc()).all()
+    except Exception as exc:
         db.session.rollback()
-        logger.warning("加载家庭成员失败，已降级为空列表", exc_info=True)
+        logger.warning("加载家庭成员失败，已降级为空列表，异常类型=%s", type(exc).__name__)
+    try:
+        member_map = members_for_caregiver_pairs(current_user.id, pairs)
+    except Exception as exc:
+        db.session.rollback()
+        logger.warning("加载成员映射失败，已降级为空映射，异常类型=%s", type(exc).__name__)
+        member_map = {}
+
     pair_ids = [pair.id for pair in pairs]
     status_map = {}
     if pair_ids:
@@ -196,18 +206,6 @@ def _build_pair_management_context(caregiver_mode=False):
     # 计算本地时间晚上8点的 UTC 时间
     local_deadline = datetime.combine(status_date, datetime.min.time()).replace(hour=20)
     deadline = local_datetime_to_utc(local_deadline)
-    member_map = {}
-    member_ids = [p.member_id for p in pairs if getattr(p, 'member_id', None)]
-    if member_ids:
-        try:
-            members = FamilyMember.query.filter(
-                FamilyMember.user_id == current_user.id,
-                FamilyMember.id.in_(member_ids)
-            ).all()
-            member_map = {m.id: m for m in members}
-        except Exception:
-            db.session.rollback()
-            logger.warning("加载成员映射失败，已降级为空映射", exc_info=True)
 
     for pair in pairs:
         status = status_map.get(pair.id)
@@ -243,6 +241,7 @@ def _build_pair_management_context(caregiver_mode=False):
             **weather,
             'location_display': display_name,
             'elder_name': (member.name if member else None),
+            'member_id': member.id if member else None,
             'action_link': action_link,
             'reminder_message': reminder_message,
             'help_flag': bool(status and status.help_flag),
@@ -282,6 +281,35 @@ def _build_pair_management_context(caregiver_mode=False):
     return context
 
 
+def _submit_pair_form(return_endpoint, failure_log):
+    """处理网页绑定表单，结果返回提交入口对应的页面。"""
+    location_query = sanitize_input(request.form.get('location_query'), max_length=200)
+    if not location_query:
+        # 旧表单使用社区字段，保留其原有长度上限。
+        location_query = sanitize_input(request.form.get('community_code'), max_length=100)
+    location_query = (location_query or '').strip()
+    if not location_query:
+        flash('请填写老人所在地（支持任意中文地点）', 'error')
+        return redirect(url_for(return_endpoint))
+
+    member_id = request.form.get('member_id', type=int)
+    if member_id:
+        member = FamilyMember.query.filter_by(id=member_id, user_id=current_user.id).first()
+        if not member:
+            member_id = None
+
+    try:
+        pair = _create_pair(location_query, member_id=member_id)
+    except ResourceLimitError as exc:
+        flash(str(exc), 'error')
+    except Exception as exc:
+        logger.warning("%s，异常类型=%s", failure_log, type(exc).__name__)
+        flash('创建失败，请检查输入后重试。', 'error')
+    else:
+        return redirect(url_for(return_endpoint, created=pair.id))
+    return redirect(url_for(return_endpoint))
+
+
 def pair_management():
     """照护绑定管理"""
     if is_guest_user(current_user):
@@ -289,35 +317,7 @@ def pair_management():
         return redirect(url_for('user.user_dashboard'))
 
     if request.method == 'POST':
-        location_query = sanitize_input(request.form.get('location_query'), max_length=200)
-        if not location_query:
-            # backward-compatible name
-            location_query = sanitize_input(request.form.get('community_code'), max_length=100)
-        location_query = (location_query or '').strip()
-        if not location_query:
-            flash('请填写老人所在地（支持任意中文地点）', 'error')
-            return redirect(url_for('user.pair_management'))
-
-        member_id = request.form.get('member_id')
-        try:
-            member_id = int(member_id) if member_id and str(member_id).strip() else None
-        except (TypeError, ValueError):
-            member_id = None
-        if member_id:
-            member = FamilyMember.query.filter_by(id=member_id, user_id=current_user.id).first()
-            if not member:
-                member_id = None
-
-        try:
-            pair = _create_pair(location_query, member_id=member_id)
-        except ResourceLimitError as exc:
-            flash(str(exc), 'error')
-            return redirect(url_for('user.pair_management'))
-        except Exception as exc:
-            logger.warning("创建绑定失败，异常类型=%s", type(exc).__name__)
-            flash('创建失败，请检查输入后重试。', 'error')
-            return redirect(url_for('user.pair_management'))
-        return redirect(url_for('user.pair_management', created=pair.id))
+        return _submit_pair_form('user.pair_management', '创建绑定失败')
 
     context = _build_pair_management_context()
     return render_template('pair_management.html', **context)
@@ -341,34 +341,7 @@ def caregiver_pair_create():
         flash('游客模式无法创建绑定', 'error')
         return redirect(url_for('user.caregiver_dashboard'))
 
-    location_query = sanitize_input(request.form.get('location_query'), max_length=200)
-    if not location_query:
-        location_query = sanitize_input(request.form.get('community_code'), max_length=100)
-    location_query = (location_query or '').strip()
-    if not location_query:
-        flash('请填写老人所在地（支持任意中文地点）', 'error')
-        return redirect(url_for('user.caregiver_dashboard'))
-
-    member_id = request.form.get('member_id')
-    try:
-        member_id = int(member_id) if member_id and str(member_id).strip() else None
-    except (TypeError, ValueError):
-        member_id = None
-    if member_id:
-        member = FamilyMember.query.filter_by(id=member_id, user_id=current_user.id).first()
-        if not member:
-            member_id = None
-
-    try:
-        pair = _create_pair(location_query, member_id=member_id)
-    except ResourceLimitError as exc:
-        flash(str(exc), 'error')
-        return redirect(url_for('user.caregiver_dashboard'))
-    except Exception as exc:
-        logger.warning("照护端创建绑定失败，异常类型=%s", type(exc).__name__)
-        flash('创建失败，请检查输入后重试。', 'error')
-        return redirect(url_for('user.caregiver_dashboard'))
-    return redirect(url_for('user.caregiver_dashboard', created=pair.id))
+    return _submit_pair_form('user.caregiver_dashboard', '照护端创建绑定失败')
 
 
 def caregiver_pair_detail(pair_id):
@@ -421,6 +394,24 @@ def caregiver_pair_detail(pair_id):
     )
 
 
+def _get_or_create_daily_status(pair, status_date):
+    """首次登记时保存归属社区及可用风险，随本次照护操作一起提交。"""
+    status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
+    if status is not None:
+        return status, False
+
+    location = normalize_location_name(pair.location_query or pair.community_code)
+    _, _, risk_label = load_heat_risk(location)
+    status = DailyStatus(
+        pair_id=pair.id,
+        status_date=status_date,
+        community_code=pair.community_code,
+        risk_level=risk_label,
+    )
+    db.session.add(status)
+    return status, True
+
+
 def caregiver_action_log(pair_id):
     """照护行动记录"""
     if not _require_roles('caregiver', 'admin'):
@@ -434,32 +425,19 @@ def caregiver_action_log(pair_id):
         query = query.filter_by(caregiver_id=current_user.id)
     pair = query.first_or_404()
 
-    status_date = today_local()
-    status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
-    weather_waiting = False
-    if not status:
-        location = normalize_location_name(pair.location_query or pair.community_code)
-        _weather_data, _heat_result, risk_label = load_heat_risk(location)
-        weather_waiting = risk_label is None
-        status = DailyStatus(
-            pair_id=pair.id,
-            status_date=status_date,
-            community_code=pair.community_code,
-            risk_level=risk_label
-        )
-        db.session.add(status)
+    status, created = _get_or_create_daily_status(pair, today_local())
+    weather_waiting = created and status.risk_level is None
 
     allowed_actions = {item['id'] for item in CARE_ACTION_OPTIONS}
     actions = [item for item in request.form.getlist('caregiver_actions') if item in allowed_actions]
     note = sanitize_input(request.form.get('caregiver_note'), max_length=300)
     status.caregiver_actions = json_or_none(actions)
     status.caregiver_note = note or None
+    event_refs = pair_event_references(pair, user_id=current_user.id)
     db.session.commit()
     log_usage_event(
         'feedback_submitted',
-        user_id=current_user.id,
-        pair_id=pair.id,
-        member_id=getattr(pair, 'member_id', None),
+        **event_refs,
         source='web',
         meta={'caregiver_actions_count': len(actions), 'has_note': bool(note)},
     )
@@ -557,18 +535,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
     pair = query.first_or_404()
 
     status_date = today_local()
-    status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
-
-    if not status:
-        location = normalize_location_name(pair.location_query or pair.community_code)
-        _weather_data, _heat_result, risk_label = load_heat_risk(location)
-        status = DailyStatus(
-            pair_id=pair.id,
-            status_date=status_date,
-            community_code=pair.community_code,
-            risk_level=risk_label
-        )
-        db.session.add(status)
+    status, _ = _get_or_create_daily_status(pair, status_date)
 
     stages = RELAY_STAGE_ORDER
     current_stage = status.relay_stage or 'none'

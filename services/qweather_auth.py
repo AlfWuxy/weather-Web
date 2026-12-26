@@ -10,6 +10,7 @@ import os
 import stat
 import threading
 import time
+from enum import StrEnum
 from pathlib import Path
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
@@ -32,8 +33,36 @@ _TOKEN_CACHE = {
 }
 
 
+class _AuthCode(StrEnum):
+    """和风认证模块可写入日志的固定诊断码。"""
+
+    AUTH_MODE_INVALID = "qweather_auth_mode_invalid"
+    API_BASE_INVALID = "qweather_api_base_invalid"
+    JWT_HOST_INVALID = "qweather_jwt_host_invalid"
+    JWT_BASE_PATH_INVALID = "qweather_jwt_base_path_invalid"
+    JWT_KEY_UNAVAILABLE = "qweather_jwt_key_unavailable"
+    JWT_KEY_NOT_REGULAR = "qweather_jwt_key_not_regular"
+    JWT_KEY_PERMISSIONS = "qweather_jwt_key_permissions"
+    JWT_KEY_SIZE_INVALID = "qweather_jwt_key_size_invalid"
+    JWT_SIGN_FAILED = "qweather_jwt_sign_failed"
+    JWT_CONFIG_MISSING = "qweather_jwt_config_missing"
+    API_KEY_MISSING = "qweather_api_key_missing"
+    AUTH_DISABLED = "qweather_auth_disabled"
+
+
 class QWeatherAuthError(RuntimeError):
-    """只包含稳定错误码，避免异常文本泄露认证材料。"""
+    """对外保留原始异常参数，写日志时仅使用受控诊断信息。"""
+
+
+def qweather_error_log_label(exc: Exception) -> str:
+    """认证错误只认单个固定字符串，其他异常沿用类型名。"""
+    if not isinstance(exc, QWeatherAuthError):
+        return type(exc).__name__
+    if len(exc.args) == 1 and type(exc.args[0]) is str:
+        for code in _AuthCode:
+            if code.value == exc.args[0]:
+                return code.value
+    return QWeatherAuthError.__name__
 
 
 def _value(name: str, config: Optional[Mapping] = None, default=""):
@@ -54,7 +83,7 @@ def get_qweather_auth_mode(config: Optional[Mapping] = None) -> str:
     if not mode:
         mode = "api_key" if _value("QWEATHER_KEY", config, "") else "disabled"
     if mode not in _ALLOWED_AUTH_MODES:
-        raise QWeatherAuthError("qweather_auth_mode_invalid")
+        raise QWeatherAuthError(_AuthCode.AUTH_MODE_INVALID.value)
     return mode
 
 
@@ -92,14 +121,14 @@ def validate_qweather_api_base(
         or parsed.query
         or parsed.fragment
     ):
-        raise QWeatherAuthError("qweather_api_base_invalid")
+        raise QWeatherAuthError(_AuthCode.API_BASE_INVALID.value)
 
     if get_qweather_auth_mode(config) == "jwt":
         hostname = parsed.hostname.lower().rstrip(".")
         if hostname != "qweatherapi.com" and not hostname.endswith(".qweatherapi.com"):
-            raise QWeatherAuthError("qweather_jwt_host_invalid")
+            raise QWeatherAuthError(_AuthCode.JWT_HOST_INVALID.value)
         if parsed.path.rstrip("/") != "/v7":
-            raise QWeatherAuthError("qweather_jwt_base_path_invalid")
+            raise QWeatherAuthError(_AuthCode.JWT_BASE_PATH_INVALID.value)
     return value
 
 
@@ -108,14 +137,14 @@ def _private_key_identity(path_value: str, kid: str, project_id: str):
     try:
         file_stat = path.stat()
     except OSError as exc:
-        raise QWeatherAuthError("qweather_jwt_key_unavailable") from exc
+        raise QWeatherAuthError(_AuthCode.JWT_KEY_UNAVAILABLE.value) from exc
 
     if not stat.S_ISREG(file_stat.st_mode):
-        raise QWeatherAuthError("qweather_jwt_key_not_regular")
+        raise QWeatherAuthError(_AuthCode.JWT_KEY_NOT_REGULAR.value)
     if file_stat.st_mode & 0o077:
-        raise QWeatherAuthError("qweather_jwt_key_permissions")
+        raise QWeatherAuthError(_AuthCode.JWT_KEY_PERMISSIONS.value)
     if file_stat.st_size <= 0 or file_stat.st_size > _MAX_PRIVATE_KEY_BYTES:
-        raise QWeatherAuthError("qweather_jwt_key_size_invalid")
+        raise QWeatherAuthError(_AuthCode.JWT_KEY_SIZE_INVALID.value)
 
     identity = (
         kid,
@@ -141,11 +170,11 @@ def _generate_jwt(path: Path, kid: str, project_id: str, now: int):
             headers={"kid": kid},
         )
     except Exception as exc:
-        raise QWeatherAuthError("qweather_jwt_sign_failed") from exc
+        raise QWeatherAuthError(_AuthCode.JWT_SIGN_FAILED.value) from exc
     if isinstance(token, bytes):
         token = token.decode("ascii")
     if not isinstance(token, str) or not token:
-        raise QWeatherAuthError("qweather_jwt_sign_failed")
+        raise QWeatherAuthError(_AuthCode.JWT_SIGN_FAILED.value)
     return token, now + _JWT_LIFETIME_SECONDS
 
 
@@ -154,7 +183,7 @@ def _get_cached_jwt(config: Optional[Mapping] = None) -> str:
     project_id = str(_value("QWEATHER_JWT_PROJECT_ID", config, "") or "")
     key_path = str(_value("QWEATHER_JWT_PRIVATE_KEY_PATH", config, "") or "")
     if not kid or not project_id or not key_path:
-        raise QWeatherAuthError("qweather_jwt_config_missing")
+        raise QWeatherAuthError(_AuthCode.JWT_CONFIG_MISSING.value)
 
     path, identity = _private_key_identity(key_path, kid, project_id)
     now = int(time.time())
@@ -201,8 +230,8 @@ def get_qweather_request_headers(
     if mode == "api_key":
         api_key = str(_value("QWEATHER_KEY", config, "") or "")
         if not api_key:
-            raise QWeatherAuthError("qweather_api_key_missing")
+            raise QWeatherAuthError(_AuthCode.API_KEY_MISSING.value)
         return {"X-QW-Api-Key": api_key}
     if mode == "jwt":
         return {"Authorization": f"Bearer {_get_cached_jwt(config)}"}
-    raise QWeatherAuthError("qweather_auth_disabled")
+    raise QWeatherAuthError(_AuthCode.AUTH_DISABLED.value)

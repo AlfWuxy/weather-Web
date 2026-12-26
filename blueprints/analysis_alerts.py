@@ -6,22 +6,22 @@ from datetime import timedelta
 from flask import render_template, request
 
 from core.auth import admin_page_required
-from core.db_models import MedicalRecord, WeatherAlert
-from core.extensions import db
-from core.time_utils import date_to_utc_end, date_to_utc_start, today_local, utc_to_local_date
+from core.db_models import WeatherAlert
+from core.time_utils import date_to_utc_end, date_to_utc_start, utc_to_local_date
 from services.alert_evaluation import (
     THRESHOLD_QUANTILES, VisitBaselines, threshold_quantile,
     action_from_alert_semantics,
     alert_cap_semantics,
     certainty_to_probability,
     compute_contingency_scores,
-    compute_date_overlap,
     impact_bucket_from_severity,
     likelihood_bucket_from_certainty,
+    load_alert_date_coverage,
+    resolve_alert_report_window,
     safe_ratio,
 )
 from services.analysis_statistics import ProbabilityObservation, brier_score_from_pairs, roc_auc_from_pairs
-from utils.parsers import bounded_int, parse_date
+from utils.parsers import bounded_int
 from utils.validators import sanitize_input
 
 
@@ -49,6 +49,14 @@ def _filtered_alerts(start, end, location, alert_type, level):
         query = query.filter(WeatherAlert.alert_level == level)
     return (query.order_by(WeatherAlert.alert_date.desc()).all(),
             options(WeatherAlert.alert_type), options(WeatherAlert.alert_level))
+
+
+def _append_no_overlap_note(notes, coverage):
+    if coverage['overlap_start'] is not None and not coverage['has_overlap']:
+        notes.append(
+            f"预警时间范围 {coverage['alert_min']}~{coverage['alert_max']} 与病例时间范围 "
+            f"{coverage['record_min']}~{coverage['record_max']} 无重叠，命中仅可视为不可核验"
+        )
 
 
 def _json_loads_safe(raw_text, default):
@@ -79,38 +87,11 @@ def alerts_history():
     min_days = bounded_int(request.values.get('min_days'), 7, minimum=3, maximum=45)
     threshold_q = threshold_quantile(request.values.get('threshold_q'))
 
-    alert_min_utc = WeatherAlert.query.with_entities(db.func.min(WeatherAlert.alert_date)).scalar()
-    alert_max_utc = WeatherAlert.query.with_entities(db.func.max(WeatherAlert.alert_date)).scalar()
-    record_min_utc = MedicalRecord.query.filter(MedicalRecord.visit_time.isnot(None)).with_entities(db.func.min(MedicalRecord.visit_time)).scalar()
-    record_max_utc = MedicalRecord.query.filter(MedicalRecord.visit_time.isnot(None)).with_entities(db.func.max(MedicalRecord.visit_time)).scalar()
-    alert_min_date = utc_to_local_date(alert_min_utc) if alert_min_utc else None
-    alert_max_date = utc_to_local_date(alert_max_utc) if alert_max_utc else None
-    record_min_date = utc_to_local_date(record_min_utc) if record_min_utc else None
-    record_max_date = utc_to_local_date(record_max_utc) if record_max_utc else None
-    overlap_start_all, overlap_end_all, overlap_exists_all = compute_date_overlap(
-        alert_min_date, alert_max_date, record_min_date, record_max_date
+    coverage = load_alert_date_coverage()
+    start_date, end_date, auto_range, date_swapped = resolve_alert_report_window(
+        request.values.get('start_date'), request.values.get('end_date'), coverage['alert_max'],
+        auto_days=60, default_days=30,
     )
-
-    start_raw = request.values.get('start_date')
-    end_raw = request.values.get('end_date')
-    start_date = parse_date(start_raw)
-    end_date = parse_date(end_raw)
-    auto_range = False
-    date_swapped = False
-    if not start_raw and not end_raw:
-        latest_alert_utc = WeatherAlert.query.with_entities(db.func.max(WeatherAlert.alert_date)).scalar()
-        latest_alert_date = utc_to_local_date(latest_alert_utc) if latest_alert_utc else None
-        if latest_alert_date:
-            end_date = latest_alert_date
-            start_date = end_date - timedelta(days=60)
-            auto_range = True
-    if not end_date:
-        end_date = today_local()
-    if not start_date:
-        start_date = end_date - timedelta(days=30)
-    if start_date > end_date:
-        start_date, end_date = end_date, start_date
-        date_swapped = True
 
     alert_rows, alert_type_options, alert_level_options = _filtered_alerts(
         start_date, end_date, location_filter, alert_type_filter, alert_level_filter,
@@ -350,10 +331,7 @@ def alerts_history():
     global_fallback_count = sum(1 for row in rows if row['using_global'])
     if global_fallback_count > 0:
         data_notes.append(f"{global_fallback_count} 条预警无对应社区病例，使用全局基线核验")
-    if alert_min_date and alert_max_date and record_min_date and record_max_date and not overlap_exists_all:
-        data_notes.append(
-            f"预警时间范围 {alert_min_date}~{alert_max_date} 与病例时间范围 {record_min_date}~{record_max_date} 无重叠，命中仅可视为不可核验"
-        )
+    _append_no_overlap_note(data_notes, coverage)
 
     return render_template(
         'alerts_history.html',
@@ -390,9 +368,9 @@ def alerts_history():
             'matched_events': matched_events,
             'miss_count': miss_count,
             'pod': pod,
-            'ground_truth_overlap': overlap_exists_all,
-            'overlap_start': overlap_start_all,
-            'overlap_end': overlap_end_all
+            'ground_truth_overlap': coverage['has_overlap'],
+            'overlap_start': coverage['overlap_start'],
+            'overlap_end': coverage['overlap_end']
         },
         chart_payload={
             'outcome': {
@@ -424,38 +402,11 @@ def alerts_accuracy():
     min_days = bounded_int(request.values.get('min_days'), 7, minimum=3, maximum=45)
     threshold_q = threshold_quantile(request.values.get('threshold_q'))
 
-    alert_min_utc = WeatherAlert.query.with_entities(db.func.min(WeatherAlert.alert_date)).scalar()
-    alert_max_utc = WeatherAlert.query.with_entities(db.func.max(WeatherAlert.alert_date)).scalar()
-    record_min_utc = MedicalRecord.query.filter(MedicalRecord.visit_time.isnot(None)).with_entities(db.func.min(MedicalRecord.visit_time)).scalar()
-    record_max_utc = MedicalRecord.query.filter(MedicalRecord.visit_time.isnot(None)).with_entities(db.func.max(MedicalRecord.visit_time)).scalar()
-    alert_min_date = utc_to_local_date(alert_min_utc) if alert_min_utc else None
-    alert_max_date = utc_to_local_date(alert_max_utc) if alert_max_utc else None
-    record_min_date = utc_to_local_date(record_min_utc) if record_min_utc else None
-    record_max_date = utc_to_local_date(record_max_utc) if record_max_utc else None
-    overlap_start_all, overlap_end_all, overlap_exists_all = compute_date_overlap(
-        alert_min_date, alert_max_date, record_min_date, record_max_date
+    coverage = load_alert_date_coverage()
+    start_date, end_date, auto_range, date_swapped = resolve_alert_report_window(
+        request.values.get('start_date'), request.values.get('end_date'), coverage['alert_max'],
+        auto_days=90, default_days=90,
     )
-
-    start_raw = request.values.get('start_date')
-    end_raw = request.values.get('end_date')
-    start_date = parse_date(start_raw)
-    end_date = parse_date(end_raw)
-    auto_range = False
-    date_swapped = False
-    if not start_raw and not end_raw:
-        latest_alert_utc = WeatherAlert.query.with_entities(db.func.max(WeatherAlert.alert_date)).scalar()
-        latest_alert_date = utc_to_local_date(latest_alert_utc) if latest_alert_utc else None
-        if latest_alert_date:
-            end_date = latest_alert_date
-            start_date = end_date - timedelta(days=90)
-            auto_range = True
-    if not end_date:
-        end_date = today_local()
-    if not start_date:
-        start_date = end_date - timedelta(days=90)
-    if start_date > end_date:
-        start_date, end_date = end_date, start_date
-        date_swapped = True
 
     alert_rows, alert_type_options, alert_level_options = _filtered_alerts(
         start_date, end_date, location_filter, alert_type_filter, alert_level_filter,
@@ -987,10 +938,7 @@ def alerts_accuracy():
         data_notes.append(f"{selected['global_fallback_count']} 条预警无对应社区病例，已回退到全局基线")
     if contingency['total'] == 0 and selected['evaluable_alerts'] > 0:
         data_notes.append("当前评估窗口未形成可用于日级混淆矩阵的样本网格")
-    if alert_min_date and alert_max_date and record_min_date and record_max_date and not overlap_exists_all:
-        data_notes.append(
-            f"预警时间范围 {alert_min_date}~{alert_max_date} 与病例时间范围 {record_min_date}~{record_max_date} 无重叠，命中仅可视为不可核验"
-        )
+    _append_no_overlap_note(data_notes, coverage)
 
     return render_template(
         'alerts_accuracy.html',
@@ -1022,13 +970,5 @@ def alerts_accuracy():
         event_rows=selected['event_rows'],
         chart_payload=chart_payload
         ,
-        overlap_meta={
-            'has_overlap': overlap_exists_all,
-            'overlap_start': overlap_start_all,
-            'overlap_end': overlap_end_all,
-            'alert_min': alert_min_date,
-            'alert_max': alert_max_date,
-            'record_min': record_min_date,
-            'record_max': record_max_date
-        }
+        overlap_meta=coverage
     )

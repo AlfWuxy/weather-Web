@@ -1,79 +1,80 @@
-const { boundToken, revokeBinding } = require('../../utils/binding');
-const { api } = require('../../utils/request');
+const { boundPage } = require('../../utils/binding');
 
-Page({
+function readSettings(settings) {
+  if (!settings || typeof settings.push_enabled !== 'boolean' ||
+      (settings.wxpusher_uid !== null && typeof settings.wxpusher_uid !== 'string')) {
+    throw new Error('invalid_settings');
+  }
+  return { wxpusherUid: (settings.wxpusher_uid || '').trim(), pushEnabled: settings.push_enabled };
+}
+
+Page(boundPage({
   data: {
-    loading: false,
-    wxpusherUid: '',
-    pushEnabled: false,
-    busy: false,
+    loading: false, loadError: false, ready: false, busy: false, wxpusherUid: '', pushEnabled: false,
   },
 
-  async onShow() {
-    await this.loadMe();
+  refresh() {
+    return this.loadMe();
   },
 
-  async loadMe() {
-    const token = boundToken();
-    if (!token) {
-      wx.reLaunch({ url: '/pages/bind-token/index' });
-      return;
-    }
-    this.setData({ loading: true });
-    try {
-      const me = await api({ method: 'GET', path: '/mp/api/v1/me', token });
-      this.setData({
-        wxpusherUid: me.wxpusher_uid || '',
-        pushEnabled: !!me.push_enabled,
-      });
-    } catch (e) {
-      wx.showToast({ title: '加载失败', icon: 'none' });
-    } finally {
-      this.setData({ loading: false });
-    }
+  loadMe() {
+    const request = this.beginRequest({ ready: false, busy: false, wxpusherUid: '', pushEnabled: false });
+    if (!request) return;
+    return request.run({ method: 'GET', path: '/mp/api/v1/me' }, (me) => {
+      const saved = readSettings(me);
+      if (saved.pushEnabled && !saved.wxpusherUid) {
+        // 历史设置缺少接收码时不能投递，仍允许用户补填或保存关闭状态。
+        saved.pushEnabled = false;
+        wx.showToast({ title: '原设置缺少接收码，请重新保存', icon: 'none' });
+      }
+      this.setData({ ...saved, ready: true });
+    });
   },
 
   onUid(e) {
-    this.setData({ wxpusherUid: (e.detail.value || '').trim() });
+    if (this.data.ready && !this.data.busy && this.currentRequest()) this.setData({ wxpusherUid: (e.detail.value || '').trim() });
   },
 
   onToggle(e) {
-    this.setData({ pushEnabled: !!e.detail.value });
+    if (this.data.ready && !this.data.busy && this.currentRequest()) this.setData({ pushEnabled: !!e.detail.value });
   },
 
-  async onSave() {
-    if (this.data.busy) return;
-    const token = boundToken();
-    if (!token) return;
-    this.setData({ busy: true });
-    try {
-      await api({
-        method: 'PATCH',
-        path: '/mp/api/v1/me',
-        token,
-        data: {
-          wxpusher_uid: this.data.wxpusherUid,
-          push_enabled: this.data.pushEnabled,
-        },
-      });
-      wx.showToast({ title: '已保存', icon: 'success' });
-      await this.loadMe();
-    } catch (e) {
-      wx.showToast({ title: '保存失败', icon: 'none' });
-    } finally {
-      this.setData({ busy: false });
-    }
+  onSave() {
+    const request = this.currentRequest();
+    if (!request || !this.data.ready || this.data.busy) return;
+    const submitted = { wxpusher_uid: this.data.wxpusherUid, push_enabled: this.data.pushEnabled };
+    return request.run({
+      method: 'PATCH', path: '/mp/api/v1/me', data: submitted,
+    }, (result) => {
+      const saved = readSettings(result);
+      if (saved.pushEnabled && !saved.wxpusherUid) throw new Error('invalid_settings');
+      this.setData(saved);
+      if (submitted.push_enabled && !saved.pushEnabled) {
+        wx.showToast({ title: saved.wxpusherUid ? '自动推送未开启' : '推送未开启，请填写接收码', icon: 'none' });
+      } else if (!submitted.push_enabled && saved.pushEnabled) {
+        wx.showToast({ title: '推送仍然开启，请核对设置', icon: 'none' });
+      } else if (saved.wxpusherUid !== submitted.wxpusher_uid) {
+        wx.showToast({ title: '接收码有变化，请核对', icon: 'none' });
+      } else {
+        wx.showToast({ title: '已保存', icon: 'success' });
+      }
+    });
   },
 
   async logout() {
-    if (this.data.busy) return;
-    this.setData({ busy: true });
+    const current = this.currentRequest();
+    if (this.data.busy || (this._request && !current) || (current && current.pendingWrite())) return;
+    const request = this.beginRequest({ busy: true, loading: false });
+    if (!request) return;
     try {
-      if (await revokeBinding()) wx.reLaunch({ url: '/pages/bind-token/index' });
+      await request.revoke();
     } catch (error) {
-      wx.showModal({ title: '尚未退出绑定', content: '服务端撤销未完成。请检查网络后重试，或在网页个人设置中撤销此凭证。', showCancel: false });
+      if (request.current()) {
+        if (!this.data.ready) this.setData({ loadError: true });
+        wx.showModal({ title: '尚未退出绑定', content: '服务端撤销未完成。请检查网络后重试，或在网页个人设置中撤销此凭证。', showCancel: false });
+      }
     } finally {
-      this.setData({ busy: false });
+      if (request.current()) this.setData({ busy: false });
     }
   },
-});
+}));

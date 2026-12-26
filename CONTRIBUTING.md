@@ -106,6 +106,20 @@ python -m pytest -q tests/test_architecture.py
 
 同批改动的多个文件可一起传给 `--impact`。图覆盖可解析的 Python 导入、页面文件引用和 Shell 的字面量 `exec … -m 模块`。Node 测试使用虚拟机动态装入脚本，前端改动可直接运行 `node --test tests/test_*.js`。子进程、包初始化和动态拼接的文件需另查。涉及动态注册、HTTP、数据库、定时任务或小程序请求时，沿架构地图找到真实入口，补相应的行为对照。并行修改同一个契约时，先约定字段、权限、缺失值和负责迁移的调用者，在同一次提交中完成替换。
 
+## 浏览器验收
+
+修改布局、登录态页面、菜单、动效或静态资源时，先按下节安装 Python 依赖，再从仓库根目录运行以下命令。Node.js 使用 20 或以上版本。浏览器由 `scripts/package-lock.json` 中的 Playwright 版本确定。
+
+```bash
+npm ci --prefix scripts --include=dev --ignore-scripts --no-audit --no-fund
+scripts/node_modules/.bin/playwright install chromium firefox webkit
+python scripts/ui_smoke_server.py
+```
+
+Linux 首次安装可按 CI 追加 `--with-deps`。本地定位单个引擎时可以用 `UI_QA_ENGINES=webkit python scripts/ui_smoke_server.py`。CI 运行全部三个引擎。不要将浏览器检查指向真实站点。
+
+安装完成后，脚本只启动本机临时站点，使用临时 SQLite 和四种合成账号。页面访问外站、出现未声明的错误或应用尝试读取真实数据目录时，验收会报错。缺天气时，社区风险页须显示缺数提示。检查包括七种视口下的首页与导航，320、390、1440 像素宽另跑完整页面集，包括大字开关、问答回焦和照护回执。真正的手机、第三方地图和生产推送还需另行验收。修改测试页面清单时同步核对相应角色的访问权限和缺数行为。
+
 ## 测试与验证
 
 完整本地验收使用 Python 3.12、Node.js 20 和 PATH 中可执行的 `redis-server`。测试会启动专用 Redis 子进程，用临时 Unix socket 通信并在用例结束时关闭。若缺少该命令，并发用例会跳过，`pytest -rs` 会列出原因。
@@ -115,12 +129,15 @@ python -m pytest -q tests/test_architecture.py
 ```bash
 python -m pip install -r requirements-dev.txt
 redis-server --version
+python3 scripts/repo_lint.py --ci
 python -m ruff check .
 python -m mypy
 python -m pytest -q -rs -W error::DeprecationWarning -W ignore::DeprecationWarning:flask_login.login_manager
 python -m pytest -q -m "manual and not network"
 node --test tests/test_*.js
 ```
+
+`repo_lint.py --ci` 使用 Git 和 Python 标准库检查已跟踪文件及未被 Git 忽略的未跟踪文件。路径规则在各层拦截 `.env` 和 `.env.*`，允许文件名恰为 `.env.example` 的模板。检查逐层打开仓库内的常规文件，遇到符号链接会中止验收。每个文件限 10 MiB，凭据特征检查沿用 `tests/` 和 `.github/workflows/ci.yml` 两处例外。检查失败时只显示问题类型与经过转义的相对文件名。Git 枚举或文件读取失败也会中止验收。
 
 静态检查范围由 `pyproject.toml` 定义。全仓检查未定义名称、未使用导入、局部变量先用后赋及可变默认参数。兼容入口用同名导出或 `__all__` 声明。仅为注册而导入的模块在对应行说明用途。照护、预警核验、社区及预报统计、GIS 网格、天气判定与数值解析等模块还检查类型。新增跨端规则应同步修改对应的契约测试和架构地图。重大取舍在现有架构决策表记下备选方案、取舍理由和可重跑的验证。
 

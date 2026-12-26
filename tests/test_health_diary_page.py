@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 from datetime import date
 
+import pytest
+
 from core.db_models import Community, FamilyMember, HealthDiary, User, WeatherData
 
 
-def _seed_health_diary_data(db_session, *, with_weather):
+def _seed_health_diary_data(db_session, *, with_weather, temperature=31.2, humidity=72):
     db_session.add(Community(
         name='测试社区',
         population=1200,
@@ -35,8 +37,8 @@ def _seed_health_diary_data(db_session, *, with_weather):
         db_session.add(WeatherData(
             date=entry_date,
             location='测试社区',
-            temperature=31.2,
-            humidity=72,
+            temperature=temperature,
+            humidity=humidity,
             weather_condition='晴'
         ))
 
@@ -68,3 +70,20 @@ def test_health_diary_page_handles_missing_weather(authenticated_client, db_sess
     assert '李奶奶' in html
     assert '头晕' in html
     assert '°C /' not in html
+
+
+@pytest.mark.parametrize("temperature, humidity, expected", [
+    (21.0, None, "21.0°C / --"),
+    (None, 63, "-- / 63.0%"),
+    (None, None, "-- / --"),
+    (0, 0, "0.0°C / 0.0%"),
+])
+def test_health_diary_preserves_observed_values(
+    authenticated_client, db_session, temperature, humidity, expected
+):
+    _seed_health_diary_data(
+        db_session, with_weather=True, temperature=temperature, humidity=humidity
+    )
+    response = authenticated_client.get('/health-diary')
+    assert response.status_code == 200
+    assert expected in response.get_data(as_text=True)

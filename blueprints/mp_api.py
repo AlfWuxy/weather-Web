@@ -15,20 +15,20 @@ from __future__ import annotations
 import json
 from functools import wraps
 
-from flask import Blueprint, current_app, g, jsonify, request
+from flask import Blueprint, abort, current_app, g, jsonify, make_response, request
+from werkzeug.exceptions import ClientDisconnected
 
 from core.client_ip import client_ip as request_client_ip
 from core.db_models import FamilyMember, FamilyMemberProfile, Pair, User
 from core.extensions import db, limiter
 from core.security import hash_identifier
 from core.time_utils import utcnow
-from core.usage import PILOT_EVENT_TYPES, log_usage_event, verify_api_token
-from core.input_limits import validate_event_meta
+from core.usage import log_usage_event, pair_event_references, record_client_event, verify_api_token
 from core.resource_budget import ResourceLimitError, setting
 from core.weather import get_weather_with_cache, is_qweather_online_weather
 from services.location_resolver import resolve_location
 from services.warning_service import get_qweather_warnings
-from services.pairing import create_pair_record
+from services.pairing import create_pair_record, members_for_caregiver_pairs
 from utils.parsers import parse_finite_number, safe_json_loads
 from utils.validators import sanitize_input
 
@@ -77,6 +77,23 @@ def _pair_for_user(pair_id: int):
     return q.first()
 
 
+def _reject_non_json_number(_value):
+    raise ValueError('非标准 JSON 数值')
+
+
+def _form_payload():
+    """表单只接受完整 JSON 对象，显式空对象仍交给各入口处理。"""
+    payload = None
+    if request.is_json:
+        try:
+            payload = current_app.json.loads(request.get_data(), parse_constant=_reject_non_json_number)
+        except (ValueError, RecursionError, ClientDisconnected):
+            pass
+    if not isinstance(payload, dict):
+        abort(make_response({'success': False, 'error': 'invalid_payload'}, 400))
+    return payload
+
+
 @bp.route('/token/revoke', methods=['POST'], endpoint='revoke_token')
 @limiter.limit(lambda: current_app.config.get('RATE_LIMIT_MP_WRITE', '30 per minute'), key_func=_mp_rate_limit_key)
 @require_api_token
@@ -115,15 +132,8 @@ def me_patch():
     user = db.session.get(User, g.api_user_id)
     if not user:
         return jsonify({"success": False, "error": "user_not_found"}), 404
-    payload = request.get_json(silent=True) or {}
-    wx_uid = sanitize_input(payload.get("wxpusher_uid"), max_length=80)
-    wx_uid = (wx_uid.strip() if isinstance(wx_uid, str) else None) or None
-    push_enabled = bool(payload.get("push_enabled"))
-    if push_enabled and not wx_uid:
-        push_enabled = False
-
-    user.wxpusher_uid = wx_uid
-    user.push_enabled = bool(push_enabled)
+    payload = _form_payload()
+    user.set_push_preferences(payload.get("wxpusher_uid"), bool(payload.get("push_enabled")))
     db.session.commit()
     log_usage_event(
         "settings_updated",
@@ -132,6 +142,33 @@ def me_patch():
         meta={"fields": ["wxpusher_uid", "push_enabled"]},
     )
     return jsonify({"success": True, "data": {"wxpusher_uid": user.wxpusher_uid, "push_enabled": bool(user.push_enabled)}})
+
+
+def _elder_today(location):
+    """按长者列表的展示规则汇总一个地点的当日天气。"""
+    weather_data, _ = get_weather_with_cache(location)
+    if not isinstance(weather_data, dict):
+        weather_data = {}
+    tmax_value = parse_finite_number(weather_data.get("temperature_max"))
+    tmin_value = parse_finite_number(weather_data.get("temperature_min"))
+    weather_available = (
+        is_qweather_online_weather(weather_data)
+        and tmax_value is not None
+        and tmin_value is not None
+    )
+    trigger = None
+    if weather_available:
+        if tmax_value >= 35:
+            trigger = "heat"
+        elif tmin_value <= 5:
+            trigger = "cold"
+    return {
+        "trigger": trigger,
+        "temperature_max": tmax_value if weather_available else None,
+        "temperature_min": tmin_value if weather_available else None,
+        "weather_available": weather_available,
+        "is_mock": bool(weather_data.get("is_mock")),
+    }
 
 
 @bp.route("/elders", endpoint="elders_list")
@@ -152,33 +189,18 @@ def elders_list():
         (page - 1) * page_size).limit(page_size + 1).all()
     has_more = len(pairs) > page_size
     pairs = pairs[:page_size]
-    member_ids = [p.member_id for p in pairs if p.member_id]
-    members = (
-        FamilyMember.query.filter(FamilyMember.id.in_(member_ids)).all() if member_ids else []
-    )
-    member_map = {m.id: m for m in members}
+    member_map = members_for_caregiver_pairs(g.api_user_id, pairs, include_age_gender=True)
 
+    locations_by_label = {}
+    today_by_location = {}
     result = []
     for p in pairs:
         label = (p.location_query or p.community_code or "").strip()
-        resolved = resolve_location(label)
-        code = resolved.get("location_code") or ""
-        weather_data, _ = get_weather_with_cache(code or label)
-        if not isinstance(weather_data, dict):
-            weather_data = {}
-        trigger = None
-        tmax_value = parse_finite_number(weather_data.get("temperature_max"))
-        tmin_value = parse_finite_number(weather_data.get("temperature_min"))
-        weather_available = (
-            is_qweather_online_weather(weather_data)
-            and tmax_value is not None
-            and tmin_value is not None
-        )
-        if weather_available:
-            if tmax_value >= 35:
-                trigger = "heat"
-            elif tmin_value <= 5:
-                trigger = "cold"
+        if label not in locations_by_label:
+            locations_by_label[label] = resolve_location(label).get("location_code") or label
+        location = locations_by_label[label]
+        if location not in today_by_location:
+            today_by_location[location] = _elder_today(location)
 
         member = member_map.get(p.member_id) if p.member_id else None
         result.append(
@@ -198,13 +220,7 @@ def elders_list():
                     if member
                     else None
                 ),
-                "today": {
-                    "trigger": trigger,
-                    "temperature_max": tmax_value if weather_available else None,
-                    "temperature_min": tmin_value if weather_available else None,
-                    "weather_available": weather_available,
-                    "is_mock": bool(weather_data.get("is_mock")),
-                },
+                "today": today_by_location[location],
             }
         )
 
@@ -215,7 +231,7 @@ def elders_list():
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_MP_WRITE", "30 per minute"), key_func=_mp_rate_limit_key)
 @require_api_token
 def elders_create():
-    payload = request.get_json(silent=True) or {}
+    payload = _form_payload()
     name = sanitize_input(payload.get("name"), max_length=50) or ""
     relation = sanitize_input(payload.get("relation"), max_length=20) or ""
     location_query = sanitize_input(payload.get("location_query"), max_length=200) or ""
@@ -290,7 +306,7 @@ def elders_patch(pair_id: int):
     if not pair:
         return jsonify({"success": False, "error": "not_found"}), 404
 
-    payload = request.get_json(silent=True) or {}
+    payload = _form_payload()
     location_query = sanitize_input(payload.get("location_query"), max_length=200)
     if location_query is not None:
         pair.location_query = location_query
@@ -302,16 +318,16 @@ def elders_patch(pair_id: int):
         chronic = chronic if isinstance(chronic, list) else []
         chronic = [sanitize_input(item, max_length=50) for item in chronic if item]
         chronic = [c for c in chronic if c]
-        member = FamilyMember.query.filter_by(id=pair.member_id, user_id=g.api_user_id).first()
-        if member:
-            member.chronic_diseases = json.dumps(chronic, ensure_ascii=False) if chronic else None
+        FamilyMember.query.filter_by(id=pair.member_id, user_id=g.api_user_id).update(
+            {FamilyMember.chronic_diseases: json.dumps(chronic, ensure_ascii=False) if chronic else None},
+            synchronize_session=False,
+        )
 
+    event_refs = pair_event_references(pair, user_id=g.api_user_id)
     db.session.commit()
     log_usage_event(
         "elder_profile_updated",
-        user_id=g.api_user_id,
-        pair_id=pair.id,
-        member_id=pair.member_id,
+        **event_refs,
         source="miniprogram",
         meta={"updated_fields": list(payload.keys())[:20]},
     )
@@ -363,46 +379,7 @@ def events():
         payload = request.get_json(silent=True) or {}
     except RecursionError:
         return jsonify({'success': False, 'error': 'meta_too_deep'}), 400
-    if not isinstance(payload, dict):
-        return jsonify({'success': False, 'error': 'invalid_payload'}), 400
-    event_type = sanitize_input(payload.get("event_type"), max_length=50) or ""
-    if event_type not in PILOT_EVENT_TYPES:
-        return jsonify({"success": False, "error": "invalid_event_type"}), 400
-    pair_id = payload.get("pair_id")
-    member_id = payload.get("member_id")
-    try:
-        meta = validate_event_meta(payload.get("meta"))
-    except ValueError as exc:
-        return jsonify({"success": False, "error": str(exc)}), 400
-
-    resolved_pair_id = None
-    if pair_id is not None:
-        try:
-            pair_id_int = int(pair_id)
-        except Exception:
-            pair_id_int = None
-        if pair_id_int:
-            pair = _pair_for_user(pair_id_int)
-            if pair:
-                resolved_pair_id = pair.id
-
-    resolved_member_id = None
-    if member_id is not None:
-        try:
-            member_id_int = int(member_id)
-        except Exception:
-            member_id_int = None
-        if member_id_int:
-            member = FamilyMember.query.filter_by(id=member_id_int, user_id=g.api_user_id).first()
-            if member:
-                resolved_member_id = member.id
-
-    log_usage_event(
-        event_type,
-        user_id=g.api_user_id,
-        pair_id=resolved_pair_id,
-        member_id=resolved_member_id,
-        source="miniprogram",
-        meta=meta,
-    )
+    error = record_client_event(payload, user_id=g.api_user_id, source="miniprogram")
+    if error:
+        return jsonify({"success": False, "error": error}), 400
     return jsonify({"success": True})

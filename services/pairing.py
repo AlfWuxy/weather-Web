@@ -6,7 +6,7 @@ from flask import url_for
 
 from core.config import app_setting
 from core.constants import DEFAULT_ACTION_TOKEN_TTL_DAYS, DEFAULT_SHORT_CODE_TTL_DAYS
-from core.db_models import Pair, PairActionToken, PairLink, User
+from core.db_models import FamilyMember, Pair, PairActionToken, PairLink, User
 from core.extensions import db
 from core.resource_budget import ResourceLimitError, setting
 from core.security import hash_identifier, hash_pair_token, hash_short_code
@@ -48,6 +48,21 @@ def _short_code_expires_at():
 
 def _action_token_expires_at():
     return utcnow() + timedelta(days=_configured_ttl_days('PAIR_ACTION_TOKEN_TTL_DAYS', DEFAULT_ACTION_TOKEN_TTL_DAYS))
+
+
+def members_for_caregiver_pairs(caregiver_id, pairs, *, include_age_gender=False):
+    """只读取本页配对中属于当前照护人的成员，未关联和错配均不返回档案。"""
+    member_ids = {pair.member_id for pair in pairs if pair.member_id}
+    if not member_ids:
+        return {}
+    fields = (FamilyMember.id, FamilyMember.name, FamilyMember.relation, FamilyMember.chronic_diseases)
+    if include_age_gender:
+        fields += (FamilyMember.age, FamilyMember.gender)
+    members = FamilyMember.query.with_entities(*fields).filter(
+        FamilyMember.user_id == caregiver_id,
+        FamilyMember.id.in_(member_ids),
+    ).all()
+    return {member.id: member for member in members}
 
 
 def create_pair_record(caregiver_id, location_query, member_id=None):

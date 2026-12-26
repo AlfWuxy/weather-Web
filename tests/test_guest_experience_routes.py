@@ -2,11 +2,13 @@
 """通过真实登录态、CSRF 和表单验证游客体验的隔离边界。"""
 import itertools
 import json
+import re
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 import pytest
 import sqlalchemy as sa
+from flask import template_rendered
 from flask.testing import FlaskClient
 
 
@@ -143,6 +145,42 @@ def test_guest_pages_expose_real_forms_navigation_and_private_headers(experience
             assert fields['csrf_token']
             assert int(fields['version']) == state['version']
             assert fields['operation']
+
+
+def test_guest_checkin_renders_and_saves_the_ordered_options(experience_app):
+    client = _guest(experience_app)
+    path = '/experience/checkin'
+    member_id = _state(experience_app, client)['members'][0]['id']
+    options = (('drink_water', '补水'), ('rest', '休息'), ('contact', '联系家人'))
+    rendered = []
+
+    def capture(_sender, template, context, **_):
+        rendered.append(context['action_options'])
+
+    with template_rendered.connected_to(capture, experience_app):
+        body = client.get(path).get_data(as_text=True)
+    codes = [item['value'] for item in _Page(body).inputs if item.get('name') == 'actions']
+    assert codes == [code for code, _ in options]
+    for code, label in options:
+        assert f'<label for="checkin-action-{code}">{label}</label>' in body
+
+    # 缓存保留提交顺序，复核页面按选项的展示顺序列出记录。
+    chosen = list(reversed(codes))
+    _saved(_post(client, path, 'checkin', member_id=member_id, actions=chosen), path)
+    before = _state(experience_app, client)
+    assert before['checkins'][member_id]['actions'] == chosen
+    review = client.get(path).get_data(as_text=True).split('<ul class="guest-action-list">')[1].split('</ul>')[0]
+    assert re.findall(r'</i>\s*([^<]+)</li>', review) == [label for _, label in options]
+    for payload, message in [
+        ({'member_id': member_id}, '请至少选择一项有效的体验行动。'),
+        ({'actions': ['rest']}, '提交内容不完整或格式不正确，请检查后重试。'),
+        ({'member_id': member_id, 'actions': ['water']}, '请至少选择一项有效的体验行动。'),
+    ]:
+        response = _post(client, path, 'checkin', **payload)
+        assert response.status_code == 400 and message in response.get_data(as_text=True)
+        assert _state(experience_app, client) == before
+    # 跨请求共用的展示数据连同每个选项都不可变。
+    assert rendered == [options]
 
 
 def test_guest_profile_stays_server_side_and_another_guest_cannot_read_it(experience_app):

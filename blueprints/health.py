@@ -16,18 +16,35 @@ from core.health_profiles import (
     compute_member_risk,
     compute_profile_completion,
     member_weather_triggered,
-    profile_to_context
+    numeric_weather_thresholds,
+    profile_to_context,
+    read_weather_thresholds,
 )
 from core.time_utils import today_local
 from core.usage import log_usage_event
 from core.weather import ensure_user_location_valid, get_weather_with_cache, is_qweather_online_weather
 from core.db_models import FamilyMember, FamilyMemberProfile, HealthDiary, MedicationReminder, WeatherData
-from utils.parsers import parse_int, parse_date, parse_float, safe_json_loads
+from utils.parsers import json_or_none, parse_date, parse_finite_number, parse_int, safe_json_loads
 from utils.validators import sanitize_input, validate_gender
 
 logger = logging.getLogger(__name__)
 
 bp = Blueprint('health', __name__)
+
+
+def _family_weather(location):
+    """旧版实况可能只有气温，提醒和页面都只使用已提供的有效观测。"""
+    data, _ = get_weather_with_cache(location)
+    if not is_qweather_online_weather(data):
+        return None
+    # 已校验的整数和浮点数保留原格式，字符串转数值后才能在模板中四舍五入。
+    weather = SimpleNamespace(**data)
+    for field in ('temperature', 'humidity'):
+        value = data.get(field)
+        setattr(weather, field, float(value) if isinstance(value, str) else value)
+    if parse_finite_number(data.get('aqi')) is None:
+        weather.aqi = None
+    return weather
 
 
 def _empty_family_member():
@@ -82,6 +99,31 @@ def _render_family_member_form(member, profile=None, *, is_create_mode=False):
     )
 
 
+def _create_family_member_from_form(*, via):
+    """保存家庭成员及画像，并按提交入口处理错误和记录事件。"""
+    member = FamilyMember(user_id=current_user.id)
+    profile_payload, error_message = _apply_family_member_form(member)
+    if error_message:
+        flash(error_message, 'error')
+        if via == 'family_member_new':
+            return _render_family_member_form(member, is_create_mode=True)
+        return redirect(url_for('health.family_members'))
+
+    db.session.add(member)
+    db.session.flush()
+    db.session.add(FamilyMemberProfile(member_id=member.id, **profile_payload))
+    db.session.commit()
+    log_usage_event(
+        'elder_profile_created',
+        user_id=current_user.id,
+        member_id=member.id,
+        source='web',
+        meta={'via': via},
+    )
+    flash('家庭成员已添加', 'success')
+    return redirect(url_for('health.family_members'))
+
+
 @bp.route('/family-members', methods=['GET', 'POST'], endpoint='family_members')
 @login_required
 def family_members():
@@ -94,30 +136,7 @@ def family_members():
     chronic_options = CHRONIC_OPTIONS
 
     if request.method == 'POST':
-        member = FamilyMember(user_id=current_user.id)
-        profile_payload, error_message = _apply_family_member_form(member)
-        if error_message:
-            flash(error_message, 'error')
-            return redirect(url_for('health.family_members'))
-
-        db.session.add(member)
-        db.session.flush()
-
-        profile = FamilyMemberProfile(
-            member_id=member.id,
-            **profile_payload
-        )
-        db.session.add(profile)
-        db.session.commit()
-        log_usage_event(
-            'elder_profile_created',
-            user_id=current_user.id,
-            member_id=member.id,
-            source='web',
-            meta={'via': 'family_members'},
-        )
-        flash('家庭成员已添加', 'success')
-        return redirect(url_for('health.family_members'))
+        return _create_family_member_from_form(via='family_members')
 
     members = FamilyMember.query.filter_by(user_id=current_user.id).order_by(FamilyMember.created_at.desc()).all()
     member_ids = [m.id for m in members]
@@ -127,9 +146,8 @@ def family_members():
     profile_map = {p.member_id: p for p in profiles}
 
     user_location = ensure_user_location_valid()
-    weather_data, _ = get_weather_with_cache(user_location)
-    weather_available = is_qweather_online_weather(weather_data)
-    weather = SimpleNamespace(**weather_data) if weather_available else None
+    weather = _family_weather(user_location)
+    weather_available = weather is not None
 
     member_cards = []
     risk_counts = {'low': 0, 'medium': 0, 'high': 0}
@@ -228,27 +246,7 @@ def family_member_new():
         return redirect(url_for('user.user_dashboard'))
 
     if request.method == 'POST':
-        member = FamilyMember(user_id=current_user.id)
-        profile_payload, error_message = _apply_family_member_form(member)
-        if error_message:
-            flash(error_message, 'error')
-            return _render_family_member_form(member, None, is_create_mode=True)
-
-        db.session.add(member)
-        db.session.flush()
-
-        profile = FamilyMemberProfile(member_id=member.id, **profile_payload)
-        db.session.add(profile)
-        db.session.commit()
-        log_usage_event(
-            'elder_profile_created',
-            user_id=current_user.id,
-            member_id=member.id,
-            source='web',
-            meta={'via': 'family_member_new'},
-        )
-        flash('家庭成员已添加', 'success')
-        return redirect(url_for('health.family_members'))
+        return _create_family_member_from_form(via='family_member_new')
 
     return _render_family_member_form(_empty_family_member(), None, is_create_mode=True)
 
@@ -365,9 +363,8 @@ def family_member_detail(member_id):
         MedicationReminder.created_at.desc()
     ).all()
     user_location = ensure_user_location_valid()
-    weather_data, _ = get_weather_with_cache(user_location)
-    weather_available = is_qweather_online_weather(weather_data)
-    weather = SimpleNamespace(**weather_data) if weather_available else None
+    weather = _family_weather(user_location)
+    weather_available = weather is not None
     alerts = []
     if profile_ctx['alert_enabled'] and weather_available:
         alerts = member_weather_triggered(profile, weather)
@@ -470,13 +467,6 @@ def medication_reminders():
                 flash('无效的家庭成员', 'error')
                 return redirect(url_for('health.medication_reminders'))
 
-        triggers = {}
-        triggers['high_temp'] = parse_float(request.form.get('high_temp'))
-        triggers['low_temp'] = parse_float(request.form.get('low_temp'))
-        triggers['high_humidity'] = parse_float(request.form.get('high_humidity'))
-        triggers['high_aqi'] = parse_float(request.form.get('high_aqi'))
-        triggers = {k: v for k, v in triggers.items() if v is not None}
-
         reminder = MedicationReminder(
             user_id=current_user.id,
             member_id=member_id,
@@ -484,7 +474,7 @@ def medication_reminders():
             dosage=dosage,
             frequency=frequency,
             time_of_day=time_of_day,
-            weather_triggers=json.dumps(triggers, ensure_ascii=False) if triggers else None
+            weather_triggers=json_or_none(numeric_weather_thresholds(request.form))
         )
         db.session.add(reminder)
         db.session.commit()
@@ -497,7 +487,11 @@ def medication_reminders():
     members = FamilyMember.query.filter_by(user_id=current_user.id).order_by(FamilyMember.created_at.desc()).all()
     member_map = {m.id: m for m in members}
 
-    return render_template('medication_reminders.html', reminders=reminders, members=members, member_map=member_map)
+    reminder_thresholds = {r.id: read_weather_thresholds(r.weather_triggers) for r in reminders}
+    return render_template(
+        'medication_reminders.html', reminders=reminders, members=members,
+        member_map=member_map, reminder_thresholds=reminder_thresholds,
+    )
 
 
 @bp.route('/medication-reminders/<int:reminder_id>/delete', methods=['POST'], endpoint='medication_reminder_delete')
