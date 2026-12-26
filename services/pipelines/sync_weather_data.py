@@ -19,7 +19,7 @@ from core.time_utils import today_local  # noqa: E402
 from services.care_activity import refresh_community_daily  # noqa: E402
 from services.care_guidance import assess_heat_weather, validate_action_weather  # noqa: E402
 from services.pipelines.daily_risks import DailyRiskPlan  # noqa: E402
-from services.pipelines.weather_observation import write_daily_observation  # noqa: E402
+from services.weather_observation import write_daily_observation  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
 
 CSV_RENAME_MAP = {

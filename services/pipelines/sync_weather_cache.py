@@ -16,7 +16,7 @@ from core.weather_cache import WeatherCacheEntry  # noqa: E402
 from core.extensions import db  # noqa: E402
 from core.weather import normalize_location_name  # noqa: E402
 from core.time_utils import today_local, utcnow  # noqa: E402
-from services.pipelines.weather_observation import write_daily_observation  # noqa: E402
+from services.weather_observation import write_daily_observation  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
 
 logger = logging.getLogger(__name__)
