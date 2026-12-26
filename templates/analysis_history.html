@@ -610,15 +610,8 @@
 {% endblock %}
 
 {% block extra_js %}
+<script src="{{ url_for('static', filename='js/history-analysis.js') }}"></script>
 <script>
-const labels = {{ dates|tojson }};
-const visits = {{ visits|tojson }};
-const temps = {{ temperatures|tojson }};
-const hums = {{ humidities|tojson }};
-const tempCorr = {{ temp_corr|tojson }};
-const humCorr = {{ hum_corr|tojson }};
-const tempN = {{ temp_n|tojson }};
-const humN = {{ hum_n|tojson }};
 const selectedCommunity = {{ community_filter|tojson }};
 
 let historyChart = null;
@@ -635,125 +628,10 @@ function formatCorr(value) {
     return value.toFixed(3);
 }
 
-function calcCorrelation(xs, ys) {
-    if (!xs.length || xs.length !== ys.length) return null;
-    const n = xs.length;
-    const avgX = xs.reduce((a, b) => a + b, 0) / n;
-    const avgY = ys.reduce((a, b) => a + b, 0) / n;
-    let num = 0;
-    let dx = 0;
-    let dy = 0;
-    for (let i = 0; i < n; i += 1) {
-        const cx = xs[i] - avgX;
-        const cy = ys[i] - avgY;
-        num += cx * cy;
-        dx += cx * cx;
-        dy += cy * cy;
-    }
-    if (dx <= 0 || dy <= 0) return null;
-    return num / Math.sqrt(dx * dy);
-}
-
-function calcAnomalyDays(series) {
-    const valid = series.map(toNumber).filter((v) => v !== null);
-    if (valid.length < 2) return 0;
-    const avg = valid.reduce((a, b) => a + b, 0) / valid.length;
-    const variance = valid.reduce((acc, value) => acc + ((value - avg) ** 2), 0) / valid.length;
-    const std = Math.sqrt(variance);
-    if (std === 0) return 0;
-    return valid.filter((value) => Math.abs((value - avg) / std) >= 1).length;
-}
-
-function calcLagCorrelations(series, maxLag) {
-    const correlations = [];
-    for (let lag = 0; lag <= maxLag; lag += 1) {
-        const xs = [];
-        const ys = [];
-        for (let i = lag; i < visits.length; i += 1) {
-            const weatherVal = toNumber(series[i - lag]);
-            const visitVal = toNumber(visits[i]);
-            if (weatherVal === null || visitVal === null) continue;
-            xs.push(weatherVal);
-            ys.push(visitVal);
-        }
-        correlations.push(calcCorrelation(xs, ys));
-    }
-    return correlations;
-}
-
-function bestLagFrom(correlations) {
-    let bestLag = null;
-    let bestAbs = -1;
-    for (let i = 0; i < correlations.length; i += 1) {
-        const value = correlations[i];
-        if (typeof value !== 'number' || !Number.isFinite(value)) continue;
-        const absVal = Math.abs(value);
-        if (absVal > bestAbs) {
-            bestAbs = absVal;
-            bestLag = i;
-        }
-    }
-    return bestLag;
-}
-
-function currentSeries(factor) {
-    return factor === 'humidity' ? hums : temps;
-}
-
-function currentCorr(factor) {
-    return factor === 'humidity'
-        ? { value: humCorr, n: humN }
-        : { value: tempCorr, n: tempN };
-}
-
-function seriesStats(values) {
-    const valid = values.map(toNumber).filter((v) => v !== null);
-    if (!valid.length) return null;
-    const avg = valid.reduce((a, b) => a + b, 0) / valid.length;
-    const variance = valid.reduce((acc, value) => acc + ((value - avg) ** 2), 0) / valid.length;
-    return { mean: avg, std: Math.sqrt(variance) };
-}
-
-function impactBand(value, stats) {
-    if (!stats || stats.std <= 0) return 'low';
-    const z = (value - stats.mean) / stats.std;
-    if (z >= 1.0) return 'high';
-    if (z >= 0.3) return 'medium';
-    return 'low';
-}
-
-function likelihoodBand(value, stats) {
-    if (!stats || stats.std <= 0) return 'low';
-    const z = Math.abs((value - stats.mean) / stats.std);
-    if (z >= 1.2) return 'high';
-    if (z >= 0.6) return 'medium';
-    return 'low';
-}
-
-function calcImpactLikelihoodMatrix(series) {
-    const matrix = {
-        high: { high: 0, medium: 0, low: 0 },
-        medium: { high: 0, medium: 0, low: 0 },
-        low: { high: 0, medium: 0, low: 0 }
-    };
-    const visitStats = seriesStats(visits);
-    const weatherStats = seriesStats(series);
-    for (let i = 0; i < labels.length; i += 1) {
-        const v = toNumber(visits[i]);
-        const w = toNumber(series[i]);
-        if (v === null || w === null) continue;
-        const impact = impactBand(v, visitStats);
-        const likelihood = likelihoodBand(w, weatherStats);
-        matrix[impact][likelihood] += 1;
-    }
-    return matrix;
-}
-
-function renderImpactLikelihoodMatrix(factor) {
+function renderImpactLikelihoodMatrix(matrix) {
     const body = document.getElementById('impactLikelihoodBody');
     if (!body) return;
     body.innerHTML = '';
-    const matrix = calcImpactLikelihoodMatrix(currentSeries(factor));
     const rows = [
         { key: 'high', label: '高影响' },
         { key: 'medium', label: '中影响' },
@@ -849,7 +727,7 @@ function loadHistoryNowcast() {
         .catch(() => renderHistoryNowcast({ timeline: [] }));
 }
 
-function buildHistoryChart() {
+function buildHistoryChart(labels, visits, temps, hums) {
     const ctx = document.getElementById('historyChart').getContext('2d');
     if (historyChart) historyChart.destroy();
     historyChart = new Chart(ctx, {
@@ -920,16 +798,7 @@ function buildHistoryChart() {
     });
 }
 
-function buildScatterChart(factor) {
-    const series = currentSeries(factor);
-    const points = [];
-    for (let i = 0; i < labels.length; i += 1) {
-        const x = toNumber(series[i]);
-        const y = toNumber(visits[i]);
-        if (x === null || y === null) continue;
-        points.push({ x, y });
-    }
-
+function buildScatterChart(factor, points) {
     const ctx = document.getElementById('scatterChart').getContext('2d');
     if (scatterChart) scatterChart.destroy();
     scatterChart = new Chart(ctx, {
@@ -968,8 +837,14 @@ function buildScatterChart(factor) {
     });
 }
 
-function buildLagChart(factor, selectedLag) {
-    const correlations = calcLagCorrelations(currentSeries(factor), 21);
+function lagPointStyles(labels, selectedLag) {
+    return {
+        pointRadius: labels.map((lag) => (lag === selectedLag ? 5 : 3)),
+        pointBackgroundColor: labels.map((lag) => (lag === selectedLag ? '#c55555' : '#28628a'))
+    };
+}
+
+function buildLagChart(correlations, selectedLag) {
     const lagLabels = Array.from({ length: correlations.length }, (_, i) => i);
     const lagData = correlations.map((v) => (typeof v === 'number' ? Number(v.toFixed(3)) : null));
     const ctx = document.getElementById('lagChart').getContext('2d');
@@ -983,8 +858,7 @@ function buildLagChart(factor, selectedLag) {
                 data: lagData,
                 borderColor: '#28628a',
                 backgroundColor: 'rgba(40, 98, 138, 0.14)',
-                pointRadius: lagLabels.map((lag) => (lag === selectedLag ? 5 : 3)),
-                pointBackgroundColor: lagLabels.map((lag) => (lag === selectedLag ? '#c55555' : '#28628a')),
+                ...lagPointStyles(lagLabels, selectedLag),
                 tension: 0.25,
                 spanGaps: true
             }]
@@ -1005,24 +879,16 @@ function buildLagChart(factor, selectedLag) {
             }
         }
     });
-    return correlations;
 }
 
-function updateKPIs(factor, selectedLag) {
-    const corr = currentCorr(factor);
-    const series = currentSeries(factor);
-    const anomalyDays = calcAnomalyDays(series);
-    const lagCorrs = calcLagCorrelations(series, 21);
-    const bestLag = bestLagFrom(lagCorrs);
-
-    const corrText = formatCorr(corr.value);
+function updateKPIs(factor, { correlation, sampleSize }, { anomalyDays, bestLag, matrix }) {
+    const corrText = formatCorr(correlation);
     document.getElementById('kpiCorr').textContent = corrText;
-    document.getElementById('kpiCorrN').textContent = corr.n ?? '--';
+    document.getElementById('kpiCorrN').textContent = sampleSize ?? '--';
     document.getElementById('anomalyDays').textContent = String(anomalyDays);
     document.getElementById('bestLag').textContent = bestLag === null ? '--' : `${bestLag} 天`;
-    document.getElementById('lagValue').textContent = String(selectedLag);
     document.getElementById('scatterFactorBadge').textContent = `因子：${factor === 'humidity' ? '湿度' : '温度'}`;
-    renderImpactLikelihoodMatrix(factor);
+    renderImpactLikelihoodMatrix(matrix);
 }
 
 function initQuickRangeButtons() {
@@ -1098,31 +964,46 @@ function initPreviewStateButtons() {
 }
 
 function initWireframePage() {
+    const labels = {{ dates|tojson }};
+    const visits = {{ visits|tojson }};
+    const temperature = {
+        series: {{ temperatures|tojson }},
+        correlation: {{ temp_corr|tojson }},
+        sampleSize: {{ temp_n|tojson }}
+    };
+    const humidity = {
+        series: {{ humidities|tojson }},
+        correlation: {{ hum_corr|tojson }},
+        sampleSize: {{ hum_n|tojson }}
+    };
     const factorSelect = document.getElementById('factorSelect');
     const lagSlider = document.getElementById('lagSlider');
-    let currentFactor = factorSelect.value;
+    const lagValue = document.getElementById('lagValue');
     let currentLag = parseInt(lagSlider.value, 10);
 
-    buildHistoryChart();
-    buildScatterChart(currentFactor);
-    buildLagChart(currentFactor, currentLag);
-    updateKPIs(currentFactor, currentLag);
+    function renderFactor() {
+        const factor = factorSelect.value;
+        const data = factor === 'humidity' ? humidity : temperature;
+        const analysis = window.HistoryAnalysis.analyzeFactor(data.series, visits, labels.length);
+        buildScatterChart(factor, analysis.points);
+        buildLagChart(analysis.correlations, currentLag);
+        updateKPIs(factor, data, analysis);
+    }
+
+    buildHistoryChart(labels, visits, temperature.series, humidity.series);
+    renderFactor();
+    lagValue.textContent = String(currentLag);
     initLayerSwitcher();
     loadHistoryNowcast();
     initQuickRangeButtons();
     initPreviewStateButtons();
 
-    factorSelect.addEventListener('change', () => {
-        currentFactor = factorSelect.value;
-        buildScatterChart(currentFactor);
-        buildLagChart(currentFactor, currentLag);
-        updateKPIs(currentFactor, currentLag);
-    });
-
+    factorSelect.addEventListener('change', renderFactor);
     lagSlider.addEventListener('input', () => {
         currentLag = parseInt(lagSlider.value, 10);
-        buildLagChart(currentFactor, currentLag);
-        updateKPIs(currentFactor, currentLag);
+        lagValue.textContent = String(currentLag);
+        Object.assign(lagChart.data.datasets[0], lagPointStyles(lagChart.data.labels, currentLag));
+        lagChart.update('none');
     });
 }
 
