@@ -94,6 +94,10 @@ class FakeRedis:
     def get(self, key):
         return self.store.get(key)
 
+    def eval(self, script, count, key, ttl_seconds, value, *expected):
+        # 这里只记录发布请求。原子条件另用临时 Redis 执行真实 Lua 脚本。
+        self.setex(key, ttl_seconds, value)
+
     def setex(self, key, ttl_seconds, value):
         self.store[key] = value
 

@@ -1,19 +1,18 @@
 # -*- coding: utf-8 -*-
 """Weather-related helpers."""
 from datetime import timedelta
-import json
 import logging
 
 from flask import current_app, session, has_app_context, has_request_context, request
 from flask_login import current_user
 
-from core import redis_cache
 from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
 from core.guest import is_guest_user
 from core.extensions import db
-from core.db_models import Community, ForecastCache, WeatherCache, WeatherData
-from core.time_utils import ensure_utc_aware, forecast_date, today_local, utcnow
-from utils.parsers import parse_bool, parse_finite_number, safe_json_loads
+from core.db_models import Community, WeatherData
+from core.time_utils import forecast_date, today_local, utcnow
+from core.weather_cache import WeatherCacheEntry
+from utils.parsers import parse_bool, parse_finite_number
 
 logger = logging.getLogger(__name__)
 _weather_fetcher = None
@@ -33,11 +32,6 @@ def get_weather_fetcher():
     if has_app_context():
         return current_app.extensions.get('weather_fetcher', _weather_fetcher)
     return _weather_fetcher
-
-
-def _redis_cache_key(prefix, *parts):
-    safe_parts = [str(part).strip() for part in parts if part is not None]
-    return ':'.join([prefix] + safe_parts)
 
 
 def is_demo_mode():
@@ -273,27 +267,11 @@ def get_weather_with_cache(location, ttl_minutes=None):
     if ttl_minutes is None:
         ttl_minutes = current_app.config.get('WEATHER_CACHE_TTL_MINUTES', WEATHER_CACHE_TTL_MINUTES)
     ttl_seconds = max(int(ttl_minutes * 60), 60)
-    redis_client = redis_cache.get_client()
-    redis_key = _redis_cache_key('weather:current', location)
-    redis_payload = redis_cache.read_json(redis_client, redis_key)
-    if _valid_current_observation(redis_payload):
-        return redis_payload, True
     now = utcnow()
-    cache = None
-    try:
-        cache = WeatherCache.query.filter_by(location=location).order_by(
-            WeatherCache.fetched_at.desc(),
-            WeatherCache.id.desc()
-        ).first()
-        if cache and cache.fetched_at:
-            # 确保从数据库读取的 datetime 是 UTC aware 的
-            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
-                payload = safe_json_loads(cache.payload, None)
-                if _valid_current_observation(payload):
-                    return payload, True
-    except Exception as exc:
-        logger.warning("天气缓存不可用，已跳过缓存: %s", exc)
-        db.session.rollback()
+    cache = WeatherCacheEntry(location)
+    for payload in cache.candidates(ttl_minutes):
+        if _valid_current_observation(payload):
+            return payload, True
     weather_service = get_weather_fetcher()
     try:
         if weather_service is None:
@@ -304,24 +282,7 @@ def get_weather_with_cache(location, ttl_minutes=None):
         weather_data = None
     if not _valid_current_observation(weather_data):
         return {}, False
-    try:
-        redis_cache.write_json(redis_client, redis_key, ttl_seconds, weather_data)
-        if cache:
-            cache.payload = json.dumps(weather_data, ensure_ascii=False)
-            cache.fetched_at = now
-            cache.is_mock = bool(weather_data.get('is_mock'))
-        else:
-            cache = WeatherCache(
-                location=location,
-                fetched_at=now,
-                payload=json.dumps(weather_data, ensure_ascii=False),
-                is_mock=bool(weather_data.get('is_mock'))
-            )
-            db.session.add(cache)
-        db.session.commit()
-    except Exception as exc:
-        logger.warning("天气缓存写入失败，已忽略: %s", exc)
-        db.session.rollback()
+    cache.publish(weather_data, now, ttl_seconds, is_mock=bool(weather_data.get('is_mock')))
     return weather_data, False
 
 
@@ -349,27 +310,11 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
     if ttl_minutes is None:
         ttl_minutes = current_app.config.get('FORECAST_CACHE_TTL_MINUTES', 20)
     ttl_seconds = max(int(ttl_minutes * 60), 60)
-    redis_client = redis_cache.get_client()
-    redis_key = _redis_cache_key('weather:forecast', location, days)
-    redis_payload = redis_cache.read_json(redis_client, redis_key)
-    if _valid_forecast_list(redis_payload):
-        return redis_payload, True
     now = utcnow()
-    cache = None
-    try:
-        cache = ForecastCache.query.filter_by(location=location, days=days).order_by(
-            ForecastCache.fetched_at.desc(),
-            ForecastCache.id.desc()
-        ).first()
-        if cache and cache.fetched_at:
-            # 确保从数据库读取的 datetime 是 UTC aware 的
-            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
-                payload = safe_json_loads(cache.payload, None)
-                if _valid_forecast_list(payload):
-                    return payload, True
-    except Exception as exc:
-        logger.warning("预报缓存不可用，已跳过缓存: %s", exc)
-        db.session.rollback()
+    cache = WeatherCacheEntry(location, days=days)
+    for payload in cache.candidates(ttl_minutes):
+        if _valid_forecast_list(payload):
+            return payload, True
     weather_service = get_weather_fetcher()
     try:
         if weather_service is None:
@@ -380,25 +325,7 @@ def get_forecast_with_cache(location, days=7, ttl_minutes=None):
         forecast_data = []
     if not _valid_forecast_list(forecast_data):
         forecast_data = []
-    try:
-        redis_cache.write_json(redis_client, redis_key, ttl_seconds, forecast_data)
-        if cache:
-            cache.payload = json.dumps(forecast_data, ensure_ascii=False)
-            cache.fetched_at = now
-            cache.is_mock = bool(forecast_data and forecast_data[0].get('is_mock'))
-        else:
-            cache = ForecastCache(
-                location=location,
-                days=days,
-                fetched_at=now,
-                payload=json.dumps(forecast_data, ensure_ascii=False),
-                is_mock=bool(forecast_data and forecast_data[0].get('is_mock'))
-            )
-            db.session.add(cache)
-        db.session.commit()
-    except Exception as exc:
-        logger.warning("预报缓存写入失败，已忽略: %s", exc)
-        db.session.rollback()
+    cache.publish(forecast_data, now, ttl_seconds, is_mock=bool(forecast_data and forecast_data[0].get('is_mock')))
     return forecast_data, False
 
 
@@ -454,38 +381,13 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
     if ttl_minutes is None:
         ttl_minutes = current_app.config.get('FORECAST_CACHE_TTL_MINUTES', 20)
     ttl_seconds = max(int(ttl_minutes * 60), 60)
-    cache_location = f'qweather-only:{location}'
     expected_start_date = today_local()
-    redis_client = redis_cache.get_client()
-    redis_key = _redis_cache_key('weather:qweather_forecast', location, days)
-    redis_payload = redis_cache.read_json(redis_client, redis_key)
-    forecast_data, meta = _parse_qweather_only_cache_payload(
-        redis_payload,
-        days,
-        expected_start_date=expected_start_date,
-    )
-    if forecast_data is not None:
-        return forecast_data, True, meta
-
     now = utcnow()
-    cache = None
-    try:
-        cache = ForecastCache.query.filter_by(location=cache_location, days=days).order_by(
-            ForecastCache.fetched_at.desc(),
-            ForecastCache.id.desc()
-        ).first()
-        if cache and cache.fetched_at:
-            if now - ensure_utc_aware(cache.fetched_at) <= timedelta(minutes=ttl_minutes):
-                forecast_data, meta = _parse_qweather_only_cache_payload(
-                    safe_json_loads(cache.payload, {}),
-                    days,
-                    expected_start_date=expected_start_date,
-                )
-                if forecast_data is not None:
-                    return forecast_data, True, meta
-    except Exception as exc:
-        logger.warning("和风-only预报缓存不可用，已跳过缓存: %s", exc)
-        db.session.rollback()
+    cache = WeatherCacheEntry(location, days=days, source='QWeather')
+    for payload in cache.candidates(ttl_minutes):
+        forecast_data, meta = _parse_qweather_only_cache_payload(payload, days, expected_start_date)
+        if forecast_data is not None:
+            return forecast_data, True, meta
 
     weather_service = get_weather_fetcher()
     meta = {'source': 'QWeather'}
@@ -519,25 +421,7 @@ def get_qweather_forecast_with_cache(location, days=7, ttl_minutes=None):
         'daily': forecast_data[:days],
         'meta': meta,
     }
-    try:
-        redis_cache.write_json(redis_client, redis_key, ttl_seconds, cache_payload)
-        if cache:
-            cache.payload = json.dumps(cache_payload, ensure_ascii=False)
-            cache.fetched_at = now
-            cache.is_mock = False
-        else:
-            cache = ForecastCache(
-                location=cache_location,
-                days=days,
-                fetched_at=now,
-                payload=json.dumps(cache_payload, ensure_ascii=False),
-                is_mock=False
-            )
-            db.session.add(cache)
-        db.session.commit()
-    except Exception as exc:
-        logger.warning("和风-only预报缓存写入失败，已忽略: %s", exc)
-        db.session.rollback()
+    cache.publish(cache_payload, now, ttl_seconds)
     return forecast_data[:days], False, meta
 
 

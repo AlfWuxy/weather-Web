@@ -65,7 +65,7 @@ def get_client():
     try:
         client = redis.Redis.from_url(redis_url, decode_responses=True)
     except Exception as exc:
-        logger.warning("Redis 初始化失败: %s", exc)
+        logger.warning("Redis 初始化失败: %s", type(exc).__name__)
         _mark_redis_unavailable()
         return None
     current_app.extensions[_REDIS_CLIENT_KEY] = client
@@ -81,7 +81,7 @@ def read_json_with_raw(client, key):
         payload = client.get(key)
         _mark_redis_available()
     except Exception as exc:
-        logger.warning("Redis 读取失败，已跳过: %s", exc)
+        logger.warning("Redis 读取失败，已跳过: %s", type(exc).__name__)
         _mark_redis_unavailable()
         return None, None
     if payload is None:
@@ -95,12 +95,22 @@ def read_json(client, key):
     return value
 
 
-def write_json(client, key, ttl_seconds, payload):
+_PUBLISH_IF_UNCHANGED = """
+local current = redis.call('GET', KEYS[1])
+if current and current ~= ARGV[3] and current ~= ARGV[4] then return 0 end
+redis.call('SETEX', KEYS[1], ARGV[1], ARGV[2])
+return 1
+"""
+
+
+def write_json_if_unchanged(client, key, ttl_seconds, payload, observed_raw, replaced_raw=None):
+    """只填空位、替换初读原文或本次已在数据库替换的上一版。"""
     if client is None:
         return
+    expected = tuple(dict.fromkeys(raw for raw in (observed_raw, replaced_raw) if raw is not None))
     try:
-        client.setex(key, ttl_seconds, json.dumps(payload, ensure_ascii=False))
+        client.eval(_PUBLISH_IF_UNCHANGED, 1, key, ttl_seconds, json.dumps(payload, ensure_ascii=False), *expected)
         _mark_redis_available()
     except Exception as exc:
-        logger.warning("Redis 写入失败，已忽略: %s", exc)
+        logger.warning("Redis 写入失败，已忽略: %s", type(exc).__name__)
         _mark_redis_unavailable()

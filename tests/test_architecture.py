@@ -53,6 +53,20 @@ def test_upward_imports_match_reviewed_edges(graph):
     assert not reviewed - actual, f'可删除的历史例外：{sorted(reviewed - actual)}'
 
 
+def test_only_weather_store_uses_minute_and_forecast_tables(graph):
+    # app.py 保留旧的模型导出。运行包中的读写必须共用键、有效期和事务边界。
+    for module in graph:
+        if module in {'core.db_models', 'core.weather_cache'} or module.partition('.')[0] not in RUNTIME:
+            continue
+        path = ROOT.joinpath(*module.split('.')).with_suffix('.py')
+        if not path.is_file():
+            path = path.with_suffix('') / '__init__.py'
+        tree = ast.parse(path.read_bytes())
+        references = {node.name for node in ast.walk(tree) if isinstance(node, ast.alias)}
+        references.update(node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute))
+        assert not references.intersection({'WeatherCache', 'ForecastCache'}), module
+
+
 def test_request_services_do_not_boot_an_application(graph):
     for origin, targets in graph.items():
         if origin.startswith('services.') and not origin.startswith('services.pipelines.'):

@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Sync minute-level weather cache for all locations."""
 import argparse
-import json
 import logging
 import os
 from pathlib import Path
@@ -13,7 +12,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from core.constants import DEFAULT_CITY_LABEL  # noqa: E402
-from core.db_models import WeatherCache  # noqa: E402
+from core.weather_cache import WeatherCacheEntry  # noqa: E402
 from core.extensions import db  # noqa: E402
 from core.weather import normalize_location_name  # noqa: E402
 from core.time_utils import today_local, utcnow  # noqa: E402
@@ -33,24 +32,6 @@ def _dedupe_locations(locations):
             continue
         seen.add(normalized)
         yield normalized
-
-
-def _upsert_cache(location, weather_data, fetched_at):
-    payload = json.dumps(weather_data, ensure_ascii=False)
-    cache = WeatherCache.query.filter_by(location=location).first()
-    if cache:
-        cache.payload = payload
-        cache.fetched_at = fetched_at
-        cache.is_mock = bool(weather_data.get('is_mock'))
-        return cache
-    cache = WeatherCache(
-        location=location,
-        fetched_at=fetched_at,
-        payload=payload,
-        is_mock=bool(weather_data.get('is_mock'))
-    )
-    db.session.add(cache)
-    return cache
 
 
 def _resolve_locations(locations):
@@ -89,7 +70,11 @@ def sync_weather_cache(locations=None, update_daily=True, *, app=None):
                 logger.warning("No weather data returned for %s", location)
                 continue
             try:
-                _upsert_cache(location, weather_data, fetched_at)
+                if not WeatherCacheEntry(location).stage(
+                    db.session.connection(), weather_data, fetched_at, is_mock=bool(weather_data.get('is_mock')),
+                ):
+                    db.session.rollback()
+                    continue
                 if update_daily:
                     write_daily_observation(location, target_date, weather_data)
                 db.session.commit()
