@@ -191,7 +191,10 @@
                         <div id="recentRiskEmpty" class="text-muted small mb-2">
                             暂无近7天数据，完成今日确认后将显示趋势。
                         </div>
-                        <canvas id="recentRiskChart" height="170"></canvas>
+                        <canvas id="recentRiskChart"
+                                data-care-chart="trend" data-empty-state="recentRiskEmpty"
+                                data-series='{{ recent_series|default([])|tojson }}'
+                                height="170" hidden></canvas>
                         <div class="text-muted small mt-2">数据来源：行动确认记录；空数据仅显示提示。</div>
                     </div>
                 </div>
@@ -334,71 +337,6 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    const recentSeries = {{ recent_series|default([])|tojson }};
-    const chartCanvas = document.getElementById('recentRiskChart');
-    const emptyState = document.getElementById('recentRiskEmpty');
-    if (chartCanvas && Array.isArray(recentSeries)) {
-        const labels = recentSeries.map(item => item.date);
-        const riskValues = recentSeries.map(item => item.risk_value || 0);
-        const confirmedValues = recentSeries.map(item => item.confirmed || 0);
-        const hasData = riskValues.some(v => v > 0) || confirmedValues.some(v => v > 0);
-        if (!hasData) {
-            chartCanvas.style.display = 'none';
-        } else {
-            if (emptyState) {
-                emptyState.style.display = 'none';
-            }
-            new Chart(chartCanvas.getContext('2d'), {
-                data: {
-                    labels: labels,
-                    datasets: [
-                        {
-                            type: 'line',
-                            label: '风险等级',
-                            data: riskValues,
-                            borderColor: '#dc2626',
-                            backgroundColor: 'rgba(220, 38, 38, 0.15)',
-                            tension: 0.3,
-                            yAxisID: 'y'
-                        },
-                        {
-                            type: 'bar',
-                            label: '确认',
-                            data: confirmedValues,
-                            backgroundColor: 'rgba(14, 159, 110, 0.6)',
-                            yAxisID: 'y1'
-                        }
-                    ]
-                },
-                options: {
-                    responsive: true,
-                    plugins: {
-                        legend: { position: 'top' }
-                    },
-                    scales: {
-                        y: {
-                            min: 0,
-                            max: 4,
-                            ticks: {
-                                stepSize: 1,
-                                callback: value => ({0: '', 1: '低', 2: '中', 3: '高', 4: '极'}[value] || '')
-                            }
-                        },
-                        y1: {
-                            min: 0,
-                            max: 1,
-                            position: 'right',
-                            grid: { drawOnChartArea: false },
-                            ticks: {
-                                stepSize: 1,
-                                callback: value => (value === 1 ? '已确认' : '')
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    }
     {% if focus_debrief %}
     const debriefSection = document.getElementById('debrief-section');
     if (debriefSection) {
@@ -414,4 +352,8 @@ document.addEventListener('DOMContentLoaded', function () {
     {% endif %}
 });
 </script>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/care-charts.js') }}"></script>
 {% endblock %}
