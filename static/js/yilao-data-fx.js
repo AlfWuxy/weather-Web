@@ -1,7 +1,7 @@
 /* ========================================================================
    yilao-data-fx.js
    数据强调动效 —— 三种模式的运行时
-   引入后自动初始化页面上所有 [data-fx] 元素;数据更新通过对应方法触发
+   引入后自动初始化计数、对比条和仪表盘；数据更新通过对应方法触发
    ======================================================================== */
 
 (function (global) {
@@ -11,11 +11,20 @@
 
     function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
 
+    // 只登记尚未执行的帧，完成或替换时立即释放相应节点。
+    const activeFrames = new Map();
+    const activeTimedEffects = new Set();
+    let motionPreference;
     function prefersReducedMotion() {
-        return Boolean(
-            window.matchMedia &&
-            window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        );
+        if (!motionPreference && window.matchMedia) {
+            motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+            if (motionPreference.addEventListener) {
+                motionPreference.addEventListener('change', revealPending);
+            } else if (motionPreference.addListener) {
+                motionPreference.addListener(revealPending);
+            }
+        }
+        return Boolean(motionPreference && motionPreference.matches);
     }
 
     function renderNumber(el, value, decimals) {
@@ -23,26 +32,76 @@
         el.textContent = (Math.round(value * factor) / factor).toFixed(decimals);
     }
 
+    function cancelFrame(el) {
+        const frame = activeFrames.get(el);
+        if (!frame) return;
+        cancelAnimationFrame(frame.id);
+        activeFrames.delete(el);
+    }
+
+    function nextFrame(el, draw, finish = draw) {
+        cancelFrame(el);
+        if (prefersReducedMotion()) {
+            finish();
+            return;
+        }
+        const frame = { finish };
+        frame.id = requestAnimationFrame(now => {
+            if (activeFrames.get(el) !== frame) return;
+            activeFrames.delete(el);
+            draw(now);
+        });
+        activeFrames.set(el, frame);
+    }
+
+    // 同一组件只保留本次更新的延迟效果，系统减少动态时立即收束。
+    function delayedEffects(settle) {
+        const timers = new Set();
+        function cancel() {
+            timers.forEach(id => clearTimeout(id));
+            timers.clear();
+            activeTimedEffects.delete(finish);
+        }
+        function finish() {
+            cancel();
+            settle();
+        }
+        function after(delay, callback) {
+            const id = setTimeout(() => {
+                if (!timers.delete(id)) return;
+                if (!timers.size) activeTimedEffects.delete(finish);
+                callback();
+            }, delay);
+            timers.add(id);
+            activeTimedEffects.add(finish);
+        }
+        return { cancel, after };
+    }
+
     function animateNumber(el, from, to, opts) {
         opts = opts || {};
         const duration = opts.duration || 900;
         const decimals = opts.decimals || 0;
-        if (prefersReducedMotion()) {
+        if (activeFrames.has(el)) {
+            const visible = parseFloat(el.textContent);
+            if (Number.isFinite(visible)) from = visible;
+        }
+        function finish() {
             renderNumber(el, to, decimals);
             if (opts.onDone) opts.onDone();
-            return;
         }
         const start = performance.now();
 
         function step(now) {
             const t = Math.min((now - start) / duration, 1);
-            const eased = easeOutCubic(t);
-            const cur = from + (to - from) * eased;
-            renderNumber(el, cur, decimals);
-            if (t < 1) requestAnimationFrame(step);
-            else if (opts.onDone) opts.onDone();
+            if (t < 1) {
+                renderNumber(el, from + (to - from) * easeOutCubic(t), decimals);
+                nextFrame(el, step, finish);
+            } else {
+                finish();
+            }
         }
-        requestAnimationFrame(step);
+        nextFrame(el, step, finish);
     }
 
     // ==================== A · COUNTER ====================
@@ -57,12 +116,17 @@
         const target = parseFloat(el.dataset.value || '0');
         const decimals = parseInt(el.dataset.decimals || '0', 10);
         const startVal = parseFloat(el.dataset.start || '0');
+        const effects = delayedEffects(() => {
+            num.classList.remove('fx-jump', 'fx-highlight');
+            el.classList.remove('fx-flashing');
+        });
 
         // 入场:从 start → target
         animateNumber(num, startVal, target, { duration: 1200, decimals });
 
         // API: 更新值
         el._fxUpdate = function (newValue, options) {
+            effects.cancel();
             options = options || {};
             const oldValue = parseFloat(el.dataset.value || '0');
             const newVal = parseFloat(newValue);
@@ -77,8 +141,8 @@
             if (!reduceMotion) {
                 void num.offsetWidth;
                 num.classList.add('fx-jump', 'fx-highlight');
-                setTimeout(() => num.classList.remove('fx-jump'), 500);
-                setTimeout(() => num.classList.remove('fx-highlight'), 1400);
+                effects.after(500, () => num.classList.remove('fx-jump'));
+                effects.after(1400, () => num.classList.remove('fx-highlight'));
             }
 
             // 闪光
@@ -86,7 +150,7 @@
             if (!reduceMotion) {
                 void el.offsetWidth;
                 el.classList.add('fx-flashing');
-                setTimeout(() => el.classList.remove('fx-flashing'), 700);
+                effects.after(700, () => el.classList.remove('fx-flashing'));
             }
 
             // 差值徽章
@@ -101,9 +165,9 @@
                 delta.classList.add(cls);
                 if (!reduceMotion) void delta.offsetWidth;
                 delta.classList.add('show');
-                if (!reduceMotion) {
-                    setTimeout(() => delta.classList.remove('show'), 2400);
-                }
+            }
+            if (!reduceMotion && delta && delta.classList.contains('show')) {
+                effects.after(2400, () => delta.classList.remove('show'));
             }
         };
     }
@@ -122,29 +186,31 @@
         const fill  = el.querySelector('.fx-bar-fill');
         const hint  = el.querySelector('.fx-bar-hint');
         const initVal = parseFloat(el.dataset.value || '0');
+        let showHintOnReduce = false;
+        const effects = delayedEffects(() => {
+            if (ghost) ghost.classList.remove('show', 'fading');
+            if (hint && showHintOnReduce) hint.classList.add('show');
+        });
 
         // 入场动画:从 0 长到 initVal
         if (prefersReducedMotion()) {
             fill.style.width = initVal + '%';
         } else {
             fill.style.width = '0%';
-            requestAnimationFrame(() => {
+            nextFrame(fill, () => {
                 fill.style.width = initVal + '%';
             });
         }
 
         el._fxUpdate = function (newValue, options) {
+            effects.cancel();
             options = options || {};
             const oldVal = parseFloat(el.dataset.value || '0');
             const newVal = parseFloat(newValue);
             const newLevel = options.level || el.dataset.level;
             const reduceMotion = prefersReducedMotion();
 
-            if (reduceMotion) {
-                fill.style.width = newVal + '%';
-                if (newLevel) fill.dataset.level = newLevel;
-                if (ghost) ghost.classList.remove('show', 'fading');
-            }
+            if (reduceMotion && ghost) ghost.classList.remove('show', 'fading');
 
             // 残影
             if (ghost && !reduceMotion) {
@@ -152,23 +218,23 @@
                 ghost.style.width = oldVal + '%';
                 ghost.classList.remove('fading');
                 ghost.classList.add('show');
-                requestAnimationFrame(() => {
+                nextFrame(ghost, () => {
                     ghost.style.transition = '';
                 });
             }
 
             // 新条延伸
-            if (!reduceMotion) {
-                requestAnimationFrame(() => {
-                    fill.style.width = newVal + '%';
-                    if (newLevel) fill.dataset.level = newLevel;
-                });
-            }
+            nextFrame(fill, () => {
+                fill.style.width = newVal + '%';
+                if (newLevel) fill.dataset.level = newLevel;
+            });
 
             // 数字徽章
             if (hint) {
                 const diff = newVal - oldVal;
-                if (Math.abs(diff) > 0.01) {
+                const changed = Math.abs(diff) > 0.01;
+                showHintOnReduce = changed || hint.classList.contains('show');
+                if (changed) {
                     const sign = diff > 0 ? '+' : '';
                     hint.textContent = sign + diff.toFixed(0);
                     hint.style.left = ((oldVal + newVal) / 2) + '%';
@@ -178,15 +244,17 @@
                         hint.classList.add('show');
                     } else {
                         void hint.offsetWidth;
-                        setTimeout(() => hint.classList.add('show'), 250);
-                        setTimeout(() => hint.classList.remove('show'), 2800);
+                        effects.after(250, () => hint.classList.add('show'));
                     }
+                }
+                if (!reduceMotion && showHintOnReduce) {
+                    effects.after(2800, () => hint.classList.remove('show'));
                 }
             }
 
             // 残影淡出
             if (ghost && !reduceMotion) {
-                setTimeout(() => ghost.classList.add('fading'), 1800);
+                effects.after(1800, () => ghost.classList.add('fading'));
             }
 
             el.dataset.value = newVal;
@@ -201,7 +269,7 @@
     //   <div class="fx-gauge-label">综合风险</div>
     // </div>
     // <div class="fx-level-tag mid">中风险</div>
-    // 通过 data-fx-bind="<gaugeId>" 绑定外部等级标签
+    // 通过 data-fx-gauge-tag="<gaugeId>" 绑定外部等级标签
 
     function levelOf(score) {
         if (score < 40) return { key: 'low',  name: '低风险' };
@@ -222,6 +290,20 @@
             mid:  el.querySelector('[data-arc="mid"]'),
             high: el.querySelector('[data-arc="high"]')
         };
+        const tagWrap = el.id ? document.querySelector('[data-fx-gauge-tag="' + el.id + '"]') : null;
+        function showLevel(level, changing = false) {
+            if (tagWrap) {
+                tagWrap.innerHTML = '<span class="fx-level-tag ' + level.key + (changing ? ' fx-changing' : '') +
+                    '">' + level.name + '</span>';
+            }
+        }
+        function clearArcs() {
+            Object.values(arcs).forEach(arc => arc && arc.classList.remove('fx-active'));
+        }
+        const effects = delayedEffects(() => {
+            clearArcs();
+            showLevel(levelOf(parseFloat(el.dataset.value || '0')));
+        });
         const reduceMotion = prefersReducedMotion();
 
         // 入场
@@ -231,7 +313,7 @@
                 needle.style.transform = `rotate(${angleOf(initScore)}deg)`;
             } else {
                 needle.style.transform = `rotate(${angleOf(0)}deg)`;
-                requestAnimationFrame(() => {
+                nextFrame(needle, () => {
                     needle.style.transition = '';
                     needle.style.transform = `rotate(${angleOf(initScore)}deg)`;
                 });
@@ -241,40 +323,40 @@
 
         const lv = levelOf(initScore);
         if (arcs[lv.key] && !reduceMotion) {
-            setTimeout(() => arcs[lv.key].classList.add('fx-active'), 1300);
-            setTimeout(() => arcs[lv.key].classList.remove('fx-active'), 4500);
+            effects.after(1300, () => arcs[lv.key].classList.add('fx-active'));
+            effects.after(4500, () => arcs[lv.key].classList.remove('fx-active'));
         }
 
-        // 找到联动的等级标签
-        const id = el.id;
-        const tagWrap = id ? document.querySelector('[data-fx-gauge-tag="' + id + '"]') : null;
-
         el._fxUpdate = function (newScore) {
+            effects.cancel();
             const old = parseFloat(el.dataset.value || '0');
             const nv = parseFloat(newScore);
             el.dataset.value = nv;
             const reduceUpdateMotion = prefersReducedMotion();
 
-            if (needle) needle.style.transform = `rotate(${angleOf(nv)}deg)`;
+            if (needle) {
+                if (activeFrames.has(needle)) {
+                    cancelFrame(needle);
+                    needle.style.transition = '';
+                }
+                needle.style.transform = `rotate(${angleOf(nv)}deg)`;
+            }
             if (numEl)  animateNumber(numEl, old, nv, { duration: 1300 });
 
             // 弧线脉冲
             const lvNew = levelOf(nv);
             const lvOld = levelOf(old);
-            Object.values(arcs).forEach(a => a && a.classList.remove('fx-active'));
-            if (!reduceUpdateMotion) {
-                setTimeout(() => {
-                    if (arcs[lvNew.key]) arcs[lvNew.key].classList.add('fx-active');
-                }, 600);
-                setTimeout(() => {
-                    if (arcs[lvNew.key]) arcs[lvNew.key].classList.remove('fx-active');
-                }, 4000);
+            clearArcs();
+            const arc = arcs[lvNew.key];
+            if (arc && !reduceUpdateMotion) {
+                effects.after(600, () => arc.classList.add('fx-active'));
+                effects.after(4000, () => arc.classList.remove('fx-active'));
             }
 
             // 等级标签
             if (tagWrap) {
                 if (reduceUpdateMotion) {
-                    tagWrap.innerHTML = '<span class="fx-level-tag ' + lvNew.key + '">' + lvNew.name + '</span>';
+                    showLevel(lvNew);
                     return;
                 }
                 if (lvNew.key !== lvOld.key) {
@@ -284,18 +366,17 @@
                         '  <span class="fx-arrow">→</span>' +
                         '  <span class="fx-to-tag fx-level-tag ' + lvNew.key + '">' + lvNew.name + '</span>' +
                         '</span>';
-                    setTimeout(() => {
-                        tagWrap.innerHTML = '<span class="fx-level-tag ' + lvNew.key + ' fx-changing">' + lvNew.name + '</span>';
-                        setTimeout(() => {
-                            const t = tagWrap.querySelector('.fx-level-tag');
-                            if (t) t.classList.remove('fx-changing');
-                        }, 600);
-                    }, 2400);
+                    effects.after(2400, () => showLevel(lvNew, true));
+                    effects.after(3000, () => {
+                        const tag = tagWrap.querySelector('.fx-level-tag');
+                        if (tag) tag.classList.remove('fx-changing');
+                    });
                 } else {
+                    if (tagWrap.querySelector('.fx-level-jump')) showLevel(lvNew);
                     const tag = tagWrap.querySelector('.fx-level-tag');
                     if (tag) {
                         tag.classList.add('fx-changing');
-                        setTimeout(() => tag.classList.remove('fx-changing'), 600);
+                        effects.after(600, () => tag.classList.remove('fx-changing'));
                     }
                 }
             }
@@ -304,38 +385,57 @@
 
     // ==================== 自动初始化 ====================
 
+    const widgets = new Map([
+        ['counter', initCounter], ['bar-compare', initBar], ['gauge', initGauge],
+    ]);
+    const selector = Array.from(widgets.keys(), kind => '[data-fx="' + kind + '"]').join(', ');
+    const pending = new WeakSet();
+    let observer;
+
+    function revealPending(change) {
+        if (!change.matches) return;
+        activeFrames.forEach((frame, el) => {
+            cancelFrame(el);
+            frame.finish();
+        });
+        activeTimedEffects.forEach(finish => finish());
+        // 只处理当前页面中已排队的组件，无需长期保留节点列表。
+        document.querySelectorAll(selector).forEach(el => {
+            if (pending.has(el)) bootstrap(el);
+        });
+    }
+
+    function bootstrap(el) {
+        if (pending.delete(el)) observer.unobserve(el);
+        if (el._fxInit) return;
+        el._fxInit = true;
+        const init = widgets.get(el.dataset.fx);
+        try {
+            if (init) init(el);
+        } catch (e) {
+            console.warn('[yilao-data-fx] init failed for', el, e);
+        }
+    }
+
     function initAll(root) {
-        root = root || document;
-        const supportsIO = 'IntersectionObserver' in window;
-        const reduceMotion = prefersReducedMotion();
-
-        function bootstrap(el) {
-            if (el._fxInit) return;
-            el._fxInit = true;
-            const kind = el.dataset.fx;
-            try {
-                if (kind === 'counter')      initCounter(el);
-                else if (kind === 'bar-compare') initBar(el);
-                else if (kind === 'gauge')   initGauge(el);
-            } catch (e) {
-                console.warn('[yilao-data-fx] init failed for', el, e);
+        const elements = (root || document).querySelectorAll(selector);
+        if (!elements.length) return;
+        if (!('IntersectionObserver' in window) || prefersReducedMotion()) {
+            elements.forEach(bootstrap);
+            return;
+        }
+        elements.forEach(el => {
+            if (el._fxInit || pending.has(el)) return;
+            if (!observer) {
+                observer = new IntersectionObserver(entries => {
+                    entries.forEach(entry => {
+                        if (entry.isIntersecting) bootstrap(entry.target);
+                    });
+                }, { threshold: 0.15 });
             }
-        }
-
-        const els = root.querySelectorAll('[data-fx]');
-        if (supportsIO && !reduceMotion) {
-            const io = new IntersectionObserver((entries) => {
-                entries.forEach(en => {
-                    if (en.isIntersecting) {
-                        bootstrap(en.target);
-                        io.unobserve(en.target);
-                    }
-                });
-            }, { threshold: 0.15 });
-            els.forEach(el => io.observe(el));
-        } else {
-            els.forEach(bootstrap);
-        }
+            pending.add(el);
+            observer.observe(el);
+        });
     }
 
     // ==================== 公开 API ====================

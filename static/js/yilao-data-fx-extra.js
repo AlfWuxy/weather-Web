@@ -10,11 +10,19 @@
 
     function ease(t) { return 1 - Math.pow(1 - t, 3); }
 
+    // 只登记尚未执行的帧，完成或替换时立即释放相应节点。
+    const activeFrames = new Map();
+    let motionPreference;
     function prefersReducedMotion() {
-        return Boolean(
-            window.matchMedia &&
-            window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        );
+        if (!motionPreference && window.matchMedia) {
+            motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
+            if (motionPreference.addEventListener) {
+                motionPreference.addEventListener('change', revealPending);
+            } else if (motionPreference.addListener) {
+                motionPreference.addListener(revealPending);
+            }
+        }
+        return Boolean(motionPreference && motionPreference.matches);
     }
 
     function renderNumber(el, value, decimals) {
@@ -22,22 +30,44 @@
         el.textContent = (Math.round(value * factor) / factor).toFixed(decimals);
     }
 
+    function cancelFrame(el) {
+        const frame = activeFrames.get(el);
+        if (!frame) return;
+        cancelAnimationFrame(frame.id);
+        activeFrames.delete(el);
+    }
+
+    function nextFrame(el, draw, finish = draw) {
+        cancelFrame(el);
+        if (prefersReducedMotion()) {
+            finish();
+            return;
+        }
+        const frame = { finish };
+        frame.id = requestAnimationFrame(now => {
+            if (activeFrames.get(el) !== frame) return;
+            activeFrames.delete(el);
+            draw(now);
+        });
+        activeFrames.set(el, frame);
+    }
+
     function animateNumber(el, from, to, opts) {
         opts = opts || {};
         const duration = opts.duration || 900;
         const decimals = opts.decimals || 0;
-        if (prefersReducedMotion()) {
-            renderNumber(el, to, decimals);
-            return;
-        }
+        const finish = () => renderNumber(el, to, decimals);
         const start = performance.now();
         function step(now) {
             const t = Math.min((now - start) / duration, 1);
-            const cur = from + (to - from) * ease(t);
-            renderNumber(el, cur, decimals);
-            if (t < 1) requestAnimationFrame(step);
+            if (t < 1) {
+                renderNumber(el, from + (to - from) * ease(t), decimals);
+                nextFrame(el, step, finish);
+            } else {
+                finish();
+            }
         }
-        requestAnimationFrame(step);
+        nextFrame(el, step, finish);
     }
 
     // ========== D · 横向温度计条 ==========
@@ -58,7 +88,7 @@
         const max = parseFloat(el.dataset.max || '40');
         const t = parseFloat(el.dataset.temp || '20');
         const range = max - min;
-        const pct = Math.max(0, Math.min(100, ((t - min) / range) * 100));
+        const targetPercent = Math.max(0, Math.min(100, ((t - min) / range) * 100));
         const zone = tempZone(t);
 
         const marker = el.querySelector('.fx-thermo-marker');
@@ -66,23 +96,18 @@
         const tag = el.querySelector('.fx-thermo-zone-tag');
         const reduceMotion = prefersReducedMotion();
 
-        if (marker) {
-            marker.dataset.zone = zone;
-            if (reduceMotion) {
-                marker.style.left = pct + '%';
-            } else {
-                marker.style.left = '0%';
-                requestAnimationFrame(() => { marker.style.left = pct + '%'; });
-            }
+        function setPosition(percent) {
+            const left = percent + '%';
+            if (marker) marker.style.left = left;
+            if (valTip) valTip.style.left = left;
         }
-        if (valTip) {
-            valTip.textContent = t + '°C';
-            if (reduceMotion) {
-                valTip.style.left = pct + '%';
-            } else {
-                valTip.style.left = '0%';
-                requestAnimationFrame(() => { valTip.style.left = pct + '%'; });
-            }
+        if (marker) marker.dataset.zone = zone;
+        if (valTip) valTip.textContent = t + '°C';
+        if (reduceMotion) {
+            setPosition(targetPercent);
+        } else if (marker || valTip) {
+            setPosition(0);
+            nextFrame(marker || valTip, () => setPosition(targetPercent));
         }
         if (tag) {
             tag.dataset.zone = zone;
@@ -91,16 +116,34 @@
 
         el._fxUpdate = function (newTemp) {
             const nt = parseFloat(newTemp);
-            const np = Math.max(0, Math.min(100, ((nt - min) / range) * 100));
+            const nextPercent = Math.max(0, Math.min(100, ((nt - min) / range) * 100));
             const nz = tempZone(nt);
             el.dataset.temp = nt;
-            if (marker) { marker.style.left = np + '%'; marker.dataset.zone = nz; }
-            if (valTip) { valTip.style.left = np + '%'; valTip.textContent = nt + '°C'; }
+            cancelFrame(marker || valTip);
+            setPosition(nextPercent);
+            if (marker) marker.dataset.zone = nz;
+            if (valTip) valTip.textContent = nt + '°C';
             if (tag) { tag.dataset.zone = nz; tag.textContent = tempZoneName(nz); }
         };
     }
 
     // ========== E · 折线图绘制 ==========
+    function revealLine(line, reduceMotion) {
+        if (!line || !line.getTotalLength) return;
+        const length = line.getTotalLength();
+        line.style.strokeDasharray = length;
+        function show() {
+            line.classList.add('fx-shown');
+            line.style.strokeDashoffset = '0';
+        }
+        if (reduceMotion) {
+            show();
+        } else {
+            line.style.strokeDashoffset = length;
+            nextFrame(line, show);
+        }
+    }
+
     // <div class="fx-trend" data-fx="trend-line"
     //      data-values='[{"label":"今","score":55,"temp":32,"level":"mid"}, ...]'>
     function initTrend(el) {
@@ -153,21 +196,7 @@
         const vals = el.querySelectorAll('.fx-trend-value');
         const reduceMotion = prefersReducedMotion();
 
-        // total length for stroke-dashoffset
-        if (line && line.getTotalLength) {
-            const len = line.getTotalLength();
-            line.style.strokeDasharray = len;
-            if (reduceMotion) {
-                line.classList.add('fx-shown');
-                line.style.strokeDashoffset = '0';
-            } else {
-                line.style.strokeDashoffset = len;
-                requestAnimationFrame(() => {
-                    line.classList.add('fx-shown');
-                    line.style.strokeDashoffset = '0';
-                });
-            }
-        }
+        revealLine(line, reduceMotion);
         if (reduceMotion) {
             if (areaEl) areaEl.classList.add('fx-shown');
             dots.forEach((d, i) => {
@@ -268,20 +297,7 @@
         const line = el.querySelector('.fx-spark-line');
         const areaEl = el.querySelector('.fx-spark-area');
         const reduceMotion = prefersReducedMotion();
-        if (line && line.getTotalLength) {
-            const len = line.getTotalLength();
-            line.style.strokeDasharray = len;
-            if (reduceMotion) {
-                line.classList.add('fx-shown');
-                line.style.strokeDashoffset = '0';
-            } else {
-                line.style.strokeDashoffset = len;
-                requestAnimationFrame(() => {
-                    line.classList.add('fx-shown');
-                    line.style.strokeDashoffset = '0';
-                });
-            }
-        }
+        revealLine(line, reduceMotion);
         if (reduceMotion) {
             if (areaEl) areaEl.classList.add('fx-shown');
         } else {
@@ -399,7 +415,7 @@
                 merc.style.height = (pct / 100 * tubeH) + 'px';
             } else {
                 merc.style.height = '0px';
-                requestAnimationFrame(() => { merc.style.height = (pct / 100 * tubeH) + 'px'; });
+                nextFrame(merc, () => { merc.style.height = (pct / 100 * tubeH) + 'px'; });
             }
         }
         if (bulb) bulb.dataset.zone = zone;
@@ -414,7 +430,11 @@
             const nz = tempZone(nt);
             const h = (tube && tube.offsetHeight) || tubeH;
             el.dataset.temp = nt;
-            if (merc) { merc.style.height = (np / 100 * h) + 'px'; merc.dataset.zone = nz; }
+            if (merc) {
+                cancelFrame(merc);
+                merc.style.height = (np / 100 * h) + 'px';
+                merc.dataset.zone = nz;
+            }
             if (bulb) bulb.dataset.zone = nz;
             if (valEl) {
                 const cur = parseFloat(valEl.textContent) || 0;
@@ -426,37 +446,56 @@
     }
 
     // ========== 自动初始化 ==========
+    const widgets = new Map([
+        ['thermo-bar', initThermoBar], ['trend-line', initTrend], ['shap-bar', initShap],
+        ['sparkline', initSpark], ['alert-list', initAlertList], ['radar', initRadar],
+        ['thermometer', initThermometer],
+    ]);
+    const selector = Array.from(widgets.keys(), kind => '[data-fx="' + kind + '"]').join(', ');
+    const pending = new WeakSet();
+    let observer;
+
+    function revealPending(change) {
+        if (!change.matches) return;
+        activeFrames.forEach((frame, el) => {
+            cancelFrame(el);
+            frame.finish();
+        });
+        // 只处理当前页面中已排队的组件，无需长期保留节点列表。
+        document.querySelectorAll(selector).forEach(el => {
+            if (pending.has(el)) bootstrap(el);
+        });
+    }
+
     function bootstrap(el) {
+        if (pending.delete(el)) observer.unobserve(el);
         if (el._fxxInit) return;
         el._fxxInit = true;
-        const kind = el.dataset.fx;
+        const init = widgets.get(el.dataset.fx);
         try {
-            if (kind === 'thermo-bar')   initThermoBar(el);
-            else if (kind === 'trend-line') initTrend(el);
-            else if (kind === 'shap-bar')   initShap(el);
-            else if (kind === 'sparkline')  initSpark(el);
-            else if (kind === 'alert-list') initAlertList(el);
-            else if (kind === 'radar')      initRadar(el);
-            else if (kind === 'thermometer') initThermometer(el);
+            if (init) init(el);
         } catch (e) { console.warn('[fx-extra] init failed', el, e); }
     }
 
     function initAll(root) {
-        root = root || document;
-        const reduceMotion = prefersReducedMotion();
-        const els = root.querySelectorAll(
-            '[data-fx="thermo-bar"], [data-fx="trend-line"], [data-fx="shap-bar"], [data-fx="sparkline"], [data-fx="alert-list"], [data-fx="radar"], [data-fx="thermometer"]'
-        );
-        if ('IntersectionObserver' in window && !reduceMotion) {
-            const io = new IntersectionObserver((es) => {
-                es.forEach(en => {
-                    if (en.isIntersecting) { bootstrap(en.target); io.unobserve(en.target); }
-                });
-            }, { threshold: 0.1 });
-            els.forEach(el => io.observe(el));
-        } else {
-            els.forEach(bootstrap);
+        const elements = (root || document).querySelectorAll(selector);
+        if (!elements.length) return;
+        if (!('IntersectionObserver' in window) || prefersReducedMotion()) {
+            elements.forEach(bootstrap);
+            return;
         }
+        elements.forEach(el => {
+            if (el._fxxInit || pending.has(el)) return;
+            if (!observer) {
+                observer = new IntersectionObserver(entries => {
+                    entries.forEach(entry => {
+                        if (entry.isIntersecting) bootstrap(entry.target);
+                    });
+                }, { threshold: 0.1 });
+            }
+            pending.add(el);
+            observer.observe(el);
+        });
     }
 
     // 公开 API:扩展 YilaoFx

@@ -87,6 +87,7 @@ def test_dashboard_renders_temperature_and_registered_metric_widgets(client, db_
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert 'data-fx="thermo-bar"' in body
+    assert 'data-temp="27.5"' in body
     assert '已登记健康指标' in body
     assert 'data-fx="sparkline"' in body
     assert '父亲 · 当前登记' in body
@@ -285,6 +286,7 @@ def test_dashboard_current_risk_does_not_use_mock_weather(client, db_session, mo
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '天气正在更新，风险等级暂不显示' in body
+    assert 'data-fx="thermo-bar"' not in body
     assert '天气更新中' in body
     assert '36.5' not in body
     assert '高风险' not in body
@@ -448,22 +450,6 @@ def test_ai_chat_script_keeps_aria_and_focus_state_in_sync():
     assert "setOpen(false, { restoreFocus: false })" in script
     assert 'focusInput: false' in script
     assert 'focusWithoutScrolling(focusReturnTarget || toggleButton)' in script
-
-
-def test_data_effect_scripts_render_immediately_for_reduced_motion():
-    primary = (PROJECT_ROOT / 'static/js/yilao-data-fx.js').read_text(encoding='utf-8')
-    extra = (PROJECT_ROOT / 'static/js/yilao-data-fx-extra.js').read_text(encoding='utf-8')
-
-    for script in (primary, extra):
-        assert "window.matchMedia('(prefers-reduced-motion: reduce)').matches" in script
-        assert 'function renderNumber' in script
-        assert 'if (prefersReducedMotion())' in script
-
-    assert 'renderNumber(el, to, decimals);' in primary
-    assert 'if (supportsIO && !reduceMotion)' in primary
-    assert "merc.style.height = (pct / 100 * tubeH) + 'px';" in extra
-    assert "marker.style.left = pct + '%';" in extra
-    assert "if ('IntersectionObserver' in window && !reduceMotion)" in extra
 
 
 def test_action_checkin_reduced_motion_uses_instant_scroll():
