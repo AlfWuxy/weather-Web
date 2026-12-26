@@ -12,7 +12,6 @@ if str(ROOT_DIR) not in sys.path:
     # 兼容旧定时任务和手工命令从任意目录直接执行脚本。
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.app import create_app  # noqa: E402
 from core.constants import DEFAULT_CITY_LABEL  # noqa: E402
 from core.db_models import WeatherCache  # noqa: E402
 from core.extensions import db  # noqa: E402
@@ -22,7 +21,6 @@ from services.pipelines.weather_observation import write_daily_observation  # no
 from services.weather_service import WeatherService  # noqa: E402
 
 logger = logging.getLogger(__name__)
-app = create_app(register_blueprints=False)
 
 
 def _dedupe_locations(locations):
@@ -65,7 +63,11 @@ def _resolve_locations(locations):
     return [DEFAULT_CITY_LABEL]
 
 
-def sync_weather_cache(locations=None, update_daily=True):
+def sync_weather_cache(locations=None, update_daily=True, *, app=None):
+    if app is None:
+        from core.app import create_app
+
+        app = create_app(register_blueprints=False)
     with app.app_context():
         locations = list(_dedupe_locations(_resolve_locations(locations)))
         if not locations:

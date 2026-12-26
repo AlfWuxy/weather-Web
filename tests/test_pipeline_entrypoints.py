@@ -1,38 +1,36 @@
 # -*- coding: utf-8 -*-
 """后台 pipeline 入口契约测试。"""
 
+import importlib
 import os
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
+PRODUCTION_PIPELINES = (
+    'dispatch_alerts',
+    'sync_weather_cache',
+    'sync_weather_data',
+)
 DIRECT_PIPELINES = (
-    'services/pipelines/analyze_surnames.py',
-    'services/pipelines/dispatch_alerts.py',
-    'services/pipelines/import_data.py',
-    'services/pipelines/precompute_community_risk.py',
-    'services/pipelines/sync_weather_cache.py',
-    'services/pipelines/sync_weather_data.py',
-)
-PRODUCTION_MODULES = (
-    'services.pipelines.dispatch_alerts',
-    'services.pipelines.sync_weather_cache',
-    'services.pipelines.sync_weather_data',
+    *PRODUCTION_PIPELINES, 'analyze_surnames', 'import_data', 'precompute_community_risk',
 )
 
 
-def _subprocess_env(tmp_path):
+def _subprocess_env(tmp_path, *, debug=True):
     env = os.environ.copy()
     env.pop('PYTHONPATH', None)
     env.update({
         'DATABASE_URI': f"sqlite:///{tmp_path / 'entrypoint.db'}",
-        'SECRET_KEY': 'pipeline-entrypoint-test-key',
-        'DEBUG': 'true',
-        'DEMO_MODE': '1',
+        'SECRET_KEY': 'pipeline-entrypoint-test-key' if debug else '',
+        'PAIR_TOKEN_PEPPER': '',
+        'DEBUG': 'true' if debug else 'false',
+        'DEMO_MODE': '1' if debug else '0',
         'QWEATHER_KEY': '',
         'AMAP_KEY': '',
         'SILICONFLOW_API_KEY': '',
@@ -42,10 +40,10 @@ def _subprocess_env(tmp_path):
     return env
 
 
-@pytest.mark.parametrize('relative_path', DIRECT_PIPELINES)
-def test_pipeline_file_imports_when_repo_is_not_cwd(tmp_path, relative_path):
+@pytest.mark.parametrize('name', DIRECT_PIPELINES)
+def test_pipeline_file_imports_when_repo_is_not_cwd(tmp_path, name):
     """旧 unit 直接运行深层脚本时，也必须能导入项目包。"""
-    script_path = ROOT_DIR / relative_path
+    script_path = ROOT_DIR / 'services' / 'pipelines' / f'{name}.py'
     result = subprocess.run(
         [
             sys.executable,
@@ -58,7 +56,7 @@ def test_pipeline_file_imports_when_repo_is_not_cwd(tmp_path, relative_path):
             str(script_path),
         ],
         cwd=tmp_path,
-        env=_subprocess_env(tmp_path),
+        env=_subprocess_env(tmp_path, debug=name not in PRODUCTION_PIPELINES),
         capture_output=True,
         text=True,
         timeout=60,
@@ -69,13 +67,16 @@ def test_pipeline_file_imports_when_repo_is_not_cwd(tmp_path, relative_path):
     assert "No module named 'core'" not in result.stderr
 
 
-@pytest.mark.parametrize('module_name', PRODUCTION_MODULES)
-def test_production_pipeline_modules_expose_help(tmp_path, module_name):
-    """标准模块入口必须完成导入并安全返回帮助。"""
+@pytest.mark.parametrize(('name', 'arguments'), [
+    *((name, ['--help']) for name in PRODUCTION_PIPELINES),
+    ('sync_weather_data', []),
+])
+def test_production_pipeline_modules_expose_help(tmp_path, name, arguments):
+    """生产凭据缺失时，显式帮助和没有选任务的天气同步仍可使用。"""
     result = subprocess.run(
-        [sys.executable, '-m', module_name, '--help'],
+        [sys.executable, '-m', f'services.pipelines.{name}', *arguments],
         cwd=ROOT_DIR,
-        env=_subprocess_env(tmp_path),
+        env=_subprocess_env(tmp_path, debug=False),
         capture_output=True,
         text=True,
         timeout=60,
@@ -84,6 +85,50 @@ def test_production_pipeline_modules_expose_help(tmp_path, module_name):
 
     assert result.returncode == 0, result.stderr
     assert 'usage:' in result.stdout.lower()
+
+
+@pytest.mark.parametrize(('name', 'arguments', 'operation'), [
+    ('dispatch_alerts', ['--dedupe-hours', '9'], 'dispatch_alerts'),
+    ('sync_weather_cache', ['--no-daily'], 'WeatherService'),
+    ('sync_weather_data', ['--daily'], 'WeatherService'),
+])
+def test_running_pipeline_checks_production_config(monkeypatch, name, arguments, operation):
+    """真正执行任务时，缺少生产密钥必须在派发、数据库写入或天气请求前报错。"""
+    pipeline = importlib.import_module(f'services.pipelines.{name}')
+    monkeypatch.setenv('DEBUG', 'false')
+    monkeypatch.setenv('SECRET_KEY', '')
+    monkeypatch.setattr(sys, 'argv', [name, *arguments])
+    monkeypatch.setattr(pipeline, operation, lambda *args, **kwargs: pytest.fail('配置校验前执行了任务'))
+
+    with pytest.raises(RuntimeError, match='SECRET_KEY 未设置'):
+        pipeline.main()
+
+
+def test_combined_weather_sync_creates_one_app(app, db_session, monkeypatch, tmp_path, capsys):
+    from core.db_models import WeatherData
+    from services.pipelines import sync_weather_data as pipeline
+
+    factory = Mock(return_value=app)
+    monkeypatch.setattr('core.app.create_app', factory)
+    monkeypatch.setattr(pipeline.WeatherService, 'get_current_weather', lambda self, location: {})
+    app.config['DEFAULT_CITY'] = '组合测试社区'
+    csv_path = tmp_path / 'weather.csv'
+    csv_path.write_text(
+        ','.join(pipeline.CSV_RENAME_MAP) + '\n2026-07-11,26,29,23,76,2.5\n', encoding='utf-8',
+    )
+    monkeypatch.setattr(sys, 'argv', [
+        'sync_weather_data', '--backfill', '--csv', str(csv_path), '--daily', '--action-daily',
+        '--date', '2026-07-11',
+    ])
+
+    pipeline.main()
+
+    factory.assert_called_once_with(register_blueprints=False)
+    assert WeatherData.query.filter_by(location='组合测试社区').one().temperature == 26
+    output = capsys.readouterr().out
+    assert 'CSV backfill:' in output
+    assert 'Daily sync:' in output
+    assert 'Action daily sync:' in output
 
 
 @pytest.mark.parametrize(

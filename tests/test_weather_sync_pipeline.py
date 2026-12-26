@@ -9,6 +9,7 @@ import pytest
 from core.db_models import CommunityDaily, DailyStatus, Pair, User, WeatherData
 from core.security import hash_short_code
 from core.time_utils import utcnow
+from services.pipelines import sync_weather_data as pipeline
 
 
 VALID_QWEATHER = {
@@ -45,13 +46,6 @@ class _PipelineWeatherService:
 
     def get_current_weather(self, _location):
         return dict(self.payload) if isinstance(self.payload, dict) else self.payload
-
-
-def _load_pipeline(app, monkeypatch):
-    from services.pipelines import sync_weather_data as pipeline
-
-    monkeypatch.setattr(pipeline, 'app', app)
-    return pipeline
 
 
 def _install_pipeline_weather(monkeypatch, pipeline, payload):
@@ -354,13 +348,13 @@ def test_sync_daily_weather_rejects_untrusted_action_inputs(
     reason,
 ):
     """日天气同步不能把兜底或不完整数据写成可信天气。"""
-    pipeline = _load_pipeline(app, monkeypatch)
     _install_pipeline_weather(monkeypatch, pipeline, payload)
     target_date = date(2026, 7, 10)
 
     result = pipeline.sync_daily_weather(
         target_date=target_date,
         location='同步测试社区',
+        app=app,
     )
 
     assert result['updated'] is False
@@ -380,13 +374,13 @@ def test_sync_daily_weather_writes_complete_qweather(
     humidity,
 ):
     """字段完整的真实和风天气仍能正常写入。"""
-    pipeline = _load_pipeline(app, monkeypatch)
     _install_pipeline_weather(monkeypatch, pipeline, {**VALID_QWEATHER, 'humidity': humidity})
     target_date = date(2026, 7, 11)
 
     result = pipeline.sync_daily_weather(
         target_date=target_date,
         location='同步测试社区',
+        app=app,
     )
 
     assert result['updated'] is True
@@ -426,7 +420,6 @@ def test_sync_action_daily_skips_untrusted_weather_without_writes(
     _create_pair(db_session, owner, f'91{len(reason):06d}')
     db_session.commit()
 
-    pipeline = _load_pipeline(app, monkeypatch)
     _install_pipeline_weather(monkeypatch, pipeline, payload)
     monkeypatch.setattr(
         'services.care_guidance.get_consecutive_hot_days',
@@ -434,7 +427,7 @@ def test_sync_action_daily_skips_untrusted_weather_without_writes(
     )
     target_date = date(2026, 7, 12)
 
-    result = pipeline.sync_action_daily(target_date=target_date)
+    result = pipeline.sync_action_daily(target_date=target_date, app=app)
 
     skipped = result['skipped_communities']['同步测试社区']
     assert result['updated'] == 0
@@ -495,7 +488,6 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     ])
     db_session.commit()
 
-    pipeline = _load_pipeline(app, monkeypatch)
     _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
     def historical_streak(location, target_date=None, today_max=None):
         assert target_date == status_day and location == '同步测试社区'
@@ -504,7 +496,7 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     status_day = target_date
     monkeypatch.setattr('services.care_guidance.get_consecutive_hot_days', historical_streak)
 
-    result = pipeline.sync_action_daily(target_date=target_date)
+    result = pipeline.sync_action_daily(target_date=target_date, app=app)
 
     assert result['updated'] == 2
     assert result['processed_communities'] == 1
@@ -525,8 +517,6 @@ def test_daily_writers_agree_on_extreme_weather_and_clear_old_labels(app, db_ses
     from services.pipelines import sync_weather_cache as cache
     from core.time_utils import today_local
 
-    pipeline = _load_pipeline(app, monkeypatch)
-    monkeypatch.setattr(cache, 'app', app)
     label, day = app.config['DEFAULT_CITY'], today_local()
     owner = User(username='daily-writer', role='caregiver')
     owner.set_password('synthetic-test')
@@ -541,11 +531,11 @@ def test_daily_writers_agree_on_extreme_weather_and_clear_old_labels(app, db_ses
     ]:
         _install_pipeline_weather(monkeypatch, cache if entry == 'cache' else pipeline, weather)
         if entry == 'daily':
-            assert pipeline.sync_daily_weather(day, label)['updated']
+            assert pipeline.sync_daily_weather(day, label, app=app)['updated']
         elif entry == 'action':
-            pipeline.sync_action_daily(day, label, overwrite=True)
+            pipeline.sync_action_daily(day, label, overwrite=True, app=app)
         else:
-            assert cache.sync_weather_cache([label])['updated'] == 1
+            assert cache.sync_weather_cache([label], app=app)['updated'] == 1
         db_session.expire_all()
         observation = WeatherData.query.filter_by(date=day, location=label).one()
         assert observation.temperature == weather['temperature']
