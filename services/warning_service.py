@@ -15,6 +15,8 @@ import time
 from typing import Any, Dict, List
 
 import requests
+from flask import current_app, has_app_context
+
 from core.config import app_setting
 
 from services.external_api import record_external_api_timing as _record_external_api_timing
@@ -30,8 +32,7 @@ from utils.parsers import parse_int
 logger = logging.getLogger(__name__)
 
 _CACHE_MISS = object()
-_LOCAL_WARNING_CACHE = {}
-_LOCAL_WARNING_CACHE_LOCK = threading.Lock()
+_LOCAL_WARNING_CACHE_KEY = "qweather_local_warning_cache"
 _LOCAL_WARNING_CACHE_MAX_ITEMS = 128
 
 _CAP_SEVERITY_ALLOWED = {"Extreme", "Severe", "Moderate", "Minor", "Unknown"}
@@ -43,6 +44,59 @@ _LEVEL_TO_CAP_SEVERITY = {
     "黄": "Minor",
     "蓝": "Minor",
 }
+
+
+class _LocalWarningCache:
+    """每个应用保存独立的序列化快照，锁只保护本地读写及淘汰。"""
+
+    def __init__(self):
+        self._entries = {}
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        with self._lock:
+            item = self._entries.get(key)
+            if item is None:
+                return _CACHE_MISS
+            expires_at, payload = item
+            if expires_at <= time.monotonic():
+                del self._entries[key]
+                return _CACHE_MISS
+        # 调用方修改嵌套预警字段也不会污染下一次读取。
+        return json.loads(payload)
+
+    def put(self, key, payload, ttl_seconds):
+        with self._lock:
+            self._entries[key] = (time.monotonic() + ttl_seconds, payload)
+            if len(self._entries) > _LOCAL_WARNING_CACHE_MAX_ITEMS:
+                oldest = min(self._entries, key=lambda key: self._entries[key][0])
+                del self._entries[oldest]
+
+
+def _local_warning_cache():
+    if not has_app_context():
+        return None
+    extensions = current_app.extensions
+    cache = extensions.get(_LOCAL_WARNING_CACHE_KEY)
+    if cache is None:
+        # 并发首次访问时只采用一个缓存及其配套锁。
+        cache = extensions.setdefault(_LOCAL_WARNING_CACHE_KEY, _LocalWarningCache())
+    return cache
+
+
+def _valid_warning_list(value):
+    return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+
+def _provider_warning_items(payload):
+    fields = (payload.get("warning"), payload.get("warnings"))
+    for value in fields:
+        if value:
+            return value if isinstance(value, list) else None
+    # 只有空数组、缺省和 null 可作为无预警缓存。空字符串、0 等属于错型。
+    if any(value is not None and not isinstance(value, list) for value in fields):
+        return None
+    return []
 
 
 def _warning_cache_ttl_seconds():
@@ -71,40 +125,35 @@ def _get_cached_warnings(location_code):
             payload = client.get(cache_key)
             if payload is not None:
                 parsed = json.loads(payload)
-                if isinstance(parsed, list):
+                if _valid_warning_list(parsed):
                     return parsed
         except Exception as exc:
             logger.warning("和风预警 Redis 缓存读取失败: %s", exc)
 
-    now = time.monotonic()
-    with _LOCAL_WARNING_CACHE_LOCK:
-        item = _LOCAL_WARNING_CACHE.get(cache_key)
-        if item and item[0] > now:
-            return item[1]
-        if item:
-            _LOCAL_WARNING_CACHE.pop(cache_key, None)
-    return _CACHE_MISS
+    cache = _local_warning_cache()
+    return cache.get(cache_key) if cache is not None else _CACHE_MISS
 
 
 def _set_cached_warnings(location_code, warnings):
+    if not _valid_warning_list(warnings):
+        return
     cache_key = _warning_cache_key(location_code)
     ttl_seconds = _warning_cache_ttl_seconds()
+    try:
+        payload = json.dumps(warnings, ensure_ascii=False)
+    except (TypeError, ValueError, RecursionError):
+        logger.warning("预警内容无法序列化，跳过缓存")
+        return
     client = get_qweather_redis_client()
     if client is not None:
         try:
-            client.setex(cache_key, ttl_seconds, json.dumps(warnings, ensure_ascii=False))
+            client.setex(cache_key, ttl_seconds, payload)
         except Exception as exc:
             logger.warning("和风预警 Redis 缓存写入失败: %s", exc)
 
-    expires_at = time.monotonic() + ttl_seconds
-    with _LOCAL_WARNING_CACHE_LOCK:
-        _LOCAL_WARNING_CACHE[cache_key] = (expires_at, warnings)
-        if len(_LOCAL_WARNING_CACHE) > _LOCAL_WARNING_CACHE_MAX_ITEMS:
-            oldest_key = min(
-                _LOCAL_WARNING_CACHE,
-                key=lambda key: _LOCAL_WARNING_CACHE[key][0],
-            )
-            _LOCAL_WARNING_CACHE.pop(oldest_key, None)
+    cache = _local_warning_cache()
+    if cache is not None:
+        cache.put(cache_key, payload, ttl_seconds)
 
 
 def _normalize_cap_enum(value, allowed, default):
@@ -187,8 +236,8 @@ def get_qweather_warnings(location_code: str) -> List[Dict[str, Any]]:
             if str(payload.get("code")) == "401":
                 invalidate_qweather_token()
             return []
-        raw_list = payload.get("warning") or payload.get("warnings") or []
-        if not isinstance(raw_list, list):
+        raw_list = _provider_warning_items(payload)
+        if raw_list is None:
             return []
     except (AttributeError, TypeError, ValueError):
         logger.debug("预警数据解析异常", exc_info=True)
@@ -233,5 +282,7 @@ def get_qweather_warnings(location_code: str) -> List[Dict[str, Any]]:
                 "raw": item,
             }
         )
-    _set_cached_warnings(location_code, normalized)
+    # 保留供应商空结果和可选字段的回退。非空列表全为无效元素时跳过缓存。
+    if normalized or not raw_list:
+        _set_cached_warnings(location_code, normalized)
     return normalized
