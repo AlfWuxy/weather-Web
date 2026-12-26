@@ -93,3 +93,16 @@ jobs:
 
       - name: 在临时本机站点验收布局和操作
         run: python scripts/ui_smoke_server.py
+
+  windows-start:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 在临时目录离线验收 Windows 启动器
+        run: python -X utf8 -B scripts/check_windows_start.py
