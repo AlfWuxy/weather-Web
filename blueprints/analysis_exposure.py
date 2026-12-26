@@ -11,7 +11,7 @@ from core.extensions import db
 from core.time_utils import date_to_utc_end, date_to_utc_start, today_local, utc_to_local_date
 from services.analysis_statistics import gini, pearson_corr, percentile, rr_with_ci
 from services.exposure_analysis import ExposureSeries, assess_signal
-from utils.parsers import bounded_int, parse_date
+from utils.parsers import bounded_int, parse_date, parse_finite_number
 from utils.validators import sanitize_input
 
 
@@ -119,18 +119,23 @@ def _build_daily_weather(records):
             'hum_sum': 0.0,
             'hum_n': 0
         })
-        if row.temperature is not None:
-            bucket['temp_sum'] += row.temperature
+        temperature = parse_finite_number(row.temperature)
+        humidity = parse_finite_number(row.humidity)
+        if temperature is not None:
+            bucket['temp_sum'] += temperature
             bucket['temp_n'] += 1
-        if row.humidity is not None:
-            bucket['hum_sum'] += row.humidity
+        if humidity is not None:
+            bucket['hum_sum'] += humidity
             bucket['hum_n'] += 1
 
     daily_avg = {}
     for day, values in weather_by_date.items():
         temp = values['temp_sum'] / values['temp_n'] if values['temp_n'] else None
         humidity = values['hum_sum'] / values['hum_n'] if values['hum_n'] else None
-        daily_avg[day] = {'temperature': temp, 'humidity': humidity}
+        daily_avg[day] = {
+            'temperature': parse_finite_number(temp),
+            'humidity': parse_finite_number(humidity)
+        }
     return daily_avg
 
 
@@ -202,24 +207,7 @@ def analysis_history():
     default_city = _default_city()
     weather_source = _weather_source_label(weather_location, default_city)
 
-    weather_by_date = {}
-    weather_counts = {}
-    for w in weather_records:
-        date_key = w.date
-        if date_key not in weather_by_date:
-            weather_by_date[date_key] = {
-                'temperature': 0,
-                'humidity': 0
-            }
-            weather_counts[date_key] = 0
-        weather_by_date[date_key]['temperature'] += w.temperature or 0
-        weather_by_date[date_key]['humidity'] += w.humidity or 0
-        weather_counts[date_key] += 1
-
-    for date_key, count in weather_counts.items():
-        if count > 0:
-            weather_by_date[date_key]['temperature'] /= count
-            weather_by_date[date_key]['humidity'] /= count
+    weather_by_date = _build_daily_weather(weather_records)
 
     dates = []
     visits = []
