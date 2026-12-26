@@ -539,6 +539,11 @@ body.motion-ready[data-motion~="m1"] .yl-feature-icon {
         padding: 4px 8px;
     }
 
+    /* 手机滚到底时，链接和版权文字能完整移到大字模式的 64px 浮钮上方。 */
+    .site-footer > .container {
+        padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    }
+
     .ai-floating-chat:not(.open) {
         right: max(16px, env(safe-area-inset-right));
         bottom: max(16px, env(safe-area-inset-bottom));

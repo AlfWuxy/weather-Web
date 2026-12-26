@@ -317,6 +317,54 @@ async function questionDialog(page) {
     assert.equal(await page.locator('#ai-chat-window').getAttribute('aria-hidden'), 'true');
 }
 
+async function footerAccess(page, narrow, touch) {
+    const original = await page.locator('body').evaluate(body => body.classList.contains('elder-mode'));
+    try {
+        for (const large of [false, true]) {
+            // 连续跨页时等待本地资源收完，避免 Firefox 因离开上一页而取消仍在下载的站标。
+            await page.waitForLoadState('networkidle');
+            await visit(page, '/elder-mode');
+            await setLargeText(page, narrow, large);
+            await page.waitForLoadState('networkidle');
+            const state = await page.locator('.site-footer').evaluate(async footer => {
+                await document.fonts.ready;
+                const root = document.scrollingElement;
+                window.scrollTo({ top: root.scrollHeight, behavior: 'instant' });
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                const chat = document.getElementById('ai-floating-chat').getBoundingClientRect();
+                const clear = r => r.width > 0 && r.height > 0 && r.left >= -1 && r.right <= innerWidth + 1 &&
+                    r.top >= -1 && r.bottom <= innerHeight + 1 &&
+                    (r.right <= chat.left || r.left >= chat.right || r.bottom <= chat.top || r.top >= chat.bottom);
+                const missed = [...footer.querySelectorAll('nav a')].filter(link => {
+                    const r = link.getBoundingClientRect();
+                    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                    return !clear(r) || !link.contains(hit);
+                }).map(link => link.textContent.trim());
+                // 版权段落的盒子可能占满整行，检查字形所在的各行，避免把两侧留白算作遮挡。
+                const range = document.createRange();
+                range.selectNodeContents(footer.querySelector('p'));
+                const lines = [...range.getClientRects()].filter(r => r.width && r.height);
+                const privacy = footer.querySelector('nav a[href$="#privacy"]').getBoundingClientRect();
+                return {
+                    atBottom: root.scrollHeight - root.clientHeight - root.scrollTop <= 1,
+                    missed, readable: lines.length > 0 && lines.every(clear),
+                    x: privacy.left + privacy.width / 2, y: privacy.top + privacy.height / 2
+                };
+            });
+            const mode = large ? '大字' : '普通字号';
+            assert.ok(state.atBottom, mode + '未滚到页底');
+            assert.deepEqual(state.missed, [], mode + '的页脚链接被遮挡');
+            assert.ok(state.readable, mode + '的页脚版权文字被遮挡');
+            // 直接点按实测坐标，防止自动滚动或改选点击位置掩盖浮钮拦截。
+            if (touch) await page.touchscreen.tap(state.x, state.y);
+            else await page.mouse.click(state.x, state.y);
+            await page.waitForURL(origin + '/transparency#privacy');
+        }
+    } finally {
+        await setLargeText(page, narrow, original);
+    }
+}
+
 async function careFeedback(page) {
     const button = page.locator('.feedback-btn').first();
     const receipt = await button.getAttribute('aria-describedby');
@@ -401,6 +449,7 @@ async function inspect(browser, engine, width, height) {
                 else await desktopMenu(page, width, height);
                 await page.waitForURL(origin + '/cooling');
                 await layout(page, width);
+                await footerAccess(page, width < 992, touch);
             });
         }
     } finally {
