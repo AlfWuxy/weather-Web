@@ -1,6 +1,24 @@
 """极端天气、气象预警等级与对应行动文案。输入为已有观测，无需供应商配置。"""
 
+from typing import Literal
+
 from utils.parsers import parse_finite_number
+
+CARE_HEAT_C = 35
+CARE_COLD_C = 5
+
+
+def care_temperature_trigger(
+    maximum: float | str | None, minimum: float | str | None,
+) -> Literal['heat', 'cold'] | None:
+    """日极值触发的照护提醒。调用方先核验来源和各自的必填项，两端同时触发时高温优先。"""
+    high = parse_finite_number(maximum)
+    if high is not None and high >= CARE_HEAT_C:
+        return 'heat'
+    low = parse_finite_number(minimum)
+    if low is not None and low <= CARE_COLD_C:
+        return 'cold'
+    return None
 
 
 def identify_extreme_weather(weather_data):

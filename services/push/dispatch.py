@@ -28,6 +28,7 @@ from core.usage import log_usage_event, pair_event_references
 from core.weather import get_weather_with_cache, is_qweather_online_weather
 from services.location_resolver import resolve_location
 from services.warning_service import get_qweather_warnings
+from services.weather_alerts import CARE_COLD_C, CARE_HEAT_C, care_temperature_trigger
 from services.push.wxpusher import send as wxpusher_send
 
 logger = logging.getLogger(__name__)
@@ -78,26 +79,18 @@ def _threshold_alert(weather_data: Dict[str, Any]) -> Optional[Tuple[str, str, s
     """Return (alert_type, alert_level, description) for threshold rules."""
     if not is_qweather_online_weather(weather_data):
         return None
-    try:
-        tmax = weather_data.get("temperature_max")
-        tmin = weather_data.get("temperature_min")
-        tmax_v = float(tmax) if tmax is not None else None
-        tmin_v = float(tmin) if tmin is not None else None
-    except Exception:
-        tmax_v = None
-        tmin_v = None
-
-    if tmax_v is not None and tmax_v >= 35:
+    maximum = weather_data.get("temperature_max")
+    minimum = weather_data.get("temperature_min")
+    trigger = care_temperature_trigger(maximum, minimum)
+    if trigger == "heat":
         return (
-            "heat_threshold",
-            "阈值",
-            f"最高气温预计 ≥ 35°C（当前估计 {tmax_v:.1f}°C）",
+            "heat_threshold", "阈值",
+            f"最高气温预计 ≥ {CARE_HEAT_C}°C（当前估计 {float(maximum):.1f}°C）",
         )
-    if tmin_v is not None and tmin_v <= 5:
+    if trigger == "cold":
         return (
-            "cold_threshold",
-            "阈值",
-            f"最低气温预计 ≤ 5°C（当前估计 {tmin_v:.1f}°C）",
+            "cold_threshold", "阈值",
+            f"最低气温预计 ≤ {CARE_COLD_C}°C（当前估计 {float(minimum):.1f}°C）",
         )
     return None
 

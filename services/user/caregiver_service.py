@@ -34,6 +34,7 @@ from services.pairing import (
     members_for_caregiver_pairs,
 )
 from services.location_resolver import resolve_location
+from services.weather_alerts import care_temperature_trigger
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
 from utils.parsers import json_or_none, safe_json_loads
@@ -143,11 +144,12 @@ def _location_card_weather(code):
         return waiting
 
     maximum, minimum = weather.get('temperature_max'), weather.get('temperature_min')
-    alert_kind, alert_label = None, '暂无预警'
-    if maximum is not None and float(maximum) >= 35:
-        alert_kind, alert_label = 'heat', f'高温（{float(maximum):.0f}°C）'
-    elif minimum is not None and float(minimum) <= 5:
-        alert_kind, alert_label = 'cold', f'寒潮（{float(minimum):.0f}°C）'
+    alert_kind = care_temperature_trigger(maximum, minimum)
+    alert_label = '暂无预警'
+    if alert_kind == 'heat':
+        alert_label = f'高温（{float(maximum):.0f}°C）'
+    elif alert_kind == 'cold':
+        alert_label = f'寒潮（{float(minimum):.0f}°C）'
     return {
         'weather_available': True, 'risk_label': risk_label, 'heat_result': heat_result,
         'alert_kind': alert_kind, 'alert_label': alert_label, 'temperature_max': maximum, 'temperature_min': minimum,

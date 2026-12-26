@@ -236,7 +236,7 @@ NUMERIC_IMPORTS = {
     'collections.abc': {'Sequence'},
     'dataclasses': {'dataclass'},
     'datetime': {'date', 'datetime', 'time', 'timedelta'},
-    'typing': {'TypedDict'},
+    'typing': {'Literal', 'TypedDict'},
     'statistics': {'mean', 'pstdev'},
     'utils.parsers': {'parse_finite_number'},
     'numpy': {'array', 'clip', 'count_nonzero', 'dot', 'isfinite', 'mean', 'median', 'std'},

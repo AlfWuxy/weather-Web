@@ -29,6 +29,7 @@ from core.weather import get_weather_with_cache, is_qweather_online_weather
 from services.location_resolver import resolve_location
 from services.warning_service import get_qweather_warnings
 from services.pairing import create_pair_record, members_for_caregiver_pairs
+from services.weather_alerts import care_temperature_trigger
 from utils.parsers import parse_finite_number, safe_json_loads
 from utils.validators import sanitize_input
 
@@ -156,14 +157,8 @@ def _elder_today(location):
         and tmax_value is not None
         and tmin_value is not None
     )
-    trigger = None
-    if weather_available:
-        if tmax_value >= 35:
-            trigger = "heat"
-        elif tmin_value <= 5:
-            trigger = "cold"
     return {
-        "trigger": trigger,
+        "trigger": care_temperature_trigger(tmax_value, tmin_value) if weather_available else None,
         "temperature_max": tmax_value if weather_available else None,
         "temperature_min": tmin_value if weather_available else None,
         "weather_available": weather_available,
