@@ -57,6 +57,37 @@ function ok(call, data) {
 }
 function denied(call) { call.success({ statusCode: 401, data: { success: false, error: 'unauthorized' } }); }
 function offline(call) { call.fail({ errMsg: 'fixture offline' }); }
+
+for (const mode of ['settings', 'create', 'edit']) {
+  test(mode + ' 表单发送对象，正文被拒绝后保留草稿和当前绑定', async () => {
+    const { state, mount, open } = host();
+    const settings = mode === 'settings';
+    const page = mount(settings ? 'settings' : 'elder-edit');
+    const init = open(page, mode === 'create' ? { mode: 'create' } : pair);
+    if (mode !== 'create') ok(state.calls[0], settings ? fixtures.settings : [elder]);
+    await init;
+    if (settings) page.onUid({ detail: { value: 'UID_DRAFT' } });
+    else {
+      if (mode === 'create') page.onName({ detail: { value: '测试成员' } });
+      page.onLocation({ detail: { value: '草稿地点' } });
+    }
+    const saving = page.onSave();
+    const write = state.calls.at(-1);
+    assert.equal(write.method, mode === 'create' ? 'POST' : 'PATCH');
+    assert.equal(write.header['Content-Type'], 'application/json');
+    assert.equal(typeof write.data, 'object');
+    assert.equal(settings ? write.data.wxpusher_uid : write.data.location_query, settings ? 'UID_DRAFT' : '草稿地点');
+    write.success({ statusCode: 400, data: { success: false, error: 'invalid_payload' } });
+    await saving;
+    assert.equal(state.toasts.at(-1), '保存失败');
+    assert.equal(page.data.busy, false);
+    assert.equal(page.data.ready, true);
+    assert.equal(settings ? page.data.wxpusherUid : page.data.locationQuery, settings ? 'UID_DRAFT' : '草稿地点');
+    assert.equal(state.token, 'fixture-current');
+    assert.deepEqual(state.routes, []);
+  });
+}
+
 function accepted(name, page) {
   if (name === 'elders') return page.data.elders.length > 0;
   if (name === 'alerts') return Boolean(page.data.warnings?.length);

@@ -15,7 +15,8 @@ from __future__ import annotations
 import json
 from functools import wraps
 
-from flask import Blueprint, current_app, g, jsonify, request
+from flask import Blueprint, abort, current_app, g, jsonify, make_response, request
+from werkzeug.exceptions import ClientDisconnected
 
 from core.client_ip import client_ip as request_client_ip
 from core.db_models import FamilyMember, FamilyMemberProfile, Pair, User
@@ -76,6 +77,23 @@ def _pair_for_user(pair_id: int):
     return q.first()
 
 
+def _reject_non_json_number(_value):
+    raise ValueError('非标准 JSON 数值')
+
+
+def _form_payload():
+    """表单只接受完整 JSON 对象，显式空对象仍交给各入口处理。"""
+    payload = None
+    if request.is_json:
+        try:
+            payload = current_app.json.loads(request.get_data(), parse_constant=_reject_non_json_number)
+        except (ValueError, RecursionError, ClientDisconnected):
+            pass
+    if not isinstance(payload, dict):
+        abort(make_response({'success': False, 'error': 'invalid_payload'}, 400))
+    return payload
+
+
 @bp.route('/token/revoke', methods=['POST'], endpoint='revoke_token')
 @limiter.limit(lambda: current_app.config.get('RATE_LIMIT_MP_WRITE', '30 per minute'), key_func=_mp_rate_limit_key)
 @require_api_token
@@ -114,7 +132,7 @@ def me_patch():
     user = db.session.get(User, g.api_user_id)
     if not user:
         return jsonify({"success": False, "error": "user_not_found"}), 404
-    payload = request.get_json(silent=True) or {}
+    payload = _form_payload()
     wx_uid = sanitize_input(payload.get("wxpusher_uid"), max_length=80)
     wx_uid = (wx_uid.strip() if isinstance(wx_uid, str) else None) or None
     push_enabled = bool(payload.get("push_enabled"))
@@ -220,7 +238,7 @@ def elders_list():
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_MP_WRITE", "30 per minute"), key_func=_mp_rate_limit_key)
 @require_api_token
 def elders_create():
-    payload = request.get_json(silent=True) or {}
+    payload = _form_payload()
     name = sanitize_input(payload.get("name"), max_length=50) or ""
     relation = sanitize_input(payload.get("relation"), max_length=20) or ""
     location_query = sanitize_input(payload.get("location_query"), max_length=200) or ""
@@ -295,7 +313,7 @@ def elders_patch(pair_id: int):
     if not pair:
         return jsonify({"success": False, "error": "not_found"}), 404
 
-    payload = request.get_json(silent=True) or {}
+    payload = _form_payload()
     location_query = sanitize_input(payload.get("location_query"), max_length=200)
     if location_query is not None:
         pair.location_query = location_query
