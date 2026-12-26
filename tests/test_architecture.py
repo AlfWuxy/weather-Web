@@ -34,12 +34,11 @@ def test_only_factory_outside_routes_imports_blueprints(graph):
 
 
 def test_upward_imports_match_reviewed_edges(graph):
-    # 工厂装配服务，游客身份由体验服务恢复，统计函数仍有历史导入者。
+    # 工厂装配服务，游客身份由体验服务恢复。
     # 两个工具入口分别共享审计落库和调用方事务，既有调用方依赖其导入路径。
     reviewed = {
         ('core.app', 'services'),
         ('core.guest', 'services.guest_experience'),
-        ('core.analytics', 'services.analysis_statistics'),
         ('utils.audit_log', 'core.audit'),
         ('utils.database', 'core.extensions'),
     }
@@ -157,13 +156,14 @@ def test_operational_wrappers_lead_to_their_pipeline_modules():
 
 # 纯计算只依赖数值库和明确列出的同层计算。不能放行整个标准库中的数据库、网络和进程模块。
 CALCULATION_DEPENDENCIES = {
-    'analysis_statistics': set(),
-    'community_history': set(),
-    'community_ranking': {'services.community_history'},
-    'community_risk_inputs': set(),
-    'exposure_analysis': {'services.analysis_statistics'},
-    'forecast_summary': set(),
-    'weather_alerts': set(),
+    'utils.statistics': set(),
+    'services.analysis_statistics': {'utils.statistics'},
+    'services.community_history': set(),
+    'services.community_ranking': {'services.community_history'},
+    'services.community_risk_inputs': set(),
+    'services.exposure_analysis': {'services.analysis_statistics'},
+    'services.forecast_summary': set(),
+    'services.weather_alerts': set(),
 }
 
 
@@ -206,7 +206,7 @@ def _calculation_violations(source, dependencies):
 
 @pytest.mark.parametrize('module', CALCULATION_DEPENDENCIES)
 def test_numeric_and_weather_rules_do_not_import_runtime_infrastructure(module):
-    path = ROOT / 'services' / f'{module}.py'
+    path = ROOT.joinpath(*module.split('.')).with_suffix('.py')
     assert not list(_calculation_violations(path.read_bytes(), CALCULATION_DEPENDENCIES[module]))
 
 

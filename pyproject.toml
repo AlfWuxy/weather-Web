@@ -20,6 +20,7 @@ files = [
     "services/heat_risk_grid.py",
     "services/weather_alerts.py",
     "utils/parsers.py",
+    "utils/statistics.py",
 ]
 follow_imports = "skip"
 check_untyped_defs = true
