@@ -35,7 +35,7 @@ def create_notification(user_id, title, message, level='info', category='general
         daily_count = _notification_daily_count(user_id)
     except Exception as exc:
         # Fail-closed：限额检查异常时不发送通知，避免异常期间无限制刷通知
-        logger.warning("通知配额检查失败，已阻止发送: %s", exc)
+        logger.warning("通知配额检查失败，已阻止发送: %s", type(exc).__name__)
         db.session.rollback()
         return None
     if max_daily and daily_count >= max_daily:
@@ -55,6 +55,6 @@ def create_notification(user_id, title, message, level='info', category='general
         db.session.commit()
         return notification
     except Exception as exc:
-        logger.warning("通知写入失败: %s", exc)
+        logger.warning("通知写入失败: %s", type(exc).__name__)
         db.session.rollback()
         return None

@@ -182,7 +182,7 @@ def compute_member_risk(member, profile):
                 score += 10
                 reasons.append('血压偏高')
         except (ValueError, TypeError) as exc:
-            logger.debug("Invalid blood pressure format: %s", exc)
+            logger.debug("Invalid blood pressure format: %s", type(exc).__name__)
 
     blood_sugar = metrics.get('blood_sugar')
     if blood_sugar is not None:
@@ -191,7 +191,7 @@ def compute_member_risk(member, profile):
                 score += 10
                 reasons.append('血糖偏高')
         except (TypeError, ValueError) as exc:
-            logger.debug("Invalid blood sugar format: %s", exc)
+            logger.debug("Invalid blood sugar format: %s", type(exc).__name__)
 
     heart_rate = metrics.get('heart_rate')
     if heart_rate is not None:
@@ -200,7 +200,7 @@ def compute_member_risk(member, profile):
                 score += 8
                 reasons.append('心率偏快')
         except (TypeError, ValueError) as exc:
-            logger.debug("Invalid heart rate format: %s", exc)
+            logger.debug("Invalid heart rate format: %s", type(exc).__name__)
 
     high_temp = thresholds.get('high_temp')
     low_temp = thresholds.get('low_temp')
