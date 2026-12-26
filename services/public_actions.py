@@ -14,7 +14,7 @@ from core.security import (
     verify_pair_token,
 )
 from core.time_utils import today_local, utcnow, ensure_utc_aware
-from core.usage import log_usage_event
+from core.usage import log_usage_event, pair_event_references
 from core.weather import get_weather_with_cache, normalize_location_name
 from core.db_models import (
     CoolingResource,
@@ -466,12 +466,11 @@ def handle_action_confirm(token=None):
     status.actions_done_count = action_count
     status.confirmed_at = utcnow()
     pair.last_active_at = utcnow()
+    event_refs = pair_event_references(pair, user_id=pair.caregiver_id)
     db.session.commit()
     log_usage_event(
         'checkin_confirmed',
-        user_id=pair.caregiver_id,
-        pair_id=pair.id,
-        member_id=getattr(pair, 'member_id', None),
+        **event_refs,
         source='web',
         meta={'actions_done_count': action_count},
     )
@@ -502,12 +501,11 @@ def handle_action_help(token=None):
     if not status.relay_stage or status.relay_stage == 'none':
         status.relay_stage = 'caregiver'
     pair.last_active_at = utcnow()
+    event_refs = pair_event_references(pair, user_id=pair.caregiver_id)
     db.session.commit()
     log_usage_event(
         'help_flagged',
-        user_id=pair.caregiver_id,
-        pair_id=pair.id,
-        member_id=getattr(pair, 'member_id', None),
+        **event_refs,
         source='web',
         meta={'relay_stage': status.relay_stage},
     )
@@ -573,12 +571,11 @@ def handle_action_debrief(token=None, focus_debrief=False):
 
     status = _get_or_create_daily_status(pair, status_date, None)
     status.debrief_optin = optin
+    event_refs = pair_event_references(pair, user_id=pair.caregiver_id)
     db.session.commit()
     log_usage_event(
         'feedback_submitted',
-        user_id=pair.caregiver_id,
-        pair_id=pair.id,
-        member_id=getattr(pair, 'member_id', None),
+        **event_refs,
         source='web',
         meta={'optin': bool(optin), 'difficulty_len': len(difficulty or '')},
     )

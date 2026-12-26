@@ -14,7 +14,7 @@ from core.weather import (
     get_weather_with_cache,
     normalize_location_name,
 )
-from core.usage import log_usage_event
+from core.usage import log_usage_event, pair_event_references
 from core.resource_budget import ResourceLimitError, setting
 from services.care_activity import (
     AUTO_ESCALATE_STAGE,
@@ -433,12 +433,11 @@ def caregiver_action_log(pair_id):
     note = sanitize_input(request.form.get('caregiver_note'), max_length=300)
     status.caregiver_actions = json_or_none(actions)
     status.caregiver_note = note or None
+    event_refs = pair_event_references(pair, user_id=current_user.id)
     db.session.commit()
     log_usage_event(
         'feedback_submitted',
-        user_id=current_user.id,
-        pair_id=pair.id,
-        member_id=getattr(pair, 'member_id', None),
+        **event_refs,
         source='web',
         meta={'caregiver_actions_count': len(actions), 'has_note': bool(note)},
     )

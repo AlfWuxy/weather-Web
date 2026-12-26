@@ -23,7 +23,7 @@ from core.db_models import FamilyMember, FamilyMemberProfile, Pair, User
 from core.extensions import db, limiter
 from core.security import hash_identifier
 from core.time_utils import utcnow
-from core.usage import log_usage_event, record_client_event, verify_api_token
+from core.usage import log_usage_event, pair_event_references, record_client_event, verify_api_token
 from core.resource_budget import ResourceLimitError, setting
 from core.weather import get_weather_with_cache, is_qweather_online_weather
 from services.location_resolver import resolve_location
@@ -325,16 +325,16 @@ def elders_patch(pair_id: int):
         chronic = chronic if isinstance(chronic, list) else []
         chronic = [sanitize_input(item, max_length=50) for item in chronic if item]
         chronic = [c for c in chronic if c]
-        member = FamilyMember.query.filter_by(id=pair.member_id, user_id=g.api_user_id).first()
-        if member:
-            member.chronic_diseases = json.dumps(chronic, ensure_ascii=False) if chronic else None
+        FamilyMember.query.filter_by(id=pair.member_id, user_id=g.api_user_id).update(
+            {FamilyMember.chronic_diseases: json.dumps(chronic, ensure_ascii=False) if chronic else None},
+            synchronize_session=False,
+        )
 
+    event_refs = pair_event_references(pair, user_id=g.api_user_id)
     db.session.commit()
     log_usage_event(
         "elder_profile_updated",
-        user_id=g.api_user_id,
-        pair_id=pair.id,
-        member_id=pair.member_id,
+        **event_refs,
         source="miniprogram",
         meta={"updated_fields": list(payload.keys())[:20]},
     )

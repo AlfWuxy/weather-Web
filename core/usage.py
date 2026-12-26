@@ -124,6 +124,22 @@ def record_client_event(payload, *, user_id, source, role=None):
     return None
 
 
+def pair_event_references(pair, *, user_id):
+    """提交业务前记录本次操作者和配对引用，成员归属随事件 INSERT 核验。"""
+    member_id = None
+    if pair.member_id is not None:
+        # 在事件写入时核验原关联。错配、解除或已更换的成员只留下配对事件。
+        member_id = (
+            db.select(FamilyMember.id)
+            .select_from(Pair)
+            .join(FamilyMember, FamilyMember.id == Pair.member_id)
+            .where(Pair.id == pair.id, Pair.member_id == pair.member_id,
+                   Pair.caregiver_id == pair.caregiver_id, FamilyMember.user_id == Pair.caregiver_id)
+            .scalar_subquery()
+        )
+    return {'user_id': user_id, 'pair_id': pair.id, 'member_id': member_id}
+
+
 def log_usage_event(event_type, user_id=None, pair_id=None, member_id=None, source='web', meta=None):
     """Best-effort usage event logging (fail open)."""
     if not event_type:
