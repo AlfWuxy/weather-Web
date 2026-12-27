@@ -95,17 +95,23 @@ def backfill_weather_from_csv(
     df['date'] = pd.to_datetime(df['date'], errors='coerce').dt.date
     df = df[df['date'].notna()]
 
-    if start_date is not None:
-        df = df[df['date'] >= start_date]
-    if end_date is not None:
-        df = df[df['date'] <= end_date]
+    # 日期全部无效时 pandas 可保留空的 datetime64 列，不能与日历日直接比较。
+    if not df.empty:
+        if start_date is not None:
+            df = df[df['date'] >= start_date]
+        if end_date is not None:
+            df = df[df['date'] <= end_date]
 
     df = df.drop_duplicates(subset=['date'])
+    location = _normalize_location(location, app)
+    result = {'location': location, 'rows': len(df), 'created': 0, 'updated': 0, 'skipped': 0}
+    if df.empty:
+        return result
+
     for col in ('temperature', 'temperature_max', 'temperature_min', 'humidity', 'wind_speed'):
         df[col] = pd.to_numeric(df[col], errors='coerce')
 
     with app.app_context():
-        location = _normalize_location(location, app)
         dates = df['date'].tolist()
         existing = WeatherData.query.filter(
             WeatherData.location == location,
@@ -113,21 +119,17 @@ def backfill_weather_from_csv(
         ).all()
         existing_map = {item.date: item for item in existing}
 
-        created = 0
-        updated = 0
-        skipped = 0
-
         for row in df.itertuples(index=False):
             record = existing_map.get(row.date)
             if record and not overwrite:
-                skipped += 1
+                result['skipped'] += 1
                 continue
             if record is None:
                 record = WeatherData(date=row.date, location=location)
                 db.session.add(record)
-                created += 1
+                result['created'] += 1
             else:
-                updated += 1
+                result['updated'] += 1
 
             record.temperature = row.temperature
             record.temperature_max = row.temperature_max
@@ -136,13 +138,7 @@ def backfill_weather_from_csv(
             record.wind_speed = row.wind_speed
 
         db.session.commit()
-        return {
-            'location': location,
-            'rows': len(df),
-            'created': created,
-            'updated': updated,
-            'skipped': skipped
-        }
+        return result
 
 
 def sync_daily_weather(target_date=None, location=None, overwrite=True, *, app=None):

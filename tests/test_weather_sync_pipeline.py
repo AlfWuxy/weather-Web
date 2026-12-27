@@ -439,6 +439,30 @@ def test_combined_sync_keeps_one_day_across_midnight(app, db_session, owner, mon
     assert CommunityDaily.query.one().date == first
 
 
+@pytest.mark.parametrize(('values', 'bounds'), [
+    ([None, None], {'start_date': '2026-07-11'}),
+    ([None, None], {'end_date': '2026-07-12'}),
+    ([], {'start_date': '2026-07-11', 'end_date': '2026-07-12'}),
+    (['2026-07-10'], {'start_date': '2026-07-11'}),
+])
+def test_empty_csv_window_does_not_touch_database(app, tmp_path, monkeypatch, values, bounds):
+    source = tmp_path / 'observations.csv'
+    pipeline.pd.DataFrame(
+        [[value, 28, 30, 26, 75, 2] for value in values], columns=list(pipeline.CSV_RENAME_MAP),
+    ).to_csv(source, index=False)
+    monkeypatch.setattr(db.session, 'commit', lambda: pytest.fail('无有效观测时不应提交'))
+    with app.app_context():
+        engine = db.engine
+    query = Mock()
+    event.listen(engine, 'before_cursor_execute', query)
+    try:
+        result = pipeline.backfill_weather_from_csv(source, location='合成站', overwrite=True, app=app, **bounds)
+    finally:
+        event.remove(engine, 'before_cursor_execute', query)
+    query.assert_not_called()
+    assert result == {'location': '合成站', 'rows': 0, 'created': 0, 'updated': 0, 'skipped': 0}
+
+
 def test_csv_date_bounds_include_both_endpoints(app, db_session, monkeypatch):
     frame = pipeline.pd.DataFrame(
         [[f'2026-07-{day}', 28, 30, 26, 75, 2] for day in range(10, 14)],
