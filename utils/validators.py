@@ -6,8 +6,51 @@
 """
 import logging
 import re
+from html.parser import HTMLParser
 
 logger = logging.getLogger(__name__)
+
+
+class _TextOnlyHTMLParser(HTMLParser):
+    """Extract text while discarding active script and style content."""
+
+    _SUPPRESSED_TAGS = frozenset({'script', 'style'})
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self._parts = []
+        self._suppressed_tag = None
+
+    def handle_starttag(self, tag, _attrs):
+        tag = tag.lower()
+        if self._suppressed_tag is None and tag in self._SUPPRESSED_TAGS:
+            self._suppressed_tag = tag
+
+    def handle_endtag(self, tag):
+        if self._suppressed_tag == tag.lower():
+            self._suppressed_tag = None
+
+    def handle_data(self, data):
+        if self._suppressed_tag is None:
+            self._parts.append(data)
+
+    def handle_entityref(self, name):
+        if self._suppressed_tag is None:
+            self._parts.append(f'&{name};')
+
+    def handle_charref(self, name):
+        if self._suppressed_tag is None:
+            self._parts.append(f'&#{name};')
+
+    def text(self):
+        return ''.join(self._parts)
+
+
+def _strip_html_and_active_content(text):
+    parser = _TextOnlyHTMLParser()
+    parser.feed(text)
+    parser.close()
+    return parser.text()
 
 
 def validate_username(username):
@@ -92,17 +135,9 @@ def sanitize_input(text, max_length=200):
     if not isinstance(text, str):
         return str(text)[:max_length]
 
-    # 先移除 <script>/<style> 及其内容。bleach.strip=True 会移除标签但保留内容；
-    # 对于脚本/样式内容，保留文本没有意义且容易在其它上下文被误用。
-    try:
-        text = re.sub(
-            r'(?is)<\s*(script|style)[^>]*>.*?<\s*/\s*\1\s*>',
-            '',
-            text,
-        )
-    except Exception:
-        # 正则失败时继续走 bleach 兜底即可
-        pass
+    # HTMLParser 单次扫描输入，避免跨标签正则在畸形标记上发生回溯。
+    # 先丢弃 script/style 内容，再由 bleach 处理文本中的标签残片。
+    text = _strip_html_and_active_content(text)
 
     # 使用 bleach 进行严格清理（不允许任何标签）
     try:
@@ -117,10 +152,8 @@ def sanitize_input(text, max_length=200):
         )
     except ImportError:
         logger.warning("bleach 未安装，已使用降级清理逻辑。")
-        # 兜底方案：使用 html.escape + 正则清理（不如 bleach 严格但可用）
+        # 解析器已经移除标签；降级路径只需转义剩余文本。
         import html
         cleaned = html.escape(text)
-        # 额外移除可能的标签残留
-        cleaned = re.sub(r'<[^>]+>', '', cleaned)
 
     return cleaned.strip()[:max_length]
