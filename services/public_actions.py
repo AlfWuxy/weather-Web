@@ -540,7 +540,7 @@ def handle_action_debrief(token=None, focus_debrief=False):
         'feedback_submitted',
         **event_refs,
         source='web',
-        meta={'optin': bool(optin), 'difficulty_len': len(answers['difficulty'] or '')},
+        meta={'optin': bool(optin)},
     )
     refresh_community_daily(pair.community_code, status_date)
     message = ('回答已保存。这里不会发出求助。需要帮忙，请点“我需要帮忙”，并直接给家人打电话。'

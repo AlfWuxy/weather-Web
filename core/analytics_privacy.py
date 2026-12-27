@@ -14,7 +14,8 @@ _SCHEMA = {
     'elder_profile_created': {'via': 'enum'},
     'elder_profile_updated': {'via': 'enum', 'updated_fields': 'fields'},
     'settings_updated': {'fields': 'fields'},
-    'feedback_submitted': {'optin': 'bool', 'difficulty_len': 'count',
+    # 选项长度可能直接指向某个回答，不能进入使用统计。
+    'feedback_submitted': {'optin': 'bool',
                            'has_note': 'bool', 'caregiver_actions_count': 'count', 'kind': 'enum'},
     'template_copy': {'alert_kind': 'enum'},
     'checkin_confirmed': {'actions_done_count': 'count'},

@@ -33,7 +33,8 @@ def test_usage_event_retains_only_valid_aggregate_metadata(app, db_session):
             'nested': {'address': ADDRESS},
         })
         data = json.loads(event.meta_json)
-        assert data == {'optin': True, 'difficulty_len': 12,
+        assert 'difficulty_len' not in data
+        assert data == {'optin': True,
                         'has_note': True, 'caregiver_actions_count': 2}
         malformed = log_usage_event('feedback_submitted', meta={'difficulty_len': ADDRESS})
         assert malformed.meta_json is None or ADDRESS not in malformed.meta_json
@@ -239,3 +240,26 @@ def test_audit_write_failure_logs_error_type_without_sql_parameters(
     assert any('IntegrityError' in message for message in warnings)
     assert ADDRESS not in caplog.text
     assert 'INSERT INTO audit_logs' not in caplog.text
+
+
+def test_legacy_difficulty_length_only_validates_and_never_reaches_reports():
+    from types import SimpleNamespace
+
+    from core.time_utils import utcnow
+    from services.pilot_reporting import UnverifiedPilotData, _verified_event
+
+    def event(value, event_type='feedback_submitted', **meta):
+        return SimpleNamespace(
+            event_type=event_type, source='web', created_at=utcnow(),
+            meta_json=json.dumps(dict(meta, difficulty_len=value)),
+        )
+
+    day, kind, source = _verified_event(event(500, optin=False))
+    assert len(day) == 10 and kind == 'feedback_submitted' and source == 'web'
+    for value in (True, -1, 500 + 1, '5', {'text': '测试'}, None):
+        with pytest.raises(UnverifiedPilotData):
+            _verified_event(event(value))
+    with pytest.raises(UnverifiedPilotData):
+        _verified_event(event(2, 'template_copy'))
+    with pytest.raises(UnverifiedPilotData):
+        _verified_event(event(2, note='测试'))
