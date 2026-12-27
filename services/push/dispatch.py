@@ -14,8 +14,9 @@ import json
 import logging
 import secrets
 from collections import defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from flask import has_app_context
 
@@ -175,6 +176,49 @@ def _push_location_label(resolved: Dict[str, Any]) -> str:
     return "所在地区"
 
 
+def _warning_window_text(warning: Dict[str, Any]) -> str:
+    """只展示完整、顺序正确的预警有效期，不能把发布时间当成生效时间。"""
+    raw = warning.get("raw")
+    if isinstance(raw, dict) and not any(
+        raw.get(key) for key in ("startTime", "start")
+    ):
+        return ""
+    local = ZoneInfo("Asia/Shanghai")
+
+    def parse(value: Any) -> Optional[datetime]:
+        if isinstance(value, str) and ":" not in value:
+            return None
+        instant = datetime.fromisoformat(value.strip().replace("Z", "+00:00")) if isinstance(value, str) else value
+        if not isinstance(instant, datetime):
+            return None
+        return instant.replace(tzinfo=local) if instant.tzinfo is None else instant.astimezone(local)
+
+    try:
+        start = parse(warning.get("start_time"))
+        end = parse(warning.get("end_time"))
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    if not start or not end or end <= start:
+        return ""
+
+    def label(instant: datetime) -> str:
+        year = f"{instant.year}年" if start.year != end.year else ""
+        return f"{year}{instant.month}月{instant.day}日 {instant:%H:%M}"
+
+    return f"预警有效期 {label(start)} 至 {label(end)}（北京时间）"
+
+
+def _warning_level_text(warning: Dict[str, Any]) -> str:
+    """严重程度与预警颜色分开，不把严重程度换算为颜色。"""
+    level = str(warning.get("level") or warning.get("severity") or "").strip()
+    severity = {"extreme": "极端", "severe": "严重", "moderate": "中等", "minor": "轻微"}
+    key = level.lower()
+    if key in severity:
+        return f"（严重程度：{severity[key]}）"
+    colors = {"red": "红色", "orange": "橙色", "yellow": "黄色", "blue": "蓝色", "unknown": ""}
+    return colors.get(key, level)
+
+
 def _render_push_content(
     display_name: str,
     warning: Optional[Dict[str, Any]],
@@ -183,23 +227,29 @@ def _render_push_content(
     title = (warning.get("title") or "天气预警") if warning else "天气提醒"
     title = f"【宜老天气通】{display_name} {title}".strip()
 
+    # 第三方推送只用已核实的粗粒度地区，不带老人姓名或家庭地址。
     lines = [
-        "你收到一条面向家中老人的天气行动提醒（请由你转述给家人）。",
+        "请把下面的天气提醒转告家里的老人。",
         f"地点：{display_name}",
     ]
 
     if warning:
-        level = warning.get("level") or ""
+        level = _warning_level_text(warning)
         wtype = warning.get("type") or ""
         if level or wtype:
             lines.append(f"官方预警：{wtype}{level}".strip())
         text = (warning.get("text") or "").strip()
         if text:
             lines.append(text[:220] + ("…" if len(text) > 220 else ""))
+        window = _warning_window_text(warning)
+        if window:
+            lines.append(window)
+        lines.append("数据来源：和风天气（QWeather）。预警可能延迟或过期，请以当地官方最新发布为准。")
     elif threshold_desc:
-        lines.append(f"阈值触发：{threshold_desc}")
+        lines.append(f"站内气温提醒：{threshold_desc}")
+        lines.append("如需查看官方预警，请查当地气象部门的最新消息。")
 
-    lines.append("提示：本工具不提供医疗诊断；如出现明显不适请及时就医或联系当地卫生服务。")
+    lines.append("这是日常提醒，不能代替医生的诊断。如有明显不适，请及时就医。")
     content = "\n".join(lines)
     return title[:80], content
 

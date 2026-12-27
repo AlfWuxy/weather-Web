@@ -106,3 +106,35 @@ def test_template_no_public_origin_shares_only_valid_code(app, client, db_sessio
     assert 'https://safe.example/e/' in view['reminder_message']
     assert '短码：' not in view['reminder_message']
     assert '复制链接和短码' not in body
+
+
+def test_expired_code_only_identifies_pair_with_live_token(app, client, db_session, reminder_owner, monkeypatch):
+    """签发链接保留表单必需的定位参数，单独输入过期短码仍然不能进入。"""
+    pair, _ = reminder_owner
+    pair.short_code_expires_at = utcnow() - timedelta(hours=1)
+    db_session.commit()
+    view, body = _template(client, pair_id=pair.id)
+    code = pair.short_code
+    entry = view['reminder_entry']
+    assert entry['code'] == '' and entry['label'] == '复制链接'
+    assert code not in view['reminder_message'].replace(entry['link'], '')
+    assert '复制链接和短码' not in body
+    route = urlsplit(entry['link'])
+    assert parse_qs(route.query) == {'short_code': [code]}
+    monkeypatch.setattr('services.public_actions.get_weather_with_cache', lambda _location: (None, False))
+    recipient = app.test_client()
+    with recipient.session_transaction() as state:
+        state['_csrf_token'] = 'synthetic-csrf'
+    form = {'short_code': code, 'csrf_token': 'synthetic-csrf'}
+    denied = recipient.post('/elder/enter', data=form)
+    assert '过期' in denied.get_data(as_text=True)
+    assert PairActionToken.query.one().used_at is None
+
+    page = recipient.get(f'{route.path}?{route.query}')
+    assert page.status_code == 200 and f'value="{code}"' in page.get_data(as_text=True)
+    accepted = recipient.post('/elder/enter', data=form)
+    assert accepted.status_code == 200
+    assert f'action="{route.path}/checkin"' in accepted.get_data(as_text=True)
+    with recipient.session_transaction() as state:
+        assert state['pair_session_id'] == pair.id
+        assert state['pair_session_code'] == code
