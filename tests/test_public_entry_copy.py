@@ -45,6 +45,8 @@ def test_family_explanation_and_official_account_avoid_inferred_results(client, 
     assert '自动微信提醒要等推送通道和账号都设置好' in body
     assert '不做医疗诊断或治疗建议' in body
     assert 'href="/about/trust-network"' in body
+    assert 'badge bg-light">公众号入口' in body
+    assert 'btn-outline-primary" href="/about/trust-network"' in body
     about = client.get('/about/trust-network').get_data(as_text=True)
     assert '不知道该不该信' in about
     assert '目前还不能证明家人转告让老人做得更好' in about
