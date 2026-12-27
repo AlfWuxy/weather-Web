@@ -68,11 +68,14 @@ def test_history_averages_same_day_rows_and_keeps_coverage_for_invalid_days(admi
 
 
 @pytest.mark.parametrize('client_name,destination', [('client', 'public.login'), ('authenticated_client', 'user.user_dashboard')])
-def test_history_post_requires_an_admin(request, client_name, destination):
+@pytest.mark.parametrize('page', ['history', 'heatmap', 'lag', 'community-compare'])
+def test_exposure_pages_require_an_admin(request, client_name, destination, page):
     client = request.getfixturevalue(client_name)
     with client.session_transaction() as session:
-        session['_csrf_token'] = 'history-test-token'
-    response = client.post('/analysis/history', data={'csrf_token': 'history-test-token'})
-    assert response.status_code == 302
+        session['_csrf_token'] = 'exposure-test-token'
+    path = f'/analysis/{page}'
     with client.application.test_request_context():
-        assert urlsplit(response.location).path == url_for(destination)
+        expected_path = url_for(destination)
+    for response in (client.get(path), client.post(path, data={'csrf_token': 'exposure-test-token'})):
+        assert response.status_code == 302
+        assert urlsplit(response.location).path == expected_path

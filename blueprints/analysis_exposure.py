@@ -6,11 +6,13 @@ from flask import current_app, render_template, request
 
 from core.auth import admin_page_required
 from core.constants import DEFAULT_CITY_LABEL
-from core.db_models import Community, MedicalRecord, WeatherData
+from core.db_models import WeatherData
 from core.extensions import db
-from core.time_utils import today_local, utc_to_local_date
+from core.time_utils import today_local
 from services.analysis_statistics import gini, pearson_corr, percentile, rr_with_ci
-from services.analysis_visits import daily_visit_counts, iter_community_visit_days
+from services.analysis_visits import (
+    daily_visit_counts, iter_community_visit_days, latest_visit_date, visit_filter_options,
+)
 from services.exposure_analysis import ExposureSeries, assess_signal
 from utils.parsers import bounded_int, parse_date, parse_finite_number
 from utils.validators import sanitize_input
@@ -62,22 +64,29 @@ def _load_weather_records(start_date, end_date, community_filter):
     return weather_records, weather_location, used_fallback
 
 
-def _latest_visit_date(community_filter=None, disease_filter=None):
-    query = MedicalRecord.query.filter(MedicalRecord.visit_time.isnot(None))
-    if community_filter:
-        query = query.filter(MedicalRecord.community == community_filter)
-    if disease_filter:
-        query = query.filter(MedicalRecord.disease_category == disease_filter)
-    latest = query.with_entities(db.func.max(MedicalRecord.visit_time)).scalar()
-    return utc_to_local_date(latest)
-
-
 def _latest_weather_date(location):
     query = WeatherData.query
     if location:
         query = query.filter(WeatherData.location == location)
     latest = query.with_entities(db.func.max(WeatherData.date)).scalar()
     return latest
+
+
+def _exposure_date_range(community_filter, disease_filter, *, window_days):
+    """仅当两端原始日期都为空时，按最近就诊日和天气日定位。"""
+    start_raw = request.values.get('start_date')
+    end_raw = request.values.get('end_date')
+    auto_end = None
+    if not start_raw and not end_raw:
+        last_visit = latest_visit_date(community_filter, disease_filter)
+        default_city = _default_city()
+        last_weather = _latest_weather_date(community_filter or default_city)
+        if last_weather is None and community_filter:
+            last_weather = _latest_weather_date(default_city)
+        auto_end = min((day for day in (last_visit, last_weather) if day is not None), default=None)
+    end_date = auto_end or parse_date(end_raw) or today_local()
+    start_date = parse_date(start_raw) or end_date - timedelta(days=window_days)
+    return start_date, end_date, auto_end is not None
 
 
 def _build_daily_weather(records):
@@ -126,33 +135,8 @@ def analysis_history():
     """历史数据回溯分析"""
     community_filter = sanitize_input(request.values.get('community'), max_length=100)
     disease_filter = sanitize_input(request.values.get('disease'), max_length=100)
-    start_raw = request.values.get('start_date')
-    end_raw = request.values.get('end_date')
-    start_date = parse_date(start_raw)
-    end_date = parse_date(end_raw)
-    auto_range = False
-    if not start_raw and not end_raw:
-        last_visit = _latest_visit_date(community_filter, disease_filter)
-        default_city = _default_city()
-        weather_location = community_filter or default_city
-        last_weather = _latest_weather_date(weather_location)
-        if not last_weather and community_filter:
-            last_weather = _latest_weather_date(default_city)
-        candidates = [d for d in (last_visit, last_weather) if d]
-        if candidates:
-            end_date = min(candidates)
-            start_date = end_date - timedelta(days=30)
-            auto_range = True
-    if not end_date:
-        end_date = today_local()
-    if not start_date:
-        start_date = end_date - timedelta(days=30)
-
-    communities = Community.query.all()
-    diseases = db.session.query(MedicalRecord.disease_category).filter(
-        MedicalRecord.disease_category.isnot(None)
-    ).distinct().order_by(MedicalRecord.disease_category).all()
-    diseases = [d[0] for d in diseases]
+    start_date, end_date, auto_range = _exposure_date_range(community_filter, disease_filter, window_days=30)
+    communities, diseases = visit_filter_options()
 
     visits_by_date = daily_visit_counts(start_date, end_date, community_filter, disease_filter)
 
@@ -245,33 +229,8 @@ def _load_exposure_series(lookback):
     if stratum not in _STRATA:
         stratum = 'all'
 
-    start_raw = request.values.get('start_date')
-    end_raw = request.values.get('end_date')
-    start_date = parse_date(start_raw)
-    end_date = parse_date(end_raw)
-    auto_range = False
-    if not start_raw and not end_raw:
-        last_visit = _latest_visit_date(community_filter, disease_filter)
-        default_city = _default_city()
-        weather_location = community_filter or default_city
-        last_weather = _latest_weather_date(weather_location)
-        if not last_weather and community_filter:
-            last_weather = _latest_weather_date(default_city)
-        candidates = [d for d in (last_visit, last_weather) if d]
-        if candidates:
-            end_date = min(candidates)
-            start_date = end_date - timedelta(days=90)
-            auto_range = True
-    if not end_date:
-        end_date = today_local()
-    if not start_date:
-        start_date = end_date - timedelta(days=90)
-
-    communities = Community.query.all()
-    diseases = db.session.query(MedicalRecord.disease_category).filter(
-        MedicalRecord.disease_category.isnot(None)
-    ).distinct().order_by(MedicalRecord.disease_category).all()
-    diseases = [d[0] for d in diseases]
+    start_date, end_date, auto_range = _exposure_date_range(community_filter, disease_filter, window_days=90)
+    communities, diseases = visit_filter_options()
 
     daily_counts = daily_visit_counts(start_date, end_date, community_filter, disease_filter, stratum)
 
@@ -400,7 +359,7 @@ def analysis_community_compare():
     date_swapped = False
 
     if not start_raw and not end_raw:
-        last_visit = _latest_visit_date(None, disease_filter)
+        last_visit = latest_visit_date(None, disease_filter)
         if last_visit:
             end_date = last_visit
             start_date = end_date - timedelta(days=90)
@@ -413,12 +372,8 @@ def analysis_community_compare():
         start_date, end_date = end_date, start_date
         date_swapped = True
 
-    communities = Community.query.order_by(Community.name.asc()).all()
+    communities, diseases = visit_filter_options(sort_communities=True)
     community_map = {item.name: item for item in communities}
-    diseases = db.session.query(MedicalRecord.disease_category).filter(
-        MedicalRecord.disease_category.isnot(None)
-    ).distinct().order_by(MedicalRecord.disease_category).all()
-    diseases = [d[0] for d in diseases]
 
     unknown_community_label = '未标注社区'
     visits_by_community = {}

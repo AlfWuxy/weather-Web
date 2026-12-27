@@ -1,6 +1,35 @@
-"""读取暴露分析用到的就诊字段，按原有分层和本地日期汇总。"""
-from core.db_models import MedicalRecord
+"""暴露和社区对比分析的就诊查询、筛选选项和本地日期汇总。"""
+from core.db_models import Community, MedicalRecord
+from core.extensions import db
 from core.time_utils import date_to_utc_end, date_to_utc_start, utc_to_local_date
+
+
+def visit_filter_options(*, sort_communities=False):
+    """疾病分类按库中非 NULL 的值去重排序，社区对比另按社区名称排序。"""
+    query = Community.query
+    if sort_communities:
+        query = query.order_by(Community.name.asc())
+    communities = query.all()
+    diseases = db.session.query(MedicalRecord.disease_category).filter(
+        MedicalRecord.disease_category.isnot(None)
+    ).distinct().order_by(MedicalRecord.disease_category).all()
+    return communities, [row[0] for row in diseases]
+
+
+def _visit_query(community_filter, disease_filter):
+    query = MedicalRecord.query.filter(MedicalRecord.visit_time.isnot(None))
+    if community_filter:
+        query = query.filter(MedicalRecord.community == community_filter)
+    if disease_filter:
+        query = query.filter(MedicalRecord.disease_category == disease_filter)
+    return query
+
+
+def latest_visit_date(community_filter, disease_filter):
+    """先按社区和疾病取最近就诊时刻，再转换为本地日期。"""
+    query = _visit_query(community_filter, disease_filter)
+    latest = query.with_entities(db.func.max(MedicalRecord.visit_time)).scalar()
+    return utc_to_local_date(latest)
 
 
 def _normalize_gender(raw_gender):
@@ -37,15 +66,10 @@ def _visit_rows(start_date, end_date, community_filter, disease_filter, stratum,
     elif stratum in {'male', 'female'}:
         columns.append(MedicalRecord.gender)
 
-    query = MedicalRecord.query.with_entities(*columns).filter(
-        MedicalRecord.visit_time.isnot(None),
+    query = _visit_query(community_filter, disease_filter).with_entities(*columns).filter(
         MedicalRecord.visit_time >= date_to_utc_start(start_date),
         MedicalRecord.visit_time <= date_to_utc_end(end_date),
     )
-    if community_filter:
-        query = query.filter(MedicalRecord.community == community_filter)
-    if disease_filter:
-        query = query.filter(MedicalRecord.disease_category == disease_filter)
 
     for row in query.yield_per(500):
         if _matches_stratum(row, stratum):
