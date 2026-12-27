@@ -1251,7 +1251,7 @@ def render_account_link_page():
     return render_template(
         'account_link.html',
         last_link_code=last_link_code,
-        last_link_expires_at=last_link_expires_at,
+        last_link_expires_at=beijing_weather_time(last_link_expires_at),
     )
 
 
@@ -1277,6 +1277,7 @@ def handle_account_link_phone():
             if locked_user.phone_normalized != phone_normalized:
                 locked_user.phone_normalized = phone_normalized
                 locked_user.phone_verified_at = None
+            phone_is_verified = locked_user.phone_verified_at is not None
             db.session.commit()
     except OwnerInactiveError:
         flash('账号已失效，请重新登录。', 'error')
@@ -1291,7 +1292,10 @@ def handle_account_link_phone():
         flash('手机号暂时无法保存，请稍后重试。', 'error')
         return redirect(url_for('public.account_link'))
 
-    flash('手机号已保存为待验证标识，当前不能用于登录。', 'success')
+    if phone_is_verified:
+        flash('手机号没有变，仍可用这个号码登录。', 'success')
+    else:
+        flash('手机号已保存，还没验证。请用用户名登录。', 'success')
     return redirect(url_for('public.account_link'))
 
 
@@ -1314,7 +1318,7 @@ def handle_account_link_code():
             challenge = create_account_link_challenge(owner_user_id)
         session['last_mini_link_code'] = challenge['code']
         session['last_mini_link_expires_at'] = challenge['expires_at']
-        flash('一次性绑定码已生成，请在 10 分钟内到微信小程序输入。', 'success')
+        flash('绑定码已生成，请到小程序的“我的”里点“绑定网页账号”。', 'success')
     except OwnerInactiveError:
         flash('账号已失效，请重新登录。', 'error')
         return redirect(url_for('public.login'))

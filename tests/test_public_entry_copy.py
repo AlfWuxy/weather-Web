@@ -33,6 +33,8 @@ def test_public_login_and_sign_up_explain_who_is_registering(client, db_session)
     assert '共用设备上请不要勾选' in login and '记住我（30 天）' in login
     assert '没开通消息推送' in login and '自己发给家人' in login
     assert '5 分钟完成' not in login
+    assert '还没验证，请用用户名登录' in login and 'aria-describedby="loginPhoneHint"' in login
+    assert '不填也能注册' in sign_up and 'aria-describedby="registerPhoneHint"' in sign_up
     assert '基本情况' in sign_up and '自己的年龄和性别' in sign_up
     assert '征得本人同意' in sign_up and '家人档案' in sign_up
 

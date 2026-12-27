@@ -78,8 +78,8 @@
 
                             <div class="mb-3">
                                 <label for="username" class="form-label">用户名或已验证手机号</label>
-                                <input type="text" class="form-control" id="username" name="username" placeholder="请输入用户名" autocomplete="username" required autofocus>
-                                <small class="text-muted">这里还不能用短信验证手机号。只保存过手机号的话，请用用户名登录。</small>
+                                <input type="text" class="form-control" id="username" name="username" placeholder="输入用户名或已验证的手机号" aria-describedby="loginPhoneHint" autocomplete="username" required autofocus>
+                                <small class="text-muted" id="loginPhoneHint">如果只是填过手机号，还没验证，请用用户名登录。这里暂时不发短信验证码。</small>
                             </div>
                             <div class="mb-3">
                                 <label for="password" class="form-label">密码</label>
