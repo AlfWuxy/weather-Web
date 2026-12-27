@@ -290,3 +290,13 @@ def test_large_text_switches_follow_profile_access(client, db_session, monkeypat
     for name in ('elderModeDesktop', 'elderModeToggle'):
         assert body.count(f'id="{name}"') == int(shown)
         assert body.count(f'for="{name}"') == int(shown)
+
+
+def test_home_has_clear_links_for_family_and_elder(client):
+    body = client.get('/').get_data(as_text=True)
+    assert 'aria-label="常用入口"' in body
+    assert 'href="/entry#care-entry"' in body
+    assert 'id="care-entry"' in client.get('/entry').get_data(as_text=True)
+    assert '大字版</strong><span>看天气' in body
+    assert '给家人</strong><span>复制提醒的话' in body
+    assert '出门前</strong><span>查避暑地点</span>' in body
