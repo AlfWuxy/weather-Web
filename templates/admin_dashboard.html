@@ -199,13 +199,8 @@
 <script>
 // 等待DOM加载完成
 document.addEventListener('DOMContentLoaded', function() {
-    console.log('管理后台图表初始化...');
-    console.log('月度数据:', {{ month_labels|tojson|safe }}, {{ month_trend|tojson|safe }});
-    console.log('疾病数据:', {{ disease_labels|tojson|safe }}, {{ disease_counts|tojson|safe }});
-    
     // 病例趋势图表 - 真实数据
     const ctxTrend = document.getElementById('casesTrendChart');
-    console.log('趋势图表元素:', ctxTrend);
     if (ctxTrend) {
     new Chart(ctxTrend.getContext('2d'), {
         type: 'line',
@@ -328,7 +323,6 @@ if (ctxDist) {
     });
 }
 
-    console.log('管理后台图表初始化完成');
 });
 </script>
 {% endblock %}

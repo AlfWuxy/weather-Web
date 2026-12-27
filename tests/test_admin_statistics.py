@@ -21,6 +21,8 @@ def _page(client, path, **filters):
     with template_rendered.connected_to(capture, client.application):
         response = client.get(path, query_string=filters)
     assert response.status_code == 200
+    # 后台页面应直接使用聚合值绘图，不应在控制台重复打印它们。
+    assert not re.search(r'\bconsole\.(?:log|info|debug|table)\s*\(', response.get_data(as_text=True))
     (template, report), = reports
     assert template == ('admin_dashboard.html' if path == '/admin' else 'admin_statistics.html')
     return report

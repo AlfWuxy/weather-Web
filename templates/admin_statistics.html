@@ -275,8 +275,6 @@
 <script>
 // 等待DOM完全加载
 document.addEventListener('DOMContentLoaded', function() {
-    console.log('开始初始化图表...');
-
     const clearButton = document.getElementById('clearDateRange');
     if (clearButton) {
         clearButton.addEventListener('click', function() {
@@ -289,9 +287,6 @@ document.addEventListener('DOMContentLoaded', function() {
     
     // 疾病分类统计 - 真实数据
     const diseaseCtx = document.getElementById('diseaseChart');
-    console.log('疾病图表元素:', diseaseCtx);
-    console.log('疾病数据:', {{ disease_labels|tojson|safe }}, {{ disease_counts|tojson|safe }});
-    
     if (diseaseCtx) {
         new Chart(diseaseCtx.getContext('2d'), {
             type: 'doughnut',
@@ -560,7 +555,6 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    console.log('所有图表初始化完成');
 });
 </script>
 {% endblock %}
