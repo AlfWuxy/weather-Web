@@ -69,6 +69,14 @@ def _safe_referrer_or_dashboard():
     return referrer
 
 
+def _display_score(value):
+    """旧记录越界或缺失时不推测分值，保留整数的显示格式。"""
+    score = parse_finite_number(value)
+    if score is None or not 0 <= score <= 100:
+        return '--'
+    return value if type(value) is int else round(score, 1)
+
+
 def _saved_text(*values):
     for value in values:
         if isinstance(value, str) and value.strip():
@@ -307,6 +315,7 @@ def health_assessment():
         'health_assessment.html',
         questions=SCREENING_QUESTIONS,
         assessment=latest_assessment,
+        assessment_score=_display_score(latest_assessment.risk_score) if latest_assessment else '--',
         recommendation_texts=_assessment_recommendations,
         assessment_academic=_assessment_academic_summary(latest_assessment.explain) if latest_assessment else {},
     )

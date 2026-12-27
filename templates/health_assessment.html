@@ -89,7 +89,7 @@
         {% set matrix = assessment_academic.impact_likelihood %}
         {% set community_context = assessment_academic.community_context %}
         {% set health_context = {
-            '最终分': assessment.risk_score|round(1) if assessment.risk_score is not none else '--',
+            '最终分': assessment_score,
             'A/B/C融合分': fusion_breakdown.get('path_fused_score', '--'),
             '慢病专项分': fusion_breakdown.get('chronic_overall_score', '--'),
             '区间下界': risk_interval.get('low', '--'),
@@ -103,7 +103,7 @@
                         <div class="text-muted small mb-2">风险等级 {{ metric_info('personal_health_score', health_context) }}</div>
                         <div class="display-6 fw-bold mb-2">{{ assessment.risk_level or '待评估' }}</div>
                         <div class="text-muted small">
-                            风险得分 {{ assessment.risk_score|round(1) if assessment.risk_score is not none else '--' }}
+                            风险得分 {{ assessment_score }}
                         </div>
                     </div>
                 </div>
@@ -127,7 +127,7 @@
                             {% if assessment.assessment_date %}
                                 {{ assessment.assessment_date.strftime('%Y-%m-%d %H:%M') }}
                             {% else %}
-                                刚刚
+                                --
                             {% endif %}
                         </div>
                         <div class="text-muted small">如需更新,可重新提交评估。</div>

@@ -476,6 +476,20 @@ def test_guest_weather_description_reads_its_temporary_assessment(client, db_ses
     assert '温度 31.0°C / 湿度 68.0%' in page.text
 
 
+def test_saved_scores_only_display_values_in_the_model_range(authenticated_client, db_session):
+    user = User.query.filter_by(username='testuser').one()
+    record = HealthRiskAssessment(user_id=user.id, risk_level='已存等级')
+    db_session.add(record)
+    for score, expected in [(None, '--'), (-1, '--'), (101, '--'), (float('inf'), '--'),
+                            (0, '0.0'), (100, '100.0'), (65.49, '65.5')]:
+        record.risk_score = score
+        db_session.commit()
+        response = authenticated_client.get('/health-assessment')
+        assert response.status_code == 200
+        page = _AssessmentPage(response.get_data(as_text=True))
+        assert '已存等级' in page.text and f'风险得分 {expected}' in page.text
+
+
 def test_assessment_weather_numbers_preserve_valid_display(authenticated_client, db_session):
     user = User.query.filter_by(username='testuser').one()
     record = HealthRiskAssessment(user_id=user.id, risk_score=52, risk_level='中风险', recommendations='[]')

@@ -10,7 +10,6 @@ from flask import Response, session
 from flask_login import UserMixin, current_user
 
 from core.constants import DEFAULT_CITY_LABEL, GUEST_ID_PREFIX
-from core.time_utils import utcnow
 from services.guest_experience import (
     GuestExperienceError,
     get_experience,
@@ -109,19 +108,18 @@ def guest_experience_error_response(error):
 
 def get_guest_assessment():
     data = _existing_experience(_resolve_guest_id()).get('assessment')
-    if not data:
+    if not isinstance(data, dict) or not data:
         return None
     raw_date = data.get('assessment_date')
     try:
         assessment_date = datetime.fromisoformat(raw_date) if raw_date else None
-        if assessment_date is None:
-            raise ValueError("missing assessment_date")
-    except (TypeError, ValueError) as exc:
-        logger.warning("Guest assessment date parse failed: %s", exc)
-        assessment_date = utcnow()
+    except (TypeError, ValueError):
+        logger.warning("游客评估时间无效")
+        assessment_date = None
+    level = data.get('risk_level')
     return SimpleNamespace(
         assessment_date=assessment_date,
-        risk_level=data.get('risk_level'),
+        risk_level=level if isinstance(level, str) else None,
         risk_score=data.get('risk_score'),
         recommendations=data.get('recommendations'),
         explain=data.get('explain')

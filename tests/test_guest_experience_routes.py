@@ -495,6 +495,36 @@ def test_new_guest_identity_does_not_reset_ip_mutation_budget(experience_app):
                  gender='未知', community='示例社区'), '/experience/profile')
 
 
+@pytest.mark.parametrize(('timestamp', 'score', 'display_time', 'display_score'), [
+    ('2026-01-02T09:30:00+00:00', 0, '2026-01-02 09:30', '0'),
+    ('SYNTHETIC_INVALID_TIME', 54.25, '--', '54.2'),
+    (None, '75.5', '--', '75.5'),
+    ([], 'SYNTHETIC_INVALID_SCORE', '--', '--'),
+    (False, True, '--', '--'),
+    (None, -1, '--', '--'), (None, 101, '--', '--'), (None, 100, '--', '100'),
+])
+def test_guest_assessment_displays_only_saved_values(
+        experience_app, caplog, timestamp, score, display_time, display_score):
+    from services.guest_experience import save_guest_assessment
+
+    client = _guest(experience_app)
+    with client.session_transaction() as session:
+        guest_id = session['_user_id']
+    with experience_app.app_context():
+        save_guest_assessment(guest_id, {
+            'assessment_date': timestamp, 'risk_score': score, 'risk_level': '已存等级',
+        })
+    before = _state(experience_app, client)
+    response = client.get('/health-assessment')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert '已存等级' in html and '刚刚' not in html
+    assert f'风险得分 {display_score}' in html
+    assert re.search(r'更新时间</div>\s*<div[^>]*>\s*' + re.escape(display_time) + r'\s*</div>', html)
+    assert 'SYNTHETIC_INVALID' not in caplog.text + html
+    assert _state(experience_app, client) == before
+
+
 def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
     experience_app, db_session, monkeypatch
 ):
