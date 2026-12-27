@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -24,6 +25,14 @@ def service(monkeypatch, tmp_path):
 def test_service_reexports_the_same_priors_as_the_pure_curve():
     assert LITERATURE_PRIORS is dlnm_priors.LITERATURE_PRIORS
     assert dlnm_priors.literature_rr(30, None, {}, LITERATURE_PRIORS) == 1.06
+
+
+def test_file_alias_reuses_the_local_application_priors():
+    source = Path(dlnm_priors.__file__).with_name('dlnm_risk_service.py')
+    spec = importlib.util.spec_from_file_location('external_dlnm', source)
+    model = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(model)
+    assert model.LITERATURE_PRIORS is dlnm_priors.LITERATURE_PRIORS
 
 
 @pytest.mark.parametrize(('temperature', 'expected'), [
@@ -72,7 +81,9 @@ def test_local_curve_fallback_respects_replaced_literature_method(service):
     assert service._get_base_rr(25) == 1.75
 
 
-@pytest.mark.parametrize("mode", ["file", "directory"])
+@pytest.mark.parametrize("mode", [
+    "file", "directory", "dotted", "occupied", "same_prefix", "same_name",
+])
 def test_external_model_import_keeps_the_callers_search_path(tmp_path, mode):
     source = Path(__file__).resolve().parents[1] / 'services' / 'dlnm_risk_service.py'
     # 使用独立解释器，避免本进程已导入的 services 包掩盖路径依赖。
@@ -80,22 +91,47 @@ def test_external_model_import_keeps_the_callers_search_path(tmp_path, mode):
 import importlib.util
 from pathlib import Path
 import sys
+from types import ModuleType
 
 source = Path(sys.argv[1])
-if sys.argv[2] == 'directory':
+mode = sys.argv[2]
+if mode in ('occupied', 'same_name'):
+    host = ModuleType('services')
+    host.__path__ = []
+    sys.modules['services'] = host
+if mode == 'same_name':
+    host.__file__ = str(Path.cwd() / 'services' / '__init__.py')
+    other = ModuleType('services.dlnm_priors')
+    other.DEFAULT_MMT = 78.0
+    other.LITERATURE_PRIORS = {'mmt': {'typical': 78.0}}
+    other.literature_rr = lambda *args: 5.4
+    host.dlnm_priors = sys.modules['services.dlnm_priors'] = other
+if mode == 'directory':
     sys.path.insert(0, str(source.parent))
     before = list(sys.path)
     import dlnm_risk_service as model
 else:
     before = list(sys.path)
-    spec = importlib.util.spec_from_file_location('external_dlnm', source)
+    name = {
+        'dotted': 'consumer.external_dlnm',
+        'same_prefix': 'services.external_dlnm',
+        'same_name': 'services.dlnm_risk_service',
+    }.get(mode, 'external_dlnm')
+    spec = importlib.util.spec_from_file_location(name, source)
     model = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(model)
 assert sys.path == before
+if mode == 'occupied':
+    assert sys.modules['services'] is host
+    assert 'services.dlnm_priors' not in sys.modules
+if mode == 'same_name':
+    assert sys.modules['services.dlnm_priors'] is other
+    assert host.dlnm_priors is other
 assert model.LITERATURE_PRIORS['mmt']['typical'] == 23.0
+assert model.literature_rr(30, None, {}, model.LITERATURE_PRIORS) == 1.06
 """
     result = subprocess.run(
-        [sys.executable, '-E', '-P', '-B', '-c', script, str(source), mode], cwd=tmp_path,
+        [sys.executable, '-E', '-B', '-c', script, str(source), mode], cwd=tmp_path,
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr

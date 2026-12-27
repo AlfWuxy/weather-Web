@@ -20,20 +20,25 @@ import pandas as pd
 import numpy as np
 import json
 import os
+import sys
 import threading
 from pathlib import Path
 
-if not __package__:
-    # 允许仓外脚本按文件路径加载，导入完成后还原调用方的模块搜索路径。
-    import sys
-    _project_root = str(Path(__file__).resolve().parents[1])
-    sys.path.insert(0, _project_root)
+_package_file = getattr(sys.modules.get("services"), "__file__", None)
+_directory = Path(__file__).resolve().parent
+if _package_file and Path(_package_file).resolve().parent == _directory:
+    from services import dlnm_priors as _priors
+else:
+    # 兼容直接执行和仓外按路径加载，始终使用同目录先验，不修改宿主的搜索路径或包。
+    import importlib.util
 
-try:
-    from services.dlnm_priors import DEFAULT_MMT, LITERATURE_PRIORS, literature_rr
-finally:
-    if not __package__:
-        sys.path.remove(_project_root)
+    _spec = importlib.util.spec_from_file_location("dlnm_priors", _directory / "dlnm_priors.py")
+    _priors = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_priors)
+
+DEFAULT_MMT = _priors.DEFAULT_MMT
+LITERATURE_PRIORS = _priors.LITERATURE_PRIORS
+literature_rr = _priors.literature_rr
 
 
 def _to_bool(value, default=False):
