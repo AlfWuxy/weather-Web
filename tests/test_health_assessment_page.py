@@ -28,6 +28,7 @@ _DEFAULTS = {'outdoor_exposure': 'medium', 'symptom_level': 'none', 'hydration':
 class _AssessmentPage(HTMLParser):
     def __init__(self, html):
         super().__init__()
+        self.metric_contexts = {}
         self.radios = []
         self.labels = {}
         self.prompts = []
@@ -39,6 +40,8 @@ class _AssessmentPage(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == 'button' and attrs.get('data-metric-context'):
+            self.metric_contexts[attrs['data-metric-info']] = json.loads(attrs['data-metric-context'])
         if tag == 'form':
             self.in_form = attrs.get('id') == 'assessForm'
         elif self.in_form and tag == 'input' and attrs.get('type') == 'radio':
@@ -229,6 +232,11 @@ def test_health_assessment_post_persists_academic_payload(
     assert 'impact_likelihood' in academic
     assert 'model_paths' in academic
     assert len(academic['model_paths']) == 4
+    page = _AssessmentPage(html)
+    for path in academic['model_paths']:
+        assert path['name'] in page.text
+        assert f"分值 {path['score']} × 最终权重 {round(path['weight'] * 100, 1)}% = 贡献 {path['contribution']}" in page.text
+    assert f"综合位置 {academic['impact_likelihood']['matrix_score']} / 16" in page.text
     assert 'fusion_breakdown' in academic
     assert abs(
         sum(path['contribution'] for path in academic['model_paths'])
@@ -520,3 +528,107 @@ def test_assessment_get_only_decodes_the_saved_academic_input(authenticated_clie
     assert {'assessment_explain', 'assessment_disease_risks'}.isdisjoint(contexts[0])
     db_session.refresh(record)
     assert (record.explain, record.disease_risks) == (explanation, diseases)
+
+
+@pytest.fixture
+def render_saved_assessment(authenticated_client, db_session):
+    user = User.query.filter_by(username='testuser').one()
+    record = HealthRiskAssessment(user_id=user.id, risk_score=52, risk_level='中风险')
+    db_session.add(record)
+
+    def render(academic, recommendations=()):
+        saved = json.dumps({'academic_profile': academic}, ensure_ascii=False)
+        advice = json.dumps(recommendations, ensure_ascii=False)
+        record.explain, record.recommendations = saved, advice
+        db_session.commit()
+        response = authenticated_client.get('/health-assessment')
+        assert response.status_code == 200
+        db_session.refresh(record)
+        assert (record.explain, record.recommendations) == (saved, advice)
+        return _AssessmentPage(response.get_data(as_text=True))
+
+    return render
+
+
+@pytest.mark.parametrize(('section', 'broken'), [
+    ('risk_interval', None), ('fusion_breakdown', []), ('impact_likelihood', '坏形状'),
+    ('community_context', False), ('model_paths', [None]), ('model_paths', {'name': '误作路径'}),
+])
+def test_damaged_assessment_section_preserves_saved_weather(render_saved_assessment, section, broken):
+    academic = {'weather': {'condition': '合成小雨'}, section: broken}
+    page = render_saved_assessment(academic)
+    assert page.weather_description == '合成小雨'
+    assert '暂时没有更多评估依据。' in page.text
+    assert '综合位置 -- / 16' in page.text
+
+
+def test_partial_assessment_shows_only_usable_values(render_saved_assessment):
+    academic = {
+        'risk_interval': {'low': '0.00', 'high': [], 'label': '  '},
+        'fusion_breakdown': {'path_fused_score': None, 'chronic_overall_score': 0,
+                             'contribution_total': '3.00', 'final_score': False},
+        'impact_likelihood': {'impact_bucket': ' medium ', 'impact_score': 0, 'likelihood_bucket': {},
+                              'likelihood_score': 'Infinity', 'matrix_score': '   '},
+        'community_context': {'community': ' 合成社区 ', 'source': 'community_table', 'cases_30d': 0,
+                              'vulnerability_index': False, 'vulnerability_level': {},
+                              'burden_per_1000': '0.000', 'warnings': [None, '   ']},
+        'model_paths': [None, False, ['坏形状'], {}, {'weight': '  '},
+                        {'name': ' 合成有效路径 ', 'score': '04.20', 'weight': '0.25', 'contribution': 0},
+                        {'name': '合成缺权重', 'score': {}, 'weight': False},
+                        {'name': '合成零权重', 'score': 0, 'weight': 0.0, 'contribution': '0.00'},
+                        {'name': '合成整数权重', 'weight': 1}],
+    }
+
+    page = render_saved_assessment(academic)
+    assert page.metric_contexts['personal_health_score'] == {
+        '最终分': 52.0, 'A/B/C融合分': '--', '慢病专项分': 0,
+        '区间下界': '0.00', '区间上界': '--', '不确定性': '--',
+    }
+    assert page.metric_contexts['personal_impact_likelihood'] == {
+        'Impact连续分': 0, 'Likelihood原始分': '--', '确定性修正': '--',
+        'Likelihood修正后': '--', '矩阵得分': '--',
+    }
+    assert page.text[page.text.index('影响程度：') + 1] == 'medium'
+    assert page.text[page.text.index('发生可能性：') + 1] == '--'
+    assert '综合位置 -- / 16' in page.text
+    assert '0 条' in page.text and '0.000 条 / 千人' in page.text
+    assert '合成社区' in page.text and '数据说明' not in page.text
+    assert [item for item in page.text if item.startswith('分值 ')] == [
+        '分值 04.20 × 最终权重 25.0% = 贡献 0',
+        '分值 -- × 最终权重 -- = 贡献 --',
+        '分值 0 × 最终权重 0.0% = 贡献 0.00',
+        '分值 -- × 最终权重 100% = 贡献 --',
+    ]
+    assert '3.00 → 最终 --' in page.text
+
+
+def test_saved_fusion_totals_survive_damaged_path_rows(render_saved_assessment):
+    page = render_saved_assessment({
+        'model_paths': [None, {'weight': 'NaN'}],
+        'fusion_breakdown': {'contribution_total': 0, 'final_score': '0.00'},
+    })
+    assert '0 → 最终 0.00' in page.text
+    assert not any(item.startswith('分值 ') for item in page.text)
+
+
+def test_saved_community_burden_respects_recorded_availability(render_saved_assessment):
+    for flag, burden, expected in [
+        (True, 0, '0 条 / 千人'), (None, '0.50', '0.50 条 / 千人'),
+        (False, 3, '资料不足'), ('false', 3, '资料不足'), (True, 'NaN', '资料不足'),
+    ]:
+        page = render_saved_assessment({'community_context': {'burden_available': flag, 'burden_per_1000': burden}})
+        assert page.text[page.text.index('近 30 日就诊情况') + 1] == expected
+
+
+def test_saved_recommendations_keep_four_usable_items_and_bounded_decoding(render_saved_assessment):
+    for broken in ({'advice': '误作建议'}, '误作建议', 1, [None, {}, ' '],
+                   ['过长' * 6000], ['不应显示', [[[[['嵌套过深']]]]]]):
+        assert '本次评估暂无额外建议,请继续保持日常观察。' in render_saved_assessment({}, broken).text
+
+    mixed = [None, '   ', {}, {'advice': False, 'description': ' 旧版说明 '}, ' 旧版文字 ',
+             {'advice': '首选建议', 'description': '忽略说明'}, {'advice': [], 'category': '旧版分类'},
+             '第五条建议']
+    page = render_saved_assessment({}, mixed)
+    start = page.text.index('建议行动') + 1
+    assert page.text[start:start + 4] == ['旧版说明', '旧版文字', '首选建议', '旧版分类']
+    assert '第五条建议' not in page.text

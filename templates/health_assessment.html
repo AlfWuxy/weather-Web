@@ -80,13 +80,14 @@
         </div>
 
         {% if assessment %}
-        {% set recommendations = assessment.recommendations|from_json if assessment.recommendations else [] %}
+        {% set recommendations = recommendation_texts(assessment.recommendations|from_json) %}
         {% set weather_ref = assessment_academic.weather %}
-        {% set model_paths = assessment_academic.get('model_paths', []) %}
-        {% set fusion_breakdown = assessment_academic.get('fusion_breakdown', {}) %}
-        {% set risk_interval = assessment_academic.get('risk_interval', {}) %}
-        {% set matrix = assessment_academic.get('impact_likelihood', {}) %}
-        {% set community_context = assessment_academic.get('community_context', {}) %}
+        {% set model_paths = assessment_academic.model_paths %}
+        {% set fusion_breakdown = assessment_academic.fusion_breakdown %}
+        {% set has_total = 'contribution_total' in fusion_breakdown or 'final_score' in fusion_breakdown %}
+        {% set risk_interval = assessment_academic.risk_interval %}
+        {% set matrix = assessment_academic.impact_likelihood %}
+        {% set community_context = assessment_academic.community_context %}
         {% set health_context = {
             '最终分': assessment.risk_score|round(1) if assessment.risk_score is not none else '--',
             'A/B/C融合分': fusion_breakdown.get('path_fused_score', '--'),
@@ -113,7 +114,7 @@
                         <div class="text-muted small mb-2">天气参考</div>
                         <div class="fw-semibold mb-2">{{ weather_ref.weather_condition }}</div>
                         <div class="text-muted small">
-                            温度 {{ weather_ref.temperature }}°C / 湿度 {{ weather_ref.humidity }}%
+                            温度 {{ weather_ref.get('temperature', '--') }}°C / 湿度 {{ weather_ref.get('humidity', '--') }}%
                         </div>
                     </div>
                 </div>
@@ -142,7 +143,7 @@
                         <div class="fw-semibold">所在社区的参考情况</div>
                         <div class="text-muted small">帮助判断高温期间是否需要更多社区支持。</div>
                     </div>
-                    <span class="badge text-bg-light border">{% if community_context.get('source') == 'community_table' %}社区资料{% elif community_context.get('source') == 'bundled_profile' %}社区参考资料{% else %}一般参考{% endif %}</span>
+                    <span class="badge text-bg-light border">{% if community_context.get('source') == 'community_table' %}社区资料{% elif community_context.get('source') == 'bundled_profile' %}社区参考资料{% elif community_context.get('source') %}一般参考{% else %}--{% endif %}</span>
                 </div>
                 <div class="row g-3 small">
                     <div class="col-6 col-lg-3">
@@ -155,12 +156,12 @@
                             {{ community_context.get('vulnerability_index', '--') }}
                             <span class="text-muted fw-normal">{{ community_context.get('vulnerability_level', '') }}</span>
                         </div>
-                        <div class="text-muted">{% if community_context.get('vulnerability_source') == 'community_table' %}社区资料{% else %}估算参考{% endif %}</div>
+                        <div class="text-muted">{% if community_context.get('vulnerability_source') == 'community_table' %}社区资料{% elif community_context.get('vulnerability_source') %}估算参考{% else %}--{% endif %}</div>
                     </div>
                     <div class="col-6 col-lg-3">
                         <div class="text-muted">近 30 日就诊记录</div>
                         <div class="fw-semibold">
-                            {% if community_context.get('cases_30d') is not none %}
+                            {% if 'cases_30d' in community_context %}
                                 {{ community_context.get('cases_30d') }} 条
                             {% else %}
                                 --
@@ -170,7 +171,7 @@
                     <div class="col-6 col-lg-3">
                         <div class="text-muted">近 30 日就诊情况</div>
                         <div class="fw-semibold">
-                            {% if community_context.get('burden_available') or (community_context.get('burden_available') is none and community_context.get('burden_per_1000') is not none) %}
+                            {% if 'burden_per_1000' in community_context %}
                                 {{ community_context.get('burden_per_1000') }} 条 / 千人
                             {% else %}
                                 资料不足
@@ -178,7 +179,7 @@
                         </div>
                     </div>
                 </div>
-                {% if community_context.get('warnings') %}
+                {% if community_context.has_warnings %}
                 <div class="alert alert-warning small mt-3 mb-0" role="note">
                     <div class="fw-semibold mb-1"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>数据说明</div>
                     <p class="mb-0">部分社区资料尚未完善，相关结果采用一般参考，请结合实际情况使用。</p>
@@ -192,8 +193,8 @@
                 <div class="fw-semibold mb-3">建议行动</div>
                 {% if recommendations %}
                 <ul class="mb-0 ps-3">
-                    {% for item in recommendations[:4] %}
-                    <li class="mb-2">{% if item is mapping %}{{ item.get('advice') or item.get('description') or item.get('category') or '请关注今日健康状态' }}{% else %}{{ item }}{% endif %}</li>
+                    {% for item in recommendations %}
+                    <li class="mb-2">{{ item }}</li>
                     {% endfor %}
                 </ul>
                 {% else %}
@@ -207,15 +208,15 @@
                 <div class="card h-100 border-0 shadow-sm">
                     <div class="card-body">
                         <div class="fw-semibold mb-3">评估依据 {{ metric_info('personal_health_score', health_context) }}</div>
-                        {% if model_paths %}
+                        {% if model_paths or has_total %}
                         <div class="d-grid gap-2">
                             {% for path in model_paths %}
                             <div class="d-flex justify-content-between small">
                                 <span>{{ path.get('name', '未命名路径') }}</span>
-                                <span class="text-muted">分值 {{ path.get('score', '-') }} × 最终权重 {{ ((path.get('weight', 0) * 100)|round(1)) }}% = 贡献 {{ path.get('contribution', '-') }}</span>
+                                <span class="text-muted">分值 {{ path.get('score', '--') }} × 最终权重 {{ path.get('weight_label', '--') }} = 贡献 {{ path.get('contribution', '--') }}</span>
                             </div>
                             {% endfor %}
-                            {% if fusion_breakdown %}
+                            {% if has_total %}
                             <div class="border-top pt-2 d-flex justify-content-between small fw-semibold">
                                 <span>贡献合计</span>
                                 <span>{{ fusion_breakdown.get('contribution_total', '--') }} → 最终 {{ fusion_breakdown.get('final_score', '--') }}</span>
@@ -238,15 +239,11 @@
                             'Likelihood修正后': matrix.get('likelihood_score', '--'),
                             '矩阵得分': matrix.get('matrix_score', '--')
                         }) }}</div>
-                        {% if matrix and matrix.get('matrix_score') is not none %}
-                            <div class="small mb-2">影响程度：<strong>{{ matrix.get('impact_bucket', '--') }}</strong>（{{ matrix.get('impact_score', '--') }}）</div>
-                            <div class="small mb-2">发生可能性：<strong>{{ matrix.get('likelihood_bucket', '--') }}</strong>（{{ matrix.get('likelihood_score', '--') }}）</div>
-                            <div class="small text-muted">综合位置 {{ matrix.get('matrix_score') }} / 16</div>
-                        {% else %}
-                            <div class="small mb-2">影响程度：<strong>--</strong>（--）</div>
-                            <div class="small mb-2">发生可能性：<strong>--</strong>（--）</div>
-                            <div class="small text-muted">综合位置 -- / 16</div>
-                            <div class="alert alert-light border small mt-3 mb-0" role="note">这条历史记录没有完整的评估依据，详细分布暂不显示。</div>
+                        <div class="small mb-2">影响程度：<strong>{{ matrix.get('impact_bucket', '--') }}</strong>（{{ matrix.get('impact_score', '--') }}）</div>
+                        <div class="small mb-2">发生可能性：<strong>{{ matrix.get('likelihood_bucket', '--') }}</strong>（{{ matrix.get('likelihood_score', '--') }}）</div>
+                        <div class="small text-muted">综合位置 {{ matrix.get('matrix_score', '--') }} / 16</div>
+                        {% if 'matrix_score' not in matrix %}
+                        <div class="alert alert-light border small mt-3 mb-0" role="note">这条历史记录没有完整的评估依据，缺少的项目以 -- 显示。</div>
                         {% endif %}
                     </div>
                 </div>
