@@ -111,6 +111,11 @@ def _verified_event(event):
             meta = json.loads(event.meta_json, object_pairs_hook=_unique_keys)
         except (ValueError, RecursionError):
             raise UnverifiedPilotData from None
+        # 旧表单曾按长度上限保存统计值。只校验旧值，报表只计次数。
+        if isinstance(meta, dict) and 'difficulty_len' in meta:
+            length = meta.pop('difficulty_len')
+            if event.event_type != 'feedback_submitted' or type(length) is not int or not 0 <= length <= 300:
+                raise UnverifiedPilotData
         if not isinstance(meta, dict) or not valid_stored_usage_meta(meta):
             raise UnverifiedPilotData
     local_date = utc_to_local_date(event.created_at)

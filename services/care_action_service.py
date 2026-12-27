@@ -328,10 +328,8 @@ def stage_debrief_action(
         pair=pair,
         event_type="feedback_submitted",
         source=normalized_source,
-        meta={
-            "difficulty_len": min(len(record.difficulty), 300),
-            "optin": opt_in,
-        },
+        # 固定选项的长度可能直接指向某个回答，统计仅保留分享设置。
+        meta={"optin": opt_in},
         now=timestamp,
     )
     db.session.flush()

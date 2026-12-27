@@ -2926,10 +2926,8 @@ def test_web_debrief_persists_owner_and_only_minimal_usage_metadata(
     assert debrief.owner_user_id == user_id
     assert debrief.pair_id is None
     assert debrief.difficulty == "看不懂提示"
-    assert json.loads(event.meta_json) == {
-        "difficulty_len": len("看不懂提示"),
-        "optin": False,
-    }
+    assert json.loads(event.meta_json) == {"optin": False}
+    assert "difficulty_len" not in event.meta_json
 
 
 def test_account_delete_serializes_an_inflight_web_debrief_write(

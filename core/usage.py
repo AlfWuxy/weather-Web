@@ -78,7 +78,6 @@ _USAGE_META_INTEGER_LIMITS = {
     'alert_id': (1, 2_147_483_647),
     'actions_done_count': (0, 1000),
     'caregiver_actions_count': (0, 1000),
-    'difficulty_len': (0, 300),
 }
 
 
