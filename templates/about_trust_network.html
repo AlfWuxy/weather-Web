@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}信任网络设计逻辑 - 宜老天气通{% endblock %}
+{% block title %}为什么要家人参与 · 宜老天气通{% endblock %}
 
 {% block content %}
 <div class="container my-4">
@@ -8,52 +8,51 @@
     <div class="col-lg-9">
       <div class="card shadow-sm">
         <div class="card-body p-4">
-          <h2 class="mb-3"><i class="bi bi-diagram-3"></i> 为什么“子女端”是核心？</h2>
-          <p class="text-muted">
-            你的论文核心洞察是：信息是否被采纳，不取决于信息本身，而取决于<strong>信任网络</strong>。
-            因此本工具不是把预警直接推给老人，而是通过子女这个“可信节点”把行动建议转述给家人。
-          </p>
-
+          <h1 class="h2 mb-3"><i class="bi bi-diagram-3"></i> 为什么要让家人转告？</h1>
+          <p>有些人喜欢自己看天气，有些人更习惯听家里人说。家属可以把提醒改成平时说话的样子，再问问老人今天怎么安排、要不要帮忙。</p>
+          <p>老人也可以自己看大字版。需要帮忙时，可以直接联系家人。紧急情况不要等网页回复。</p>
           <div class="row g-3 mt-1">
             <div class="col-md-6">
               <div class="border rounded p-3 h-100">
-                <div class="fw-semibold mb-2">L1：直接推给老人（容易失败）</div>
-                <ul class="mb-0 text-muted">
-                  <li>入口门槛高（不会用/不愿用）</li>
-                  <li>不确定信息可信度</li>
-                  <li>行动成本高，缺少督促</li>
+                <h2 class="h5 mb-2">自己看提醒，有时会碰到这些情况</h2>
+                <ul class="mb-0">
+                  <li>不会用，或者不想用</li>
+                  <li>不知道该不该信</li>
+                  <li>做起来麻烦，也没人提醒</li>
                 </ul>
               </div>
             </div>
             <div class="col-md-6">
               <div class="border rounded p-3 h-100">
-                <div class="fw-semibold mb-2">L2：通过子女转述（更可能成功）</div>
-                <ul class="mb-0 text-muted">
-                  <li>子女是老人信任的节点</li>
-                  <li>子女能把信息翻译成具体行动</li>
-                  <li>子女能跟进与收集反馈</li>
+                <h2 class="h5 mb-2">家人可以怎么帮忙？</h2>
+                <ul class="mb-0">
+                  <li>问问老人今天打不打算出门</li>
+                  <li>一起核对当地天气和官方预警</li>
+                  <li>商量好谁能帮忙、什么时候再联系</li>
                 </ul>
               </div>
             </div>
           </div>
 
-          <div class="alert alert-success mt-3 mb-0">
-            <div class="fw-semibold mb-1">本工具如何验证这条逻辑？</div>
-            <div class="text-muted">
-              通过试点数据闭环记录：推送触发次数、点击率、话术复制次数、反馈提交等指标，观察“子女作为可信节点”的信息传递是否带来更高的行动完成度。
-            </div>
-          </div>
+          <section class="mt-4">
+            <h2 class="h5 mb-2">从记录里能知道什么？</h2>
+            <p>网站会记录复制提醒、提交确认等操作。复制后有没有发出去、谁看过这段话，还得和家人核对。</p>
+            <p>这些记录只用来观察大家怎么用，目前还不能证明家人转告让老人做得更好。</p>
+          </section>
         </div>
       </div>
 
       <div class="d-flex flex-wrap gap-2 mt-3">
-        <a class="btn btn-primary" href="{{ url_for('user.pair_management') }}">
-          <i class="bi bi-people"></i> 去添加老人并开启推送
-        </a>
+        {% if current_user.is_authenticated and current_user.role == 'community' %}
+          <a class="btn btn-primary" href="{{ url_for('public.role_entry') }}">查看家庭账号入口</a>
+        {% elif current_user.is_authenticated and current_user.role == 'guest' %}
+          <a class="btn btn-primary" href="{{ url_for('guest_experience.page', view='family') }}">体验添加家人</a>
+        {% else %}
+          <a class="btn btn-primary" href="{{ url_for('user.pair_management') }}">{{ '去添加家人' if current_user.is_authenticated else '登录后管理家庭照护' }}</a>
+        {% endif %}
         <a class="btn btn-outline-secondary" href="{{ url_for('public.index') }}">返回首页</a>
       </div>
     </div>
   </div>
 </div>
 {% endblock %}
-

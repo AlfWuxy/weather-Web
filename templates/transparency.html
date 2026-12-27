@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 
-{% block title %}计算方法与透明度 - 宜老天气通{% endblock %}
+{% block title %}怎么算的 · 宜老天气通{% endblock %}
 
 {% block content %}
 <div class="container my-4" style="max-width:1180px;">
     <section class="yl-transparency-hero mb-4">
         <div class="row g-4 align-items-center">
             <div class="col-lg-8">
-                <span class="section-kicker"><i class="bi bi-calculator"></i> 计算方法与透明度</span>
+                <span class="section-kicker"><i class="bi bi-calculator"></i> 怎么算的</span>
                 <h1 class="h2 mt-2">每一个风险数字都应该能被解释</h1>
                 <p class="text-muted mb-3">
-                    本页公开网站当前实际执行的公式、变量、权重、阈值、时间窗口、缺失值处理和局限。
-                    页面数字旁的 <i class="bi bi-info-circle" aria-hidden="true"></i> 可以先看短解释，再回到这里核对完整方法。
+                    想知道分数是怎么算的、数据缺了怎么办，可以在这里查公式、变量、权重、阈值、时间窗口、缺失值处理和局限。
+                    先点数字旁的说明按钮 <i class="bi bi-info-circle" aria-hidden="true"></i> 看简短解释，需要时再来这里核对。
                 </p>
                 <div class="yl-transparency-nav" aria-label="计算方法目录">
                     {% for group in metric_explanation_groups %}
@@ -19,6 +19,7 @@
                     {% endfor %}
                     <a href="#data-provenance">数据与版本</a>
                     <a href="#known-limits">已知局限</a>
+                    <a href="#privacy">隐私说明</a>
                 </div>
             </div>
             <div class="col-lg-4">
@@ -194,8 +195,10 @@
             <div class="card-body p-4">
                 <ul class="mb-0 text-muted">
                     <li>注册与照护功能会在账号权限范围内保存用户名、家庭成员档案、健康字段、评估记录和行动记录。</li>
-                    <li>短码和行动令牌使用哈希与有效期保护；公开页面不应暴露原始健康档案。</li>
-                    <li>个人阈值拨片只保存在当前浏览器，不上传服务器。</li>
+                    <li>短码和专属链接用于打开“确认和求助”。请只发给本人，不要发到群里。</li>
+                    <li>“风险等级预览”只保存在当前浏览器，不会更改提醒时间和推送内容。档案里另填的天气阈值会随档案保存。</li>
+                    <li>求助和事后记录只能选择页面提供的选项。填写事后记录不会发出求助。急需帮忙时，请直接联系家人。</li>
+                    <li>不勾选分享也会保存事后记录的日期、社区和所选答案，提交操作仍可能与照护记录关联。勾选后家属才可以在照护详情里看到回答。取消分享不等于删除历史记录。</li>
                     <li>历史建模输出应使用去标识或聚合数据；原始病历字段不进入公开页面和公开报告。</li>
                     <li>“分享给医生/社区”的字段不等同于完整授权体系，真实医生试点前仍需补充角色、授权、审计和数据最小化。</li>
                 </ul>
@@ -204,7 +207,7 @@
     </section>
 
     <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center border-top pt-4">
-        <p class="text-muted small mb-0">发现公式、数值或页面解释不一致时，请附上页面、指标名、时间和截图。</p>
+        <p class="text-muted small mb-0">发现公式、数值或页面解释不一致时，请说明页面名称、指标名和时间。请不要发送姓名、联系电话、短码、专属链接或个人健康资料。</p>
         <a class="btn btn-outline-primary btn-sm" href="mailto:wuxy.alf2024@gdhfi.com">
             <i class="bi bi-envelope me-1"></i>反馈数据问题
         </a>

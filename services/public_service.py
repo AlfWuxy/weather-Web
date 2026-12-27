@@ -190,7 +190,7 @@ def render_role_entry():
     is_guest = is_authenticated and is_guest_user(current_user)
     is_real_user = is_authenticated and not is_guest
     role = getattr(current_user, 'role', None) if is_authenticated else None
-    # Pilot定位：老人不一定会用网页；主要入口是子女端（照护工作台）
+    # 按现有权限选择入口。体验、公开查询和正式工作台分别标注。
     default_caregiver_next = url_for('user.pair_management')
     caregiver_next = (
         url_for('user.caregiver_dashboard')
@@ -205,7 +205,7 @@ def render_role_entry():
         caregiver_requires_login = False
     elif is_real_user:
         caregiver_target = caregiver_next
-        caregiver_action_label = '进入照护工作台'
+        caregiver_action_label = '进入家庭照护'
         caregiver_requires_login = False
     else:
         caregiver_target = url_for('public.guest_login', next=url_for('guest_experience.page', view='overview'))
@@ -215,18 +215,18 @@ def render_role_entry():
     if is_real_user:
         if role in ('community', 'admin'):
             community_target = community_next
-            community_action_label = '进入社区看板'
+            community_action_label = '进入社区工作台'
         else:
             community_target = url_for('public.cooling_resources')
-            community_action_label = '查看避暑资源'
+            community_action_label = '查看避暑地点'
         community_requires_login = False
     elif is_guest:
         community_target = url_for('public.cooling_resources')
-        community_action_label = '查看避暑资源'
+        community_action_label = '查看避暑地点'
         community_requires_login = False
     else:
         community_target = url_for('public.login', next=community_next)
-        community_action_label = '进入社区看板'
+        community_action_label = '社区人员登录'
         community_requires_login = True
 
     return render_template(

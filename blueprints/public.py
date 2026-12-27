@@ -78,6 +78,12 @@ def index():
     return render_template('index.html')
 
 
+@bp.route('/status', endpoint='status')
+def status():
+    """只说明入口与使用边界，不查询个人记录或实时统计。"""
+    return render_template('status.html')
+
+
 @bp.route('/entry', endpoint='role_entry')
 def role_entry():
     """角色选择入口"""
@@ -330,10 +336,10 @@ def wxoa_landing():
         )
     except Exception as exc:
         logger.debug("wxoa_land 埋点写入失败: %s", type(exc).__name__)
-    return render_template('wxoa_landing.html', source=source, article=article)
+    return render_template('wxoa_landing.html')
 
 
 @bp.route('/about/trust-network', endpoint='about_trust_network')
 def about_trust_network():
-    """Explain the 'trust network' design logic (thesis loop)."""
+    """说明家人转告的使用方法和记录边界。"""
     return render_template('about_trust_network.html')

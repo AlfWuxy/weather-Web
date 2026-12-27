@@ -10,11 +10,11 @@
 
             <section class="auth-panel yl-fade-up">
                 <div class="auth-panel-head text-center">
-                    <div class="auth-icon-wrap" style="background: linear-gradient(135deg, #4E8B49, #6aaa5f); box-shadow: 0 8px 20px rgba(78,139,73,.25);">
+                    <div class="auth-icon-wrap">
                         <i class="bi bi-person-plus-fill"></i>
                     </div>
                     <h2>注册账号</h2>
-                    <p>几步就好——大多数字段都可选</p>
+                    <p>几步就好，大多数字段都可选。注册后，你可以添加要关注的老人，看天气提醒和家人的回应。</p>
                 </div>
 
                 <div class="card auth-form-card">
@@ -32,31 +32,31 @@
                                     <label for="username" class="form-label">
                                         <i class="bi bi-person me-1"></i>用户名 <span style="color:var(--yl-danger);">*</span>
                                     </label>
-                                    <input type="text" class="form-control" id="username" name="username" required>
+                                    <input type="text" class="form-control" id="username" name="username" autocomplete="username" required>
                                 </div>
                                 <div class="col-md-6">
                                     <label for="email" class="form-label">
                                         <i class="bi bi-envelope me-1"></i>邮箱
                                     </label>
-                                    <input type="email" class="form-control" id="email" name="email" placeholder="可选">
+                                    <input type="email" class="form-control" id="email" name="email" autocomplete="email" placeholder="可选">
                                 </div>
                                 <div class="col-md-6">
                                     <label for="password" class="form-label">
                                         <i class="bi bi-lock me-1"></i>密码 <span style="color:var(--yl-danger);">*</span>
                                     </label>
-                                    <input type="password" class="form-control" id="password" name="password" required>
+                                    <input type="password" class="form-control" id="password" name="password" autocomplete="new-password" required>
                                 </div>
                                 <div class="col-md-6">
                                     <label for="confirm_password" class="form-label">
                                         <i class="bi bi-lock-fill me-1"></i>确认密码 <span style="color:var(--yl-danger);">*</span>
                                     </label>
-                                    <input type="password" class="form-control" id="confirm_password" name="confirm_password" required>
+                                    <input type="password" class="form-control" id="confirm_password" name="confirm_password" autocomplete="new-password" required>
                                 </div>
                             </div>
 
                             {# 画像 #}
                             <div class="mb-3" style="font-size:.8rem; color:var(--yl-muted); text-transform:uppercase; letter-spacing:.05em; font-weight:600;">
-                                基础画像 <span style="text-transform:none; letter-spacing:0; color:var(--yl-muted); font-weight:400;">· 选填,用于更贴合的风险评估</span>
+                                基本情况 <span style="text-transform:none; letter-spacing:0; color:var(--yl-muted); font-weight:400;">· 选填，让提醒更贴合</span>
                             </div>
 
                             <div class="row g-3">
@@ -84,7 +84,7 @@
                             </div>
 
                             <div class="alert alert-info mt-4 mb-4">
-                                <i class="bi bi-info-circle me-1"></i>填写年龄和慢病信息不是必需的,但能让风险评估更贴近你的情况。
+                                <i class="bi bi-info-circle me-1"></i>这里填的是你自己的年龄和性别。要补充家人的资料，请先征得本人同意，注册后再到“家人档案”填写。
                             </div>
 
                             <div class="d-grid">
@@ -92,7 +92,7 @@
                             </div>
 
                             <div class="text-center mt-3">
-                                <span class="text-muted" style="font-size:.88rem;">已有账号?</span>
+                                <span class="text-muted" style="font-size:.88rem;">已有账号？</span>
                                 <a href="{{ url_for('public.login') }}" class="text-decoration-none fw-semibold" style="font-size:.88rem;">立即登录</a>
                             </div>
                         </form>

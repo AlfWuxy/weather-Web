@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% set active_view = view|default('overview', true) %}
-{% set tabs = [('overview', '体验概览'), ('profile', '个人资料'), ('family', '家人档案'), ('checkin', '行动与确认'), ('diary', '健康日记'), ('medications', '用药记录')] %}
+{% set tabs = [('overview', '体验概览'), ('profile', '个人资料'), ('family', '家人档案'), ('checkin', '体验确认记录'), ('diary', '健康日记'), ('medications', '用药记录')] %}
 {% set titles = dict(tabs) %}
 {% block title %}{{ titles.get(active_view, '体验概览') }} · 游客体验 · 宜老天气通{% endblock %}
 {% block body_class %}guest-experience-page{% endblock %}
@@ -105,9 +105,9 @@
         <div>
             <p class="section-kicker">宜老天气通 · 游客体验</p>
             <h1>{{ titles.get(active_view, '体验概览') }}</h1>
-            <p class="guest-lead">从了解天气，到记下一次关心，试一试个人与家庭照护流程。</p>
+            <p class="guest-lead">只用虚构资料试一试。这里不能向家人求助，请勿填写真实姓名、电话或住址。</p>
         </div>
-        <a href="{{ url_for('user.user_dashboard') }}" class="guest-back-link"><i class="bi bi-arrow-up-right" aria-hidden="true"></i> 查看今天的天气</a>
+        <a href="{{ url_for('user.user_dashboard') }}" class="guest-back-link"><i class="bi bi-arrow-up-right" aria-hidden="true"></i> 回到今日主页</a>
     </header>
 
     <nav class="guest-tabs" aria-label="游客体验功能">
@@ -135,7 +135,7 @@
         <div>
             <span class="guest-eyebrow">先体验，再决定</span>
             <h2 id="intro-title">把天气里的提醒，<br>变成看得见的关心。</h2>
-            <p>用一份虚构资料了解健康评估，再为示例家人记录行动、尝试家属确认。无需填写手机号或真实住址。</p>
+            <p>用一份虚构资料了解健康评估，再为示例家人记录行动、尝试家属确认。请不要填写真实资料。</p>
             <div class="guest-button-row">
                 <a class="btn btn-primary" href="{{ url_for('guest_experience.page', view='profile') }}">从个人资料开始 <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
                 <a class="btn btn-outline-secondary" href="{{ url_for('guest_experience.page', view='family') }}">看看示例家人</a>
@@ -156,7 +156,7 @@
         <ol class="guest-step-grid">
             <li><span class="guest-step-number">01</span><h3>填一份示例资料</h3><p>选择年龄与慢病情况，看看不同资料如何参与评估。</p><a href="{{ url_for('guest_experience.page', view='profile') }}">编辑资料 <i class="bi bi-arrow-right" aria-hidden="true"></i></a></li>
             <li><span class="guest-step-number">02</span><h3>了解今天的风险</h3><p>使用这份个人资料，结合当前可用天气完成健康评估。</p><a href="{{ url_for('user.health_assessment') }}">进入健康评估 <i class="bi bi-arrow-right" aria-hidden="true"></i></a></li>
-            <li><span class="guest-step-number">03</span><h3>记录家人的行动</h3><p>为示例家人勾选补水、休息或联系家人，体验记录过程。</p><a href="{{ url_for('guest_experience.page', view='checkin') }}">试试行动打卡 <i class="bi bi-arrow-right" aria-hidden="true"></i></a></li>
+            <li><span class="guest-step-number">03</span><h3>记录家人的行动</h3><p>为示例家人勾选补水、休息或联系家人，体验记录过程。</p><a href="{{ url_for('guest_experience.page', view='checkin') }}">体验确认记录 <i class="bi bi-arrow-right" aria-hidden="true"></i></a></li>
             <li><span class="guest-step-number">04</span><h3>从家属视角确认</h3><p>查看刚才的记录，再体验一次家属确认。</p><a href="{{ url_for('guest_experience.page', view='checkin') }}#family-review">查看待确认记录 <i class="bi bi-arrow-right" aria-hidden="true"></i></a></li>
         </ol>
     </section>
@@ -172,7 +172,7 @@
                 {% if checkin and checkin.reviewed %}<span class="guest-status guest-status-reviewed"><i class="bi bi-check2-all" aria-hidden="true"></i> 演示已确认</span>
                 {% elif checkin and checkin.actions %}<span class="guest-status guest-status-recorded"><i class="bi bi-check2" aria-hidden="true"></i> 演示已记录 · 待确认</span>
                 {% else %}<span class="guest-status">尚无演示行动</span>{% endif %}
-                <a href="{{ url_for('guest_experience.page', view='checkin') }}">查看行动与确认 <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+                <a href="{{ url_for('guest_experience.page', view='checkin') }}">体验确认记录 <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
             </article>
             {% endfor %}
         </div>
@@ -221,9 +221,9 @@
         <section class="guest-panel" aria-labelledby="checkin-title"><h2 id="checkin-title">试着记下一次行动</h2><p>选择示例家人，勾选想要演示的行动。提交后可体验家属确认。</p>
             {% if state.members %}
             <form method="post" action="{{ url_for('guest_experience.page', view='checkin') }}">{{ form_tokens('checkin') }}<div class="guest-form-grid"><div class="guest-field-wide">{{ member_select('checkin-member') }}</div><fieldset class="guest-field-wide"><legend class="form-label">本次演示行动</legend><div class="guest-action-options">{% for value, label in action_options %}<div class="guest-choice"><input id="checkin-action-{{ value }}" name="actions" type="checkbox" class="form-check-input" value="{{ value }}"><label for="checkin-action-{{ value }}">{{ label }}</label></div>{% endfor %}</div><p class="guest-field-hint">至少选择一项。重新提交会替换这位家人上一次的演示行动，并等待重新确认。</p></fieldset></div><div class="guest-form-actions"><button class="btn btn-primary" type="submit">记录演示行动</button></div></form>
-            {% else %}<div class="guest-empty"><h3>先添加一位示例家人</h3><p>有了记录对象，才能开始行动打卡。</p><a class="btn btn-outline-primary" href="{{ url_for('guest_experience.page', view='family') }}">添加示例家人</a></div>{% endif %}
+            {% else %}<div class="guest-empty"><h3>先添加一位示例家人</h3><p>添加后，就能为示例家人记下做过的事。</p><a class="btn btn-outline-primary" href="{{ url_for('guest_experience.page', view='family') }}">添加示例家人</a></div>{% endif %}
         </section>
-        <aside class="guest-panel guest-side-note"><span class="guest-note-icon"><i class="bi bi-chat-heart" aria-hidden="true"></i></span><h2>确认，让关心有回应</h2><p>打卡表示记录了一次行动；家属确认是另一个步骤。你可以在下面切换到家属视角，体验这两个状态的区别。</p><p class="guest-field-hint">“联系家人”仅记录演示选项，不会拨打电话或发消息。</p></aside>
+        <aside class="guest-panel guest-side-note"><span class="guest-note-icon"><i class="bi bi-chat-heart" aria-hidden="true"></i></span><h2>记录和确认有什么区别？</h2><p>先记下做过的事，再由家属确认。你可以在下面切换到家属视角，体验这两个状态的区别。</p><p class="guest-field-hint">“联系家人”仅记录演示选项，不会拨打电话或发消息。</p></aside>
     </div>
     <section id="family-review" class="guest-section guest-review-section" aria-labelledby="review-title"><div class="guest-section-heading"><div><h2 id="review-title">家属视角 · 确认演示记录</h2><p>演示确认只改变当前体验中的状态，不代表真实照护已完成。</p></div></div><div class="guest-member-grid">
         {% for member in state.members %}
@@ -235,7 +235,7 @@
             {% else %}<span class="guest-status guest-status-recorded">演示已记录 · 待家属确认</span><form method="post" action="{{ url_for('guest_experience.page', view='checkin') }}">{{ form_tokens('review') }}<input type="hidden" name="member_id" value="{{ member.id }}"><button class="btn btn-outline-primary" type="submit">演示确认 {{ member.name }} 的记录</button></form>{% endif %}
             {% else %}<span class="guest-status">尚无演示行动</span><p>先在上方记录一次行动，就能在这里体验确认。</p>{% endif %}
         </article>
-        {% else %}<div class="guest-panel guest-empty"><h3>这里会显示家人的行动记录</h3><p>添加示例家人并完成一次打卡后，再来体验确认。</p></div>{% endfor %}
+        {% else %}<div class="guest-panel guest-empty"><h3>这里会显示家人的行动记录</h3><p>先添加示例家人，记下一件做过的事，再来体验确认。</p></div>{% endfor %}
     </div></section>
 
     {% elif active_view == 'diary' %}
@@ -251,7 +251,7 @@
     </div></section><section class="guest-panel guest-add-panel" aria-labelledby="medication-add-title"><h2 id="medication-add-title">添加示例用药记录</h2><p>此处仅体验记录流程，不提供用药建议。</p>{% if state.members %}<form method="post" action="{{ url_for('guest_experience.page', view='medications') }}">{{ form_tokens('medication_save') }}{{ medication_fields('new-medication') }}<div class="guest-form-actions"><button type="submit" class="btn btn-primary">保存示例用药记录</button></div></form>{% else %}<p>先添加一位示例家人，再开始记录。</p><a class="btn btn-outline-primary" href="{{ url_for('guest_experience.page', view='family') }}">添加示例家人</a>{% endif %}</section></div>
     {% endif %}
 
-    <section class="guest-finish guest-panel" aria-labelledby="finish-title"><div><h2 id="finish-title">想继续使用？</h2><p>可以注册正式账户。示例不会自动存入正式账户，请在注册后自行填写真实资料。</p><a href="{{ url_for('public.register') }}" class="btn btn-outline-primary">注册正式账户</a></div><details class="guest-reset"><summary>清除并重新开始体验</summary><p>当前体验中的资料、家人和记录都会清除，再恢复初始示例。</p><form method="post" action="{{ url_for('guest_experience.page', view=active_view) }}">{{ form_tokens('reset') }}<button class="btn btn-outline-danger" type="submit">确认重置体验</button></form></details></section>
+    <section class="guest-finish guest-panel" aria-labelledby="finish-title"><div><h2 id="finish-title">想继续使用？</h2><p>可以注册正式账号。体验中的示例和操作不会转入正式账号。</p><a href="{{ url_for('public.register') }}" class="btn btn-outline-primary">注册正式账号</a></div><details class="guest-reset"><summary>清除并重新开始体验</summary><p>当前体验中的资料、家人和记录都会清除，再恢复初始示例。</p><form method="post" action="{{ url_for('guest_experience.page', view=active_view) }}">{{ form_tokens('reset') }}<button class="btn btn-outline-danger" type="submit">确认重置体验</button></form></details></section>
     {% endif %}
 </div>
 {% endblock %}
