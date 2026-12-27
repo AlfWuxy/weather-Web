@@ -53,9 +53,18 @@ function validChoice(name, value) {
 
 // 请求成功还要核对本次提交的家人和结果。页面切回前台时沿用同一份核对结果。
 async function saveAction(kind, pairId, data) {
-  const result = await authApi({
-    method: 'POST', path: `/mp/api/v1/actions/${pairId}/${kind}`, data,
-  });
+  // 三种写入分开列出，未知操作不得发送请求。
+  let request;
+  if (kind === 'confirm') {
+    request = { method: 'POST', path: `/mp/api/v1/actions/${pairId}/confirm`, data };
+  } else if (kind === 'help') {
+    request = { method: 'POST', path: `/mp/api/v1/actions/${pairId}/help`, data };
+  } else if (kind === 'debrief') {
+    request = { method: 'POST', path: `/mp/api/v1/actions/${pairId}/debrief`, data };
+  } else {
+    throw new Error('unknown_action');
+  }
+  const result = await authApi(request);
   const expectedPair = kind === 'debrief' && !data.debrief_optin ? null : pairId;
   if (!result || result.pair_id !== expectedPair ||
       (kind === 'confirm' && !(typeof result.confirmed_at === 'string' && Number.isFinite(Date.parse(result.confirmed_at)))) ||
