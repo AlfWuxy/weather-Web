@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 from core.db_models import HealthRiskAssessment
-from services.analysis_statistics import pearson_corr as pearson_corr
+from utils.statistics import pearson_corr as pearson_corr
 
 
 def get_high_risk_streak(user_id, max_days=14):

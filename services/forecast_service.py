@@ -16,15 +16,33 @@ from scipy import stats
 import json
 from pathlib import Path
 import os
+import threading
 import logging
 from core.time_utils import today_local, now_local
 from services.forecast_summary import build_forecast_summary, finite_float
 
 
+def read_daily_visit_counts() -> pd.Series:
+    """仅读取就诊时间列，按自然日计数，仅返回有记录的日期。"""
+    configured_path = os.getenv('MEDICAL_DATA_PATH')
+    data_path = (Path(configured_path) if configured_path
+                 else Path(__file__).resolve().parents[1] / 'data' / 'research' / '数据.xlsx')
+    if not data_path.exists():
+        raise FileNotFoundError("medical data not found")
+
+    visits = pd.read_excel(data_path, header=None, usecols=[5])
+    visits.columns = ['visit_time']
+    try:
+        visits['date'] = pd.to_datetime(visits['visit_time']).dt.date
+    except ValueError:
+        raise ValueError('就诊时间列包含无效日期') from None
+    return visits.groupby('date', sort=True).size()
+
+
 class ForecastService:
     """天气预报后处理与健康预测服务"""
     
-    def __init__(self):
+    def __init__(self, *, daily_visit_counts=None):
         self.weather_history = None  # 历史天气观测
         self.forecast_history = None  # 历史预报数据（用于后处理校准）
         self.qm_params = {}  # Quantile Mapping参数
@@ -34,7 +52,7 @@ class ForecastService:
         
         # 加载历史数据
         self._load_historical_data()
-        self._calculate_thresholds()
+        self._calculate_thresholds(daily_visit_counts)
     
     def _load_historical_data(self):
         """加载历史天气观测数据"""
@@ -103,25 +121,12 @@ class ForecastService:
             'max': temps.max()
         }
     
-    def _calculate_thresholds(self):
-        """计算门诊量阈值"""
+    def _calculate_thresholds(self, daily_visits=None):
+        """计算门诊量阈值，回测可传入同一次读取的日计数。"""
+        logger = logging.getLogger(__name__)
         try:
-            base_dir = Path(__file__).resolve().parents[1]
-            logger = logging.getLogger(__name__)
-            env_path = os.getenv('MEDICAL_DATA_PATH')
-            data_path = Path(env_path) if env_path else (base_dir / 'data' / 'research' / '数据.xlsx')
-            if not data_path.exists():
-                raise FileNotFoundError(f"medical data not found: {data_path}")
-
-            # Minimize PII: only load columns needed for thresholds (就诊时间 -> date -> daily count)
-            # 0-based indexes based on your schema: 5=就诊时间
-            df = pd.read_excel(data_path, header=None, usecols=[5])
-            df.columns = ['就诊时间']
-            
-            df['就诊时间'] = pd.to_datetime(df['就诊时间'])
-            df['date'] = df['就诊时间'].dt.date
-            
-            daily_visits = df.groupby('date').size()
+            if daily_visits is None:
+                daily_visits = read_daily_visit_counts()
             try:
                 self.max_observed_daily_visits = int(daily_visits.max()) if len(daily_visits) else None
             except Exception:
@@ -138,8 +143,8 @@ class ForecastService:
                 round(self.visit_mean, 2)
             )
             
-        except Exception as e:
-            logging.getLogger(__name__).warning("Visit thresholds calculation failed: %s", e)
+        except Exception:
+            logger.warning("Visit thresholds calculation failed")
             self.visit_threshold_p90 = 15
             self.visit_mean = 10
             self.visit_std = 5
@@ -916,12 +921,15 @@ class ForecastService:
 
 # 单例实例
 _forecast_service = None
+_forecast_service_lock = threading.Lock()
 
 def get_forecast_service():
     """获取预报服务单例"""
     global _forecast_service
     if _forecast_service is None:
-        _forecast_service = ForecastService()
+        with _forecast_service_lock:
+            if _forecast_service is None:
+                _forecast_service = ForecastService()
     return _forecast_service
 
 

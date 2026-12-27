@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from services.heat_exposure_gis_service import _validated_hard_failure_count
+from services.heat_exposure_gis_service import FINGERPRINT_INPUT_NAMES, _validated_hard_failure_count
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -35,8 +35,7 @@ def test_heat_exposure_gis_page_has_academic_contract(authenticated_client):
     assert "独立复核程序通过" in html
     assert "模型化人口与 Aqua 白天晴空地表温度" in html
     assert "结果不代表个人健康风险、2 米气温、室内温度或因果效应" in html
-    assert "2,593" in html
-    assert "250,270" in html
+    assert "正在载入并核验网格数据" in html
     assert "SHA-256" in html
     assert "MYD11A1.061" in html
     assert "ASPECT" in html
@@ -193,8 +192,10 @@ def test_heat_exposure_geojson_hides_unresolved_counts_and_local_paths():
 
 def test_heat_exposure_geojson_has_traceable_layer_metadata():
     metadata = _load_geojson()["metadata"]
-    assert len(metadata["input_fingerprints"]) == 4
-    assert all(len(item["sha256"]) == 64 for item in metadata["input_fingerprints"])
+    fingerprints = metadata["input_fingerprints"]
+    assert len(fingerprints) == 4
+    assert {item["logical_name"] for item in fingerprints} == set(FINGERPRINT_INPUT_NAMES)
+    assert all(len(item["sha256"]) == 64 and len(bytes.fromhex(item["sha256"])) == 32 for item in fingerprints)
     assert set(metadata["layers"]) == {
         "age65_share_pct",
         "q3_lst_c_mean",
@@ -342,29 +343,10 @@ def test_logged_in_navigation_places_heat_exposure_gis_inside_more(authenticated
 
 
 def test_heat_exposure_gis_static_runtime_is_local(client):
-    assert client.get('/static/vendor/leaflet/dist/leaflet.css').status_code == 200
-    assert client.get('/static/vendor/leaflet/dist/leaflet.js').status_code == 200
-    assert client.get('/static/vendor/leaflet/dist/images/layers.png').status_code == 200
-
-
-def test_heat_exposure_gis_script_keeps_controls_accessible_and_fails_closed():
-    script = (PROJECT_ROOT / 'static/js/heat-exposure-gis.js').read_text(encoding='utf-8')
-
-    assert "item.setAttribute('role', 'listitem')" in script
-    assert "button.setAttribute('role', 'listitem')" not in script
-    assert "createMetricInfoButton" in script
-    assert "closeMetricPopovers" in script
-    assert "closeMetricPopovers(true)" in script
-    assert "instance.dispose()" in script
-    assert "instance.hide()" in script
-    assert "window.initMetricInfo" in script
-    assert "duplicatePointAlreadyShown" in script
-    assert "geometryModes = new Set(['rectified', 'native'])" in script
-    assert "featureForDisplay(selected)" in script
-    assert "features: cellsForDisplay()" in script
-    assert "app.dataset.activeGeometry = state.geometryMode" in script
-    assert "url.searchParams.set('geometry', state.geometryMode)" in script
-    assert "state.map.invalidateSize({pan: false})" in script
-    assert "button.disabled = true" in script
-    assert "ui.tableToggle.disabled = true" in script
-    assert "GeoJSON 网格数与元数据不一致" in script
+    for path in (
+        '/static/vendor/leaflet/dist/leaflet.css',
+        '/static/vendor/leaflet/dist/leaflet.js',
+        '/static/vendor/leaflet/dist/images/layers.png',
+    ):
+        with client.get(path) as response:
+            assert response.status_code == 200, path

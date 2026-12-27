@@ -62,3 +62,28 @@ def test_priority_preserves_order_and_distinct_direct_and_fallback_limits():
     assert [row['community'] for row in ranked.equity['priority_communities']] == [
         str(i) for i in range(39, 34, -1)
     ]
+
+
+def test_complete_level_legend_and_metric_explanation_use_unrounded_intervals():
+    from core.community_levels import COMMUNITY_LEVEL_NOTE, community_level_from_index, community_level_legend
+    from core.metric_explanations import METRIC_EXPLANATIONS
+
+    legend = community_level_legend()
+    expected = [
+        ('最小', '#16a34a', '0 ≤ 指数 < 20'), ('轻微', '#84cc16', '20 ≤ 指数 < 40'),
+        ('中等', '#f59e0b', '40 ≤ 指数 < 60'), ('高', '#dc2626', '60 ≤ 指数 < 80'),
+        ('极高', '#7f1d1d', '80 ≤ 指数 ≤ 100'),
+    ]
+    for level, (name, color, interval) in enumerate(expected):
+        assert legend[level] == {
+            'level': level, 'name': name, 'color': color,
+            'description': f'{interval}：项目综合风险等级 {level}（{name}）',
+        }
+    thresholds = METRIC_EXPLANATIONS['community_risk_index']['thresholds']
+    assert thresholds == [COMMUNITY_LEVEL_NOTE, *(grade['description'] for grade in legend)]
+    for value, expected_level in [
+        (0, 0), (19.999, 0), (20, 1), (39.999, 1), (40, 2), (59.96, 2),
+        (60, 3), (79.999, 3), (80, 4), (100, 4),
+    ]:
+        name, color, _ = expected[expected_level]
+        assert community_level_from_index(value) == (expected_level, name, color)

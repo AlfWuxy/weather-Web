@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 from datetime import date, datetime, timedelta, timezone
+from unittest.mock import patch
 
 import pytest
 from flask import template_rendered
 
 from core.db_models import Community, MedicalRecord, WeatherAlert
+from services import alert_accuracy, alert_evaluation
 
 
 def _seed_alerts_accuracy_data(db_session):
@@ -102,3 +104,19 @@ def test_alerts_accuracy_post_renders_verification_metrics(admin_client, db_sess
     assert [row['sample_count'] for row in weeks] == [1, 1, 1, 2]
     assert [row['brier_score'] for row in weeks] == pytest.approx([0.04, 0.04, 0.36, 0.32125])
     assert [row['sharpness'] for row in weeks] == pytest.approx([0, 0, 0, 0.005625])
+
+
+def test_sensitivity_reads_each_window_once_and_calibrates_only_the_selected_threshold(admin_client, db_session):
+    _seed_alerts_accuracy_data(db_session)
+    # 五条预警来自同一社区、四个自然周。阈值按档计算，校准只做全期和四周。
+    with (
+        patch.object(alert_evaluation, 'percentile', wraps=alert_evaluation.percentile) as threshold,
+        patch.object(alert_evaluation, 'alert_cap_semantics', wraps=alert_evaluation.alert_cap_semantics) as cap,
+        patch.object(alert_accuracy, 'brier_score_from_pairs', wraps=alert_accuracy.brier_score_from_pairs) as brier,
+        patch.object(alert_accuracy, 'roc_auc_from_pairs', wraps=alert_accuracy.roc_auc_from_pairs) as auc,
+    ):
+        response = admin_client.get('/alerts/accuracy?start_date=2025-10-01&end_date=2025-11-30&threshold_q=0.95')
+    assert response.status_code == 200
+    assert threshold.call_count == len(alert_evaluation.THRESHOLD_QUANTILES)
+    assert cap.call_count == 5
+    assert brier.call_count == auc.call_count == 5

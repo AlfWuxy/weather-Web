@@ -57,9 +57,10 @@
                 <div class="card-body">
                     <div id="communityDetailChartEmpty" class="text-muted small mb-2">暂无今日数据。</div>
                     <canvas id="communityDetailChart"
+                            data-care-chart="coverage" data-empty-state="communityDetailChartEmpty"
                             data-risk='{{ risk_counts | tojson }}'
                             data-confirmed='{{ confirmed_counts | tojson }}'
-                            height="180"></canvas>
+                            height="180" hidden></canvas>
                 </div>
             </div>
 
@@ -170,55 +171,8 @@
         </div>
     </div>
 </div>
+{% endblock %}
 
-<script>
-document.addEventListener('DOMContentLoaded', function () {
-    const canvas = document.getElementById('communityDetailChart');
-    const emptyState = document.getElementById('communityDetailChartEmpty');
-    if (canvas) {
-        const risk = JSON.parse(canvas.dataset.risk || '{}');
-        const confirmed = JSON.parse(canvas.dataset.confirmed || '{}');
-        const labels = ['低风险', '中风险', '高风险', '极高'];
-        const totals = labels.map(label => risk[label] || 0);
-        const confirmedValues = labels.map(label => confirmed[label] || 0);
-        const unconfirmedValues = totals.map((total, idx) => Math.max(total - confirmedValues[idx], 0));
-        const hasData = totals.some(v => v > 0);
-        if (!hasData) {
-            canvas.style.display = 'none';
-        } else {
-            if (emptyState) {
-                emptyState.style.display = 'none';
-            }
-            new Chart(canvas.getContext('2d'), {
-                type: 'bar',
-                data: {
-                    labels: labels,
-                    datasets: [
-                        {
-                            label: '已确认',
-                            data: confirmedValues,
-                            backgroundColor: 'rgba(14, 159, 110, 0.7)'
-                        },
-                        {
-                            label: '未确认',
-                            data: unconfirmedValues,
-                            backgroundColor: 'rgba(107, 114, 128, 0.4)'
-                        }
-                    ]
-                },
-                options: {
-                    responsive: true,
-                    plugins: {
-                        legend: { position: 'top' }
-                    },
-                    scales: {
-                        x: { stacked: true },
-                        y: { stacked: true, beginAtZero: true }
-                    }
-                }
-            });
-        }
-    }
-});
-</script>
+{% block extra_js %}
+<script src="{{ url_for('static', filename='js/care-charts.js') }}"></script>
 {% endblock %}

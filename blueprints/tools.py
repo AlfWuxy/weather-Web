@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Tooling and prediction pages."""
 from datetime import datetime
-import math
 
 from flask import Blueprint, current_app, render_template, request
 from flask_login import current_user, login_required
@@ -17,7 +16,7 @@ from core.weather import (
     normalize_location_name,
 )
 from services.chronic_risk_service import get_chronic_service
-from services.forecast_cards import build_forecast_cards
+from services.forecast_cards import build_forecast_cards, forecast_weather_context
 from services.forecast_service import get_forecast_service
 from services.ml_prediction_service import get_ml_service
 from utils.parsers import parse_float, parse_int
@@ -39,13 +38,6 @@ DISEASE_BREAKDOWN_LABELS = {
     'general': '综合基础风险',
     'musculoskeletal': '骨关节风险',
 }
-
-def _tool_family_members():
-    """返回当前用户可选的家庭成员。"""
-    if getattr(current_user, 'role', None) == 'guest':
-        return []
-    return FamilyMember.query.filter_by(user_id=current_user.id).order_by(FamilyMember.created_at.desc()).all()
-
 
 def _selected_member(member_id):
     """按当前用户范围解析家庭成员。"""
@@ -99,18 +91,6 @@ def _format_qweather_update_time(raw_value):
         return datetime.fromisoformat(normalized).strftime('%Y-%m-%d %H:%M')
     except Exception:
         return str(raw_value)
-
-
-def _forecast_weather_context(weather_data):
-    """仅把真实和风实况中的有限空气质量值传给未来日风险计算。"""
-    if not is_qweather_online_weather(weather_data):
-        return {}
-    context = {}
-    for field in ('pm25', 'aqi'):
-        value = parse_float((weather_data or {}).get(field))
-        if value is not None and math.isfinite(value):
-            context[field] = value
-    return context
 
 
 def _build_ml_factor_cards(result, age, weather_info):
@@ -243,7 +223,11 @@ def _normalize_chronic_suggestions(items):
 @login_required
 def ml_prediction():
     """ML预测页面。"""
-    family_members = _tool_family_members()
+    family_members = []
+    if getattr(current_user, 'role', None) != 'guest':
+        family_members = FamilyMember.query.filter_by(user_id=current_user.id).order_by(
+            FamilyMember.created_at.desc()
+        ).all()
     current_location = ensure_user_location_valid()
     form_state = {
         'member_id': '',
@@ -335,7 +319,7 @@ def forecast_7day():
     else:
         health_forecasts = []
         current_weather, _ = get_weather_with_cache(current_location)
-        weather_context = _forecast_weather_context(current_weather)
+        weather_context = forecast_weather_context(current_weather)
         try:
             health_forecasts, summary = get_forecast_service().generate_7day_forecast(
                 qweather_days,
@@ -354,14 +338,13 @@ def forecast_7day():
                     if isinstance(item, dict)
                 ] or None
         except Exception as exc:
-            current_app.logger.warning("7天健康预测生成失败，仅展示和风天气: %s", exc)
+            current_app.logger.warning("7天健康预测生成失败，仅展示和风天气: %s", type(exc).__name__)
         forecast_days = build_forecast_cards(qweather_days, health_forecasts, start_date)
         if not forecast_days:
             forecast_error = '7 天天气正在更新，预报暂不显示。请稍后重试。'
 
     return render_template(
         'forecast_7day.html',
-        family_members=_tool_family_members(),
         current_location=current_location,
         location_options=get_location_options(),
         forecast_days=forecast_days,

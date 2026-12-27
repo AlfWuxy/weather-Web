@@ -4,14 +4,25 @@ Heat Action Weather Sync (QWeather)
 CLI
 - python -m services.pipelines.sync_weather_data --daily --action-daily
 - python -m services.pipelines.sync_weather_data --action-daily --community "YourCommunity"
+- For historical weather, supply a verified CSV to the Python CLI.
+  python -m services.pipelines.sync_weather_data --backfill --csv /path/to/verified.csv
 
 Shell
 - ./scripts/weather_sync.sh
-- ./scripts/weather_sync.sh 2025-01-15
+- Omit the date to use the application calendar day for both jobs, even if
+  they run across midnight. The wrapper accepts at most one date.
+  Prefer YYYY-MM-DD. An empty or invalid date stops the job before any writes.
+- A valid date overrides the write date. Both jobs fetch current observations.
 
 Cron example (runs at 07:00/12:00/18:00)
 - 0 7,12,18 * * * /path/to/case-weather/scripts/weather_sync.sh >> /path/to/logs/weather_sync.log 2>&1
 
 Notes
-- Set QWEATHER_KEY and DEFAULT_CITY (or CITY_LOCATION_MAP) in env or config.py.
-- The script writes WeatherData + DailyStatus/CommunityDaily for action dashboards.
+- Set QWEATHER_API_BASE, QWEATHER_AUTH_MODE and its credentials as shown
+  in .env.example. DEFAULT_CITY sets the default location for --daily.
+- Both jobs require a verified QWeather observation with temperature,
+  daily high and low, and humidity. Open-Meteo cannot supply these writes.
+- --daily syncs WeatherData. --action-daily processes communities with active
+  pairs and refreshes their weather, DailyStatus and CommunityDaily records.
+- Inspect skipped and reason, plus skipped_communities for the action job.
+  A successful exit alone does not confirm writes for every location.

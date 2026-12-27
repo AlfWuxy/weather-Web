@@ -18,12 +18,11 @@ def test_migrations_have_a_single_head():
 @pytest.mark.parametrize('starting_revision', [
     '0010_action_token_hardening', '0011_security_identity', '0011_security_budgets',
 ])
-def test_security_upgrade_paths_preserve_users(monkeypatch, tmp_path, starting_revision):
-    from tests.test_database_bootstrap import _create_test_app
+def test_security_upgrade_paths_preserve_users(make_test_app, tmp_path, starting_revision):
     from core.app import run_migrations
     from core.extensions import db
 
-    app = _create_test_app(monkeypatch, tmp_path / 'security-upgrade.db')
+    app = make_test_app(tmp_path / 'security-upgrade.db')
     root = Path(__file__).resolve().parents[1]
     config = Config(str(root / 'alembic.ini'))
     config.set_main_option('script_location', str(root / 'migrations'))

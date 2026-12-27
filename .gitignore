@@ -50,6 +50,7 @@ htmlcov/
 *~
 
 # 浏览器与调试产物
+/scripts/node_modules/
 .playwright-cli/
 output/playwright/
 analysis/duchang_health_weather/outputs/

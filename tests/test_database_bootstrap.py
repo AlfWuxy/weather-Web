@@ -14,33 +14,12 @@ from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
+from alembic.util import CommandError
 from flask import Flask
-from sqlalchemy import URL, create_engine, inspect
+from sqlalchemy import URL, create_engine, event, inspect
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-
-
-def _create_test_app(monkeypatch, database_path):
-    """创建只使用临时 SQLite 的应用实例。"""
-    monkeypatch.setenv('DATABASE_URI', f'sqlite:///{database_path.as_posix()}')
-    monkeypatch.setenv('SECRET_KEY', 'database-bootstrap-test-secret-key')
-    monkeypatch.setenv('PAIR_TOKEN_PEPPER', 'database-bootstrap-test-pair-pepper')
-    monkeypatch.setenv('DEBUG', 'true')
-    monkeypatch.setenv('DEMO_MODE', '1')
-    monkeypatch.setenv('RATE_LIMIT_STORAGE_URI', 'memory://')
-    monkeypatch.setenv('REDIS_URL', '')
-    monkeypatch.setenv('QWEATHER_KEY', '')
-    monkeypatch.setenv('QWEATHER_API_BASE', '')
-    monkeypatch.setenv('AMAP_KEY', '')
-    monkeypatch.setenv('SILICONFLOW_API_KEY', '')
-    monkeypatch.setenv('SENTRY_DSN', '')
-    monkeypatch.delenv('DEFAULT_ADMIN_USERNAME', raising=False)
-    monkeypatch.delenv('DEFAULT_ADMIN_PASSWORD', raising=False)
-
-    from core.app import create_app
-
-    return create_app()
 
 
 def _assert_schema_is_at_head(app):
@@ -61,9 +40,9 @@ def _assert_schema_is_at_head(app):
         assert current_revision == expected_head
 
 
-def test_init_db_bootstraps_fresh_database_and_is_idempotent(monkeypatch, tmp_path):
+def test_init_db_bootstraps_fresh_database_and_is_idempotent(make_test_app, tmp_path):
     """全新数据库应能初始化，并允许安全重复执行。"""
-    app = _create_test_app(monkeypatch, tmp_path / 'fresh.db')
+    app = make_test_app(tmp_path / 'fresh.db')
     runner = app.test_cli_runner()
 
     first_result = runner.invoke(args=['init-db'])
@@ -89,9 +68,9 @@ def test_init_db_bootstraps_fresh_database_and_is_idempotent(monkeypatch, tmp_pa
         assert User.query.filter_by(username='bootstrap-existing-user').count() == 1
 
 
-def test_init_db_recovers_empty_alembic_version_shell(monkeypatch, tmp_path):
+def test_init_db_recovers_empty_alembic_version_shell(make_test_app, tmp_path):
     """此前失败只留下版本表时，初始化应能重新完成。"""
-    app = _create_test_app(monkeypatch, tmp_path / 'retry.db')
+    app = make_test_app(tmp_path / 'retry.db')
 
     from core.extensions import db
 
@@ -106,13 +85,13 @@ def test_init_db_recovers_empty_alembic_version_shell(monkeypatch, tmp_path):
     _assert_schema_is_at_head(app)
 
 
-def test_each_application_initializes_its_own_database(monkeypatch, tmp_path):
+def test_each_application_initializes_its_own_database(make_test_app, tmp_path):
     from core.app import ensure_db_ready
     from core.db_models import User
     from core.extensions import db
 
     for name in ('first', 'second'):
-        instance = _create_test_app(monkeypatch, tmp_path / f'{name}.db')
+        instance = make_test_app(tmp_path / f'{name}.db')
         instance.config.update(DEFAULT_ADMIN_USERNAME=name, DEFAULT_ADMIN_PASSWORD='fixture-password')
         with instance.app_context():
             # 空库首次探测后仍可重试，另一个实例的成功不能屏蔽本次初始化。
@@ -129,7 +108,7 @@ def test_each_application_initializes_its_own_database(monkeypatch, tmp_path):
     'sqlite:///literal%name.db',
     URL.create('sqlite+pysqlite', database='object%name.db'),
 ])
-def test_init_db_uses_the_bound_application_engine(monkeypatch, tmp_path, uri):
+def test_init_db_uses_the_bound_application_engine(monkeypatch, request, tmp_path, uri):
     from core.app import register_cli
     from core.extensions import db
 
@@ -137,6 +116,8 @@ def test_init_db_uses_the_bound_application_engine(monkeypatch, tmp_path, uri):
     instance = Flask(__name__, instance_path=str(tmp_path / 'instance'))
     instance.config['SQLALCHEMY_DATABASE_URI'] = uri
     db.init_app(instance)
+    with instance.app_context():
+        request.addfinalizer(db.engine.dispose)
     register_cli(instance)
     # 模拟另一应用之后配置了不同数据库；调用方的引擎仍应生效。
     other = tmp_path / 'other.db'
@@ -150,16 +131,21 @@ def test_init_db_uses_the_bound_application_engine(monkeypatch, tmp_path, uri):
 
 
 @pytest.mark.parametrize('binding', ['current_app', 'engine', 'connection', 'connection_in_transaction'])
-def test_alembic_honors_app_or_explicit_bind(monkeypatch, tmp_path, binding):
+def test_alembic_honors_app_or_explicit_bind(make_test_app, monkeypatch, request, tmp_path, binding):
     from core.extensions import db
 
-    app = _create_test_app(monkeypatch, tmp_path / 'app.db')
+    app = make_test_app(tmp_path / 'app.db')
     decoy = tmp_path / 'unrelated.db'
     monkeypatch.setenv('DATABASE_URI', f'sqlite:///{decoy}')
     config = Config(str(ROOT_DIR / 'alembic.ini'))
     config.set_main_option('script_location', str(ROOT_DIR / 'migrations'))
     with app.app_context():
-        engine = db.engine if binding == 'current_app' else create_engine('sqlite://')
+        if binding == 'current_app':
+            engine = db.engine
+        else:
+            engine = create_engine('sqlite://')
+            request.addfinalizer(engine.dispose)
+        caller_pool = engine.pool
         with engine.connect() as connection:
             if binding == 'engine':
                 config.attributes['engine'] = engine
@@ -167,7 +153,13 @@ def test_alembic_honors_app_or_explicit_bind(monkeypatch, tmp_path, binding):
                 config.attributes['connection'] = connection
             if binding == 'connection_in_transaction':
                 transaction = connection.begin()
+            with pytest.raises(CommandError, match='missing_revision'):
+                command.stamp(config, 'missing_revision')
+            assert engine.pool is caller_pool and not connection.closed
+            if binding == 'connection_in_transaction':
+                assert transaction.is_active
             command.stamp(config, 'head')
+            assert engine.pool is caller_pool
             assert MigrationContext.configure(connection).get_current_revision() == (
                 ScriptDirectory.from_config(config).get_current_head()
             )
@@ -178,6 +170,32 @@ def test_alembic_honors_app_or_explicit_bind(monkeypatch, tmp_path, binding):
         if binding == 'connection_in_transaction':
             assert inspect(engine).get_table_names() == []
     assert not decoy.exists()
+
+
+@pytest.mark.parametrize('revision', ['head', 'missing_revision'])
+def test_standalone_migration_closes_connections_on_success_and_failure(
+    make_test_app, monkeypatch, tmp_path, revision,
+):
+    from core.extensions import db
+
+    app = make_test_app(tmp_path / 'owned.db')
+    monkeypatch.setattr('core.app.create_app', lambda *, register_blueprints: app)
+    with app.app_context():
+        engine = db.engine
+    opened, closed = [], []
+    event.listen(engine, 'connect', lambda connection, _: opened.append(id(connection)))
+    event.listen(engine, 'close', lambda connection, _: closed.append(id(connection)))
+
+    config = Config(str(ROOT_DIR / 'alembic.ini'))
+    config.set_main_option('script_location', str(ROOT_DIR / 'migrations'))
+    if revision == 'head':
+        command.stamp(config, revision)
+    else:
+        with pytest.raises(CommandError, match=revision):
+            command.stamp(config, revision)
+
+    # 在测试夹具回收前核对底层实际连接，而非仅检查会话或 SQLAlchemy 包装对象。
+    assert opened and sorted(closed) == sorted(opened)
 
 
 def test_standalone_offline_sql_uses_flask_url_without_connecting(monkeypatch, tmp_path):
@@ -194,10 +212,10 @@ def test_standalone_offline_sql_uses_flask_url_without_connecting(monkeypatch, t
     assert not target.exists()
 
 
-def test_interrupted_sqlite_bootstrap_rolls_back_before_retry(monkeypatch, tmp_path):
+def test_interrupted_sqlite_bootstrap_rolls_back_before_retry(make_test_app, monkeypatch, tmp_path):
     from core.extensions import db
 
-    app = _create_test_app(monkeypatch, tmp_path / 'interrupted.db')
+    app = make_test_app(tmp_path / 'interrupted.db')
 
     def interrupt_stamp(*args, **kwargs):
         raise RuntimeError('合成的版本写入失败')
@@ -241,26 +259,28 @@ def test_server_migrate_and_standalone_share_relative_instance_database(migratio
     checkout = migration_checkout
     target = checkout / 'instance' / 'health_weather.db'
     engine = create_engine(URL.create('sqlite', database=str(target)))
-    with engine.begin() as connection:
-        LocationCache.__table__.create(connection)
-        connection.exec_driver_sql(
-            "INSERT INTO location_cache (query, location_code, raw_json) "
-            "VALUES ('synthetic', 'preserved', 'prior payload')"
-        )
+    try:
+        with engine.begin() as connection:
+            LocationCache.__table__.create(connection)
+            connection.exec_driver_sql(
+                "INSERT INTO location_cache (query, location_code, raw_json) "
+                "VALUES ('synthetic', 'preserved', 'prior payload')"
+            )
 
-    uri = 'sqlite:///health_weather.db'
-    first = run_checkout(checkout, uri, 'bash', 'scripts/server_migrate.sh')
-    assert 'adopted unversioned schema through 0002_schema_fixes' in first
-    second = run_checkout(checkout, uri, 'bash', 'scripts/server_migrate.sh')
-    assert 'skip stamp' in second and 'OK: pilot tables present' in second
-    cli_output = run_checkout(checkout, uri, sys.executable, '-m', 'flask', '--app', 'app', 'init-db')
-    assert 'Database initialized.' in cli_output
-    with engine.connect() as connection:
-        # 0011 迁移会清理旧 raw_json；直接标记 head 会留下这个值。
-        row = connection.exec_driver_sql('SELECT location_code, raw_json FROM location_cache').one()
-        assert row == ('preserved', None)
-        head = MigrationContext.configure(connection).get_current_revision()
-    engine.dispose()
+        uri = 'sqlite:///health_weather.db'
+        first = run_checkout(checkout, uri, 'bash', 'scripts/server_migrate.sh')
+        assert 'adopted unversioned schema through 0002_schema_fixes' in first
+        second = run_checkout(checkout, uri, 'bash', 'scripts/server_migrate.sh')
+        assert 'skip stamp' in second and 'OK: pilot tables present' in second
+        cli_output = run_checkout(checkout, uri, sys.executable, '-m', 'flask', '--app', 'app', 'init-db')
+        assert 'Database initialized.' in cli_output
+        with engine.connect() as connection:
+            # 0011 迁移会清理旧 raw_json；直接标记 head 会留下这个值。
+            row = connection.exec_driver_sql('SELECT location_code, raw_json FROM location_cache').one()
+            assert row == ('preserved', None)
+            head = MigrationContext.configure(connection).get_current_revision()
+    finally:
+        engine.dispose()
     assert head in run_checkout(checkout, uri, sys.executable, '-m', 'alembic', 'current')
     assert not (checkout / 'health_weather.db').exists()
 
@@ -297,10 +317,10 @@ def test_unversioned_legacy_audit_data_is_readable_after_adoption(migration_chec
         engine.dispose()
 
 
-def test_previously_stamped_database_reports_missing_columns(tmp_path, monkeypatch):
+def test_previously_stamped_database_reports_missing_columns(make_test_app, tmp_path):
     from core.extensions import db
 
-    app = _create_test_app(monkeypatch, tmp_path / 'wrongly-stamped.db')
+    app = make_test_app(tmp_path / 'wrongly-stamped.db')
     runner = app.test_cli_runner()
     assert runner.invoke(args=['init-db']).exit_code == 0
     with app.app_context(), db.engine.begin() as connection:
@@ -311,8 +331,8 @@ def test_previously_stamped_database_reports_missing_columns(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize('caller', ['flask', 'alembic_options'])
-def test_in_process_migration_preserves_host_logging(tmp_path, monkeypatch, caplog, caller):
-    app = _create_test_app(monkeypatch, tmp_path / 'logging.db')
+def test_in_process_migration_preserves_host_logging(make_test_app, tmp_path, caplog, caller):
+    app = make_test_app(tmp_path / 'logging.db')
     audit_logger = logging.getLogger('core.audit')
     handlers = list(logging.getLogger().handlers)
     with caplog.at_level(logging.WARNING, logger='core.audit'):

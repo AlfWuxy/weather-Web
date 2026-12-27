@@ -4,7 +4,10 @@
 These routes are easy to accidentally break due to DB dialect detection or
 Flask-SQLAlchemy/SQLAlchemy version differences.
 """
+import logging
 from datetime import datetime
+
+import pytest
 
 
 def _login_as(client, user_id: int):
@@ -62,6 +65,41 @@ def test_admin_statistics_renders(client, db_session):
     assert '相关系数分析（基于历史数据）' not in body
     assert 'data: [35, 75, 65, 85, 70]' not in body
     assert 'min="2023-12-01"' not in body
+
+
+@pytest.mark.parametrize(('invalid_field', 'valid_field', 'included', 'excluded', 'action'), [
+    ('start_date', 'end_date', 'synthetic-earlier', 'synthetic-later', '开始日期解析失败'),
+    ('end_date', 'start_date', 'synthetic-later', 'synthetic-earlier', '结束日期解析失败'),
+])
+def test_admin_statistics_invalid_date_keeps_other_filters_and_private_value_out_of_logs(
+        invalid_field, valid_field, included, excluded, action, client, db_session, caplog):
+    from core.db_models import MedicalRecord, User
+
+    admin = User(username='stats_filter_admin', role='admin')
+    admin.set_password('testpass')
+    db_session.add_all([
+        admin,
+        MedicalRecord(patient_name='合成甲', community='合成社区', visit_time=datetime(2024, 1, 10),
+                      disease_category='synthetic-earlier'),
+        MedicalRecord(patient_name='合成乙', community='合成社区', visit_time=datetime(2024, 1, 20),
+                      disease_category='synthetic-later'),
+    ])
+    db_session.commit()
+    _login_as(client, admin.id)
+    private = 'synthetic-private-date-input-47cac'
+    response = client.get('/admin/statistics', query_string={
+        invalid_field: private, valid_field: '2024-01-15', 'community': '合成社区',
+    })
+
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert private in body and included in body and excluded not in body
+    assert '共 <strong>1</strong> 条匹配记录' in body
+    record, = (row for row in caplog.records if row.name == 'blueprints.admin')
+    assert record.levelno == logging.WARNING and action in record.getMessage()
+    assert private not in caplog.text
+    assert not record.exc_info and not record.exc_text
+    assert 'ValueError' in record.getMessage()
 
 
 def test_pilot_dashboard_renders_for_admin(client, db_session):

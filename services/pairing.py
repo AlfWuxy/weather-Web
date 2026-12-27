@@ -3,14 +3,15 @@ import secrets
 from datetime import timedelta
 
 from flask import url_for
+from sqlalchemy import select
 
 from core.config import app_setting
 from core.constants import DEFAULT_ACTION_TOKEN_TTL_DAYS, DEFAULT_SHORT_CODE_TTL_DAYS
-from core.db_models import Pair, PairActionToken, PairLink, User
+from core.db_models import FamilyMember, Pair, PairActionToken, PairLink, User
 from core.extensions import db
 from core.resource_budget import ResourceLimitError, setting
 from core.security import hash_identifier, hash_pair_token, hash_short_code
-from core.time_utils import utcnow
+from core.time_utils import ensure_utc_aware, utcnow
 from utils.validators import sanitize_input
 
 
@@ -48,6 +49,21 @@ def _short_code_expires_at():
 
 def _action_token_expires_at():
     return utcnow() + timedelta(days=_configured_ttl_days('PAIR_ACTION_TOKEN_TTL_DAYS', DEFAULT_ACTION_TOKEN_TTL_DAYS))
+
+
+def members_for_caregiver_pairs(caregiver_id, pairs, *, include_age_gender=False):
+    """只读取本页配对中属于当前照护人的成员，未关联和错配均不返回档案。"""
+    member_ids = {pair.member_id for pair in pairs if pair.member_id}
+    if not member_ids:
+        return {}
+    fields = (FamilyMember.id, FamilyMember.name, FamilyMember.relation, FamilyMember.chronic_diseases)
+    if include_age_gender:
+        fields += (FamilyMember.age, FamilyMember.gender)
+    members = FamilyMember.query.with_entities(*fields).filter(
+        FamilyMember.user_id == caregiver_id,
+        FamilyMember.id.in_(member_ids),
+    ).all()
+    return {member.id: member for member in members}
 
 
 def create_pair_record(caregiver_id, location_query, member_id=None):
@@ -92,38 +108,31 @@ def _derive_pair_action_token(record):
     return hash_identifier(f'pair-action-record:{record.pair_id}:{record.id}')
 
 
-def _create_pair_action_token(pair, flush=False):
-    """创建或复用行动链接 token，数据库始终只保存哈希。"""
-    if not pair or not getattr(pair, 'id', None):
-        raise ValueError('pair id is required')
+def _token_matching_stored_hash(record):
+    token = _derive_pair_action_token(record)
+    if not token:
+        return None
+    expected_hash = hash_pair_token(token)
+    if expected_hash and record.token_hash and secrets.compare_digest(expected_hash, record.token_hash):
+        return token
+    return None
 
-    now = utcnow()
-    reusable = PairActionToken.query.filter(
-        PairActionToken.pair_id == pair.id,
-        PairActionToken.revoked_at.is_(None),
-        PairActionToken.expires_at >= now,
-    ).order_by(PairActionToken.id.desc()).first()
-    if reusable:
-        token = _derive_pair_action_token(reusable)
-        expected_hash = hash_pair_token(token)
-        if (
-            token
-            and expected_hash
-            and reusable.token_hash
-            and secrets.compare_digest(expected_hash, reusable.token_hash)
-        ):
-            return reusable, token
+
+def _reuse_or_issue_action_token(pair_id, reusable, now, flush):
+    token = _token_matching_stored_hash(reusable)
+    if token:
+        return reusable, token
 
     # 清理已经失效的历史记录，避免长期运行后表持续增长。
     PairActionToken.query.filter(
-        PairActionToken.pair_id == pair.id,
+        PairActionToken.pair_id == pair_id,
         PairActionToken.expires_at < now,
     ).delete(synchronize_session=False)
 
     # 先写入一次性占位哈希取得记录 ID，再用 ID 派生可重建 token。
     placeholder = secrets.token_urlsafe(32)
     record = PairActionToken(
-        pair_id=pair.id,
+        pair_id=pair_id,
         token_hash=hash_pair_token(f'pending:{placeholder}'),
         expires_at=_action_token_expires_at(),
         created_at=now,
@@ -137,15 +146,73 @@ def _create_pair_action_token(pair, flush=False):
     return record, token
 
 
+def _active_action_tokens(pair_id, now):
+    """单条和批量共用有效期、撤销条件以及最新记录的顺序。"""
+    return PairActionToken.query.filter(
+        PairActionToken.pair_id == pair_id,
+        PairActionToken.revoked_at.is_(None),
+        PairActionToken.expires_at >= now,
+    ).order_by(PairActionToken.id.desc())
+
+
+def _create_pair_action_token(pair, flush=False):
+    """创建或复用行动链接 token，数据库始终只保存哈希。"""
+    if not pair or not getattr(pair, 'id', None):
+        raise ValueError('pair id is required')
+    now = utcnow()
+    reusable = _active_action_tokens(pair.id, now).first()
+    return _reuse_or_issue_action_token(pair.id, reusable, now, flush)
+
+
+def _action_link_url(short_code, token, external):
+    return url_for('public.elder_token_entry', token=token, short_code=short_code, _external=external)
+
+
 def build_pair_action_link(pair, external=True):
-    """为照护提醒生成带 token 的行动链接。"""
+    """为已经由调用方确认权限的配对生成行动链接。"""
     _, token = _create_pair_action_token(pair, flush=True)
-    return url_for(
-        'public.elder_token_entry',
-        token=token,
-        short_code=pair.short_code,
-        _external=external
+    return _action_link_url(pair.short_code, token, external)
+
+
+def _owned_action_link_rows(caregiver_id, pair_ids, now):
+    if not pair_ids:
+        return {}
+    latest_id = (
+        _active_action_tokens(Pair.id, now).with_entities(PairActionToken.id)
+        .limit(1).correlate(Pair).scalar_subquery()
     )
+    # 左连接保留有权首次签发的配对，过滤掉其他照护人的配对。
+    rows = db.session.execute(
+        select(Pair.id.label('owned_id'), Pair.short_code, PairActionToken.id,
+               PairActionToken.pair_id, PairActionToken.token_hash, PairActionToken.expires_at)
+        .select_from(Pair)
+        .outerjoin(PairActionToken, PairActionToken.id == latest_id)
+        .where(Pair.caregiver_id == caregiver_id, Pair.id.in_(pair_ids))
+    )
+    return {row.owned_id: row for row in rows}
+
+
+def build_pair_action_links(caregiver_id, pair_ids, *, external=True) -> dict[int, str]:
+    """按页面顺序生成本次请求有权获取的链接，事务仍由调用方提交。"""
+    ordered_ids = list(dict.fromkeys(pair_ids))
+    owned = _owned_action_link_rows(caregiver_id, ordered_ids, utcnow())
+    links = {}
+    for pair_id in ordered_ids:
+        row = owned.get(pair_id)
+        if row is None:
+            continue
+        token = None
+        if row.expires_at is not None and ensure_utc_aware(row.expires_at) >= utcnow():
+            token = _token_matching_stored_hash(row)
+        if token is None:
+            # 批读后可能到期、转移归属或已有新链接，补发前再查一次。
+            now = utcnow()
+            row = _owned_action_link_rows(caregiver_id, [pair_id], now).get(pair_id)
+            if row is None:
+                continue
+            _, token = _reuse_or_issue_action_token(pair_id, row, now, flush=True)
+        links[pair_id] = _action_link_url(row.short_code, token, external)
+    return links
 
 
 def create_pair_link_record(caregiver_id, community_code, expires_after=None, flush=False):

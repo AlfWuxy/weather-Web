@@ -1,5 +1,15 @@
-const { boundToken } = require('../../utils/binding');
+const { boundPage } = require('../../utils/binding');
 const { api } = require('../../utils/request');
+
+const emptyTemplate = {
+  message: '',
+  locationText: '',
+  elderName: '',
+  relation: '',
+  tmax: null,
+  tmin: null,
+  trigger: '',
+};
 
 function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }) {
   let address = '你';
@@ -9,7 +19,7 @@ function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }
 
   if (trigger === 'cold') {
     let line1 = `【寒潮提醒】${address}，我看到你那边今天可能比较冷`;
-    if (tmin) line1 += `（最低约 ${tmin}°C）`;
+    if (tmin != null) line1 += `（最低约 ${tmin}°C）`;
     line1 += '。';
     return [
       line1,
@@ -20,7 +30,7 @@ function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }
   }
   if (trigger === 'heat') {
     let line1 = `【高温提醒】${address}，我看到你那边今天可能会很热`;
-    if (tmax) line1 += `（最高约 ${tmax}°C）`;
+    if (tmax != null) line1 += `（最高约 ${tmax}°C）`;
     line1 += '。';
     return [
       line1,
@@ -36,86 +46,55 @@ function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }
   ].join('\n');
 }
 
-Page({
-  data: {
-    pairId: null,
-    loading: false,
-    message: '',
-    locationText: '',
-    elderName: '',
-    relation: '',
-    tmax: '',
-    tmin: '',
-    trigger: '',
+Page(boundPage({
+  data: { pairId: null, loading: false, loadError: false, ...emptyTemplate },
+
+  onLoad(options) {
+    this.setData({ pairId: options.pair_id ? parseInt(options.pair_id, 10) : null });
   },
 
-  async onLoad(options) {
-    const pairId = options.pair_id ? parseInt(options.pair_id, 10) : null;
-    this.setData({ pairId });
-    if (pairId) {
-      await this.loadTemplate(pairId);
-    }
+  refresh() {
+    if (this.data.pairId) return this.loadTemplate(this.data.pairId);
+    this.setData({ loadError: true });
   },
 
-  async loadTemplate(pairId) {
-    const token = boundToken();
-    if (!token) {
-      wx.reLaunch({ url: '/pages/bind-token/index' });
-      return;
-    }
-    this.setData({ loading: true });
-    try {
-      const elders = await api({ method: 'GET', path: `/mp/api/v1/elders?pair_id=${pairId}`, token });
-      const item = (elders || []).find((x) => x.pair_id === pairId);
+  loadTemplate(pairId) {
+    const request = this.beginRequest(emptyTemplate);
+    if (!request) return;
+    return request.run({ method: 'GET', path: `/mp/api/v1/elders?pair_id=${pairId}` }, (elders) => {
+      const item = Array.isArray(elders) && elders.find((row) => row.pair_id === pairId);
       if (!item) throw new Error('not_found');
-      const elderName = item.member && item.member.name ? item.member.name : '';
-      const relation = item.member && item.member.relation ? item.member.relation : '';
-      const locationText = item.location_query || item.community_code || '';
-      const tmax = item.today && item.today.temperature_max ? String(item.today.temperature_max) : '';
-      const tmin = item.today && item.today.temperature_min ? String(item.today.temperature_min) : '';
-      const trigger = item.today && item.today.trigger ? item.today.trigger : '';
-      const message = buildMessage({ trigger, elderName, relation, locationText, tmax, tmin });
-      this.setData({ message, locationText, elderName, relation, tmax, tmin, trigger });
-    } catch (e) {
-      wx.showToast({ title: '加载失败', icon: 'none' });
-    } finally {
-      this.setData({ loading: false });
-    }
+      const member = item.member || {};
+      const template = {
+        elderName: member.name || '', relation: member.relation || '',
+        locationText: item.location_query || item.community_code || '',
+      };
+      const today = item.today;
+      if (today && today.weather_available === true && !today.is_mock) {
+        template.tmax = today.temperature_max;
+        template.tmin = today.temperature_min;
+        template.trigger = today.trigger || '';
+        template.message = buildMessage(template);
+      }
+      this.setData(template);
+    });
   },
 
   async copyMessage() {
-    const token = boundToken();
-    const message = this.data.message || '';
-    if (!message) return;
+    const request = this.currentRequest();
+    const { message, loading, pairId, trigger } = this.data;
+    if (!request || loading || !message) return;
     try {
-      await new Promise((resolve, reject) => {
-        wx.setClipboardData({
-          data: message,
-          success: resolve,
-          fail: reject,
-        });
-      });
+      await new Promise((resolve, reject) => wx.setClipboardData({ data: message, success: resolve, fail: reject }));
+      if (!request.current()) return;
       wx.showToast({ title: '已复制', icon: 'success' });
-      if (token) {
-        // fire-and-forget
-        api({
-          method: 'POST',
-          path: '/mp/api/v1/events',
-          token,
-          data: {
-            event_type: 'template_copy',
-            pair_id: this.data.pairId,
-            meta: { trigger: this.data.trigger },
-          },
-        }).catch(() => {});
-      }
-    } catch (e) {
-      wx.showToast({ title: '复制失败', icon: 'none' });
+      // 记录失败不改变已经完成的本机复制。
+      api({
+        method: 'POST', path: '/mp/api/v1/events', token: request.token,
+        data: { event_type: 'template_copy', pair_id: pairId, meta: { trigger } },
+      }).catch(() => {});
+    } catch (error) {
+      if (request.current()) wx.showToast({ title: '复制失败', icon: 'none' });
     }
   },
-
-  back() {
-    wx.navigateBack();
-  },
-});
-
+}));

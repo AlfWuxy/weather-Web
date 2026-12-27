@@ -5,6 +5,8 @@
 避免同一个指标在不同页面出现不同解释。
 """
 
+from core.community_levels import COMMUNITY_LEVEL_NOTE, community_level_legend
+
 
 METRIC_EXPLANATION_GROUPS = [
     {
@@ -285,7 +287,7 @@ METRIC_EXPLANATIONS = {
         'window': '当前天气、温度滞后、30 天社区病例、当天 5 项筛查',
         'missing': '实时天气为模拟、来源不明或缺少气温时停止评估且不保存结果。社区 VI 缺失时使用 45 分代理；人口缺失导致30日每千人负担不可计算时使用 30 分代理，页面逐项标记。缺少筛查项时使用各题默认档。',
         'limitations': ['属于行动筛查', '权重为可审计规则', '社区代理值会在结果页明确标记', '不提供诊断或处方'],
-        'source_file': 'services/health_risk_service.py',
+        'source_file': 'services/health_risk_service.py; services/personal_risk_levels.py',
     },
     'screening_score': {
         'anchor': 'screening-score',
@@ -298,7 +300,7 @@ METRIC_EXPLANATIONS = {
         'window': '用户本次提交',
         'missing': '未识别答案会退回该题默认档。',
         'limitations': ['自报信息可能有偏差', '严重症状应直接寻求专业帮助'],
-        'source_file': 'services/health_risk_service.py',
+        'source_file': 'core/health_assessment.py; services/health_risk_service.py',
     },
     'chronic_risk_score': {
         'anchor': 'chronic-risk-score',
@@ -324,7 +326,7 @@ METRIC_EXPLANATIONS = {
         'window': '跟随本次个人健康评估',
         'missing': '历史记录缺少新拆解字段时显示不可回算。',
         'limitations': ['用于行动分流', '不表示精确发病概率'],
-        'source_file': 'services/health_risk_service.py',
+        'source_file': 'services/personal_risk_levels.py',
     },
     'community_impact_likelihood': {
         'anchor': 'community-impact-likelihood',
@@ -389,7 +391,7 @@ METRIC_EXPLANATIONS = {
         'summary': '将天气危险度、SVI-like 脆弱性和历史病例负担合成社区行动排序分数。',
         'formula': '有历史：Risk=(0.45×Hazard+0.35×SVI+0.20×Burden)×Penalty；无历史：Risk=0.5625×Hazard+0.4375×SVI',
         'variables': ['Hazard = 天气超额风险的 0–100 映射', 'SVI = 多主题脆弱性分位', 'Burden = 平滑 O/E 的社区分位', '有历史且不确定性≥70时 Penalty=0.93，否则为1'],
-        'thresholds': ['项目综合风险等级：0=0–19，1=20–39，2=40–59，3=60–79，4=80–100'],
+        'thresholds': [COMMUNITY_LEVEL_NOTE, *(grade['description'] for grade in community_level_legend())],
         'method': '社区多维线性综合指数',
         'window': '当天气象 + 选定历史病例窗口（默认 30 天）',
         'missing': 'Community 表为空或查询失败时不生成地图与排名。没有匹配门诊记录时历史分量为 null，并将天气与 SVI 权重重新归一；单个社区结构字段缺失时使用稳定中性代理。',
@@ -407,7 +409,7 @@ METRIC_EXPLANATIONS = {
         'window': '当前在线计算实际使用滞后 0–7 天；配置中的冷效应 14 天尚未进入当前循环',
         'missing': 'profile 不可用时退回本地数据/文献先验及 2.2 单日 cap；模型未训练时使用简化偏离公式并返回提示。',
         'limitations': ['当前 production profile 仍有残差自相关', 'RR 曲线需要继续做时间切分验证'],
-        'source_file': 'services/dlnm_risk_service.py; data/models/final_single_model_ar1_profile.json',
+        'source_file': 'services/dlnm_risk_service.py; services/dlnm_priors.py; data/models/final_single_model_ar1_profile.json',
     },
     'community_vi': {
         'anchor': 'community-vi',

@@ -3,12 +3,16 @@
 机器学习预测服务 - 支持多分类疾病预测
 包含多种天气因素：温度、湿度、体感温度、风速、降水量、日照等
 """
+import json
 import joblib
 import logging
+import math
 import numpy as np
 import os
 import threading
 from core.time_utils import now_local
+from core.weather_values import DEFAULT_SUNSHINE_SECONDS, sunshine_seconds
+from services.ml_personal_risk import interpret_personal_risk
 from services.model_features import AGE_GROUP_NAMES, SEASON_NAMES, season_code
 from utils.parsers import numeric_age_group
 
@@ -40,6 +44,29 @@ def _major_minor_version(version):
 def _is_sklearn_compatible(runtime_version, expected_version):
     return _major_minor_version(runtime_version) == _major_minor_version(expected_version)
 
+
+def _validate_model_info(info):
+    """旧训练配置允许缺项。已提供的公开字段必须符合训练脚本写出的形状。"""
+    if not isinstance(info, dict):
+        raise ValueError('模型配置必须为对象')
+    for field in ('model_name', 'model_type', 'description'):
+        if not isinstance(info.get(field, ''), str):
+            raise ValueError('模型描述无效')
+    for field in ('classes', 'feature_cols', 'weather_features'):
+        labels = info.get(field, [])
+        if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+            raise ValueError('模型配置列表无效')
+    for field in ('accuracy', 'f1_score'):
+        metric = info.get(field, 0)
+        if type(metric) not in (int, float) or not 0 <= metric <= 1:
+            raise ValueError('模型指标无效')
+    weights = info.get('feature_importance', {})
+    if not isinstance(weights, dict) or not all(
+        type(value) in (int, float) and math.isfinite(value) for value in weights.values()
+    ):
+        raise ValueError('特征权重无效')
+
+
 class MLPredictionService:
     """基于机器学习模型的多分类预测服务"""
     
@@ -60,7 +87,7 @@ class MLPredictionService:
             'wind_speed': 2.5,
             'precipitation': 0.0,
             # 历史字段名为 sunshine_hours，但训练集单位实际为秒
-            'sunshine_hours': 20000.0
+            'sunshine_hours': DEFAULT_SUNSHINE_SECONDS
         }
         
         # 疾病-天气关联矩阵（用于风险调整）
@@ -79,12 +106,16 @@ class MLPredictionService:
     
     def _load_model(self):
         """加载训练好的模型"""
+        versions = {}
         try:
             import sklearn
             runtime_sklearn_version = sklearn.__version__
-            self.model_info['runtime_sklearn_version'] = runtime_sklearn_version
-            self.model_info['expected_sklearn_version'] = EXPECTED_SKLEARN_VERSION
+            versions = {
+                'runtime_sklearn_version': runtime_sklearn_version,
+                'expected_sklearn_version': EXPECTED_SKLEARN_VERSION,
+            }
             if not _is_sklearn_compatible(runtime_sklearn_version, EXPECTED_SKLEARN_VERSION):
+                self.model_info = versions
                 self.model_info['error'] = (
                     f"scikit-learn 版本不兼容: runtime={runtime_sklearn_version}, "
                     f"expected={EXPECTED_SKLEARN_VERSION}"
@@ -96,32 +127,27 @@ class MLPredictionService:
             base_path = os.path.dirname(os.path.dirname(__file__))
             models_path = os.path.join(base_path, 'models')
             
-            self.model = joblib.load(os.path.join(models_path, 'disease_predictor.pkl'))
-            self.scaler = joblib.load(os.path.join(models_path, 'scaler.pkl'))
-            self.label_encoder = joblib.load(os.path.join(models_path, 'label_encoder.pkl'))
-            
-            # 加载配置
-            import json
+            # 在局部读完并验证后一起发布，不让半份配置或异常内容进入公开状态。
+            model = joblib.load(os.path.join(models_path, 'disease_predictor.pkl'))
+            scaler = joblib.load(os.path.join(models_path, 'scaler.pkl'))
+            encoder = joblib.load(os.path.join(models_path, 'label_encoder.pkl'))
             with open(os.path.join(models_path, 'feature_config.json'), 'r', encoding='utf-8') as f:
-                self.model_info = json.load(f)
-            self.model_info['runtime_sklearn_version'] = runtime_sklearn_version
-            self.model_info['expected_sklearn_version'] = EXPECTED_SKLEARN_VERSION
-            self.model_info['sklearn_compatible'] = True
-            
+                info = json.load(f)
+            _validate_model_info(info)
+            info.pop('error', None)
+            info.update(versions, sklearn_compatible=True)
+            self.model, self.scaler, self.label_encoder = model, scaler, encoder
+            self.model_info = info
             self.model_loaded = True
             logger.info(
-                "ML模型加载成功: type=%s, mode=%s, accuracy=%.2f%%, classes=%s",
-                self.model_info.get('model_name', 'Unknown'),
-                self.model_info.get('model_type', 'unknown'),
-                self.model_info.get('accuracy', 0) * 100,
-                len(self.model_info.get('classes', []))
+                "ML模型加载成功: accuracy=%.2f%%, classes=%s",
+                info.get('accuracy', 0) * 100, len(info.get('classes', [])),
             )
-            
-        except Exception as e:
-            logger.warning("ML模型加载失败: %s", e)
-            self.model_info['error'] = str(e)
+        except Exception as exc:
+            logger.warning("ML模型加载失败: %s", type(exc).__name__)
+            self.model_info = {**versions, 'error': '模型加载失败'}
             self.model_loaded = False
-    
+
     def _calculate_feels_like(self, temp, humidity, wind_speed):
         """计算体感温度"""
         # 简化的体感温度计算
@@ -256,30 +282,7 @@ class MLPredictionService:
             # 按概率排序
             predictions.sort(key=lambda x: x['probability'], reverse=True)
             
-            # 计算综合风险分数
-            risk_score = self._calculate_risk_score(age, predictions, weather_info)
-            
-            # 风险等级
-            if risk_score >= 70:
-                risk_level = '高风险'
-                risk_color = 'danger'
-            elif risk_score >= 40:
-                risk_level = '中风险'
-                risk_color = 'warning'
-            else:
-                risk_level = '低风险'
-                risk_color = 'success'
-            
-            # 分析风险因素
-            risk_factors = self._analyze_risk_factors(age, weather_info, predictions)
-            
-            # 生成建议
-            recommendations = self._generate_recommendations(
-                age, gender, predictions[:3], weather_info
-            )
-            
-            # 天气影响分析
-            weather_impact = self._analyze_weather_impact(weather_info)
+            personal_risk = interpret_personal_risk(age, predictions, weather_info)
 
             # 可解释输出（复用慢病规则）
             explain = None
@@ -296,7 +299,7 @@ class MLPredictionService:
                     disease_type = 'respiratory'
                 elif any(k in top_disease for k in ['胃', '肠', '消化']):
                     disease_type = 'digestive'
-                rr_proxy = 1.0 + (min(max(risk_score, 0), 100) / 100.0) * 0.8
+                rr_proxy = 1.0 + (min(max(personal_risk['risk_score'], 0), 100) / 100.0) * 0.8
                 explain_context = {
                     'age': age,
                     'temperature': tmean,
@@ -311,7 +314,7 @@ class MLPredictionService:
                     'heat_wave_days': weather_info.get('heat_wave_days', 0) if weather_info else 0,
                     'cold_wave_days': weather_info.get('cold_wave_days', 0) if weather_info else 0
                 }
-                explain, triggered_rules = chronic_service.build_explain(explain_context, recommendations)
+                explain, triggered_rules = chronic_service.build_explain(explain_context, personal_risk['recommendations'])
                 rule_version = chronic_service.rules_version
             except Exception:
                 explain = None
@@ -325,12 +328,7 @@ class MLPredictionService:
                 },
                 'predictions': predictions[:10],  # 返回前10个预测
                 'top_prediction': predictions[0] if predictions else None,
-                'risk_score': risk_score,
-                'risk_level': risk_level,
-                'risk_color': risk_color,
-                'risk_factors': risk_factors,
-                'weather_impact': weather_impact,
-                'recommendations': recommendations,
+                **personal_risk,
                 'explain': explain,
                 'rule_version': rule_version,
                 'triggered_rules': triggered_rules,
@@ -352,7 +350,7 @@ class MLPredictionService:
             }
             
         except Exception as exc:
-            logger.exception("ML疾病风险预测失败")
+            logger.error("ML疾病风险预测失败: %s", type(exc).__name__)
             return {
                 'success': False,
                 'error': GENERIC_ERROR_MESSAGE,
@@ -389,332 +387,6 @@ class MLPredictionService:
         # 限制调整幅度
         adjusted = min(prob * adjustment, 0.95)
         return adjusted
-    
-    def _calculate_risk_score(self, age, predictions, weather_info):
-        """计算综合风险分数"""
-        risk_score = 0
-        
-        # 基于年龄的风险
-        if age >= 70:
-            risk_score += 25
-        elif age >= 60:
-            risk_score += 18
-        elif age >= 50:
-            risk_score += 10
-        elif age < 18:
-            risk_score += 8
-        
-        # 基于疾病概率的风险
-        if predictions:
-            top_prob = predictions[0]['probability']
-            risk_score += top_prob * 35
-            
-            # 如果多个疾病概率都较高
-            high_prob_count = sum(1 for p in predictions[:5] if p['probability'] > 0.15)
-            if high_prob_count >= 3:
-                risk_score += 10
-        
-        # 基于天气的风险
-        if weather_info:
-            temp = weather_info.get('tmean') or weather_info.get('temperature') or 20
-            humidity = weather_info.get('humidity') or 70
-            aqi = weather_info.get('aqi') or 50
-            wind_speed = weather_info.get('wind_speed') or 2.5
-            
-            # 确保数值类型
-            try:
-                temp = float(temp)
-                humidity = float(humidity)
-                aqi = float(aqi)
-                wind_speed = float(wind_speed)
-            except (TypeError, ValueError):
-                temp, humidity, aqi, wind_speed = 20, 70, 50, 2.5
-            
-            # 极端温度
-            if temp < 0 or temp > 38:
-                risk_score += 15
-            elif temp < 5 or temp > 35:
-                risk_score += 10
-            elif temp < 10 or temp > 32:
-                risk_score += 5
-            
-            # 极端湿度
-            if humidity > 90 or humidity < 30:
-                risk_score += 8
-            elif humidity > 85 or humidity < 40:
-                risk_score += 4
-            
-            # 空气质量
-            if aqi > 150:
-                risk_score += 15
-            elif aqi > 100:
-                risk_score += 8
-            elif aqi > 75:
-                risk_score += 4
-            
-            # 强风
-            if wind_speed > 10:
-                risk_score += 5
-        
-        return min(risk_score, 100)
-    
-    def _analyze_risk_factors(self, age, weather_info, predictions):
-        """分析风险因素"""
-        factors = []
-        
-        # 年龄因素
-        if age >= 65:
-            factors.append(f'年龄({age}岁)属于高风险人群，免疫力相对较低')
-        elif age < 10:
-            factors.append(f'年龄({age}岁)为儿童，免疫系统发育中')
-        
-        if weather_info:
-            temp = weather_info.get('tmean') or weather_info.get('temperature') or 20
-            humidity = weather_info.get('humidity') or 70
-            aqi = weather_info.get('aqi') or 50
-            wind_speed = weather_info.get('wind_speed') or 2.5
-            feels_like = weather_info.get('feels_like')
-            if feels_like is None:
-                feels_like = temp  # 默认使用实际温度
-            
-            # 确保数值类型
-            try:
-                temp = float(temp)
-                humidity = float(humidity)
-                aqi = float(aqi)
-                wind_speed = float(wind_speed)
-                feels_like = float(feels_like)
-            except (TypeError, ValueError):
-                temp, humidity, aqi, wind_speed, feels_like = 20, 70, 50, 2.5, 20
-            
-            # 温度因素
-            if temp < 5:
-                factors.append(f'低温天气({temp}°C)增加呼吸道和心血管疾病风险')
-            elif temp > 35:
-                factors.append(f'高温天气({temp}°C)增加中暑和胃肠道疾病风险')
-            elif temp < 10:
-                factors.append(f'气温偏低({temp}°C)，注意保暖防寒')
-            elif temp > 32:
-                factors.append(f'气温偏高({temp}°C)，注意防暑降温')
-            
-            # 体感温度
-            if feels_like is not None:
-                if feels_like < temp - 5:
-                    factors.append(f'体感温度({feels_like:.1f}°C)明显低于实际温度，风寒效应显著')
-                elif feels_like > temp + 5:
-                    factors.append(f'体感温度({feels_like:.1f}°C)明显高于实际温度，闷热感强')
-            
-            # 湿度因素
-            if humidity > 85:
-                factors.append(f'湿度过高({humidity:.0f}%)，易引发关节炎和皮肤问题')
-            elif humidity < 40:
-                factors.append(f'湿度过低({humidity:.0f}%)，呼吸道黏膜易干燥')
-            
-            # 空气质量
-            if aqi > 150:
-                factors.append(f'空气质量差(AQI:{aqi})，呼吸系统疾病风险显著增加')
-            elif aqi > 100:
-                factors.append(f'空气质量一般(AQI:{aqi})，敏感人群需注意')
-            
-            # 风速
-            if wind_speed > 8:
-                factors.append(f'大风天气({wind_speed:.1f}m/s)，体感温度降低，注意防风')
-        
-        # 疾病概率因素
-        if predictions and predictions[0]['probability'] > 0.5:
-            factors.append(f'当前条件下{predictions[0]["disease"]}风险较高({predictions[0]["percentage"]})')
-        
-        return factors
-    
-    def _analyze_weather_impact(self, weather_info):
-        """分析天气对健康的影响"""
-        if not weather_info:
-            return {'level': '未知', 'description': '无天气数据'}
-        
-        impact_score = 0
-        impacts = []
-        
-        temp = weather_info.get('tmean') or weather_info.get('temperature') or 20
-        humidity = weather_info.get('humidity') or 70
-        aqi = weather_info.get('aqi') or 50
-        
-        # 确保数值类型
-        try:
-            temp = float(temp)
-            humidity = float(humidity)
-            aqi = float(aqi)
-        except (TypeError, ValueError):
-            temp, humidity, aqi = 20, 70, 50
-        
-        # 温度影响
-        if temp < 5 or temp > 35:
-            impact_score += 3
-            impacts.append('极端温度')
-        elif temp < 10 or temp > 32:
-            impact_score += 2
-            impacts.append('温度偏离舒适区')
-        elif 15 <= temp <= 25:
-            impacts.append('温度适宜')
-        
-        # 湿度影响
-        if humidity > 85 or humidity < 35:
-            impact_score += 2
-            impacts.append('湿度不适')
-        elif 50 <= humidity <= 70:
-            impacts.append('湿度适宜')
-        
-        # 空气质量影响
-        if aqi > 150:
-            impact_score += 3
-            impacts.append('空气污染严重')
-        elif aqi > 100:
-            impact_score += 2
-            impacts.append('空气轻度污染')
-        elif aqi <= 50:
-            impacts.append('空气质量优')
-        
-        # 综合影响等级
-        if impact_score >= 5:
-            level = '严重影响'
-            color = 'danger'
-        elif impact_score >= 3:
-            level = '中等影响'
-            color = 'warning'
-        elif impact_score >= 1:
-            level = '轻微影响'
-            color = 'info'
-        else:
-            level = '影响较小'
-            color = 'success'
-        
-        return {
-            'level': level,
-            'color': color,
-            'score': impact_score,
-            'factors': impacts,
-            'description': '、'.join(impacts) if impacts else '天气条件良好'
-        }
-    
-    def _generate_recommendations(self, age, gender, top_predictions, weather_info):
-        """生成健康建议"""
-        recommendations = []
-        
-        # 基于年龄的建议
-        if age >= 65:
-            recommendations.append({
-                'category': '老年健康',
-                'advice': '建议定期测量血压和血糖，外出注意防滑防摔，随身携带常用药物',
-                'priority': 'high'
-            })
-        elif age < 10:
-            recommendations.append({
-                'category': '儿童健康',
-                'advice': '注意营养均衡，保证充足睡眠，避免接触传染源',
-                'priority': 'medium'
-            })
-        
-        if weather_info:
-            temp = weather_info.get('tmean', weather_info.get('temperature', 20))
-            humidity = weather_info.get('humidity', 70)
-            aqi = weather_info.get('aqi', 50)
-            wind_speed = weather_info.get('wind_speed', 2.5)
-            
-            # 温度相关建议
-            if temp < 5:
-                recommendations.append({
-                    'category': '低温防护',
-                    'advice': '天气寒冷，注意添衣保暖，特别是头部、颈部和脚部。室内保持适宜温度(18-22°C)',
-                    'priority': 'high'
-                })
-            elif temp < 10:
-                recommendations.append({
-                    'category': '防寒提醒',
-                    'advice': '气温较低，早晚温差大，注意保暖防寒，预防感冒',
-                    'priority': 'medium'
-                })
-            elif temp > 35:
-                recommendations.append({
-                    'category': '高温防护',
-                    'advice': '天气炎热，多饮水，避免10-14点高温时段外出，注意防暑降温',
-                    'priority': 'high'
-                })
-            elif temp > 30:
-                recommendations.append({
-                    'category': '防暑提醒',
-                    'advice': '气温较高，适当增加饮水量，饮食清淡，注意食品卫生',
-                    'priority': 'medium'
-                })
-            
-            # 湿度相关建议
-            if humidity > 85:
-                recommendations.append({
-                    'category': '高湿度提醒',
-                    'advice': '空气湿度较大，注意室内通风除湿，衣物及时晾晒',
-                    'priority': 'low'
-                })
-            elif humidity < 40:
-                recommendations.append({
-                    'category': '干燥提醒',
-                    'advice': '空气干燥，多饮水，可使用加湿器，注意皮肤保湿',
-                    'priority': 'low'
-                })
-            
-            # 空气质量建议
-            if aqi > 150:
-                recommendations.append({
-                    'category': '空气质量警告',
-                    'advice': '空气质量差，建议减少户外活动，外出务必佩戴口罩，使用空气净化器',
-                    'priority': 'high'
-                })
-            elif aqi > 100:
-                recommendations.append({
-                    'category': '空气质量提醒',
-                    'advice': '空气质量一般，敏感人群减少户外活动，外出建议佩戴口罩',
-                    'priority': 'medium'
-                })
-            
-            # 大风建议
-            if wind_speed > 8:
-                recommendations.append({
-                    'category': '大风提醒',
-                    'advice': '风力较大，外出注意防风，避免在高大建筑物附近停留',
-                    'priority': 'medium'
-                })
-        
-        # 基于预测疾病的建议
-        for pred in top_predictions:
-            disease = pred['disease']
-            if '呼吸' in disease or '支气管' in disease or '肺' in disease:
-                recommendations.append({
-                    'category': '呼吸系统',
-                    'advice': f'当前{disease}风险较高，注意保暖防寒，保持室内通风，避免接触烟尘',
-                    'priority': 'high' if pred['probability'] > 0.3 else 'medium'
-                })
-            elif '胃' in disease or '肠' in disease or '消化' in disease:
-                recommendations.append({
-                    'category': '消化系统',
-                    'advice': f'当前{disease}风险较高，饮食规律清淡，避免生冷辛辣，注意食品卫生',
-                    'priority': 'high' if pred['probability'] > 0.3 else 'medium'
-                })
-            elif '高血压' in disease or '心血管' in disease:
-                recommendations.append({
-                    'category': '心血管系统',
-                    'advice': f'当前{disease}风险较高，避免剧烈运动，保持情绪稳定，按时服药',
-                    'priority': 'high' if pred['probability'] > 0.3 else 'medium'
-                })
-        
-        # 通用建议
-        recommendations.append({
-            'category': '日常健康',
-            'advice': '保持规律作息，适量运动，均衡饮食，如有不适及时就医',
-            'priority': 'low'
-        })
-        
-        # 按优先级排序
-        priority_order = {'high': 0, 'medium': 1, 'low': 2}
-        recommendations.sort(key=lambda x: priority_order.get(x.get('priority', 'low'), 2))
-        
-        return recommendations
     
     def predict_community_risk(self, community_info, weather_info):
         """
@@ -828,50 +500,21 @@ class MLPredictionService:
             }
             
         except Exception as exc:
-            logger.exception("ML社区风险预测失败")
+            logger.error("ML社区风险预测失败: %s", type(exc).__name__)
             return {
                 'success': False,
                 'error': GENERIC_ERROR_MESSAGE
             }
 
     def _normalize_sunshine_seconds(self, weather_info):
-        """Normalize sunshine duration to seconds for model features."""
+        """模型直调沿用自己的填充值，旧字段超过一天时不能推断为秒。"""
         default_seconds = self.weather_defaults['sunshine_hours']
-        if not isinstance(weather_info, dict):
-            return default_seconds
-
-        legacy_hours = False
-        if weather_info.get('sunshine_duration_seconds') is not None:
-            raw = weather_info.get('sunshine_duration_seconds')
-            as_hours = False
-        elif weather_info.get('sunshine_duration_hours') is not None:
-            raw = weather_info.get('sunshine_duration_hours')
-            as_hours = True
-        elif weather_info.get('sunshine_hours') is not None:
-            raw = weather_info.get('sunshine_hours')
-            as_hours = True
-            legacy_hours = True
-        else:
-            raw = default_seconds
-            as_hours = False
-
         try:
-            value = float(raw)
-        except (TypeError, ValueError):
+            return sunshine_seconds(weather_info, default_seconds=default_seconds, clamp_explicit_hours=True)
+        except ValueError:
+            logger.warning("旧字段 sunshine_hours 单位不明确，已回退默认秒值")
             return default_seconds
 
-        if as_hours:
-            if legacy_hours and value > 24.0:
-                logger.warning(
-                    "收到歧义 legacy 字段 sunshine_hours=%s，已回退默认秒值；"
-                    "请改用 sunshine_duration_seconds/hours。",
-                    value
-                )
-                return default_seconds
-            value *= 3600.0
-
-        return max(0.0, min(value, 86400.0))
-    
     def _generate_community_recommendations(self, elderly_ratio, weather_info, disease_risks):
         """生成社区健康建议"""
         recommendations = []

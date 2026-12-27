@@ -328,8 +328,8 @@ def wxoa_landing():
             source='web',
             meta={'from': source, 'article': article},
         )
-    except Exception:
-        logger.debug("wxoa_land 埋点写入失败", exc_info=True)
+    except Exception as exc:
+        logger.debug("wxoa_land 埋点写入失败: %s", type(exc).__name__)
     return render_template('wxoa_landing.html', source=source, article=article)
 
 

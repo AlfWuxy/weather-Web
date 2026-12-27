@@ -47,7 +47,8 @@ remote_exec "cd '$PROJECT_DIR' && PROJECT_DIR='$PROJECT_DIR' ENV_FILE='$PROJECT_
 # 停timer不会停止已触发的oneshot，必须逐一静默所有写入者后才能迁移。
 remote_exec "set -eu; for unit in case-weather-cache.timer case-weather-dispatch.timer case-weather-risk-precompute.timer case-weather.service case-weather-cache.service case-weather-dispatch.service case-weather-risk-precompute.service; do if [ \"\$(systemctl show \"\$unit\" --property=LoadState --value)\" != not-found ]; then systemctl stop \"\$unit\"; test \"\$(systemctl show \"\$unit\" --property=ActiveState --value)\" = inactive; case \"\$unit\" in *.service) test \"\$(systemctl show \"\$unit\" --property=MainPID --value)\" = 0; test \"\$(systemctl show \"\$unit\" --property=ControlPID --value)\" = 0;; esac; fi; done"
 remote_exec "cd '$PROJECT_DIR' && VENV_PY='$VENV_DIR/bin/python' bash scripts/server_migrate.sh"
-remote_exec "cd '$PROJECT_DIR' && '$VENV_DIR/bin/python' -m pytest -q"
+# 发布包不含 .git 和 .env.example，依赖它们的两项检查由源码检出环境的默认测试执行。
+remote_exec "cd '$PROJECT_DIR' && '$VENV_DIR/bin/python' -m pytest -q -m 'not manual and not network and not source_checkout'"
 
 # 代码由root持有；服务仅可写数据库、存储和日志，不能修改源码、环境或备份。
 remote_exec "python3 '$PROJECT_DIR/scripts/deployment_security.py' secure-tree '$PROJECT_DIR' '$APP_USER'"

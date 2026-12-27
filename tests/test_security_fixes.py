@@ -336,21 +336,36 @@ def test_create_notification_fails_closed_on_quota_error(app, monkeypatch):
     assert result is None
 
 
-def test_structured_logs_redact_action_and_tracking_tokens(app, client, monkeypatch):
-    """高熵链接凭据不能进入结构化请求日志。"""
-    from core.hooks import _redact_sensitive_path
-
-    assert _redact_sensitive_path('/e/action-secret/checkin') == '/e/<token>/checkin'
-    assert _redact_sensitive_path('/t/tracking-secret') == '/t/<token>'
-    assert _redact_sensitive_path('/dashboard') == '/dashboard'
+@pytest.mark.parametrize(('method', 'url', 'expected_path', 'status'), [
+    ('GET', '/robots.txt', '/robots.txt', 200),
+    ('OPTIONS', '/e/private-fixture', '/e/<token>', 200),
+    ('OPTIONS', '/e/private-fixture/checkin', '/e/<token>/checkin', 200),
+    ('OPTIONS', '/t/private-fixture', '/t/<token>', 200),
+    ('OPTIONS', '/api/v1/community/vulnerability/private-fixture',
+     '/api/v1/community/vulnerability/<community_name>', 200),
+    ('OPTIONS', '/caregiver/pair/720319', '/caregiver/pair/<int:pair_id>', 200),
+    ('OPTIONS', '/_AMapService/route/private-fixture', '/_AMapService/<path:proxy_path>', 200),
+    ('GET', '/unknown/private-fixture', '<unmatched>', 404),
+    ('GET', '/e/private-fixture/private-tail', '<unmatched>', 404),
+    ('GET', '/e/private-fixture/checkin', '<unmatched>', 405),
+])
+def test_structured_logs_use_route_templates(app, client, caplog, method, url, expected_path, status):
+    """使用正式路由检验路径日志，OPTIONS 跳过业务写入和外部服务。"""
+    import json
+    import logging
 
     app.config['FEATURE_STRUCTURED_LOGS'] = True
-    messages = []
-    monkeypatch.setattr('core.hooks.logger.info', lambda message, *args: messages.append(message))
-    client.get('/e/action-secret')
+    request_id = '9ab583e9420f1a2b'
+    with caplog.at_level(logging.INFO, logger='core.hooks'):
+        response = client.open(url, method=method, query_string={'filter': 'private-query'},
+                               headers={'X-Request-Id': request_id})
 
-    assert any('"path": "/e/<token>"' in message for message in messages)
-    assert all('action-secret' not in message for message in messages)
+    message, = (row.getMessage() for row in caplog.records if row.name == 'core.hooks')
+    payload = json.loads(message)
+    assert response.status_code == payload['status'] == status
+    assert payload['request_id'] == response.headers['X-Request-Id'] == request_id
+    assert payload['path'] == expected_path
+    assert 'private-' not in message and '720319' not in message
 
 
 if __name__ == '__main__':

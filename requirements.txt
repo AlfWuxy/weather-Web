@@ -57,6 +57,7 @@ alembic==1.13.1
 # 开发工具（可选）
 # Flask-Migrate==4.0.5  # 数据库迁移工具
 pytest==8.2.2
+tomli==2.5.0; python_version < "3.11"
 
 
 

@@ -20,88 +20,25 @@ import pandas as pd
 import numpy as np
 import json
 import os
+import sys
+import threading
 from pathlib import Path
 
+_package_file = getattr(sys.modules.get("services"), "__file__", None)
+_directory = Path(__file__).resolve().parent
+if _package_file and Path(_package_file).resolve().parent == _directory:
+    from services import dlnm_priors as _priors
+else:
+    # 兼容直接执行和仓外按路径加载，始终使用同目录先验，不修改宿主的搜索路径或包。
+    import importlib.util
 
-# ============================================================
-# 文献参数 - 基于中国南方亚热带地区多中心研究
-# 主要来源: Zeng2016, Huang2015, Yang2012, Wu2025, Zhao2019
-# ============================================================
-LITERATURE_PRIORS = {
-    # MMT先验 (江西都昌县，中部亚热带)
-    'mmt': {
-        'range': (20.0, 26.0),  # 可接受范围
-        'typical': 23.0,        # 典型值
-        'morbidity_respiratory': 15.2,  # 呼吸系统门诊最适温度
-    },
+    _spec = importlib.util.spec_from_file_location("dlnm_priors", _directory / "dlnm_priors.py")
+    _priors = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_priors)
 
-    # 冷效应RR (累积滞后)
-    'cold_rr': {
-        'p1': {'typical': 1.60, 'range': (1.35, 1.90)},   # 极端冷
-        'p5': {'typical': 1.45, 'range': (1.25, 1.70)},
-        'p10': {'typical': 1.35, 'range': (1.20, 1.55)},  # 中度冷
-        'p25': {'typical': 1.20, 'range': (1.10, 1.35)},
-    },
-
-    # 热效应RR (累积滞后)
-    'heat_rr': {
-        'p75': {'typical': 1.02, 'range': (1.00, 1.06)},
-        'p90': {'typical': 1.06, 'range': (1.02, 1.10)},  # 中度热
-        'p95': {'typical': 1.08, 'range': (1.03, 1.15)},
-        'p99': {'typical': 1.15, 'range': (1.09, 1.22)},  # 极端热
-    },
-
-    # RR上限 (防止小样本极端值)
-    'rr_caps': {
-        'single_day_morbidity': 2.2,  # 单日门诊RR上限
-        'single_day_mortality': 1.8,  # 单日死亡RR上限
-        'cumulative_morbidity': 3.5,  # 累积门诊RR上限
-        'cumulative_mortality': 3.0,  # 累积死亡RR上限
-    },
-
-    # 滞后权重 (文献标准化权重)
-    'lag_weights': {
-        'heat': [0.40, 0.25, 0.15, 0.10, 0.05, 0.03, 0.015, 0.005],  # lag 0-7, 热效应前置
-        'cold': [0.03, 0.05, 0.07, 0.09, 0.10, 0.10, 0.10, 0.09,
-                 0.08, 0.07, 0.06, 0.05, 0.04, 0.03, 0.04],  # lag 0-14, 冷效应延迟
-    },
-
-    # 年龄修正系数 (相对18-64岁基线)
-    'age_modifiers': {
-        '60-74': {'cold': 1.37, 'heat': 1.18},
-        '75+': {'cold': 1.54, 'heat': 2.09},
-    },
-
-    # 病种专项RR (基于广州、东莞等研究)
-    'disease_rr': {
-        'respiratory': {
-            'cold_rr': 1.35,  # p1 vs p10, 广州
-            'heat_rr': 1.30,  # p99 vs p90
-            'cold_sensitivity': 1.5,
-            'heat_sensitivity': 1.3,
-            'optimal_temp': 15.2,
-        },
-        'cardiovascular': {
-            'cold_rr': 1.24,  # CVD
-            'heat_rr': 1.21,
-            'hot_night_rr': 1.34,  # HNE
-            'cold_sensitivity': 1.3,
-            'heat_sensitivity': 1.4,
-            'hot_night_sensitivity': 1.6,
-        },
-        'digestive': {
-            'heat_rr': 1.15,  # 菌痢/腹泻
-            'cold_sensitivity': 0.9,
-            'heat_sensitivity': 1.4,
-        },
-    },
-
-    # 热夜阈值
-    'hot_night': {
-        'threshold_percentile': 90,  # NH90th
-        'fixed_threshold': 25.0,     # 热带夜定义
-    },
-}
+DEFAULT_MMT = _priors.DEFAULT_MMT
+LITERATURE_PRIORS = _priors.LITERATURE_PRIORS
+literature_rr = _priors.literature_rr
 
 
 def _to_bool(value, default=False):
@@ -232,7 +169,7 @@ class DLNMRiskService:
                 },
                 '_profile_temp_grid': temps,
                 '_profile_rr_grid': rr_grid,
-                'mmt': _finite_profile_number(profile.get('mmt', self.mmt if self.mmt is not None else 23.0)),
+                'mmt': _finite_profile_number(profile.get('mmt', self.mmt if self.mmt is not None else DEFAULT_MMT)),
                 'max_lag': int(profile.get('max_lag', self.max_lag)),
                 'max_lag_cold': int(profile.get('max_lag_cold', self.max_lag_cold)),
                 'rr_cap_single': _finite_profile_number(rr_caps.get('single_day', self.rr_cap_single)),
@@ -461,40 +398,22 @@ class DLNMRiskService:
                 print("⚠️ 缺少 tmean 列")
                 return pd.DataFrame()
             
-            # 创建滞后变量（lag 0-7）
-            for lag in range(self.max_lag + 1):
+            # 训练只使用平均气温的滞后项。
+            lags = range(self.max_lag + 1)
+            for lag in lags:
                 merged[f'tmean_lag{lag}'] = merged['tmean'].shift(lag)
-                if 'tmin' in merged.columns:
-                    merged['tmin'] = pd.to_numeric(merged['tmin'], errors='coerce')
-                    merged[f'tmin_lag{lag}'] = merged['tmin'].shift(lag)
-            
-            # 添加时间变量
-            merged['date_dt'] = pd.to_datetime(merged['date'])
-            merged['dow'] = merged['date_dt'].dt.dayofweek
-            merged['month'] = merged['date_dt'].dt.month
-            merged['year'] = merged['date_dt'].dt.year
-            merged['day_of_year'] = merged['date_dt'].dt.dayofyear
-            
-            # 计算热夜指标（Tmin >= 阈值）
-            if 'tmin' in merged.columns and merged['tmin'].notna().sum() > 0:
-                tmin_values = merged['tmin'].dropna()
-                if len(tmin_values) > 0:
-                    tmin_p90 = tmin_values.quantile(0.9)
-                    self.tmin_p90 = float(tmin_p90)
-                    merged['hot_night'] = (merged['tmin'] >= tmin_p90).fillna(False).astype(int)
-                    # 热夜累积效应 (HNE)
-                    merged['hne'] = merged['tmin'].apply(
-                        lambda x: max(0, x - tmin_p90) if pd.notna(x) else 0
-                    )
-                else:
-                    merged['hot_night'] = 0
-                    merged['hne'] = 0
-            else:
-                merged['hot_night'] = 0
-                merged['hne'] = 0
-            
+            # 空滞后窗口沿用最低温列的原类型。
+            if lags and 'tmin' in merged.columns:
+                merged['tmin'] = pd.to_numeric(merged['tmin'], errors='coerce')
+
+            merged['month'] = pd.to_datetime(merged['date']).dt.month
+
+            # 热夜阈值使用所有已匹配日期，在剔除训练缺值前计算。
+            if 'tmin' in merged.columns and merged['tmin'].notna().any():
+                self.tmin_p90 = float(merged['tmin'].dropna().quantile(0.9))
+
             # 删除缺失值
-            required_cols = ['tmean', 'visits'] + [f'tmean_lag{i}' for i in range(self.max_lag + 1)]
+            required_cols = ['tmean', 'visits'] + [f'tmean_lag{i}' for i in lags]
             existing_cols = [c for c in required_cols if c in merged.columns]
             merged = merged.dropna(subset=existing_cols)
             
@@ -646,50 +565,7 @@ class DLNMRiskService:
 
     def _get_literature_rr(self, temperature):
         """根据温度获取文献RR先验值"""
-        mmt = self.mmt if self.mmt else 23.0
-
-        if temperature >= mmt:
-            # 热效应 - 基于文献分位数RR
-            heat_priors = self.literature_priors['heat_rr']
-            p75 = self.percentiles.get('p75', 25)
-            p90 = self.percentiles.get('p90', 30)
-            p95 = self.percentiles.get('p95', 33)
-            p99 = self.percentiles.get('p99', 36)
-
-            if temperature >= p99:
-                return heat_priors['p99']['typical']
-            elif temperature >= p95:
-                return heat_priors['p95']['typical']
-            elif temperature >= p90:
-                return heat_priors['p90']['typical']
-            elif temperature >= p75:
-                return heat_priors['p75']['typical']
-            else:
-                # MMT到p75之间，线性插值
-                return 1.0 + (heat_priors['p75']['typical'] - 1.0) * (temperature - mmt) / max(p75 - mmt, 1)
-        else:
-            # 冷效应 - 基于文献分位数RR
-            cold_priors = self.literature_priors['cold_rr']
-            p1 = self.percentiles.get('p1', 0)
-            p5 = self.percentiles.get('p5', 3)
-            p10 = self.percentiles.get('p10', 6)
-            p25 = self.percentiles.get('p25', 12)
-
-            if temperature <= p1:
-                return cold_priors['p1']['typical']
-            elif temperature <= p5:
-                # p1到p5之间插值
-                ratio = (p5 - temperature) / max(p5 - p1, 1)
-                return cold_priors['p5']['typical'] + ratio * (cold_priors['p1']['typical'] - cold_priors['p5']['typical'])
-            elif temperature <= p10:
-                ratio = (p10 - temperature) / max(p10 - p5, 1)
-                return cold_priors['p10']['typical'] + ratio * (cold_priors['p5']['typical'] - cold_priors['p10']['typical'])
-            elif temperature <= p25:
-                ratio = (p25 - temperature) / max(p25 - p10, 1)
-                return cold_priors['p25']['typical'] + ratio * (cold_priors['p10']['typical'] - cold_priors['p25']['typical'])
-            else:
-                # p25到MMT之间，线性下降到1.0
-                return 1.0 + (cold_priors['p25']['typical'] - 1.0) * (mmt - temperature) / max(mmt - p25, 1)
+        return literature_rr(temperature, self.mmt, self.percentiles, self.literature_priors)
     
     def _calculate_lag_weights(self, merged_df):
         """使用文献标准化滞后权重"""
@@ -970,7 +846,7 @@ class DLNMRiskService:
             return min(max(rr, 0.01), self.rr_cap_single)
 
         # 确保有MMT
-        mmt = self.mmt if self.mmt is not None else 23.0
+        mmt = self.mmt if self.mmt is not None else DEFAULT_MMT
 
         # 从temperature_rr映射中查找最近的温度
         if not self.temperature_rr:
@@ -1168,12 +1044,15 @@ class DLNMRiskService:
 
 # 单例实例
 _dlnm_service = None
+_dlnm_service_lock = threading.Lock()
 
 def get_dlnm_service():
     """获取DLNM服务单例"""
     global _dlnm_service
     if _dlnm_service is None:
-        _dlnm_service = DLNMRiskService()
+        with _dlnm_service_lock:
+            if _dlnm_service is None:
+                _dlnm_service = DLNMRiskService()
     return _dlnm_service
 
 

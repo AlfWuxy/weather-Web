@@ -1,6 +1,11 @@
-"""照护行动的升级顺序、每日统计与按配对读取的历史序列。"""
+"""照护行动的每日状态、升级顺序、社区统计与配对历史。"""
 import json
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import date, timedelta
+
+from sqlalchemy import or_
+from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.orm.attributes import set_committed_value
 
 from core.db_models import CommunityDaily, DailyStatus, Pair
 from core.extensions import db
@@ -20,6 +25,59 @@ RELAY_STAGE_LABELS = {
 AUTO_ESCALATE_AFTER = timedelta(hours=2)
 
 AUTO_ESCALATE_STAGE = 'backup'
+
+
+def find_daily_status(pair_id: int, status_date: date) -> DailyStatus | None:
+    return DailyStatus.query.filter_by(pair_id=pair_id, status_date=status_date).first()
+
+
+def _insert_daily_status(pair, status_date, risk_level):
+    """只处理配对与日期的重复登记，所有写入均属于调用方的事务。"""
+    table = DailyStatus.__table__
+    values = dict(pair_id=pair.id, status_date=status_date, community_code=pair.community_code,
+                  risk_level=risk_level)
+    connection = db.session.connection()
+    insert = {'sqlite': sqlite.insert, 'postgresql': postgresql.insert}.get(connection.dialect.name)
+    if insert is None:
+        # 其他方言保留普通插入，实际写入失败时由调用方处理。
+        connection.execute(table.insert(), values)
+        return True
+    statement = insert(table).on_conflict_do_nothing(index_elements=[table.c.pair_id, table.c.status_date])
+    if connection.dialect.insert_returning:
+        return connection.execute(statement.returning(table.c.id), values).scalar_one_or_none() is not None
+    # 旧版 SQLite 没有 RETURNING，单行 INSERT 直接返回写入行数。
+    return connection.execute(statement, values).rowcount == 1
+
+
+def get_or_create_daily_status(
+    pair: Pair,
+    status_date: date,
+    *,
+    available_risk: str | None = None,
+    load_initial_risk: Callable[[Pair], str | None] | None = None,
+) -> tuple[DailyStatus, bool]:
+    """已知风险可补空，延迟取风险仅用于首次登记。提交或回滚由调用入口负责。"""
+    status = find_daily_status(pair.id, status_date)
+    created = False
+    if status is None:
+        initial_risk = available_risk
+        if initial_risk is None and load_initial_risk is not None:
+            initial_risk = load_initial_risk(pair)
+        created = _insert_daily_status(pair, status_date, initial_risk)
+        status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).one()
+    # 抢先登记的行沿用已有快照；只有调用方明确提供的风险可以补空。
+    if available_risk and not status.risk_level:
+        table = DailyStatus.__table__
+        fill = table.update().where(
+            table.c.id == status.id, or_(table.c.risk_level.is_(None), table.c.risk_level == ''),
+        ).values(risk_level=available_risk)
+        if db.session.connection().execute(fill).rowcount == 1:
+            # 数据库已写入，避免提交时 ORM 再做一次无条件更新。
+            set_committed_value(status, 'risk_level', available_risk)
+        else:
+            # 仅核对风险，保留本会话尚未提交的行动和备注。
+            db.session.refresh(status, attribute_names=['risk_level'])
+    return status, created
 
 
 def relay_stage_rank(stage):

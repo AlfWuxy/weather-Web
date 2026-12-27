@@ -1,6 +1,6 @@
 (function() {
     const chatRoot = document.getElementById('ai-floating-chat');
-    if (!chatRoot) {
+    if (!chatRoot || chatRoot.dataset.aiChatReady === '1') {
         return;
     }
 
@@ -12,6 +12,7 @@
     };
     const MAX_HISTORY = 10;
 
+    const pageOpenButton = document.getElementById('openAiChat');
     const toggleButton = chatRoot.querySelector('.ai-chat-toggle');
     const closeButton = chatRoot.querySelector('.ai-chat-close');
     const chatWindow = chatRoot.querySelector('.ai-chat-window');
@@ -23,6 +24,7 @@
     const isAuthenticated = chatRoot.dataset.authenticated === '1';
 
     let chatHistory = [];
+    let preferredPosition = readStorage(STORAGE_KEYS.position, null);
     let dragState = null;
     let skipToggle = false;
     let focusReturnTarget = toggleButton;
@@ -114,6 +116,7 @@
         chatRoot.classList.toggle('collapsed', !open);
         toggleButton.setAttribute('aria-expanded', open ? 'true' : 'false');
         chatWindow.setAttribute('aria-hidden', open ? 'false' : 'true');
+        placeChat(preferredPosition);
 
         if (options.persist !== false) {
             writeStorage(STORAGE_KEYS.open, open ? 1 : 0);
@@ -130,9 +133,7 @@
                     focusWithoutScrolling(target || chatWindow);
                 }, 120);
             }
-        }
-
-        if (!open) {
+        } else {
             window.clearTimeout(focusTimer);
             focusTimer = null;
             skipToggle = false;
@@ -144,75 +145,50 @@
         }
     }
 
-    function applySavedPosition() {
-        if (isMobileView()) {
-            chatRoot.style.left = '';
-            chatRoot.style.top = '';
-            chatRoot.style.right = '';
-            chatRoot.style.bottom = '';
-            chatRoot.dataset.positioned = '0';
-            return;
-        }
-        const saved = readStorage(STORAGE_KEYS.position, null);
-        if (!saved || typeof saved.left !== 'number' || typeof saved.top !== 'number') {
-            return;
-        }
-        chatRoot.style.left = saved.left + 'px';
-        chatRoot.style.top = saved.top + 'px';
-        chatRoot.style.right = 'auto';
-        chatRoot.style.bottom = 'auto';
-        chatRoot.dataset.positioned = '1';
-        clampToViewport();
-    }
-
-    function clampToViewport() {
-        if (isMobileView()) {
-            return;
-        }
-        if (chatRoot.dataset.positioned !== '1') {
+    function placeChat(position) {
+        const mobile = isMobileView();
+        // 矮桌面窗口也要容得下标题和输入区；手机继续使用全屏布局。
+        chatWindow.style.maxHeight = mobile ? '' : 'calc(100dvh - max(16px, env(safe-area-inset-bottom, 0px)))';
+        if (mobile || !position || !Number.isFinite(position.left) || !Number.isFinite(position.top)) {
+            Object.assign(chatRoot.style, { left: '', top: '', right: '', bottom: '' });
             return;
         }
         const rect = chatRoot.getBoundingClientRect();
-        const maxLeft = Math.max(0, window.innerWidth - rect.width);
-        const maxTop = Math.max(0, window.innerHeight - rect.height);
-        const left = Math.min(Math.max(0, rect.left), maxLeft);
-        const top = Math.min(Math.max(0, rect.top), maxTop);
-        chatRoot.style.left = left + 'px';
-        chatRoot.style.top = top + 'px';
-        chatRoot.style.right = 'auto';
-        chatRoot.style.bottom = 'auto';
+        const left = Math.max(0, Math.min(position.left, window.innerWidth - rect.width));
+        const top = Math.max(0, Math.min(position.top, window.innerHeight - rect.height));
+        Object.assign(chatRoot.style, { left: left + 'px', top: top + 'px', right: 'auto', bottom: 'auto' });
     }
 
-    function savePosition(left, top) {
-        writeStorage(STORAGE_KEYS.position, { left, top });
-        chatRoot.dataset.positioned = '1';
-    }
-
-    function handleToggle() {
-        if (skipToggle) {
-            skipToggle = false;
-            return;
-        }
-        const isOpen = chatRoot.classList.contains('open');
-        setOpen(!isOpen, {
-            focusInput: !isOpen,
-            restoreFocus: isOpen,
-            returnFocusTarget: toggleButton
+    function openChat(opener) {
+        setOpen(true, {
+            returnFocusTarget: opener && opener !== document.body ? opener : toggleButton
         });
     }
 
+    function closeChat() {
+        setOpen(false, { restoreFocus: true });
+    }
+
+    function handleToggle(event) {
+        if (skipToggle && event.detail > 0) {
+            skipToggle = false;
+            return;
+        }
+        if (chatRoot.classList.contains('open')) {
+            closeChat();
+        } else {
+            openChat(toggleButton);
+        }
+    }
+
     function handleDocumentClick(event) {
-        if (!chatRoot.classList.contains('open')) {
-            return;
+        // 独立页的按钮在浮窗外，同一次点击只能执行打开或关闭其中一个动作。
+        if (pageOpenButton && pageOpenButton.contains(event.target)) {
+            openChat(pageOpenButton);
+        } else if (chatRoot.classList.contains('open') && !isMobileView() && !chatRoot.contains(event.target)) {
+            // 点击浮窗外时保留用户刚刚选择的焦点目标。
+            setOpen(false, { restoreFocus: false });
         }
-        if (isMobileView()) {
-            return;
-        }
-        if (chatRoot.contains(event.target)) {
-            return;
-        }
-        // 点击浮窗外时保留用户刚刚选择的焦点目标。
-        setOpen(false, { restoreFocus: false });
     }
 
     function handleDocumentKeyDown(event) {
@@ -220,7 +196,7 @@
             return;
         }
         event.preventDefault();
-        setOpen(false, { restoreFocus: true });
+        closeChat();
     }
 
     function sendMessage() {
@@ -282,6 +258,7 @@
     }
 
     function startDrag(event) {
+        skipToggle = false;
         if (isMobileView()) {
             return;
         }
@@ -293,6 +270,8 @@
         }
         const rect = chatRoot.getBoundingClientRect();
         dragState = {
+            startX: event.clientX,
+            startY: event.clientY,
             offsetX: event.clientX - rect.left,
             offsetY: event.clientY - rect.top,
             moved: false
@@ -302,28 +281,29 @@
     }
 
     function onDrag(event) {
-        if (!dragState) {
+        if (!dragState || isMobileView()) {
+            return;
+        }
+        // 鼠标按下时的轻微晃动仍按单击处理。
+        if (!dragState.moved && Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY) < 4) {
             return;
         }
         dragState.moved = true;
-        const left = event.clientX - dragState.offsetX;
-        const top = event.clientY - dragState.offsetY;
-        chatRoot.style.left = left + 'px';
-        chatRoot.style.top = top + 'px';
-        chatRoot.style.right = 'auto';
-        chatRoot.style.bottom = 'auto';
+        placeChat({ left: event.clientX - dragState.offsetX, top: event.clientY - dragState.offsetY });
     }
 
-    function stopDrag() {
+    function stopDrag(event) {
         if (!dragState) {
             return;
         }
         chatRoot.classList.remove('dragging');
-        clampToViewport();
-        const rect = chatRoot.getBoundingClientRect();
-        savePosition(Math.round(rect.left), Math.round(rect.top));
-        if (dragState.moved) {
-            skipToggle = true;
+        // 普通点击保持默认右下定位，只有实际拖动才更新偏好。
+        if (dragState.moved && !isMobileView()) {
+            const rect = chatRoot.getBoundingClientRect();
+            preferredPosition = { left: Math.round(rect.left), top: Math.round(rect.top) };
+            writeStorage(STORAGE_KEYS.position, preferredPosition);
+            // 只有在按钮内松手才可能产生本次拖动的按钮点击。
+            skipToggle = toggleButton.contains(event.target);
         }
         dragState = null;
     }
@@ -346,7 +326,6 @@
         }
         chatHistory = [];
         renderHistory();
-        applySavedPosition();
         restoreModel();
         if (!isAuthenticated) {
             inputEl.setAttribute('disabled', 'disabled');
@@ -356,13 +335,12 @@
         // 恢复上次状态时不抢走页面原有焦点。
         setOpen(open, {
             focusInput: false,
-            persist: false,
-            returnFocusTarget: toggleButton
+            persist: false
         });
     }
 
     toggleButton.addEventListener('click', handleToggle);
-    closeButton.addEventListener('click', () => setOpen(false, { restoreFocus: true }));
+    closeButton.addEventListener('click', closeChat);
     sendButton.addEventListener('click', sendMessage);
     inputEl.addEventListener('keydown', handleKeyDown);
     document.addEventListener('click', handleDocumentClick);
@@ -377,23 +355,13 @@
     document.addEventListener('mousemove', onDrag);
     document.addEventListener('mouseup', stopDrag);
 
-    window.addEventListener('resize', function() {
-        applySavedPosition();
-        clampToViewport();
-    });
+    window.addEventListener('resize', () => placeChat(preferredPosition));
 
     window.AIChat = {
-        open: function() {
-            const active = document.activeElement;
-            setOpen(true, {
-                focusInput: true,
-                returnFocusTarget: active && active !== document.body ? active : toggleButton
-            });
-        },
-        close: function() {
-            setOpen(false, { restoreFocus: true });
-        }
+        open: () => openChat(document.activeElement),
+        close: closeChat
     };
 
     initState();
+    chatRoot.dataset.aiChatReady = '1';
 })();

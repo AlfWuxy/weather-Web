@@ -1,18 +1,11 @@
 # -*- coding: utf-8 -*-
 """User-facing helper utilities."""
-from datetime import timedelta
-
 from flask import url_for
 from flask_login import current_user
 
-from core.extensions import db
-from core.time_utils import now_local, utcnow
-from core.weather import is_demo_mode
-from core.db_models import DailyStatus, Pair
+from core.time_utils import now_local
 from utils.parsers import safe_json_loads
 
-from services.pairing import create_pair_record
-from services.care_activity import refresh_community_daily
 from services.care_guidance import HEAT_RISK_LABELS, action_plan
 
 from ._common import (
@@ -176,51 +169,6 @@ def _build_announce_message(title, location, risk_label, actions, extra_lines=No
     lines.extend([f'- {item}' for item in ANNOUNCE_SOURCE_LINES])
     lines.append(f'更新时间：{updated_at.strftime("%Y-%m-%d %H:%M")}')
     return '\n'.join(lines)
-
-
-def _ensure_demo_statuses(community_code, status_date, caregiver_id=None, pair_count=3):
-    if not is_demo_mode():
-        return
-    if not community_code:
-        return
-    existing = DailyStatus.query.filter_by(
-        community_code=community_code,
-        status_date=status_date
-    ).count()
-    if existing:
-        return
-
-    pairs = Pair.query.filter_by(
-        community_code=community_code,
-        status='active'
-    ).limit(pair_count).all()
-    if not pairs:
-        if caregiver_id is None:
-            caregiver_id = current_user.id
-        for _ in range(pair_count):
-            pair = create_pair_record(caregiver_id, community_code)
-            pairs.append(pair)
-        db.session.flush()
-
-    now = utcnow()
-    risk_labels = ['低风险', '中风险', '高风险', '极高']
-    for idx, pair in enumerate(pairs):
-        status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
-        if status:
-            continue
-        label = risk_labels[min(idx, len(risk_labels) - 1)]
-        status = DailyStatus(
-            pair_id=pair.id,
-            status_date=status_date,
-            community_code=pair.community_code,
-            risk_level=label,
-            confirmed_at=now - timedelta(hours=idx + 1) if idx % 2 == 0 else None,
-            help_flag=idx == 2,
-            relay_stage='caregiver' if idx == 2 else 'none'
-        )
-        db.session.add(status)
-    db.session.commit()
-    refresh_community_daily(community_code, status_date)
 
 
 def _community_access_allowed(community_code):

@@ -3,6 +3,8 @@
 
 import json
 import math
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -173,18 +175,32 @@ def test_escalation_caps_at_level_four():
         (2, 1, 1), (2, 2, 2), (2, 4, 3),
         (3, 0, 2), (3, 3, 4),
         (4, 0, 3), (4, 4, 4), (4, None, 4),
+        (2.0, 0.0, 1), (0.0, 2.0, 0),
     ],
 )
 def test_daily_matrix(hazard, static, expected):
     assert combine_daily_level(hazard, static) == expected
 
 
-def test_js_matrix_mirrors_python_rule():
-    script = (PROJECT_ROOT / "static/js/heat-risk-workbench.js").read_text(encoding="utf-8")
-    assert "if (hazard === 0) return 0;" in script
-    assert "if (staticLevel <= 1) adjust = -1;" in script
-    assert "else if (staticLevel >= 3) adjust = 1;" in script
-    assert "return Math.max(1, Math.min(4, hazard + adjust));" in script
+@pytest.mark.parametrize("changed", [False, True])
+def test_workbench_supplies_the_same_levels_as_village_ranking(authenticated_client, monkeypatch, changed):
+    def rule(hazard, static):
+        if changed and (hazard, static) == (2, 1):
+            return 4
+        return combine_daily_level(hazard, static)
+
+    # 用临时规则确认模板读取当前服务，避免另存一张数值恰巧相同的表。
+    monkeypatch.setattr("services.heat_risk_workbench_service.combine_daily_level", rule)
+    response = authenticated_client.get("/heat-exposure-gis?ui=workbench")
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    marker = "data-daily-levels='"
+    assert html.count(marker) == 1
+    matrix = json.loads(html.split(marker)[1].split("'", 1)[0])
+    assert matrix == [
+        [rule(hazard, static) for static in range(5)]
+        for hazard in range(5)
+    ]
 
 
 def test_rank_villages_orders_by_daily_then_static():
@@ -199,12 +215,49 @@ def test_rank_villages_orders_by_daily_then_static():
     assert ranked[0]["elderly_estimate"] == 80
 
 
+@pytest.mark.parametrize("invalid", [False, True, "2", 1.5, -1, 5, float("nan"), float("inf"), [], {}])
+def test_invalid_levels_do_not_rank_or_interrupt_valid_villages(invalid):
+    valid = {"name": "有效零级点", "static_level": 0.0, "static_score": 0}
+    bad = {"name": "坏等级点", "static_level": invalid, "static_score": 99}
+    ranked = rank_villages([bad, valid], {"level": 2.0})
+    assert [(row["name"], row["daily_level"]) for row in ranked] == [("有效零级点", 1)]
+    assert rank_villages([valid], {"level": invalid}) == []
+    assert combine_daily_level(invalid, 2) is None
+    assert combine_daily_level(0, invalid) is None
+    assert combine_daily_level(2, invalid) is None
+
+
+@pytest.mark.parametrize("unknown", [None, False, True, "2", "bad", float("nan"), float("inf"), {}])
+def test_ranking_keeps_verified_level_and_omits_unusable_measurements(unknown):
+    missing = {"name": "A", "static_level": 2, "static_score": unknown, "hotspot": unknown,
+               "facility_km": unknown, "population": 100, "elderly_ratio": unknown}
+    zero = {"name": "Z", "static_level": 2, "static_score": 0, "hotspot": 0,
+            "facility_km": 0, "population": 100, "elderly_ratio": 0}
+    incomplete, known = rank_villages([missing, zero], {"level": 2})
+    assert [incomplete["name"], known["name"]] == ["A", "Z"]
+    assert known["daily_level"] == incomplete["daily_level"] == 2
+    assert known["elderly_estimate"] == 0 and known["static_score"] == 0
+    assert incomplete["elderly_estimate"] is None and incomplete["reasons"] == []
+    assert all(incomplete[key] is None for key in ("static_score", "hotspot", "facility_km", "elderly_ratio"))
+
+
+def test_zero_population_is_recorded_without_an_elderly_estimate():
+    village = {"name": "未估算", "static_level": 1, "population": 0, "elderly_ratio": 0.5}
+    result, = rank_villages([village], {"level": 0})
+    assert result["population"] == 0
+    assert result["elderly_estimate"] is None
+    assert result["reasons"] == []
+
+
 # ---------------------------------------------------------------------------
 # 坐标换算
 # ---------------------------------------------------------------------------
 
+_DUCHANG_POINTS = ((116.2, 29.33), (116.55, 29.2), (116.05, 29.6))
+
+
 def test_gcj_round_trip_is_sub_meter():
-    for lon, lat in [(116.2, 29.33), (116.55, 29.2), (116.05, 29.6)]:
+    for lon, lat in _DUCHANG_POINTS:
         g_lon, g_lat = wgs84_to_gcj02(lon, lat)
         offset_m = haversine_km(lon, lat, g_lon, g_lat) * 1000
         assert 100 < offset_m < 800
@@ -212,12 +265,37 @@ def test_gcj_round_trip_is_sub_meter():
         assert haversine_km(lon, lat, w_lon, w_lat) * 1000 < 0.5
 
 
-def test_js_gcj_formula_matches_python_constants():
-    script = (PROJECT_ROOT / "static/js/heat-risk-workbench.js").read_text(encoding="utf-8")
-    assert "const GCJ_A = 6378245.0;" in script
-    assert "const GCJ_EE = 0.00669342162296594323;" in script
-    assert "320.0 * Math.sin(y * PI / 30.0)" in script
-    assert "300.0 * Math.sin(x / 30.0 * PI)" in script
+def test_js_coordinate_conversions_and_distances_match_python():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("前端行为回归需要 Node.js")
+
+    cases = []
+    for wgs in _DUCHANG_POINTS:
+        gcj = wgs84_to_gcj02(*wgs)
+        cases.append(("wgsToGcj", wgs, gcj))
+        cases.append(("gcjToWgs", gcj, gcj02_to_wgs84(*gcj)))
+    # 县内距离、重合点、跨日期变更线和对跖点分别覆盖不同的角距边界。
+    for coords in ((*_DUCHANG_POINTS[0], *_DUCHANG_POINTS[1]), (0, 0, 0, 0),
+                   (179.9, 0, -179.9, 0), (0, 0, 180, 0)):
+        cases.append(("haversineKm", coords, haversine_km(*coords)))
+
+    runner = """
+        const fs = require('node:fs');
+        const window = {};
+        const file = process.argv[1];
+        require('node:vm').runInNewContext(fs.readFileSync(file, 'utf8'), {window}, {filename: file});
+        const calls = JSON.parse(fs.readFileSync(0, 'utf8'));
+        console.log(JSON.stringify(calls.map(([name, args]) => window.heatGridGeometry[name](...args))));
+    """
+    result = subprocess.run(
+        [node, "-e", runner, str(PROJECT_ROOT / "static/js/heat-grid-geometry.js")],
+        input=json.dumps([(name, args) for name, args, _ in cases]),
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    for (name, args, expected), actual in zip(cases, json.loads(result.stdout), strict=True):
+        assert actual == pytest.approx(expected, abs=1e-9, rel=0), (name, args)
 
 
 # ---------------------------------------------------------------------------

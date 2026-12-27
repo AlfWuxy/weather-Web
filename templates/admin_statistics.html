@@ -179,7 +179,7 @@
         <div class="col-md-6 mb-4">
             <div class="card shadow-sm">
                 <div class="card-header">
-                    <h5 class="mb-0"><i class="bi bi-radar me-2"></i>天气与疾病相关性</h5>
+                    <h5 class="mb-0"><i class="bi bi-bar-chart me-2"></i>天气与疾病相关性</h5>
                     <small class="text-muted">需要按日期对齐的真实天气与病例数据</small>
                 </div>
                 <div class="card-body">
@@ -275,8 +275,6 @@
 <script>
 // 等待DOM完全加载
 document.addEventListener('DOMContentLoaded', function() {
-    console.log('开始初始化图表...');
-
     const clearButton = document.getElementById('clearDateRange');
     if (clearButton) {
         clearButton.addEventListener('click', function() {
@@ -289,9 +287,6 @@ document.addEventListener('DOMContentLoaded', function() {
     
     // 疾病分类统计 - 真实数据
     const diseaseCtx = document.getElementById('diseaseChart');
-    console.log('疾病图表元素:', diseaseCtx);
-    console.log('疾病数据:', {{ disease_labels|tojson|safe }}, {{ disease_counts|tojson|safe }});
-    
     if (diseaseCtx) {
         new Chart(diseaseCtx.getContext('2d'), {
             type: 'doughnut',
@@ -560,7 +555,6 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    console.log('所有图表初始化完成');
 });
 </script>
 {% endblock %}

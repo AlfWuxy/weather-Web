@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import socket
 import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -269,7 +270,7 @@ def test_backup_repairs_old_modes_and_keeps_new_archive_private(tmp_path, monkey
     root = tmp_path / "project"
     (root / "instance").mkdir(parents=True)
     db = root / "instance" / "health_weather.db"
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("create table synthetic(value text)")
         conn.execute("insert into synthetic values ('fixture')")
     backups = root / "backups"

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from core.community_levels import community_level_from_index
 from services.community_history import CommunityHistory, percentile_ranks
 
 
@@ -36,31 +37,6 @@ def _to_four_level_bucket(score_value):
     if score_value >= 35:
         return 'medium'
     return 'low'
-
-def _heatrisk_level_from_index(risk_index):
-    """把项目综合风险指数映射为 0-4 档位。"""
-    risk_index = float(np.clip(risk_index, 0.0, 100.0))
-    if risk_index >= 80:
-        level = 4
-        label = '极高'
-        color = '#7f1d1d'
-    elif risk_index >= 60:
-        level = 3
-        label = '高'
-        color = '#dc2626'
-    elif risk_index >= 40:
-        level = 2
-        label = '中等'
-        color = '#f59e0b'
-    elif risk_index >= 20:
-        level = 1
-        label = '轻微'
-        color = '#84cc16'
-    else:
-        level = 0
-        label = '最小'
-        color = '#16a34a'
-    return level, label, color
 
 
 def _equity_summary(rankings):
@@ -210,7 +186,7 @@ def rank_communities(scores: list[dict], history: CommunityHistory) -> Community
         risk_index = pre_penalty_total * uncertainty_penalty
         risk_index = float(np.clip(risk_index, 0.0, 100.0))
 
-        heatrisk_level, heatrisk_label, heatrisk_color = _heatrisk_level_from_index(risk_index)
+        heatrisk_level, heatrisk_label, heatrisk_color = community_level_from_index(risk_index)
 
         impact_score = min(
             100.0,

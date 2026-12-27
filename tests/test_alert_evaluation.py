@@ -4,7 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.alert_evaluation import VisitBaselines, threshold_quantile
+from services.alert_evaluation import threshold_quantile
+from services.alert_reports import VisitBaselines
 from services.analysis_statistics import brier_score_from_pairs, corr_with_ci, roc_auc_from_pairs, rr_with_ci
 
 
@@ -16,7 +17,7 @@ def test_local_and_county_baselines_keep_missing_days_and_first_peak():
     local = samples.for_location('甲')
     assert local.positive_counts == [1, 1] and local.window_days == 3
     assert local.threshold(0.90, 3) is None
-    observed = local.observe(start, 2, 0.90, 2)
+    observed = local.observe(start, 2, local.threshold(0.90, 2))
     assert observed.outcome == 'hit' and observed.lead_hours == 0
     assert observed.peak_day == observed.first_hit_day == start
     assert [point['visits'] for point in observed.window_points] == [1, 0, 1]
@@ -56,3 +57,20 @@ def test_sparse_communities_store_only_observed_days_and_match_padded_quantiles(
         original = [0] * 999 + [sum(sample.daily.values())]
         for q in (0, 0.5, 0.90, 0.9995, 1):
             assert sample.threshold(q, 1) == percentile(original, q)
+
+
+@pytest.mark.parametrize('left,right,expected', [
+    ([], [], None), ([1], [1], None), ([1, 2], [1], None),
+    ([3, 3], [2, 4], None), ([1, 2, 3], [3, 2, 1], -1.0),
+    ([1, 2, 3], [1, 0, 1], 0.0),
+])
+def test_pearson_legacy_entry_points_share_the_calculation(left, right, expected):
+    from core import analytics, helpers
+    from services import analysis_statistics
+
+    assert analytics.pearson_corr is helpers.pearson_corr is analysis_statistics.pearson_corr
+    result = analytics.pearson_corr(left, right)
+    if expected is None:
+        assert result is None
+    else:
+        assert result == pytest.approx(expected)

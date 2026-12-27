@@ -2,11 +2,13 @@
 """通过真实登录态、CSRF 和表单验证游客体验的隔离边界。"""
 import itertools
 import json
+import re
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 import pytest
 import sqlalchemy as sa
+from flask import template_rendered
 from flask.testing import FlaskClient
 
 
@@ -143,6 +145,42 @@ def test_guest_pages_expose_real_forms_navigation_and_private_headers(experience
             assert fields['csrf_token']
             assert int(fields['version']) == state['version']
             assert fields['operation']
+
+
+def test_guest_checkin_renders_and_saves_the_ordered_options(experience_app):
+    client = _guest(experience_app)
+    path = '/experience/checkin'
+    member_id = _state(experience_app, client)['members'][0]['id']
+    options = (('drink_water', '补水'), ('rest', '休息'), ('contact', '联系家人'))
+    rendered = []
+
+    def capture(_sender, template, context, **_):
+        rendered.append(context['action_options'])
+
+    with template_rendered.connected_to(capture, experience_app):
+        body = client.get(path).get_data(as_text=True)
+    codes = [item['value'] for item in _Page(body).inputs if item.get('name') == 'actions']
+    assert codes == [code for code, _ in options]
+    for code, label in options:
+        assert f'<label for="checkin-action-{code}">{label}</label>' in body
+
+    # 缓存保留提交顺序，复核页面按选项的展示顺序列出记录。
+    chosen = list(reversed(codes))
+    _saved(_post(client, path, 'checkin', member_id=member_id, actions=chosen), path)
+    before = _state(experience_app, client)
+    assert before['checkins'][member_id]['actions'] == chosen
+    review = client.get(path).get_data(as_text=True).split('<ul class="guest-action-list">')[1].split('</ul>')[0]
+    assert re.findall(r'</i>\s*([^<]+)</li>', review) == [label for _, label in options]
+    for payload, message in [
+        ({'member_id': member_id}, '请至少选择一项有效的体验行动。'),
+        ({'actions': ['rest']}, '提交内容不完整或格式不正确，请检查后重试。'),
+        ({'member_id': member_id, 'actions': ['water']}, '请至少选择一项有效的体验行动。'),
+    ]:
+        response = _post(client, path, 'checkin', **payload)
+        assert response.status_code == 400 and message in response.get_data(as_text=True)
+        assert _state(experience_app, client) == before
+    # 跨请求共用的展示数据连同每个选项都不可变。
+    assert rendered == [options]
 
 
 def test_guest_profile_stays_server_side_and_another_guest_cannot_read_it(experience_app):
@@ -382,7 +420,7 @@ def test_expired_open_form_cannot_run_model_or_recreate_experience(experience_ap
     def must_not_run(*_args, **_kwargs):
         pytest.fail('过期游客的旧表单不得查询天气或执行模型')
 
-    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache', must_not_run)
+    monkeypatch.setattr('services.user.assessment_service.get_weather_with_cache', must_not_run)
     monkeypatch.setattr('blueprints.tools.get_weather_with_cache', must_not_run)
     monkeypatch.setattr('blueprints.tools.get_ml_service', must_not_run)
     monkeypatch.setattr('services.health_risk_service.HealthRiskService.assess_personal_weather_health_risk', must_not_run)
@@ -457,6 +495,36 @@ def test_new_guest_identity_does_not_reset_ip_mutation_budget(experience_app):
                  gender='未知', community='示例社区'), '/experience/profile')
 
 
+@pytest.mark.parametrize(('timestamp', 'score', 'display_time', 'display_score'), [
+    ('2026-01-02T09:30:00+00:00', 0, '2026-01-02 09:30', '0'),
+    ('SYNTHETIC_INVALID_TIME', 54.25, '--', '54.2'),
+    (None, '75.5', '--', '75.5'),
+    ([], 'SYNTHETIC_INVALID_SCORE', '--', '--'),
+    (False, True, '--', '--'),
+    (None, -1, '--', '--'), (None, 101, '--', '--'), (None, 100, '--', '100'),
+])
+def test_guest_assessment_displays_only_saved_values(
+        experience_app, caplog, timestamp, score, display_time, display_score):
+    from services.guest_experience import save_guest_assessment
+
+    client = _guest(experience_app)
+    with client.session_transaction() as session:
+        guest_id = session['_user_id']
+    with experience_app.app_context():
+        save_guest_assessment(guest_id, {
+            'assessment_date': timestamp, 'risk_score': score, 'risk_level': '已存等级',
+        })
+    before = _state(experience_app, client)
+    response = client.get('/health-assessment')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert '已存等级' in html and '刚刚' not in html
+    assert f'风险得分 {display_score}' in html
+    assert re.search(r'更新时间</div>\s*<div[^>]*>\s*' + re.escape(display_time) + r'\s*</div>', html)
+    assert 'SYNTHETIC_INVALID' not in caplog.text + html
+    assert _state(experience_app, client) == before
+
+
 def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
     experience_app, db_session, monkeypatch
 ):
@@ -489,10 +557,10 @@ def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
     def must_not_notify(*_args, **_kwargs):
         pytest.fail('游客健康评估不得创建真实提醒')
 
-    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache',
+    monkeypatch.setattr('services.user.assessment_service.get_weather_with_cache',
                         lambda _location: (dict(weather), False))
     monkeypatch.setattr('services.health_risk_service.HealthRiskService.assess_personal_weather_health_risk', assess)
-    monkeypatch.setattr('services.user.profile_service.create_notification', must_not_notify)
+    monkeypatch.setattr('services.user.assessment_service.create_notification', must_not_notify)
     csrf = _tokens(client, '/experience/profile', 'profile')['csrf_token']
     response = client.post('/health-assessment', data={
         'csrf_token': csrf, 'outdoor_exposure': 'low', 'symptom_level': 'none',
@@ -511,6 +579,8 @@ def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
     assert seen[0][2]['hydration'] == 'good'
     after = _state(experience_app, client)
     assert after['version'] == before['version'] + 1
+    assert set(after['assessment']) == {'assessment_date', 'risk_score', 'risk_level', 'recommendations', 'explain'}
+    assert json.loads(after['assessment']['explain'])['rule_version'] == 'guest-integration-only'
     assert after['assessment']['risk_score'] == 57
     assert after['assessment']['risk_level'] == '中风险'
     assert json.loads(after['assessment']['recommendations']) == ['合成评估建议仅用于测试']

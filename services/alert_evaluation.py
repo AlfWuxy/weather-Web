@@ -1,12 +1,14 @@
 """历史预警文字、实况窗口及命中统计的评估口径。"""
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
-from core.db_models import MedicalRecord
-from core.time_utils import date_to_utc_end, date_to_utc_start, utc_to_local_date
 from services.analysis_statistics import percentile
 
 
+OUTCOME_LABELS = {'hit': '命中', 'false_alarm': '空报', 'insufficient': '样本不足'}
+SEVERITY_LABELS = {'Extreme': '极高', 'Severe': '高', 'Moderate': '中', 'Minor': '低', 'Unknown': '未知'}
+CERTAINTY_LABELS = {'Observed': '已发生', 'Likely': '较可能', 'Possible': '可能', 'Unlikely': '较不可能', 'Unknown': '未知'}
+URGENCY_LABELS = {'Immediate': '立即', 'Expected': '预期', 'Future': '后续', 'Past': '已过', 'Unknown': '未知'}
 THRESHOLD_QUANTILES = (0.75, 0.80, 0.85, 0.90, 0.95)
 
 
@@ -52,9 +54,8 @@ class VisitBaseline:
             return None
         return percentile(self.positive_counts, quantile, leading_zeros=self.window_days - self.observed_days)
 
-    def observe(self, alert_day, follow_days, quantile, min_days):
-        threshold = self.threshold(quantile, min_days)
-        evaluable = alert_day is not None and threshold is not None and threshold > 0
+    def observe(self, alert_day, follow_days, threshold):
+        evaluable = _evaluable(alert_day, threshold)
         points = []
         peak_visits = 0
         peak_day = first_hit_day = None
@@ -78,44 +79,50 @@ class VisitBaseline:
         )
 
 
-class VisitBaselines:
-    """一次读取就诊窗口，为两种报表提供同一份本地与县域对照样本。"""
+@dataclass(frozen=True)
+class AlertCase:
+    """单条预警的本地评估日与基线。明细时间仍按原记录格式展示。"""
 
-    def __init__(self, records, start, end):
-        by_location: dict[str, dict[date, int]] = {}
-        county: dict[date, int] = {}
-        for record in records:
-            day = utc_to_local_date(record.visit_time)
-            if day is None:
-                continue
-            key = (record.community or '').strip() or '未知'
-            daily = by_location.setdefault(key, {})
-            daily[day] = daily.get(day, 0) + 1
-            county[day] = county.get(day, 0) + 1
-        window_days = max(0, (end - start).days + 1)
+    id: int
+    alert_date: datetime | None
+    day: date | None
+    location: str
+    alert_type: str | None
+    alert_level: str | None
+    description: str | None
+    baseline: VisitBaseline
+    affected_communities_count: int
+    disease_corr: dict
 
-        def baseline(key, label, counts, is_global=False):
-            values = sorted(count for day, count in counts.items() if start <= day <= end)
-            return VisitBaseline(key, label, is_global, counts, values, window_days)
-
-        self.locations = {key: baseline(key, key, counts) for key, counts in by_location.items()}
-        self.county = baseline('__GLOBAL__', '全局基线', county, True)
-
-    @classmethod
-    def load(cls, start_date, end_date, follow_days):
-        start = start_date - timedelta(days=follow_days)
-        end = end_date + timedelta(days=follow_days)
-        records = MedicalRecord.query.filter(
-            MedicalRecord.visit_time >= date_to_utc_start(start),
-            MedicalRecord.visit_time <= date_to_utc_end(end),
-        ).with_entities(MedicalRecord.community, MedicalRecord.visit_time).all()
-        return cls(records, start, end)
-
-    def for_location(self, label):
-        return self.locations.get(label, self.county)
-
-    def for_event(self, key):
-        return self.county if key == '__GLOBAL__' else self.locations.get(key)
+    def detail(self, observation: AlertObservation) -> dict:
+        severity, certainty, urgency = alert_cap_semantics(self.alert_level, self.alert_type, self.description)
+        return {
+            'id': self.id,
+            'alert_time_text': self.alert_date.strftime('%Y-%m-%d %H:%M') if self.alert_date else '--',
+            'alert_day': self.day,
+            'location': self.location,
+            'alert_type': self.alert_type or '--',
+            'alert_level': self.alert_level or '--',
+            'description': self.description or '--',
+            'threshold': observation.threshold,
+            'threshold_source': self.baseline.label,
+            'threshold_evaluable': observation.evaluable,
+            'peak_visits': observation.peak_visits,
+            'peak_day_text': observation.peak_day.strftime('%Y-%m-%d') if observation.peak_day else '--',
+            'first_hit_day_text': observation.first_hit_day.strftime('%Y-%m-%d') if observation.first_hit_day else '--',
+            'lead_hours': observation.lead_hours,
+            'observed_ratio': observation.observed_ratio,
+            'outcome': observation.outcome,
+            'outcome_label': OUTCOME_LABELS[observation.outcome],
+            'severity': severity,
+            'severity_label': SEVERITY_LABELS.get(severity, severity),
+            'certainty': certainty,
+            'certainty_label': CERTAINTY_LABELS.get(certainty, certainty),
+            'urgency': urgency,
+            'urgency_label': URGENCY_LABELS.get(urgency, urgency),
+            'using_global': self.baseline.is_global,
+            'window_points': observation.window_points,
+        }
 
 
 def alert_cap_semantics(alert_level, alert_type, description):
@@ -151,8 +158,6 @@ def alert_cap_semantics(alert_level, alert_type, description):
         urgency = 'Immediate'
     elif certainty in {'Observed', 'Likely'}:
         urgency = 'Expected'
-    elif severity == 'Unknown':
-        urgency = 'Future'
     else:
         urgency = 'Future'
 
@@ -244,9 +249,96 @@ def certainty_to_probability(certainty):
     return mapping.get(certainty, 0.50)
 
 
-def compute_date_overlap(start_a, end_a, start_b, end_b):
-    if not all([start_a, end_a, start_b, end_b]):
-        return None, None, False
-    overlap_start = max(start_a, start_b)
-    overlap_end = min(end_a, end_b)
-    return overlap_start, overlap_end, overlap_start <= overlap_end
+def _evaluable(day, threshold):
+    return day is not None and threshold is not None and threshold > 0
+
+
+class AlertEvaluation:
+    """同一报表各预警共用基线和阈值。所有中间结果只在本次计算内有效。"""
+
+    def __init__(self, report):
+        self.report = report
+        self._thresholds: dict[tuple[str, bool, float], float | None] = {}
+
+    def _threshold(self, baseline, quantile):
+        # 同一报表内窗口与最小天数固定。县域回退与同名的本地样本必须分开。
+        key = (baseline.key, baseline.is_global, quantile)
+        if key not in self._thresholds:
+            self._thresholds[key] = baseline.threshold(quantile, self.report.min_days)
+        return self._thresholds[key]
+
+    def observations(self):
+        for alert in self.report.alerts:
+            threshold = self._threshold(alert.baseline, self.report.threshold_q)
+            yield alert, alert.baseline.observe(alert.day, self.report.follow_days, threshold)
+
+    def hit_at(self, alert, peak_visits, quantile):
+        threshold = self._threshold(alert.baseline, quantile)
+        return peak_visits >= threshold if _evaluable(alert.day, threshold) else None
+
+    def evaluate_days(self, alert_days_by_key, quantile, *, include_events):
+        """同一基线同一天只计一次。无记录日计入完整窗口，但不会超过正阈值。"""
+        report = self.report
+        window_days = (report.end - report.start).days + 1
+        hit = false_alarm = miss = total = 0
+        events = []
+        for key, days in alert_days_by_key.items():
+            baseline = report.samples.for_event(key)
+            if baseline is None:
+                continue
+            threshold = self._threshold(baseline, quantile)
+            if threshold is None or threshold <= 0:
+                continue
+            warned = set()
+            for start in days:
+                for offset in range(report.follow_days + 1):
+                    day = start + timedelta(days=offset)
+                    if report.start <= day <= report.end:
+                        warned.add(day)
+            observed = {
+                day for day, visits in baseline.daily.items()
+                if report.start <= day <= report.end and visits >= threshold
+            }
+            matches = len(warned & observed)
+            hit += matches
+            miss += len(observed) - matches
+            false_alarm += len(warned) - matches
+            total += window_days
+            if include_events:
+                for day in sorted(observed):
+                    events.append({
+                        'date': day, 'date_text': day.strftime('%Y-%m-%d'),
+                        'location': baseline.label, 'visits': baseline.daily[day],
+                        'threshold': threshold, 'warned': day in warned,
+                    })
+        counts = {
+            'hit': hit, 'false_alarm': false_alarm, 'miss': miss,
+            'correct_negative': total - hit - false_alarm - miss, 'total': total,
+        }
+        return counts, events
+
+
+def daily_trend(report, rows, events, *, show_coverage):
+    """调用方分别传入历史筛选结果或可核验结果，空白日期补零。"""
+    labels = []
+    count = (report.end - report.start).days + 1
+    for offset in range(count):
+        labels.append((report.start + timedelta(days=offset)).strftime('%m-%d'))
+    alerts, hits = [0] * count, [0] * count
+    observed, warned = [0] * count, [0] * count
+    for row in rows:
+        if row['alert_day'] is not None:
+            index = (row['alert_day'] - report.start).days
+            if 0 <= index < count:
+                alerts[index] += 1
+                if row['outcome'] == 'hit':
+                    hits[index] += 1
+    for event in events:
+        index = (event['date'] - report.start).days
+        observed[index] += 1
+        if show_coverage and event['warned']:
+            warned[index] += 1
+    trend = {'labels': labels, 'alerts': alerts, 'hits': hits, 'events': observed}
+    if show_coverage:
+        trend['warned_events'] = warned
+    return trend

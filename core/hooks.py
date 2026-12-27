@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
 """Request/response hooks and template helpers."""
-import os
 import json
 import logging
+import os
 import secrets
 import time
 from datetime import datetime
+from pathlib import Path
+from stat import S_ISREG
 
-from flask import g, jsonify, request, url_for as flask_url_for
+from flask import g, jsonify, request
 from flask_login import current_user
+from jinja2.utils import LRUCache
 
 from core.metric_explanations import (
     get_metric_explanation_groups,
@@ -20,44 +23,50 @@ from core.weather import (
     get_user_location_value,
     normalize_location_name
 )
+from utils.file_digest import HAS_STAT_CHANGE_TIME as _HAS_STAT_CHANGE_TIME, file_revision, stream_sha256
+from utils.parsers import parse_display_json
 
 logger = logging.getLogger(__name__)
-
-MAX_JSON_BYTES = 10 * 1024
-MAX_JSON_DEPTH = 5
-
-
-def _redact_sensitive_path(path):
-    """结构化日志不得记录行动链接或点击追踪 token。"""
-    path = str(path or '')
-    for prefix in ('/e/', '/t/'):
-        if not path.startswith(prefix):
-            continue
-        remainder = path[len(prefix):]
-        suffix = ''
-        if '/' in remainder:
-            _, tail = remainder.split('/', 1)
-            suffix = f'/{tail}'
-        return f'{prefix}<token>{suffix}'
-    return path
-
-
-def _exceeds_json_depth(value, max_depth, current_depth=1):
-    if current_depth > max_depth:
-        return True
-    if isinstance(value, dict):
-        for item in value.values():
-            if _exceeds_json_depth(item, max_depth, current_depth + 1):
-                return True
-    elif isinstance(value, list):
-        for item in value:
-            if _exceeds_json_depth(item, max_depth, current_depth + 1):
-                return True
-    return False
 
 
 def _valid_key_length(value):
     return isinstance(value, str) and 20 <= len(value) <= 100
+
+
+def _static_asset_version(root, filename, versions):
+    relative = Path(filename)
+    if relative.anchor or not relative.name or '..' in relative.parts:
+        return None
+    # 静态目录由部署维护；请求只能为其中未经符号链接跳转的文件生成版本。
+    base = Path(root)
+    candidate = base / relative
+    path = candidate.resolve(strict=True)
+    if path != candidate:
+        # 部署根本身可以是发布链接；一般的绝对目录只需解析一次。
+        base = base.resolve(strict=True)
+        candidate = base / relative
+    if path != candidate or not path.is_relative_to(base):
+        return None
+    info = path.stat()
+    if not S_ISREG(info.st_mode):
+        return None
+    if path.suffix.lower() not in ('.css', '.js'):
+        return int(info.st_mtime)
+
+    revision = file_revision(info)
+    cached = versions.get(revision) if _HAS_STAT_CHANGE_TIME else None
+    if cached is not None:
+        return cached
+    with path.open('rb') as asset:
+        if file_revision(os.fstat(asset.fileno())) != revision:
+            return None
+        version = stream_sha256(asset)[:12]
+        # 校验读取期间的版本，避免缓存发布时写到一半的文件。
+        if file_revision(os.fstat(asset.fileno())) != revision:
+            return None
+    if _HAS_STAT_CHANGE_TIME:
+        versions[revision] = version
+    return version
 
 
 def register_hooks(app):
@@ -114,12 +123,15 @@ def register_hooks(app):
             if current_user.is_authenticated:
                 user_id = getattr(current_user, 'id', None)
                 user_role = getattr(current_user, 'role', None)
+            # 只记录服务声明的路由模板，追踪链接沿用历史日志标签。
+            rule = request.url_rule
+            log_path = rule.rule.replace('<delivery_token>', '<token>') if rule is not None else '<unmatched>'
             log_payload = {
                 'request_id': getattr(g, 'request_id', None),
                 'user_id': user_id,
                 'user_role': user_role,
                 'method': request.method,
-                'path': _redact_sensitive_path(request.path),
+                'path': log_path,
                 'endpoint': request.endpoint,
                 'status': response.status_code,
                 'duration_ms': duration_ms,
@@ -134,44 +146,25 @@ def register_hooks(app):
 
     @app.template_filter('from_json')
     def from_json_filter(value):
-        """将JSON字符串转换为Python对象"""
-        if not value:
-            return []
-        raw = value if isinstance(value, (str, bytes, bytearray)) else str(value)
-        raw_bytes = raw.encode('utf-8') if isinstance(raw, str) else raw
-        if len(raw_bytes) > MAX_JSON_BYTES:
-            logger.warning("JSON payload too large: %s bytes", len(raw_bytes))
-            return []
+        return parse_display_json(value, logger=logger)
+
+    static_versions = LRUCache(256)
+
+    @app.url_defaults
+    def add_static_version(endpoint, values):
+        """让 Python 与模板生成的站内静态链接共用同一版本。"""
+        if endpoint != 'static' or 'v' in values or not app.static_folder:
+            return
+        filename = values.get('filename')
+        if not isinstance(filename, (str, os.PathLike)):
+            return
         try:
-            parsed = json.loads(raw)
-        except (json.JSONDecodeError, TypeError, ValueError) as exc:
-            logger.warning("JSON parse failed: %s, value: %s", exc, str(value)[:100])
-            return []
-        if _exceeds_json_depth(parsed, MAX_JSON_DEPTH):
-            logger.warning("JSON depth exceeds %s", MAX_JSON_DEPTH)
-            return []
-        return parsed
-
-    def _versioned_static_url_for(endpoint, **values):
-        """Append a cache-busting `v=` parameter for static assets.
-
-        This allows us to set longer cache headers on /static without risking
-        stale assets after deployments.
-        """
-        if endpoint == 'static':
-            filename = values.get('filename')
-            if filename:
-                try:
-                    file_path = os.path.join(app.static_folder, filename)
-                    values['v'] = int(os.stat(file_path).st_mtime)
-                except OSError:
-                    # If file missing (e.g. optional assets), fall back to plain url_for.
-                    pass
-        return flask_url_for(endpoint, **values)
-
-    @app.context_processor
-    def override_url_for():
-        return dict(url_for=_versioned_static_url_for)
+            version = _static_asset_version(app.static_folder, filename, static_versions)
+        except (OSError, ValueError, RuntimeError):
+            # 可选资源缺失或无法读取时保留 Flask 生成的原链接。
+            return
+        if version is not None:
+            values['v'] = version
 
     @app.context_processor
     def inject_now():
