@@ -88,7 +88,7 @@
         <div class="yl-lifestyle-copy">
             <h1 data-words>把天气预警变成今天能做的事。</h1>
             <p class="hero-lead">
-                看都昌县今天有多热，想想家人出门和在家时要注意什么。寒冷健康评估仍在研究中。
+                先看都昌县今天的天气和官方预警，再提醒家人出门要注意什么。
             </p>
 
             {% if not current_user.is_authenticated %}
@@ -103,11 +103,11 @@
                 </div>
             {% endif %}
 
-            <div class="yl-home-proof">
-                <div><strong>少操作</strong><span>大字版看天气</span></div>
-                <div><strong>看得懂</strong><span>家属可以复制提醒的话</span></div>
-                <div><strong>有依据</strong><span>天气、风险、行动分开呈现</span></div>
-            </div>
+            <nav class="yl-home-proof" aria-label="常用入口">
+                <a href="{{ url_for('user.elder_dashboard') }}"><strong>大字版</strong><span>看天气</span></a>
+                <a href="{{ url_for('public.role_entry') }}#care-entry"><strong>给家人</strong><span>复制提醒的话</span></a>
+                <a href="{{ url_for('public.public_risk') }}#officialTitle"><strong>出门前</strong><span>查官方预警</span></a>
+            </nav>
         </div>
 
         <figure class="yl-lifestyle-media yl-parallax-media">
@@ -122,7 +122,7 @@
     </section>
 
     <p class="yl-home-boundary text-muted small mb-4">
-        {% include 'partials/prototype_notice.html' %}
+        {% include 'partials/prototype_notice.html' %} 寒冷健康评估仍在研究中。
         <a href="{{ url_for('public.status') }}">查看使用说明</a>
     </p>
 

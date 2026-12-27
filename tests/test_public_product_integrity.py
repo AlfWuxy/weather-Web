@@ -67,6 +67,10 @@ def test_home_claims_only_heat_and_keeps_guest_care_path(client, db_session):
     body=client.get('/').get_data(as_text=True)
     assert '寒潮、气压变化' not in body
     assert '寒冷健康评估仍在研究中' in body
+    assert 'href="/risk#officialTitle"' in body
+    risk = client.get('/risk').get_data(as_text=True)
+    assert 'id="officialTitle"' in risk and '出门前先看官方预警' in risk
+    assert '高温风险低，' not in risk
     assert '免登录查看今日天气' in body
     assert '/guest' in body
 

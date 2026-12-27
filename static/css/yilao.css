@@ -1625,6 +1625,18 @@ body.home-page main.page-shell {
     padding-top: 24px;
     border-top: 1px solid #E7EAEE;
 }
+.yl-home-proof a {
+    min-height: 44px;
+    text-decoration: none;
+}
+.yl-home-proof a strong {
+    color: var(--yl-orange-600);
+    text-decoration: underline;
+    text-underline-offset: .22em;
+}
+.yl-home-proof a span { color: var(--yl-ink-soft); }
+.yl-home-boundary a { display: inline-block; }
+#care-entry, #officialTitle { scroll-margin-top: 6rem; }
 .yl-home-proof strong {
     display: block;
     color: #1E252D;
