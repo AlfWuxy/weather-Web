@@ -333,7 +333,7 @@ async function legacyHeatExposure(page) {
     }
 }
 
-function workbenchSample(geojson) {
+function workbenchSample(geojson, geometryBytes) {
     const levels = ['#ced', '#fe9', '#fb7', '#d66', '#823'].map((color, level) => ({
         level, label: '合成等级' + level, color,
     }));
@@ -341,6 +341,8 @@ function workbenchSample(geojson) {
         metadata: {
             daily: { hazard_levels: levels }, score_method: { levels }, stability: { stable_span_pct: 20 },
             generated_at_utc: '2000-06-03', schema_version: 'qa', counts: { scored_cells: 1, water_masked_cells: 0 },
+            input_fingerprints: [{ logical_name: 'duchang_heat_exposure_cells.geojson',
+                sha256: createHash('sha256').update(geometryBytes).digest('hex') }],
             sources: [],
         },
         cells: {
@@ -357,10 +359,11 @@ function workbenchSample(geojson) {
 
 async function heatRiskWorkbench(page) {
     const geojson = heatExposureSample();
+    const geometryBytes = JSON.stringify(geojson);
     const notice = '本轮合成数据未提供预报';
     const fixtures = new Map([
-        ['/static/data/gis/duchang_heat_exposure_cells.geojson', { json: geojson }],
-        ['/static/data/gis/duchang_heat_risk_workbench.json', { json: workbenchSample(geojson) }],
+        ['/static/data/gis/duchang_heat_exposure_cells.geojson', { contentType: 'application/geo+json', body: geometryBytes }],
+        ['/static/data/gis/duchang_heat_risk_workbench.json', { json: workbenchSample(geojson, geometryBytes) }],
         ['/heat-exposure-gis/daily.json', { json: { forecast_status: 'unavailable', forecast_notice: notice, days: [] } }],
         // 走真实的地图组件缺席分支，避免初始化默认矢量底图时发起外部瓦片请求。
         ['/static/vendor/leaflet/dist/leaflet.js', { contentType: 'application/javascript', body: '' }],

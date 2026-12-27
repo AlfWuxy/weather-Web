@@ -3,13 +3,18 @@
 // 在最小 DOM 中执行真实工作台脚本，检验用户能看到的风险状态而非源码片段。
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const {createHash} = require('node:crypto');
 const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 
 const root = path.resolve(__dirname, '..');
 const script = fs.readFileSync(path.join(root, 'static/js/heat-risk-workbench.js'), 'utf8');
-const geojson = JSON.parse(fs.readFileSync(path.join(root, 'static/data/gis/duchang_heat_exposure_cells.geojson'), 'utf8'));
+const geometryName = 'duchang_heat_exposure_cells.geojson';
+const geometryUrl = '/static/data/gis/' + geometryName + '?v=123';
+const geometryBytes = fs.readFileSync(path.join(root, 'static/data/gis/duchang_heat_exposure_cells.geojson'));
+const geojson = JSON.parse(geometryBytes);
+const geometryDigest = createHash('sha256').update(geometryBytes).digest();
 const workbench = JSON.parse(fs.readFileSync(path.join(root, 'static/data/gis/duchang_heat_risk_workbench.json'), 'utf8'));
 const unknown = '风险暂不可判定';
 
@@ -60,6 +65,14 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 const dailyLevels = [[0, 0, 0, 0, 0], [1, 1, 1, 2, 2], [1, 1, 2, 3, 3], [2, 2, 3, 4, 4], [3, 3, 4, 4, 4]];
 
 async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = geojson, scores = workbench, expectFailure = false} = {}) {
+    const digest = grid === geojson ? geometryDigest : createHash('sha256').update(JSON.stringify(grid)).digest();
+    if (grid !== geojson) {
+        // 合成格网可能刚改过坐标或行序，按送给页面的最终内容生成匹配清单。
+        const inputs = [{logical_name: geometryName, sha256: digest.toString('hex')}];
+        scores = {...scores, metadata: {...scores.metadata, input_fingerprints: inputs}};
+    }
+    const expectedIntegrity = 'sha256-' + digest.toString('base64');
+    let requestedIntegrity;
     const elements = new Map();
     const getElement = (id) => {
         if (!elements.has(id)) elements.set(id, new Element());
@@ -70,7 +83,7 @@ async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = g
         button.dataset.layer = layer;
         return button;
     });
-    getElement('heatRiskWorkbench').dataset = {geojsonUrl: 'geojson', workbenchUrl: 'workbench', dailyUrl: 'daily', dailyLevels: matrix};
+    getElement('heatRiskWorkbench').dataset = {geojsonUrl: geometryUrl, workbenchUrl: 'workbench', dailyUrl: 'daily', dailyLevels: matrix};
     const document = {
         getElementById: getElement,
         createElement: (tag) => new Element(tag),
@@ -96,16 +109,22 @@ async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = g
         print() { listeners.beforeprint?.(); }
     };
     const context = vm.createContext({
-        document, window, URL, URLSearchParams, Intl, Date: TestDate,
+        document, window, URL, URLSearchParams, Intl, btoa, Request, Date: TestDate,
         console: {error: (...args) => errors.push(args)},
-        fetch: (url) => {
-            if (url === 'geojson') return Promise.resolve({ok: true, json: async () => grid});
+        fetch: (url, options) => {
+            if (url === geometryUrl) {
+                requestedIntegrity = options?.integrity;
+                if (requestedIntegrity && requestedIntegrity !== expectedIntegrity) {
+                    return Promise.reject(new TypeError('合成底图指纹不符'));
+                }
+                return Promise.resolve({ok: true, json: async () => grid});
+            }
             if (url === 'workbench') return Promise.resolve({ok: true, json: async () => scores});
             return new Promise((resolve, reject) => requests.push({resolve, reject}));
         }
     });
     // 仅测试运行时暴露闭包；业务文件不添加测试开关，也不重写风险算法。
-    const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, renderVillages, fillFor, tooltipFor, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    Promise.all([');
+    const exposed = script.replace('    const initialParams =', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, renderVillages, fillFor, tooltipFor, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    const initialParams =');
     vm.runInContext(exposed, context, {filename: 'heat-risk-workbench.js'});
     await flush();
     if (expectFailure) {
@@ -124,6 +143,7 @@ async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = g
         return;
     }
     assert.deepEqual(errors, [], '脚本初始化不应异常');
+    assert.equal(requestedIntegrity, expectedIntegrity);
     assert.equal(requests.length, 1, '应完成静态数据初始化并请求逐日预报');
     const api = context.hrw;
     api.state.selected = api.state.cells.findIndex((cell) => cell.scored);
@@ -327,6 +347,15 @@ test('缺失、缺行、错列和越界矩阵均停止呈现风险', async () =>
         JSON.stringify([[0], ...dailyLevels.slice(1)]), JSON.stringify(dailyLevels).replace('0', '5'),
         JSON.stringify(dailyLevels).replace('0', '"0"')]) {
         await page('', {matrix, expectFailure: true});
+    }
+});
+
+test('底图来源缺失、多义、格式错误或不同版时不发布网格和巡访清单', async () => {
+    const entry = {logical_name: geometryName, sha256: geometryDigest.toString('hex')};
+    for (const inputs of [undefined, {}, [], [entry, entry], [{...entry, logical_name: 'other.geojson'}],
+        [{...entry, sha256: 'g'.repeat(64)}], [{...entry, sha256: 'a'.repeat(63)}], [{...entry, sha256: '0'.repeat(64)}]]) {
+        const scores = {...workbench, metadata: {...workbench.metadata, input_fingerprints: inputs}};
+        await page('', {scores, expectFailure: true});
     }
 });
 

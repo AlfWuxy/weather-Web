@@ -318,6 +318,28 @@
     // ------------------------------------------------------------------
     // 数据
     // ------------------------------------------------------------------
+    async function loadGrid() {
+        const scores = await fetch(app.dataset.workbenchUrl, {headers: {Accept: 'application/json'}});
+        if (!scores.ok) throw new Error('评分数据不可用');
+        const workbench = await scores.json();
+
+        // 先读本批评分的输入清单。浏览器在解析前核验实际收到的底图字节。
+        const inputs = workbench?.metadata?.input_fingerprints;
+        const url = app.dataset.geojsonUrl;
+        const name = new URL(url, window.location.href).pathname.split('/').pop();
+        const matches = Array.isArray(inputs) ? inputs.filter(row => row?.logical_name === name) : [];
+        const hex = matches[0]?.sha256;
+        if (matches.length !== 1 || typeof hex !== 'string' || !/^[0-9a-f]{64}$/.test(hex)
+                || !('integrity' in Request.prototype)) {
+            throw new Error('无法核验底图来源');
+        }
+        const bytes = hex.match(/../g).map(pair => Number.parseInt(pair, 16));
+        const integrity = 'sha256-' + btoa(String.fromCharCode(...bytes));
+        const geometry = await fetch(url, {integrity, headers: {Accept: 'application/geo+json, application/json'}});
+        if (!geometry.ok) throw new Error('底图不可用');
+        prepareData(await geometry.json(), workbench);
+    }
+
     function prepareData(geojson, workbench) {
         if (!geojson || geojson.type !== 'FeatureCollection' || !Array.isArray(geojson.features)) {
             throw new Error('网格 GeoJSON 无效');
@@ -1861,17 +1883,7 @@
     window.addEventListener('beforeprint', preparePrintSheet);
     ui.print.addEventListener('click', () => window.print());
 
-    Promise.all([
-        fetch(app.dataset.geojsonUrl, {headers: {Accept: 'application/geo+json, application/json'}}).then((r) => {
-            if (!r.ok) throw new Error(`GeoJSON HTTP ${r.status}`);
-            return r.json();
-        }),
-        fetch(app.dataset.workbenchUrl, {headers: {Accept: 'application/json'}}).then((r) => {
-            if (!r.ok) throw new Error(`Workbench HTTP ${r.status}`);
-            return r.json();
-        })
-    ]).then(([geojson, workbench]) => {
-        prepareData(geojson, workbench);
+    loadGrid().then(() => {
         const requestedCell = params.get('cell') || app.dataset.defaultCell;
         state.selected = state.cellById.has(requestedCell) ? state.cellById.get(requestedCell) : 0;
         bindEvents();
