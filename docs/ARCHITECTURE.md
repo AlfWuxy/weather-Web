@@ -24,9 +24,13 @@ flowchart LR
     Jobs[CLI / pipelines] --> Weather & DB
     APIWeb & API --> Usage[core.usage 客户端事件] --> DB
     Factory & Maintenance[备份 / 管理员维护] --> Paths[core.database_paths 文件定位]
-    Jobs --> Dispatch[预警与推送去重] --> Delivery[WxPusher]
+    Push --> Dispatch[预警与推送去重] --> Delivery[WxPusher]
     Risk --> Assets[版本化模型 / GIS 静态数据]
     Risk --> Ranking[社区排名] --> History[历史负担与热点]
+    Views --> Reports[预警筛选与本地日投影] --> DB
+    Reports --> Samples[就诊样本与单条预警]
+    Views --> Accuracy[准确率与校准] --> Evaluation[按基线核验] --> Samples
+    Accuracy --> Statistics
     Views --> Exposure[热图与滞后分析] --> Statistics[统计函数]
 ```
 
@@ -70,7 +74,7 @@ flowchart LR
 | 社区地图与个人风险 | `community_risk_inputs.py` 定义疾病筛选和窗口边界，`community_risk_service.py` 生成档案和风险图，`community_risk_cache.py` 管结果复用 | HTTP 和预热使用相同的计算输入与键。单社区读取命中时走名称索引。个人评估保留社区实测字段及缺失标记 |
 | 暴露热图和滞后分析 | `analysis_exposure.py` 处理鉴权、筛选、数据库读取与页面字段。`services/exposure_analysis.py:ExposureSeries` 用同一份日期序列计算 `heatmap` 和 `lag`，`assess_signal` 负责证据及行动分档 | 就诊时间以 UTC 存储，默认截止日和计数均按应用本地日。显式日期单独处理。用 `tests/test_exposure_analysis.py` 检查各自的缺测分母、观察期与回看期 |
 | 公开指标说明 | `core/metric_explanations.py` 维护公式说明、局限和当前仓内来源。多个路径用英文分号和一个空格分隔，历史研究与当前加载的模型分开描述 | `tests/test_metric_transparency.py` 验证索引、锚点及每项来源文件。公式和分档的语义仍应对照实现及业务测试复核 |
-| 研究窗口、百分位和预警核验 | `utils/statistics.py` 提供 Pearson 相关，`services/analysis_statistics.py` 提供研究统计，`services/alert_evaluation.py` 的 `VisitBaselines` 定义有效天数、无就诊日和命中口径 | `blueprints/analysis.py` 集中注册 URL，暴露分析、预警核验、报表视图分别归 `analysis_exposure.py`、`analysis_alerts.py`、`analysis_reports.py` |
+| 研究窗口、百分位和预警核验 | `utils/statistics.py` 提供 Pearson 相关，`services/analysis_statistics.py` 提供研究统计，`services/alert_reports.py` 的 `VisitBaselines` 从 UTC 就诊记录生成本地日样本。`alert_evaluation.py` 定义有效天数、无就诊日和命中口径。`alert_accuracy.py` 汇总分组、校准和敏感性 | `blueprints/analysis.py` 集中注册 URL，暴露分析、预警核验、报表视图分别归 `analysis_exposure.py`、`analysis_alerts.py`、`analysis_reports.py` |
 | 训练与推理特征 | `services/model_features.py` 和 `utils/parsers.py` 管已共享的季节、年龄与类别转换。`models/feature_config.json` 给出随产物发布的特征顺序 | 五种训练配方与在线推理保留各自的输入缺失策略。年龄五段与优化模型六段的分界分别有测试 |
 | 管理页面访问 | `core/auth.py:admin_page_required` 统一匿名跳转与非管理员拒绝。患者数据范围由 `core/community_access.py` 判断 | 管理和分析页面共用页面权限，个人年度报告和小程序 Bearer 端点沿各自契约鉴权 |
 | 浏览器交互和设计 | `templates/base.html` 决定样式加载顺序，`templates/partials/heat_adjust.html`、`static/js/heat-adjust.js` 与 `static/js/clipboard.js` 分别拥有阈值和复制交互 | 全局变量按 CSS 最终级联值维护。老人模式、页面覆盖、浏览器授权失败和埋点分别有各自语义 |
@@ -87,10 +91,10 @@ flowchart LR
 | 个人和社区预测 | `blueprints/api/prediction.py` 的 `_ml_weather_inputs` 组装两个端点的气象字段 | `ml_predict` 处理本人和游客资料优先级，`ml_predict_community` 先核对社区。保留模型的既有字段名与日照秒单位 | `test_prediction_inputs.py` |
 | 天气驱动的提醒 | `core.health_profiles` 管理四个阈值的读写、比较顺序及原因。家庭页与仪表板仅传本次已验证观测 | 用药端仍检查启用状态和慢病条件。当天历史行可用于原有预警重建，不能替代当前缺测指标 | `test_health_triggers.py`、`test_dashboard_weather_reminders.py` |
 | 长者列表和预警 | `mp_api.elders_list` 在当前页按标签解析、按地点取数。页面只接受最新请求结果，状态随页面卸载失效 | 列表需要当日极值，预警页仍能独立显示官方预警。0 是观测值，缺测时不生成可复制的天气提醒 | `test_mp_elder_detail_paging.py`、`test_miniprogram_weather.js` |
-| 照护记录和展示 | 照护行动和升级共用 `caregiver_service._get_or_create_daily_status`。外层操作提交事务。四个模板向 `static/js/care-charts.js` 传页面自己的数据 | 首次登记取得当日风险与社区快照。公开行动可补缺，定时任务可以显式覆盖。趋势与社区覆盖分别使用双轴和堆叠图 | `test_caregiver_daily.py`、`test_care_chart_pages.py`、`test_care_charts.js` |
+| 照护记录和展示 | 照护、升级和公开行动共用 `care_activity.get_or_create_daily_status`。外层操作提交事务。四个模板向 `static/js/care-charts.js` 传页面自己的数据 | 首次登记取得当日风险与社区快照。公开行动可补缺，定时任务可以显式覆盖。趋势与社区覆盖分别使用双轴和堆叠图 | `test_caregiver_daily.py`、`test_public_token_flow.py`、`test_care_chart_pages.py`、`test_care_charts.js` |
 | 数据库维护 | `core.database_paths` 解释 URI 和默认文件，`scripts/sqlite_path.py` 处理维护命令允许的单行环境配置 | 裸文件名归实例目录，带目录的相对路径归项目根。未配置时沿用应用的 storage 优先规则。显式指定的非文件库不得回落。备份的 `--if-present` 只豁免文件缺失 | `test_sqlite_path_resolution.py`、`test_deployment_security.py` |
 | 实况、预热和日归档 | `current_observation` 拒绝模拟或未知来源，允许有实测气温的和风和 Open-Meteo。`WeatherCacheEntry` 管键、时效和条件写入 | 显式演示绕开生产缓存。热行动、官方预警和健康提示单独校验业务条件。计划任务按自己的事务提交 | `test_weather_cache_storage.py`、`test_daily_observation_contract.py` |
-| 预警分析和筛选 | `alert_evaluation.load_alert_date_coverage` 分别聚合 UTC 端点，`resolve_alert_report_window` 处理日期选择。五页共用 `partials/analysis_filters.html` | 历史、准确率页面的自动与手动跨度分别为 60/30、90/90 天。重叠范围按本地日期判断。各页面保留专属参数 | `test_alert_date_coverage.py`、`test_analysis_filter_forms.py` |
+| 预警分析和筛选 | `alert_reports.load_alert_date_coverage` 分别聚合 UTC 端点，`resolve_alert_report_window` 处理日期选择。五页共用 `partials/analysis_filters.html` | 历史、准确率页面的自动与手动跨度分别为 60/30、90/90 天。重叠范围按本地日期判断。各页面保留专属参数 | `test_alert_date_coverage.py`、`test_analysis_filter_forms.py` |
 | 公开确认和复盘 | `care_guidance.action_plan` 定义行动，`public_actions.DEBRIEF_QUESTIONS` 定义三道题的选项。短码与令牌入口先核验绑定 | 零勾选仍可报平安。提交时允许原清单所属档位。只验证选项同属一份清单，未保存显示时的快照。复盘的自愿关联仅约束复盘行 | `test_public_action_codes.py`、`test_public_token_flow.py` |
 | 家庭和配对登记 | `blueprints/health.py` 处理两处成员新建。`services/user/caregiver_service.py` 处理两处网页配对提交 | 各入口保留错误提示、返回目标和成功后的一次性链接。小程序使用独立的鉴权和 JSON 契约 | `test_family_member_creation.py`、`test_pair_creation_contract.py` |
 | 任务和发布 | 预警派发、天气缓存和天气同步在执行时创建应用。天气组合命令共享一次工厂调用。导入病历只负责病历和社区 | 检出目录默认运行常规离线检查。发布包不包含 Git 元数据和环境示例，部署额外排除 `source_checkout` 标记的两项 | `test_pipeline_entrypoints.py`、`test_import_weather_preservation.py`、`test_deploy_script.py` |
@@ -181,8 +185,18 @@ flowchart LR
 | 配对服务按页面顺序签发行动链接 | `services/pairing.py:build_pair_action_links` 按当前照护人及本页编号批读，返回链接字典。复用以批读时的归属和有效记录为准，补发前再查归属及最新记录。单条入口供已验权的详情、横幅和转述使用。公开访问另验有效性。读后撤销可能使本页链接过期，刷新时重新选择 |
 | 推送接收码和开关同一次写入 | `User.set_push_preferences` 由网页和小程序调用。最后一次成功提交决定两列。网页分开保存基本资料和推送，新表单携带 `profile_owner_id`，标记与当前账号不匹配时拒绝保存。无标记旧客户端仍按当前登录账号接受显式推送字段。页面归属校验只作一致性检查，身份和权限仍以服务端为准 |
 | 地点解析与投递分两次查权限 | `services/push/dispatch.py` 先取活跃编号，轮到每条时按主键查当前配对。成员须属当前照护人、开启提醒且允许家庭可见。纯地点配对另行保留。临发时按同一用户和地点复核候选及账户开关，取当前接收码。增加逐条读取是为避免等待前一个地点时继续使用旧授权，无法收回已发起的外部请求 |
-| 有限的日志字段 | `core/hooks.py` 按已匹配的 Flask 模板记路径，无匹配时记 `<unmatched>`。问答保留 HTTP 状态和耗时，社区、通知、健康指标和后台日期等失败只记录操作和异常类型。不要把异常对象、原始路径和供应商响应头传入这些日志 |
+| 有限的日志字段 | `core/hooks.py` 的应用请求日志按已匹配的 Flask 路由模板记路径，无匹配时记 `<unmatched>`。反向代理与服务器访问日志需单独核验。问答收到上游响应时保留 HTTP 状态和耗时，连接失败仅记录异常类型。社区、通知、健康指标和后台日期等失败只记录操作和异常类型。不要把异常对象、原始路径和供应商响应头传入这些日志 |
 | 连接归创建方，测试依运行环境分开 | `migrations/env.py` 仅在独立建应用的分支退出上下文后释放自建池，外部传入的连接和事务由调用方关闭。Windows 启动器依赖就绪后调用 `init-db --if-new`，仅为新建的本地 SQLite 建表。已存在的非空库跳过这步，零字节文件中止。应用仍按原配置初始化管理员。源码专属检查由默认 CI 执行，发布目录排除 `source_checkout` |
+
+### 从页面移出的业务规则
+
+| 决策 | 改动约束和理由 |
+| --- | --- |
+| 预警查询、核验和准确率分开 | 改筛选或 UTC 投影去 `alert_reports`，改连续观察窗口、命中规则或 CAP 概率映射去 `alert_evaluation`，改分组和可靠性分箱去 `alert_accuracy`。Brier 和 ROC AUC 公式归 `analysis_statistics`。计算层不依赖 Flask、数据库或页面。把阈值存在一次报表的 `AlertEvaluation` 中，按地点、是否县域样本、分位区分。即使本地社区恰好名为 `__GLOBAL__`，两类阈值也分别缓存。逐日归组仍沿用历史字符串键 |
+| 单条与逐日核验保留各自分母 | 同日多条预警逐条计数，重叠随访在同一基线下逐日去重。最少有效天数只数有记录日。达标后按完整窗口计算分位数，无记录日计零。日期轴与已被预警覆盖的事件数由 `daily_trend` 提供，两个模板共用 `static/js/alert-trend.js` |
+| 配对每日登记由业务操作决定提交 | `care_activity.find_daily_status` 只查询。首次写入记录配对当时的社区。照护入口按需读取天气，公开行动可以用已有风险补空。已有状态的社区不随转出日后的配对改写。作业重算与页面登记的写入条件不同 |
+| 首页和家庭列表共用有序的成员与可空画像 | `services/family_members.py` 用账号约束左连接，无画像成员仍在列表。按创建时间倒序，同刻按成员 ID 升序，防止新增索引改变首页各指标首次找到的值。首页与列表各自决定如何展示缺项 |
+| 即时自评只维护一份题目 | `core/health_assessment.py` 定义顺序、表单名、允许码、默认值、分数和权重。`profile_service` 只读这组表单字段，`health_risk_service` 规范化后评分。页面的已答数只取实际选中项，跳过题目沿用既有评分默认值。新增选项须同时通过真实表单提交与分数回归 |
 
 ### 重建工程地图
 
