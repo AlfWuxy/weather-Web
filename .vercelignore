@@ -1,0 +1,2 @@
+# 这里的 pyproject.toml 只设置 Ruff 和 mypy，部署依赖统一读取 requirements.txt。
+/pyproject.toml
