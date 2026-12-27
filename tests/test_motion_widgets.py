@@ -399,10 +399,10 @@ def test_cooling_page_hides_thermometer_for_mock_weather(client, db_session, mon
 
 
 def test_apple_polish_uses_accessible_action_and_muted_colors(client):
-    response = client.get('/static/css/apple-polish.css')
+    with client.get('/static/css/apple-polish.css') as response:
+        assert response.status_code == 200
+        css = response.get_data(as_text=True)
 
-    assert response.status_code == 200
-    css = response.get_data(as_text=True)
     assert '--yl-orange-action: #F68B33;' in css
     assert '--yl-orange-action-hover: #F67932;' in css
     assert '--yl-orange-ink: #A74407;' in css
@@ -476,9 +476,9 @@ def test_global_styles_define_each_root_property_once(client):
 
     seen = {}
     for name in ('style', 'yilao', 'apple-polish'):
-        response = client.get(f'/static/css/{name}.css')
-        assert response.status_code == 200
-        css = re.sub(r'/\*.*?\*/', '', response.get_data(as_text=True), flags=re.S)
+        with client.get(f'/static/css/{name}.css') as response:
+            assert response.status_code == 200
+            css = re.sub(r'/\*.*?\*/', '', response.get_data(as_text=True), flags=re.S)
         for block in re.findall(r'^:root\s*\{([^}]+)\}', css, re.M):
             for prop in re.findall(r'(--[\w-]+)\s*:', block):
                 assert prop not in seen, (prop, seen.get(prop), name)

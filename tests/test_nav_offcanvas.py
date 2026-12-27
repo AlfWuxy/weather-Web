@@ -44,12 +44,16 @@ def test_base_loads_light_motion_assets(client):
     assert '/static/js/yilao-motion.js' in body
     assert '/static/js/yilao-data-fx.js' in body
     assert '/static/js/yilao-data-fx-extra.js' in body
-    assert client.get('/static/css/yilao-motion.css').status_code == 200
-    assert client.get('/static/css/yilao-data-fx.css').status_code == 200
-    assert client.get('/static/css/yilao-data-fx-extra.css').status_code == 200
-    assert client.get('/static/js/yilao-motion.js').status_code == 200
-    assert client.get('/static/js/yilao-data-fx.js').status_code == 200
-    assert client.get('/static/js/yilao-data-fx-extra.js').status_code == 200
+    for path in (
+        '/static/css/yilao-motion.css',
+        '/static/css/yilao-data-fx.css',
+        '/static/css/yilao-data-fx-extra.css',
+        '/static/js/yilao-motion.js',
+        '/static/js/yilao-data-fx.js',
+        '/static/js/yilao-data-fx-extra.js',
+    ):
+        with client.get(path) as response:
+            assert response.status_code == 200, path
 
 
 def test_base_has_skip_link_nav_hooks_and_footer_links(client):
@@ -67,7 +71,8 @@ def test_base_has_skip_link_nav_hooks_and_footer_links(client):
 def test_narrow_guest_nav_moves_registration_into_drawer(client):
     """320px 顶栏隐藏注册按钮，抽屉仍保留注册入口。"""
     body = client.get('/').get_data(as_text=True)
-    css = client.get('/static/css/apple-polish.css').get_data(as_text=True)
+    with client.get('/static/css/apple-polish.css') as response:
+        css = response.get_data(as_text=True)
 
     assert 'data-nav-auth="register"' in body
     assert '<i class="bi bi-person-plus me-2"></i>注册</a>' in body
@@ -266,7 +271,8 @@ def test_more_menu_uses_shared_navigation_script(client, db_session):
     assert 'id="appMegaMenu"' in body
     assert 'class="navbar-toggler-icon"' in body
     assert body.count('/static/js/navigation.js') == 1
-    assert client.get('/static/js/navigation.js').status_code == 200
+    with client.get('/static/js/navigation.js') as response:
+        assert response.status_code == 200
 
 
 @pytest.mark.parametrize(('role', 'enabled', 'shown'), [

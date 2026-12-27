@@ -126,8 +126,8 @@ def test_empty_map_loads_its_config_legend_and_local_scripts(admin_client):
         '/static/js/community-risk-map.js', '/static/js/community-risk-charts.js', '/static/js/community-risk.js',
     ]
     for asset in assets:
-        script = admin_client.get(asset['src'])
-        assert script.status_code == 200 and 'javascript' in script.mimetype
+        with admin_client.get(asset['src']) as script:
+            assert script.status_code == 200 and 'javascript' in script.mimetype
 
 
 def test_community_map_sdk_loads_asynchronously_only_if_configured(admin_client, app):
