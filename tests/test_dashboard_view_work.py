@@ -110,6 +110,7 @@ def test_dashboard_reads_for_selected_view_and_keeps_weather_actions(
     assert assessment_fields == ([{'risk_level', 'recommendations', 'explain'}] if elder else [])
     if elder:
         assert '合成评估行动' in html and 'href="tel:0000"' in html
+        assert '<p>合成联系人</p>' in html
         assert '合成七日天气' not in html
         # 老人页只需要用于紧急联系人的关联查询。
         assert not any(' from family_members ' in query for query in queries)
@@ -230,8 +231,9 @@ def test_guest_dashboard_reads_assessment_only_for_elder_actions(
     elder = client.get('/elder-mode')
     assert elder.status_code == 200 and '合成游客行动' in elder.get_data(as_text=True)
     guest_assessment.assert_called_once_with()
-    _, assessment_fields = dashboard_queries
+    queries, assessment_fields = dashboard_queries
     assert not assessment_fields
+    assert not any(' from family_member_profiles ' in query for query in queries)
     days, model = dashboard_weather
     assert days.call_count == model.call_count == 1
 
@@ -275,3 +277,84 @@ def test_elder_saved_actions_prioritize_explanations_and_read_legacy_rows(
     positions = [action_list.index(label) for label in expected]
     assert positions == sorted(positions)
     assert all(label not in action_list for label in absent)
+
+
+@pytest.mark.parametrize('covering_index', [False, True], ids=['stock', 'covering-index'])
+def test_elder_contact_keeps_the_original_first_owned_profile(
+        client, db_session, dashboard_weather, dashboard_queries, covering_index):
+    owner = User(username='contact-owner', password_hash='unused')
+    other = User(username='contact-other', password_hash='unused')
+    db_session.add_all([owner, other])
+    db_session.flush()
+    for i in range(1, 49):
+        db_session.add(FamilyMember(id=i, user_id=other.id if i == 5 else owner.id, name=f'合成成员{i}'))
+    db_session.flush()
+    # 画像与成员的登记顺序不同，覆盖索引又按合成姓名排列。
+    for profile_id, member_id, code in [(4, 1, 'C'), (2, 2, 'B'), (1, 3, 'Z'), (3, 4, 'A'), (0, 5, '外部')]:
+        db_session.add(FamilyMemberProfile(id=profile_id, member_id=member_id, contact_prefs=json.dumps({
+            'emergency_name': f'{code}合成', 'emergency_phone': f'000-000{member_id}',
+        })))
+    db_session.flush()
+    if covering_index:
+        conn = db_session.connection()
+        conn.exec_driver_sql('CREATE INDEX ix_contact_fixture_cover ON family_member_profiles (contact_prefs, member_id)')
+        conn.exec_driver_sql('ANALYZE')
+    db_session.commit()
+    # 用旧页面实际取数方式核对当前库的首项，避免擅定业务优先级。
+    legacy = FamilyMemberProfile.query.join(FamilyMember).filter(FamilyMember.user_id == owner.id).all()
+    contacts = [json.loads(profile.contact_prefs) for profile in legacy]
+    expected = contacts[0]
+    with client.session_transaction() as session:
+        session.update(_user_id=str(owner.id), _fresh=True)
+    queries, _ = dashboard_queries
+    before = len(queries)
+    response = client.get('/elder-mode')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert f'<p>{expected["emergency_name"]}</p>' in html
+    assert f'href="tel:{expected["emergency_phone"]}"' in html
+    assert all(f'href="tel:{item["emergency_phone"]}"' not in html for item in contacts[1:])
+    assert '外部合成' not in html and 'href="tel:000-0005"' not in html
+    assert sum(' from family_member_profiles ' in sql for sql in queries[before:]) == 1
+
+
+@pytest.mark.parametrize(('name', 'phone'), [
+    (None, None), ('\udfff', '+00 (000) 00-00'), ('合成短号', '00'),
+    ('合成分机', '000.00 ext. 02'), ('合成转接', '（000）00 转分机 02'),
+    ('合成电联', '+00-000;ext=02'), ('合成分机代号', '000 x02'), ('合成井号', '000#02'),
+    ('合成括号分机', '000（分机号：00）'), ('合成英文分机', '000 (ext. 00)'),
+], ids=['none-usable', 'bad-name', 'short', 'extension', 'chinese-extension', 'uri-extension', 'x-extension',
+        'hash-extension', 'wrapped-chinese-extension', 'wrapped-english-extension'])
+def test_elder_contact_skips_malformed_preferences_without_dialing_another_number(
+        client, db_session, dashboard_weather, name, phone):
+    owner = User(username='damaged-contact', password_hash='unused')
+    db_session.add(owner)
+    db_session.flush()
+    prefs = [None, '{', 'null', '[]', '"合成坏形状"', '5', 'true', b'\x80']
+    for invalid in (None, True, 12, [], ['000-0000'], {'value': '000-0000'}, '  ',
+                    '号码待补', '第2次提醒，号码尚未填写', '000 或 001', 'ext. 02', '000\x0000', '000\ud8000',
+                    '000----', '000））（', '000(00', '000 (ext. 02', '000（分机号：00）)'):
+        prefs.append(json.dumps({'emergency_name': '合成坏记录', 'emergency_phone': invalid}))
+    if phone is not None:
+        prefs += [
+            json.dumps({'emergency_name': name, 'emergency_phone': phone}),
+            json.dumps({'emergency_name': '合成下一位', 'emergency_phone': '000-0009'}),
+        ]
+    for position, stored in enumerate(prefs, 1):
+        member = FamilyMember(id=position, user_id=owner.id, name='合成成员')
+        db_session.add(member)
+        db_session.flush()
+        db_session.add(FamilyMemberProfile(id=position, member_id=member.id, contact_prefs=stored))
+    db_session.commit()
+    with client.session_transaction() as session:
+        session.update(_user_id=str(owner.id), _fresh=True)
+
+    response = client.get('/elder-mode')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert '合成坏记录' not in html and '合成下一位' not in html and '000-0009' not in html
+    if phone is not None:
+        expected_name = '紧急联系人' if name == '\udfff' else name
+        assert f'<p>{expected_name}</p>' in html and f'href="tel:{phone}"' in html
+    else:
+        assert '还没有设置紧急联系人。' in html and 'href="tel:' not in html

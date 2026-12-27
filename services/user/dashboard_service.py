@@ -22,14 +22,13 @@ from core.weather import (
 )
 from core.db_models import (
     FamilyMember,
-    FamilyMemberProfile,
     HealthRiskAssessment,
     MedicationReminder,
     WeatherAlert,
     WeatherData
 )
 from services.assessment_summary import elder_summary
-from services.family_members import list_members_with_profiles
+from services.family_members import first_emergency_contact, list_members_with_profiles
 from services.forecast_cards import build_forecast_cards, forecast_weather_context
 from services.forecast_service import get_forecast_service
 from services.weather_observation import apply_daily_observation, normalize_daily_weather
@@ -347,19 +346,7 @@ def user_dashboard(force_elder=False):
         if not is_guest:
             latest_assessment = HealthRiskAssessment.latest_for_user(current_user.id)
         assessment_risk_level, elder_actions = elder_summary(latest_assessment)
-        emergency_contact = None
-        if not is_guest:
-            profiles = FamilyMemberProfile.query.join(FamilyMember).filter(
-                FamilyMember.user_id == current_user.id
-            ).all()
-            for profile in profiles:
-                contact = safe_json_loads(profile.contact_prefs, {})
-                if contact.get('emergency_phone'):
-                    emergency_contact = {
-                        'name': contact.get('emergency_name') or '紧急联系人',
-                        'phone': contact.get('emergency_phone')
-                    }
-                    break
+        emergency_contact = None if is_guest else first_emergency_contact(current_user.id)
 
         return render_template(
             'elder_dashboard.html',
