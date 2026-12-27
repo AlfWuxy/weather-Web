@@ -770,6 +770,10 @@ def render_heat_risk_workbench():
         "heat_risk_workbench.html",
         gis_data_url=url_for("static", filename=CELLS_GEOJSON_FILENAME),
         workbench_data_url=url_for("static", filename=WORKBENCH_FILENAME),
+        daily_levels=[
+            [combine_daily_level(hazard["level"], risk["level"]) for risk in RISK_LEVELS]
+            for hazard in HAZARD_LEVELS
+        ],
         daily_url=url_for("user.heat_exposure_gis_daily"),
         default_cell_id=DEFAULT_CELL_ID,
         tianditu_key=current_app.config.get("TIANDITU_TK") or "",

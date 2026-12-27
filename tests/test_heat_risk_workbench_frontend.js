@@ -57,7 +57,9 @@ class Element {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-async function page(search = '') {
+const dailyLevels = [[0, 0, 0, 0, 0], [1, 1, 1, 2, 2], [1, 1, 2, 3, 3], [2, 2, 3, 4, 4], [3, 3, 4, 4, 4]];
+
+async function page(search = '', {matrix = JSON.stringify(dailyLevels), scores = workbench, expectFailure = false} = {}) {
     const elements = new Map();
     const getElement = (id) => {
         if (!elements.has(id)) elements.set(id, new Element());
@@ -68,7 +70,7 @@ async function page(search = '') {
         button.dataset.layer = layer;
         return button;
     });
-    getElement('heatRiskWorkbench').dataset = {geojsonUrl: 'geojson', workbenchUrl: 'workbench', dailyUrl: 'daily'};
+    getElement('heatRiskWorkbench').dataset = {geojsonUrl: 'geojson', workbenchUrl: 'workbench', dailyUrl: 'daily', dailyLevels: matrix};
     const document = {
         getElementById: getElement,
         createElement: (tag) => new Element(tag),
@@ -98,7 +100,7 @@ async function page(search = '') {
         console: {error: (...args) => errors.push(args)},
         fetch: (url) => {
             if (url === 'geojson') return Promise.resolve({ok: true, json: async () => geojson});
-            if (url === 'workbench') return Promise.resolve({ok: true, json: async () => workbench});
+            if (url === 'workbench') return Promise.resolve({ok: true, json: async () => scores});
             return new Promise((resolve, reject) => requests.push({resolve, reject}));
         }
     });
@@ -106,6 +108,16 @@ async function page(search = '') {
     const exposed = script.replace('    Promise.all([', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, renderVillages, fillFor, tooltipFor, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    Promise.all([');
     vm.runInContext(exposed, context, {filename: 'heat-risk-workbench.js'});
     await flush();
+    if (expectFailure) {
+        assert.deepEqual(errors, [['热风险工作台初始化失败']]);
+        assert.equal(requests.length, 0);
+        assert.equal(context.hrw.ui.mapFallback.hidden, false);
+        assert.match(context.hrw.ui.lede.textContent, /工作台数据载入失败/);
+        assert.equal(context.hrw.ui.mapFallback.textContent, context.hrw.ui.lede.textContent);
+        assert.equal(context.hrw.ui.map.hidden, true);
+        assert.equal(context.hrw.ui.matrixBody.children.length, 0);
+        return;
+    }
     assert.deepEqual(errors, [], '脚本初始化不应异常');
     assert.equal(requests.length, 1, '应完成静态数据初始化并请求逐日预报');
     const api = context.hrw;
@@ -270,10 +282,37 @@ test('null 日期项和错误来源状态按不可判定处理', async () => {
 
 test('正常 0–4 级组合矩阵保持不变', async () => {
     const h = await page();
-    const expected = [[0, 0, 0, 0, 0], [1, 1, 1, 2, 2], [1, 1, 2, 3, 3], [2, 2, 3, 4, 4], [3, 3, 4, 4, 4]];
-    expected.forEach((row, hazard) => row.forEach((level, staticLevel) => assert.equal(h.combineDailyLevel(hazard, staticLevel), level)));
+    dailyLevels.forEach((row, hazard) => row.forEach((level, staticLevel) => assert.equal(h.combineDailyLevel(hazard, staticLevel), level)));
 });
 
+
+test('服务端矩阵决定说明表、格网颜色及详情显示', async () => {
+    // 刻意换成另一组合法的等级。脚本自行重算或把行列读反均会失败。
+    const alternate = dailyLevels.map(row => [...row]);
+    alternate[2][1] = 4;
+    const h = await page('', {matrix: JSON.stringify(alternate)});
+    assert.equal(h.combineDailyLevel(2, 1), 4);
+    assert.equal(h.ui.matrixBody.children[2].children[1].textContent, '4 级');
+    h.applyDaily(payload({day: {level: 2}}));
+    const cell = h.state.cells.find(item => item.land && item.scored && item.level === 1);
+    assert.equal(h.fillFor(cell, 'daily').color, workbench.metadata.score_method.levels[4].color);
+    assert.match(h.tooltipFor(cell, 'daily').textContent, /当日 4 级/);
+});
+
+test('缺失、缺行、错列和越界矩阵均停止呈现风险', async () => {
+    for (const matrix of ['', '{', 'null', '[]', JSON.stringify(dailyLevels.slice(1)),
+        JSON.stringify([[0], ...dailyLevels.slice(1)]), JSON.stringify(dailyLevels).replace('0', '5'),
+        JSON.stringify(dailyLevels).replace('0', '"0"')]) {
+        await page('', {matrix, expectFailure: true});
+    }
+});
+
+test('未评分的空等级可正常加载，已评分格缺失等级时不显示推测结果', async () => {
+    const level = [...workbench.cells.level];
+    level[workbench.cells.scored.indexOf(1)] = null;
+    const scores = {...workbench, cells: {...workbench.cells, level}};
+    await page('', {scores, expectFailure: true});
+});
 
 function poiPayload() {
     const data = payload();

@@ -100,6 +100,7 @@
     const state = {
         meta: null,
         cellMeta: null,
+        dailyLevels: null,
         cells: [],
         cellById: new Map(),
         cellByRowCol: new Map(),
@@ -227,16 +228,10 @@
         return 2 * 6371.0088 * Math.asin(Math.min(1, Math.sqrt(h)));
     }
 
-    // 逐日风险矩阵（与服务端 combine_daily_level 同一规则）。
+    // 页面和村级巡访排序共用服务端逐日矩阵，危险等级为行、静态等级为列。
     function combineDailyLevel(hazard, staticLevel) {
-        if (!isLevel(hazard)) return null;
-        if (hazard === 0) return 0;
-        let adjust = 0;
-        if (isNum(staticLevel)) {
-            if (staticLevel <= 1) adjust = -1;
-            else if (staticLevel >= 3) adjust = 1;
-        }
-        return Math.max(1, Math.min(4, hazard + adjust));
+        if (!isLevel(hazard) || !isLevel(staticLevel)) return null;
+        return state.dailyLevels[hazard][staticLevel];
     }
 
     function levelInfo(level) {
@@ -330,6 +325,12 @@
         if (!workbench || !workbench.metadata || !workbench.cells || !Array.isArray(workbench.cells.cell_id)) {
             throw new Error('风险分数据无效');
         }
+        const levels = JSON.parse(app.dataset.dailyLevels);
+        if (!Array.isArray(levels) || levels.length !== 5
+            || !levels.every(row => Array.isArray(row) && row.length === 5 && row.every(isLevel))) {
+            throw new Error('逐日风险矩阵无效');
+        }
+        state.dailyLevels = levels;
         state.meta = workbench.metadata;
         state.cellMeta = geojson.metadata;
         state.boundary = geojson.features.find((f) => f.properties.feature_type === 'study_boundary');
@@ -379,6 +380,7 @@
                 top_pct_p05: fields.top_pct_p05[i],
                 top_pct_p95: fields.top_pct_p95[i]
             };
+            if (cell.scored && !isLevel(cell.level)) throw new Error('已评分网格缺少有效静态等级');
             state.cells.push(cell);
             state.cellById.set(cellId, i);
             state.cellByRowCol.set(`${cell.row}:${cell.col}`, i);
@@ -1818,8 +1820,10 @@
 
     function fail() {
         ui.mapLoading.hidden = true;
-        ui.mapFallback.hidden = false;
+        ui.map.hidden = true;
         ui.lede.textContent = '工作台数据载入失败，请稍后重试或切换到科研版视图。';
+        ui.mapFallback.textContent = ui.lede.textContent;
+        ui.mapFallback.hidden = false;
         console.error('热风险工作台初始化失败');
     }
 

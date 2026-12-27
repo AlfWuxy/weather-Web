@@ -179,12 +179,25 @@ def test_daily_matrix(hazard, static, expected):
     assert combine_daily_level(hazard, static) == expected
 
 
-def test_js_matrix_mirrors_python_rule():
-    script = (PROJECT_ROOT / "static/js/heat-risk-workbench.js").read_text(encoding="utf-8")
-    assert "if (hazard === 0) return 0;" in script
-    assert "if (staticLevel <= 1) adjust = -1;" in script
-    assert "else if (staticLevel >= 3) adjust = 1;" in script
-    assert "return Math.max(1, Math.min(4, hazard + adjust));" in script
+@pytest.mark.parametrize("changed", [False, True])
+def test_workbench_supplies_the_same_levels_as_village_ranking(authenticated_client, monkeypatch, changed):
+    def rule(hazard, static):
+        if changed and (hazard, static) == (2, 1):
+            return 4
+        return combine_daily_level(hazard, static)
+
+    # 用临时规则确认模板读取当前服务，避免另存一张数值恰巧相同的表。
+    monkeypatch.setattr("services.heat_risk_workbench_service.combine_daily_level", rule)
+    response = authenticated_client.get("/heat-exposure-gis?ui=workbench")
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    marker = "data-daily-levels='"
+    assert html.count(marker) == 1
+    matrix = json.loads(html.split(marker)[1].split("'", 1)[0])
+    assert matrix == [
+        [rule(hazard, static) for static in range(5)]
+        for hazard in range(5)
+    ]
 
 
 def test_rank_villages_orders_by_daily_then_static():
