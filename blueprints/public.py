@@ -2,6 +2,7 @@
 """Public and auth routes."""
 import json
 import logging
+import secrets
 from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -33,8 +34,6 @@ from config import (
     PUSH_TRACKING_LINK_TTL_DAYS_MIN,
 )
 
-logger = logging.getLogger(__name__)
-
 from core.extensions import limiter
 from core.extensions import db
 from core.audit import log_audit
@@ -45,8 +44,13 @@ from core.security import (
 )
 from core.time_utils import ensure_utc_aware, utcnow
 from core.usage import log_usage_event
-from core.db_models import AlertDelivery, WeatherAlert
+from core.db_models import AlertDelivery, CoolingResource, WeatherAlert
 from core.time_utils import today_local
+from services.cooling_service import (
+    FEEDBACK_CODES, FEEDBACK_LABELS, compute_verify_status, feedback_context,
+    record_feedback, resolve_feedback_actor,
+)
+from services.user.owner_write_guard import OwnerInactiveError, owner_write_guard
 from services.public_service import (
     render_role_entry,
     handle_login,
@@ -77,6 +81,7 @@ from services.heat_exposure_gis_service import (
 )
 from utils.validators import sanitize_input
 
+logger = logging.getLogger(__name__)
 bp = Blueprint('public', __name__)
 SEO_FALLBACK_BASE_URL = 'https://yilaoweather.org'
 PUBLIC_CONTENT_SIGNAL = 'ai-train=no, search=yes, ai-input=yes'
@@ -625,6 +630,52 @@ def cooling_resources():
         open_only=open_only,
         cooling_candidates=_public_cooling_candidates(),
     )
+
+
+@bp.route('/cooling/<int:resource_id>/feedback', methods=['POST'])
+@limiter.limit(lambda: current_app.config.get('RATE_LIMIT_CONFIRM', '30 per hour'), key_func=rate_limit_key)
+def cooling_feedback(resource_id):
+    """网页只接收本站表单中的固定选项，不能由客户端指定照护关系或渠道。"""
+    if _formal_web_actions_are_read_only():
+        abort(403)
+    fields = {'code', 'context', 'csrf_token'}
+    if (request.mimetype != 'application/x-www-form-urlencoded' or request.args
+            or set(request.form) != fields or any(len(request.form.getlist(k)) != 1 for k in fields)):
+        abort(400)
+    code = request.form['code']
+    context = request.form['context']
+    if code not in FEEDBACK_CODES or not context.isascii() or len(context) != 64:
+        abort(400)
+    actor = resolve_feedback_actor(current_user, session)
+    if not actor.ok:
+        abort(403)
+    owner_id = actor.pair.caregiver_id
+    try:
+        with owner_write_guard(owner_id):
+            # 锁内重读关系、地点和核实时间，防止旧页面把反馈记到其他家庭或新一轮核实。
+            actor = resolve_feedback_actor(current_user, session)
+            if not actor.ok or actor.pair.caregiver_id != owner_id:
+                abort(403)
+            resource = CoolingResource.query.filter_by(
+                id=resource_id, is_active=True,
+            ).populate_existing().with_for_update().first()
+            if not resource or compute_verify_status(resource) != 'verified':
+                abort(404)
+            expected = feedback_context(actor, resource, session['_csrf_token'])
+            if not secrets.compare_digest(context, expected):
+                abort(403)
+            record_feedback(resource, code, pair=actor.pair, channel=actor.channel)
+    except OwnerInactiveError:
+        abort(403)
+    except (SQLAlchemyError, RuntimeError, OSError):
+        db.session.rollback()
+        flash('暂时没能确认反馈是否记下，请稍后再试。', 'warning')
+    else:
+        message = '已记下你的接送需求。这里只做记录，不安排接送。' if code == 'need_ride' else (
+            f'已记下你的反馈“{FEEDBACK_LABELS[code]}”。'
+        )
+        flash(message, 'success')
+    return redirect(url_for('public.cooling_resources'), code=303)
 
 
 @bp.route(

@@ -29,7 +29,8 @@ from core.db_models import (
     User,
     WeatherAlert,
 )
-from core.time_utils import utcnow
+from core.time_utils import utc_to_local_datetime, utcnow
+from services.cooling_service import present_cooling_cards
 from services.cross_platform_identity import is_reserved_internal_username
 from services.user.admin_role_guard import (
     AdminRoleGuardUnavailable,
@@ -1002,6 +1003,7 @@ def admin_cooling_resources():
     return render_template(
         'admin_cooling_resources.html',
         resources=resources,
+        verification={card.id: card for card in present_cooling_cards(resources)},
         communities=communities,
         selected_community=community or ''
     )
@@ -1169,5 +1171,6 @@ def admin_edit_cooling_resource(resource_id):
     return render_template(
         'admin_edit_cooling_resource.html',
         resource=resource,
+        local_coordinate_check=utc_to_local_datetime(resource.coordinate_verified_at),
         communities=communities
     )

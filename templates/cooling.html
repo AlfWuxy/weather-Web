@@ -128,6 +128,12 @@
         </noscript>
     </section>
 
+    {% if feedback_needs_choice %}
+    <p class="alert alert-info">
+        你照护了多位家人。要反馈地点情况，请先到<a href="{{ url_for('public.action_check') }}">确认和求助</a>输入对应短码，再回到这里。
+    </p>
+    {% endif %}
+
     <div class="row g-3 yl-fade-up yl-fade-up-d2">
         {% if total and total > 0 %}
         {% for community, items in resources_by_community.items() %}
@@ -139,7 +145,8 @@
                         <h5 class="mb-0" style="font-size:1.05rem;">{{ r.name }}</h5>
                         <span class="badge {% if r.has_ac %}bg-success-subtle{% else %}bg-secondary-subtle{% endif %}">{{ '有空调' if r.has_ac else '空调情况未标注' }}</span>
                     </div>
-                    <div class="small text-success mb-2">{{ r.status_label }} · {{ r.last_verified_label }}</div>
+                    <div class="small text-success mb-2">{{ r.last_verified_label }}</div>
+                    {% if r.alert_open_label %}<div class="small mb-2">{{ r.alert_open_label }}</div>{% endif %}
                     <div class="text-muted" style="font-size:.85rem;">{{ r.resource_type or '避暑地点' }} · {{ community }}</div>
 
                     <div class="mt-3" style="font-size:.88rem; color:var(--yl-ink-soft);">
@@ -167,6 +174,23 @@
                         <span class="small text-muted">还没有可用的地图位置，请先问清地址。</span>
                         {% endif %}
                     </div>
+                    {% if feedback_contexts and r.id in feedback_contexts %}
+                    <form method="post" action="{{ url_for('public.cooling_feedback', resource_id=r.id) }}" class="mt-3">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="context" value="{{ feedback_contexts[r.id] }}">
+                        <fieldset aria-describedby="cooling-feedback-note-{{ r.id }}">
+                            <legend class="h6">这里情况怎么样？<span class="visually-hidden">{{ r.name }}</span></legend>
+                            <p class="small text-muted" id="cooling-feedback-note-{{ r.id }}">
+                                点击后，反馈会关联到当前家庭。我们会记下你的反馈，但不提供接送。这里不会发出求助。
+                            </p>
+                            <div class="d-flex flex-wrap gap-2">
+                                {% for code, label in feedback_labels.items() %}
+                                <button class="btn btn-outline-primary" type="submit" name="code" value="{{ code }}">{{ label }}</button>
+                                {% endfor %}
+                            </div>
+                        </fieldset>
+                    </form>
+                    {% endif %}
                 </div>
             </div>
         </div>

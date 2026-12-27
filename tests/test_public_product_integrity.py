@@ -97,8 +97,8 @@ def test_cooling_map_excludes_expired_unknown_and_closed_service(client, db_sess
     pending=body.split('data-resource-status="pending"',1)[1]
     for name in ['过期场所','仅坐标核验','关闭反馈']:
         assert name in pending
-    assert '核验已超过 30 天' in pending
-    assert '有用户反馈已关闭，待复核' in pending
+    assert '上次核实已超过 30 天' in pending
+    assert '有人反馈去时没开门，还需要核实。' in pending
 
 
 def test_production_agriculture_nav_and_inline_nonce_survive_port(app, db_session):

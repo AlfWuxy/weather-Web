@@ -30,6 +30,7 @@ from core.constants import DEFAULT_CITY_LABEL, GUEST_ID_PREFIX
 from core.action_codes import DEBRIEF_QUESTIONS, debrief_answers
 from core.extensions import db
 from core.security import (
+    generate_csrf_token,
     hash_identifier,
     hash_pair_token,
     hash_short_code,
@@ -71,7 +72,10 @@ from services.community_daily_service import (
     refresh_community_daily_best_effort as _refresh_community_daily_best_effort,
 )
 from services.heat_action_service import HeatActionService
-from services.cooling_service import compute_verify_status, present_cooling_cards
+from services.cooling_service import (
+    FEEDBACK_LABELS, compute_verify_status, feedback_context,
+    present_cooling_cards, resolve_feedback_actor,
+)
 from services.public_weather_presenter import beijing_weather_time, public_official_alerts, configured_miniprogram_qr
 from services.guest_experience import (
     GuestExperienceError,
@@ -1846,8 +1850,19 @@ def render_cooling_resources_page(
 
     amap_key = current_app.config.get('AMAP_JS_API_KEY')
     amap_security_js_code = current_app.config.get('AMAP_SECURITY_JS_CODE')
+    feedback_actor = resolve_feedback_actor(current_user, session) if verified_cards else None
+    feedback_contexts = {}
+    if feedback_actor and feedback_actor.ok:
+        csrf_token = generate_csrf_token()
+        feedback_contexts = {
+            card.id: feedback_context(feedback_actor, card.resource, csrf_token)
+            for card in verified_cards
+        }
     response = make_response(render_template(
         'cooling.html',
+        feedback_contexts=feedback_contexts,
+        feedback_labels=FEEDBACK_LABELS,
+        feedback_needs_choice=feedback_actor and feedback_actor.ambiguous,
         resources_by_community=grouped,
         verified_cards=verified_cards,
         pending_cards=pending_cards,
@@ -1870,7 +1885,10 @@ def render_cooling_resources_page(
         cooling_candidates=candidate_preview,
         cooling_filters_enabled=cooling_filters_enabled,
     ))
-    if not map_points:
+    # 表单和回执只属于本次会话，避免中间缓存复用。
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
+    if not map_points or not amap_key:
         # 没有可计算距离的正式点位时，浏览器不应提供定位能力。
         response.headers['Permissions-Policy'] = (
             'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
