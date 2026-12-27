@@ -219,11 +219,6 @@ def community_wechat(community_code):
     location = normalize_location_name(community_code)
     _weather_data, _heat_result, risk_label = load_heat_risk(location)
     weather_available = risk_label is not None
-    actions = action_plan(risk_label) if weather_available else []
-    resources = CoolingResource.query.filter_by(
-        community_code=community_code,
-        is_active=True
-    ).all()
 
     message_lines = []
     if weather_available:
@@ -233,14 +228,21 @@ def community_wechat(community_code):
             f'今日热风险：{risk_label}',
             '行动建议（非医疗诊断/治疗）：'
         ]
-        for item in actions:
+        for item in action_plan(risk_label):
             message_lines.append(f'- {item["title"]}：{item["detail"]}')
+        # 固定原社区索引按主键返回的次序，避免新增索引改变微信里展示的前三处。
+        resources = (
+            CoolingResource.query.filter_by(community_code=community_code, is_active=True)
+            .with_entities(CoolingResource.name, CoolingResource.address_hint)
+            .order_by(CoolingResource.id.asc())
+            .limit(3).all()
+        )
         if resources:
             message_lines.append('附近避暑点可参考：')
-            for item in resources[:3]:
-                name_line = f'- {item.name}'
-                if item.address_hint:
-                    name_line += f'（{item.address_hint}）'
+            for name, address_hint in resources:
+                name_line = f'- {name}'
+                if address_hint:
+                    name_line += f'（{address_hint}）'
                 message_lines.append(name_line)
         message_lines.append('如需帮助请联系社区服务人员。')
 
@@ -248,10 +250,7 @@ def community_wechat(community_code):
         'community_wechat.html',
         message='\n'.join(message_lines),
         community_code=community_code,
-        risk_label=risk_label if weather_available else WEATHER_WAITING_LABEL,
-        weather_available=weather_available,
-        actions=actions,
-        resources=resources
+        weather_available=weather_available
     )
 
 
