@@ -59,6 +59,9 @@ def test_formal_action_handoff_has_real_steps_and_no_fake_qr(client, app):
     assert '找到对应的家人，点“确认和求助”' in body
     assert 'pages/actions/index' not in body
     assert '微信搜索' in body
+    assert body.index('急着找人帮忙，请直接给家人打电话') < body.index('打开微信，搜索小程序')
+    assert body.index('紧急情况请拨打 120') < body.index('打开微信，搜索小程序')
+    assert '记下求助，不代表家人已经看到' in body
     assert 'name="short_code"' not in body
     assert 'data-testid="miniprogram-action-code"' not in body
 

@@ -11,7 +11,8 @@
         <div class="col-12">
             <h1 class="h2"><i class="bi bi-clipboard-check" aria-hidden="true"></i> 确认和求助</h1>
             {% if web_actions_read_only %}
-            <p class="yl-purpose">请到微信小程序里确认、求助或填写事后记录。</p>
+            <p class="yl-purpose mb-2"><strong>急着找人帮忙，请直接给家人打电话。</strong>紧急情况请拨打 120。</p>
+            <p class="mb-1">要确认、求助或填事后记录，请用微信小程序。</p>
             <p class="text-muted mb-0">网页不会读取短码、兑换安全链接或写入家庭记录。</p>
             {% elif stage == 'lookup' %}
             <p class="yl-purpose">家人发给你的消息里，“短码”后面那串数字就是短码。</p>
@@ -68,10 +69,10 @@
                                 </figure>
                             {% else %}
                                 <div class="alert alert-info mb-3" role="status">
-                                    当前未提供小程序码图片，请直接使用微信搜索“宜老平安”。
+                                    找不到小程序码？请在微信搜索“宜老平安”。如果还是打不开，请直接联系家人。
                                 </div>
                             {% endif %}
-                            <p class="text-muted small mb-0">为保护家庭资料，本页不会读取或回显短码。明显不适时请联系家人、社区或专业医疗服务；紧急情况请拨打 120。</p>
+                            <p class="text-muted small mb-0">在小程序里记下求助，不代表家人已经看到。身体明显不适，请及时联系医疗服务。</p>
                         </div>
                         {% else %}
                         <form method="POST" action="{{ entry_action or url_for('public.action_check') }}">
