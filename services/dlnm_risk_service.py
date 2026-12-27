@@ -462,40 +462,22 @@ class DLNMRiskService:
                 print("⚠️ 缺少 tmean 列")
                 return pd.DataFrame()
             
-            # 创建滞后变量（lag 0-7）
-            for lag in range(self.max_lag + 1):
+            # 训练只使用平均气温的滞后项。
+            lags = range(self.max_lag + 1)
+            for lag in lags:
                 merged[f'tmean_lag{lag}'] = merged['tmean'].shift(lag)
-                if 'tmin' in merged.columns:
-                    merged['tmin'] = pd.to_numeric(merged['tmin'], errors='coerce')
-                    merged[f'tmin_lag{lag}'] = merged['tmin'].shift(lag)
-            
-            # 添加时间变量
-            merged['date_dt'] = pd.to_datetime(merged['date'])
-            merged['dow'] = merged['date_dt'].dt.dayofweek
-            merged['month'] = merged['date_dt'].dt.month
-            merged['year'] = merged['date_dt'].dt.year
-            merged['day_of_year'] = merged['date_dt'].dt.dayofyear
-            
-            # 计算热夜指标（Tmin >= 阈值）
-            if 'tmin' in merged.columns and merged['tmin'].notna().sum() > 0:
-                tmin_values = merged['tmin'].dropna()
-                if len(tmin_values) > 0:
-                    tmin_p90 = tmin_values.quantile(0.9)
-                    self.tmin_p90 = float(tmin_p90)
-                    merged['hot_night'] = (merged['tmin'] >= tmin_p90).fillna(False).astype(int)
-                    # 热夜累积效应 (HNE)
-                    merged['hne'] = merged['tmin'].apply(
-                        lambda x: max(0, x - tmin_p90) if pd.notna(x) else 0
-                    )
-                else:
-                    merged['hot_night'] = 0
-                    merged['hne'] = 0
-            else:
-                merged['hot_night'] = 0
-                merged['hne'] = 0
-            
+            # 空滞后窗口沿用最低温列的原类型。
+            if lags and 'tmin' in merged.columns:
+                merged['tmin'] = pd.to_numeric(merged['tmin'], errors='coerce')
+
+            merged['month'] = pd.to_datetime(merged['date']).dt.month
+
+            # 热夜阈值使用所有已匹配日期，在剔除训练缺值前计算。
+            if 'tmin' in merged.columns and merged['tmin'].notna().any():
+                self.tmin_p90 = float(merged['tmin'].dropna().quantile(0.9))
+
             # 删除缺失值
-            required_cols = ['tmean', 'visits'] + [f'tmean_lag{i}' for i in range(self.max_lag + 1)]
+            required_cols = ['tmean', 'visits'] + [f'tmean_lag{i}' for i in lags]
             existing_cols = [c for c in required_cols if c in merged.columns]
             merged = merged.dropna(subset=existing_cols)
             
