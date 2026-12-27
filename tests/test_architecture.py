@@ -339,6 +339,7 @@ CALCULATION_DEPENDENCIES = {
     'services.daily_weather_forecast': {'core.weather_values'},
     'services.community_ranking': {'core.community_levels', 'services.community_history'},
     'services.community_risk_inputs': set(),
+    'services.dlnm_priors': set(),
     'services.exposure_analysis': {'services.analysis_statistics'},
     'services.forecast_summary': set(),
     'services.ml_personal_risk': set(),

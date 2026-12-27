@@ -409,7 +409,7 @@ METRIC_EXPLANATIONS = {
         'window': '当前在线计算实际使用滞后 0–7 天；配置中的冷效应 14 天尚未进入当前循环',
         'missing': 'profile 不可用时退回本地数据/文献先验及 2.2 单日 cap；模型未训练时使用简化偏离公式并返回提示。',
         'limitations': ['当前 production profile 仍有残差自相关', 'RR 曲线需要继续做时间切分验证'],
-        'source_file': 'services/dlnm_risk_service.py; data/models/final_single_model_ar1_profile.json',
+        'source_file': 'services/dlnm_risk_service.py; services/dlnm_priors.py; data/models/final_single_model_ar1_profile.json',
     },
     'community_vi': {
         'anchor': 'community-vi',
