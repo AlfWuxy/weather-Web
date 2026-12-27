@@ -143,7 +143,8 @@ def assess_heat_weather(location, weather_data, target_date=None):
     )
     result = HeatActionService().calculate_heat_risk(weather_data, consecutive_hot_days=hot_days)
     # 未知等级不能显示成低风险，或用来生成低风险清单。
-    label = HEAT_RISK_LABELS.get(result.get('risk_level')) if isinstance(result, dict) else None
+    level = result.get('risk_level') if isinstance(result, dict) else None
+    label = HEAT_RISK_LABELS.get(level) if isinstance(level, str) else None
     return (result, label) if label else (None, None)
 
 

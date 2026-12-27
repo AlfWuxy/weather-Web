@@ -582,7 +582,8 @@ def test_sync_action_daily_skips_untrusted_weather_without_writes(
     assert CommunityDaily.query.filter_by(date=target_date).count() == 0
 
 
-def test_unknown_heat_level_cannot_publish_a_low_risk_plan(app, db_session, owner, monkeypatch):
+@pytest.mark.parametrize('level', ['unknown', None, ['low'], {'risk': 'low'}])
+def test_unknown_heat_level_cannot_publish_a_low_risk_plan(app, db_session, owner, monkeypatch, level):
     """天气可信但等级无法识别时，不应默认按低风险提示或写入。"""
     from services import care_guidance
 
@@ -592,7 +593,7 @@ def test_unknown_heat_level_cannot_publish_a_low_risk_plan(app, db_session, owne
     monkeypatch.setattr(care_guidance, 'get_consecutive_hot_days', lambda *_a, **_k: 1)
     monkeypatch.setattr(
         care_guidance.HeatActionService, 'calculate_heat_risk',
-        lambda *_a, **_k: {'risk_level': 'unknown', 'risk_score': 0},
+        lambda *_a, **_k: {'risk_level': level, 'risk_score': 0},
     )
     assert care_guidance.assess_heat_weather('同步测试社区', VALID_QWEATHER) == (None, None)
     assert care_guidance.action_plan(None) == []
