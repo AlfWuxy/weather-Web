@@ -13,9 +13,7 @@ from core.guest import is_guest_user
 from core.health_profiles import (
     _build_member_profile_form_payload,
     _parse_chronic_diseases_from_form,
-    compute_member_risk,
-    compute_profile_completion,
-    member_weather_triggered,
+    assess_family_member,
     numeric_weather_thresholds,
     profile_to_context,
     read_weather_thresholds,
@@ -90,7 +88,6 @@ def _render_family_member_form(member, profile=None, *, is_create_mode=False):
         member=member,
         profile=profile_to_context(profile),
         chronic_diseases=chronic_diseases,
-        chronic_diseases_list=chronic_diseases,
         risk_tag_options=RISK_TAG_OPTIONS,
         chronic_options=CHRONIC_OPTIONS,
         is_create_mode=is_create_mode,
@@ -133,98 +130,55 @@ def family_members():
         flash('游客模式无法管理家庭成员，请注册/登录正式账号', 'error')
         return redirect(url_for('user.user_dashboard'))
 
-    risk_tag_options = RISK_TAG_OPTIONS
-    chronic_options = CHRONIC_OPTIONS
-
     if request.method == 'POST':
         return _create_family_member_from_form(via='family_members')
 
     user_location = ensure_user_location_valid()
     weather = _family_weather(user_location)
-    weather_available = weather is not None
-
+    search_query = sanitize_input(request.args.get('q'), max_length=50)
+    risk_filter = sanitize_input(request.args.get('risk_level'), max_length=20)
+    total_members = 0
     member_cards = []
-    risk_counts = {'low': 0, 'medium': 0, 'high': 0}
-    relation_counts = {}
-    completion_values = []
-    chronic_count = 0
+    high_risk_count = 0
     alert_trigger_count = 0
+    completion_sum = 0
 
     for member, profile in list_members_with_profiles(current_user.id):
-        relation = member.relation or '未填写'
-        relation_counts[relation] = relation_counts.get(relation, 0) + 1
-        profile_ctx = profile_to_context(profile)
-        diseases = safe_json_loads(member.chronic_diseases, [])
-        if diseases:
-            chronic_count += 1
-
-        risk = compute_member_risk(member, profile)
-        risk_counts[risk['level']] += 1
-        completion = compute_profile_completion(member, profile)
-        completion_values.append(completion['percent'])
-
-        alerts = []
-        if profile_ctx['alert_enabled'] and weather_available:
-            alerts = member_weather_triggered(profile, weather)
-        if alerts:
-            alert_trigger_count += 1
-
+        total_members += 1
+        assessment = assess_family_member(member, profile, weather)
+        risk = assessment['risk']
+        percent = assessment['completion']['percent']
+        alerts = assessment['alerts']
+        high_risk_count += int(risk['level'] == 'high')
+        alert_trigger_count += bool(alerts)
+        completion_sum += percent
+        if search_query and search_query not in (member.name or '') and search_query not in (member.relation or ''):
+            continue
+        if risk_filter in ('low', 'medium', 'high') and risk['level'] != risk_filter:
+            continue
         member_cards.append({
             'id': member.id,
             'name': member.name,
             'relation': member.relation,
             'age': member.age,
             'gender': member.gender,
-            'chronic_diseases': diseases,
-            'chronic': diseases,
+            'chronic_diseases': assessment['chronic_diseases'],
             'location': user_location,
             'risk': risk,
-            'risk_level': risk['level'],
-            'risk_label': risk['label'],
-            'completion': completion,
-            'completion_percent': completion['percent'],
-            'profile': profile_ctx,
-            'alerts': alerts,
+            'completion_percent': percent,
             'today_tip': alerts[0] if alerts else None,
         })
 
-    search_query = sanitize_input(request.args.get('q'), max_length=50)
-    risk_filter = sanitize_input(request.args.get('risk_level'), max_length=20)
-    filtered_cards = []
-    for card in member_cards:
-        if search_query:
-            if search_query not in (card['name'] or '') and search_query not in (card['relation'] or ''):
-                continue
-        if risk_filter in ('low', 'medium', 'high'):
-            if card['risk']['level'] != risk_filter:
-                continue
-        filtered_cards.append(card)
-
-    avg_completion = int(round(sum(completion_values) / len(completion_values))) if completion_values else 0
-    risk_chart_labels = ['低风险', '中风险', '高风险']
-    risk_chart_values = [risk_counts['low'], risk_counts['medium'], risk_counts['high']]
-
     return render_template(
         'family_members.html',
-        members=filtered_cards,
-        family_members=filtered_cards,
-        total_members=len(member_cards),
-        risk_counts=risk_counts,
-        high_risk_count=risk_counts['high'],
-        chronic_count=chronic_count,
-        avg_completion=avg_completion,
-        feedback_rate=avg_completion,
-        relation_counts=relation_counts,
+        family_members=member_cards,
+        total_members=total_members,
+        high_risk_count=high_risk_count,
+        avg_completion=round(completion_sum / total_members) if total_members else 0,
         alert_trigger_count=alert_trigger_count,
-        notified_count=alert_trigger_count,
-        today_weather=weather,
-        weather_available=weather_available,
+        weather_available=weather is not None,
         search_query=search_query,
         risk_filter=risk_filter,
-        risk_chart_labels=risk_chart_labels,
-        risk_chart_values=risk_chart_values,
-        risk_tag_options=risk_tag_options,
-        chronic_options=chronic_options
     )
 
 
@@ -342,11 +296,6 @@ def family_member_detail(member_id):
 
     member = FamilyMember.query.filter_by(id=member_id, user_id=current_user.id).first_or_404()
     profile = FamilyMemberProfile.query.filter_by(member_id=member.id).first()
-    profile_ctx = profile_to_context(profile)
-    chronic_diseases = safe_json_loads(member.chronic_diseases, [])
-    risk = compute_member_risk(member, profile)
-    completion = compute_profile_completion(member, profile)
-
     entries = HealthDiary.query.filter_by(user_id=current_user.id, member_id=member.id).order_by(
         HealthDiary.entry_date.desc()
     ).all()
@@ -355,23 +304,19 @@ def family_member_detail(member_id):
     ).all()
     user_location = ensure_user_location_valid()
     weather = _family_weather(user_location)
-    weather_available = weather is not None
-    alerts = []
-    if profile_ctx['alert_enabled'] and weather_available:
-        alerts = member_weather_triggered(profile, weather)
+    assessment = assess_family_member(member, profile, weather, include_profile=True)
 
     return render_template(
         'family_member_detail.html',
         member=member,
-        profile=profile_ctx,
-        chronic_diseases=chronic_diseases,
-        risk=risk,
-        completion=completion,
+        profile=assessment['profile'],
+        risk=assessment['risk'],
+        completion=assessment['completion'],
         diary_entries=entries,
         reminders=reminders,
         weather=weather,
-        weather_available=weather_available,
-        alerts=alerts
+        weather_available=weather is not None,
+        alerts=assessment['alerts'],
     )
 
 

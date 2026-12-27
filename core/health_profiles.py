@@ -4,6 +4,7 @@ import logging
 import operator
 import re
 from collections.abc import Mapping
+from functools import cached_property
 
 from utils.parsers import (
     parse_int,
@@ -111,12 +112,12 @@ def _build_member_profile_form_payload(form):
     }
 
 
-def _weather_trigger_reasons(stored, weather):
+def _weather_trigger_reasons(thresholds, weather):
     if not weather:
         return []
     reasons = []
     observations = {}
-    for key, raw, threshold in _valid_weather_thresholds(stored):
+    for key, raw, threshold in thresholds:
         field, meets_threshold, reason = _WEATHER_TRIGGER_RULES[key]
         if field not in observations:
             observations[field] = parse_finite_number(getattr(weather, field, None))
@@ -128,17 +129,58 @@ def _weather_trigger_reasons(stored, weather):
 
 def reminder_triggered(reminder, weather):
     """判断用药提醒是否触发，并合并原因。"""
-    reasons = _weather_trigger_reasons(getattr(reminder, 'weather_triggers', None), weather)
+    thresholds = _valid_weather_thresholds(getattr(reminder, 'weather_triggers', None))
+    reasons = _weather_trigger_reasons(thresholds, weather)
     return bool(reasons), '、'.join(reasons) or None
 
 
 def member_weather_triggered(profile, weather):
     """按展示顺序返回成员天气提醒。"""
-    return _weather_trigger_reasons(getattr(profile, 'weather_thresholds', None), weather)
+    thresholds = _valid_weather_thresholds(getattr(profile, 'weather_thresholds', None))
+    return _weather_trigger_reasons(thresholds, weather)
+
+
+class _ProfileFields:
+    """一次成员评估共用的已解析字段，单独算风险时无需读取联系人。"""
+
+    def __init__(self, profile):
+        self.profile = profile
+        self.metrics = safe_json_loads(profile.metrics, {}) if profile else {}
+        self.risk_tags = safe_json_loads(profile.risk_tags, []) if profile else []
+        self.thresholds = tuple(_valid_weather_thresholds(profile.weather_thresholds)) if profile else ()
+
+    @cached_property
+    def contact_prefs(self):
+        return safe_json_loads(self.profile.contact_prefs, {}) if self.profile else {}
+
+    @property
+    def alert_enabled(self):
+        return not self.profile or self.profile.alert_enabled is None or bool(self.profile.alert_enabled)
+
+    def as_context(self):
+        profile = self.profile
+        return {
+            'allergies': (profile.allergies or '') if profile else '',
+            'medications': (profile.medications or '') if profile else '',
+            'metrics': self.metrics,
+            'risk_tags': self.risk_tags,
+            'weather_thresholds': {key: raw for key, raw, _ in self.thresholds},
+            'contact_prefs': self.contact_prefs,
+            'privacy_level': (profile.privacy_level or 'family') if profile else 'family',
+            'share_with_doctor': bool(profile and profile.share_with_doctor),
+            'share_with_community': bool(profile and profile.share_with_community),
+            'alert_enabled': self.alert_enabled,
+            'quiet_hours': (profile.quiet_hours or '') if profile else '',
+        }
 
 
 def compute_member_risk(member, profile):
-    """估算成员健康风险"""
+    """按原有 Python 接口单独计算风险。"""
+    return _member_risk(member, safe_json_loads(member.chronic_diseases, []), _ProfileFields(profile))
+
+
+def _member_risk(member, diseases, fields):
+    """按登记年龄、疾病、指标和阈值估算成员风险。"""
     score = 15
     reasons = []
 
@@ -155,23 +197,15 @@ def compute_member_risk(member, profile):
     elif age >= 50:
         score += 10
 
-    diseases = safe_json_loads(member.chronic_diseases, [])
     if diseases:
         score += min(30, 8 * len(diseases))
         reasons.append('慢性病')
 
-    risk_tags = []
-    metrics = {}
-    thresholds = {}
-    if profile:
-        risk_tags = safe_json_loads(profile.risk_tags, [])
-        metrics = safe_json_loads(profile.metrics, {})
-        thresholds = numeric_weather_thresholds(profile.weather_thresholds)
-
-    if risk_tags:
-        score += min(20, 5 * len(risk_tags))
+    if fields.risk_tags:
+        score += min(20, 5 * len(fields.risk_tags))
         reasons.append('风险标签')
 
+    metrics = fields.metrics
     blood_pressure = metrics.get('blood_pressure')
     if blood_pressure and isinstance(blood_pressure, str):
         try:
@@ -202,14 +236,13 @@ def compute_member_risk(member, profile):
         except (TypeError, ValueError) as exc:
             logger.debug("Invalid heart rate format: %s", type(exc).__name__)
 
-    high_temp = thresholds.get('high_temp')
-    low_temp = thresholds.get('low_temp')
-    if high_temp is not None and high_temp <= 32:
-        score += 6
-        reasons.append('高温敏感')
-    if low_temp is not None and low_temp >= 5:
-        score += 6
-        reasons.append('低温敏感')
+    for key, _, threshold in fields.thresholds:
+        if key == 'high_temp' and threshold <= 32:
+            score += 6
+            reasons.append('高温敏感')
+        elif key == 'low_temp' and threshold >= 5:
+            score += 6
+            reasons.append('低温敏感')
 
     score = max(0, min(100, score))
     if score >= 70:
@@ -230,54 +263,37 @@ def compute_member_risk(member, profile):
     }
 
 
-def compute_profile_completion(member, profile):
-    """计算档案完善度"""
-    fields = []
-    fields.append(bool(member.relation))
-    fields.append(bool(member.age))
-    fields.append(bool(member.gender))
-    fields.append(bool(safe_json_loads(member.chronic_diseases, [])))
+def _profile_completion(member, diseases, fields):
+    profile = fields.profile
+    checks = [member.relation, member.age, member.gender, diseases]
     if profile:
-        fields.append(bool(profile.allergies))
-        fields.append(bool(profile.medications))
-        metrics = safe_json_loads(profile.metrics, {})
-        fields.append(bool(metrics))
-        fields.append(bool(safe_json_loads(profile.risk_tags, [])))
-        fields.append(bool(read_weather_thresholds(profile.weather_thresholds)))
-        contact = safe_json_loads(profile.contact_prefs, {})
-        fields.append(bool(contact))
-    total = len(fields)
-    filled = sum(1 for f in fields if f)
-    percent = int(round((filled / total) * 100)) if total else 0
-    return {'filled': filled, 'total': total, 'percent': percent}
+        checks.extend((profile.allergies, profile.medications, fields.metrics, fields.risk_tags,
+                       fields.thresholds, fields.contact_prefs))
+    total = len(checks)
+    filled = sum(bool(value) for value in checks)
+    return {'filled': filled, 'total': total, 'percent': round(100 * filled / total)}
+
+
+def compute_profile_completion(member, profile):
+    """按原有 Python 接口单独计算完善度。"""
+    return _profile_completion(member, safe_json_loads(member.chronic_diseases, []), _ProfileFields(profile))
 
 
 def profile_to_context(profile):
-    """将成员画像整理为模板可用数据"""
-    if not profile:
-        return {
-            'allergies': '',
-            'medications': '',
-            'metrics': {},
-            'risk_tags': [],
-            'weather_thresholds': {},
-            'contact_prefs': {},
-            'privacy_level': 'family',
-            'share_with_doctor': False,
-            'share_with_community': False,
-            'alert_enabled': True,
-            'quiet_hours': ''
-        }
-    return {
-        'allergies': profile.allergies or '',
-        'medications': profile.medications or '',
-        'metrics': safe_json_loads(profile.metrics, {}),
-        'risk_tags': safe_json_loads(profile.risk_tags, []),
-        'weather_thresholds': read_weather_thresholds(profile.weather_thresholds),
-        'contact_prefs': safe_json_loads(profile.contact_prefs, {}),
-        'privacy_level': profile.privacy_level or 'family',
-        'share_with_doctor': bool(profile.share_with_doctor),
-        'share_with_community': bool(profile.share_with_community),
-        'alert_enabled': True if profile.alert_enabled is None else bool(profile.alert_enabled),
-        'quiet_hours': profile.quiet_hours or ''
+    """将成员画像整理为详情或编辑表单所需的数据。"""
+    return _ProfileFields(profile).as_context()
+
+
+def assess_family_member(member, profile, weather, *, include_profile=False):
+    """同一份登记数据用于评分、完善度和天气提示，详情另取本人画像。"""
+    diseases = safe_json_loads(member.chronic_diseases, [])
+    fields = _ProfileFields(profile)
+    result = {
+        'chronic_diseases': diseases,
+        'risk': _member_risk(member, diseases, fields),
+        'completion': _profile_completion(member, diseases, fields),
+        'alerts': _weather_trigger_reasons(fields.thresholds, weather) if fields.alert_enabled else [],
     }
+    if include_profile:
+        result['profile'] = fields.as_context()
+    return result

@@ -242,3 +242,29 @@ def test_family_detail_displays_only_available_measurements(
     response = authenticated_client.get(f'/family-members/{member.id}')
     assert response.status_code == 200
     assert expected in response.get_data(as_text=True)
+
+
+@pytest.mark.parametrize(('age', 'diseases', 'tags', 'metrics', 'score', 'level'), [
+    (49, 0, 0, {}, 15, 'low'), (50, 0, 0, {}, 25, 'low'), (59, 0, 0, {}, 25, 'low'),
+    (60, 0, 0, {}, 35, 'low'), (69, 0, 0, {}, 35, 'low'), (70, 0, 0, {}, 40, 'medium'),
+    (79, 0, 0, {}, 40, 'medium'), (80, 0, 0, {}, 45, 'medium'),
+    (40, 3, 0, {}, 39, 'low'), (40, 4, 0, {}, 45, 'medium'), (40, 5, 0, {}, 45, 'medium'),
+    (40, 0, 3, {}, 30, 'low'), (40, 0, 4, {}, 35, 'low'), (40, 0, 5, {}, 35, 'low'),
+    (70, 3, 1, {}, 69, 'medium'), (70, 0, 4, {'blood_pressure': '140/89'}, 70, 'high'),
+    (40, 0, 0, {'blood_pressure': '139/89', 'blood_sugar': 6.9, 'heart_rate': 99}, 15, 'low'),
+    (40, 0, 0, {'blood_pressure': '139/90', 'blood_sugar': '7.0', 'heart_rate': '100'}, 43, 'medium'),
+    (80, 5, 5, {'blood_pressure': '140/90', 'blood_sugar': 7.0, 'heart_rate': 100}, 100, 'high'),
+])
+def test_member_risk_legacy_boundaries_with_minimal_python_inputs(age, diseases, tags, metrics, score, level):
+    member = SimpleNamespace(age=age, chronic_diseases=json.dumps(['样本'] * diseases))
+    profile = SimpleNamespace(risk_tags=json.dumps(['标签'] * tags), metrics=json.dumps(metrics), weather_thresholds=None)
+    risk = compute_member_risk(member, profile)
+    assert (risk['score'], risk['level']) == (score, level)
+
+
+def test_completion_keeps_the_existing_denominator_for_missing_and_present_profiles():
+    member = SimpleNamespace(relation='家人', age=65, gender=None, chronic_diseases=None)
+    assert compute_profile_completion(member, None) == {'filled': 2, 'total': 4, 'percent': 50}
+    profile = SimpleNamespace(allergies=None, medications=None, risk_tags=None, metrics=None,
+                              weather_thresholds='{"future":1}', contact_prefs='{}')
+    assert compute_profile_completion(member, profile) == {'filled': 2, 'total': 10, 'percent': 20}

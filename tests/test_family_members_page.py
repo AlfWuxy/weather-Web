@@ -283,3 +283,117 @@ def test_member_history_is_loaded_only_on_the_owners_detail(client, db_session, 
         assert not history_queries
     finally:
         event.remove(db.engine, 'before_cursor_execute', record_history)
+
+
+@pytest.mark.parametrize('page', ['list', 'detail', 'edit'])
+def test_family_fields_are_decoded_once_and_private_contacts_stay_on_owned_pages(
+    client, db_session, monkeypatch, page,
+):
+    from collections import Counter
+    from flask import template_rendered
+    from core.db_models import FamilyMember, FamilyMemberProfile
+
+    owner = _create_user(db_session)
+    outsider = _create_user(db_session, username='family_profile_outsider')
+    raw = {
+        'chronic': '["合成慢病"]', 'metrics': '{"blood_pressure":"140/90","heart_rate":100}',
+        'tags': '["合成标签"]', 'thresholds': '{"high_aqi":40,"high_humidity":"70.50","high_temp":"32.00"}',
+        'contacts': '{"phone":"SYNTHETIC_PRIVATE_PHONE"}',
+    }
+    member = FamilyMember(user_id=owner.id, name='合成成员', age=72, gender='女性',
+                          relation='家人', chronic_diseases=raw['chronic'])
+    db_session.add(member)
+    db_session.flush()
+    profile = FamilyMemberProfile(member_id=member.id, metrics=raw['metrics'], risk_tags=raw['tags'],
+                                  weather_thresholds=raw['thresholds'], contact_prefs=raw['contacts'],
+                                  privacy_level='private', share_with_doctor=False, share_with_community=False)
+    db_session.add(profile)
+    db_session.flush()
+    db_session.execute(text('UPDATE family_member_profiles SET alert_enabled=NULL WHERE id=:id'), {'id': profile.id})
+    detail_url = f'/family-members/{member.id}'
+    paths = {'list': '/family-members', 'detail': detail_url, 'edit': f'{detail_url}/edit'}
+    db_session.commit()
+    _login_as(client, owner.id)
+    monkeypatch.setattr('blueprints.health.ensure_user_location_valid', lambda: '都昌')
+    monkeypatch.setattr('blueprints.health.get_weather_with_cache', lambda _: (
+        {'data_source': 'QWeather', 'temperature': 32, 'humidity': 75, 'aqi': 40}, False,
+    ))
+    fields = {value: name for name, value in raw.items()}
+    counts = Counter()
+    decode = json.loads
+
+    def counted(value, *args, **kwargs):
+        if isinstance(value, str) and value in fields:
+            counts[fields[value]] += 1
+        return decode(value, *args, **kwargs)
+
+    monkeypatch.setattr(json, 'loads', counted)
+    captured = {}
+
+    def capture(sender, template, context, **extra):
+        captured.update(context)
+
+    with template_rendered.connected_to(capture, client.application):
+        response = client.get(paths[page])
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    assert ('SYNTHETIC_PRIVATE_PHONE' in html) == (page != 'list')
+    if page != 'edit':
+        assert '高温≥32.00°C' in html
+        risk = captured['family_members'][0]['risk'] if page == 'list' else captured['risk']
+        assert risk == {'score': 77, 'level': 'high', 'label': '高风险',
+                        'reasons': ['老年', '慢性病', '风险标签', '血压偏高', '心率偏快', '高温敏感']}
+    if page == 'detail':
+        assert captured['completion'] == {'filled': 8, 'total': 10, 'percent': 80}
+        assert captured['alerts'] == ['高温≥32.00°C', '高湿度≥70.50%', 'AQI≥40']
+    if page == 'list':
+        card = captured['family_members'][0]
+        assert 'profile' not in card and 'SYNTHETIC_PRIVATE_PHONE' not in repr(card)
+        assert 'members' not in captured and 'risk_counts' not in captured
+    expected = {name: 1 for name in raw}
+    if page == 'detail':
+        # 详情模板独立执行大小与深度限制，避免把超界慢病资料呈现到 HTML。
+        expected['chronic'] = 2
+    assert counts == expected
+    if page == 'list':
+        # 筛选只影响可见卡片，全家庭的四项概览仍要计入被隐藏的成员。
+        for query in ({'q': '不匹配姓名'}, {'risk_level': 'low'}):
+            with template_rendered.connected_to(capture, client.application):
+                assert client.get(paths[page], query_string=query).status_code == 200
+            assert captured['family_members'] == []
+            summary = ('total_members', 'high_risk_count', 'alert_trigger_count', 'avg_completion')
+            assert tuple(captured[key] for key in summary) == (1, 1, 1, 80)
+    else:
+        _login_as(client, outsider.id)
+        counts.clear()
+        with client.application.app_context():
+            assert client.get(paths[page]).status_code == 404
+        assert not counts
+
+
+@pytest.mark.parametrize(('diseases', 'warning'), [
+    (['SYNTHETIC_BOUND_MARKER' + 'x' * 10240], '模板 JSON 超过字节上限'),
+    ([[[[[['SYNTHETIC_BOUND_MARKER']]]]]], '模板 JSON 超过深度上限'),
+], ids=['size', 'depth'])
+def test_family_detail_hides_oversized_or_deep_diseases_without_changing_assessment(
+    client, db_session, monkeypatch, caplog, diseases, warning,
+):
+    from flask import template_rendered
+    from core.db_models import FamilyMember
+
+    owner = _create_user(db_session)
+    member = FamilyMember(user_id=owner.id, name='合成成员', age=70, chronic_diseases=json.dumps(diseases))
+    db_session.add(member)
+    db_session.commit()
+    _login_as(client, owner.id)
+    monkeypatch.setattr('blueprints.health.get_weather_with_cache', lambda _: ({}, False))
+
+    def check_assessment(sender, template, context, **extra):
+        assert context['risk']['score'] == 48 and '慢性病' in context['risk']['reasons']
+        assert context['completion'] == {'filled': 2, 'total': 4, 'percent': 50}
+
+    with template_rendered.connected_to(check_assessment, client.application):
+        response = client.get(f'/family-members/{member.id}')
+    assert response.status_code == 200
+    assert 'SYNTHETIC_BOUND_MARKER' not in response.get_data(as_text=True)
+    assert warning in caplog.messages and 'SYNTHETIC_BOUND_MARKER' not in caplog.text
