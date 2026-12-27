@@ -11,39 +11,24 @@ const emptyTemplate = {
   trigger: '',
 };
 
-function buildMessage({ trigger, elderName, relation, locationText, tmax, tmin }) {
-  let address = '你';
-  if (relation === '母亲' || relation === '妈妈' || relation === '妈') address = '妈';
-  else if (relation === '父亲' || relation === '爸爸' || relation === '爸') address = '爸';
-  else if (elderName) address = elderName;
-
-  if (trigger === 'cold') {
-    let line1 = `【寒潮提醒】${address}，我看到你那边今天可能比较冷`;
-    if (tmin != null) line1 += `（最低约 ${tmin}°C）`;
-    line1 += '。';
-    return [
-      line1,
-      '建议：尽量少出门，外出注意保暖防滑；室内注意保暖，别受凉。',
-      `地点：${locationText || '-'}`,
-      '说明：这是行动提醒，不提供医疗诊断/治疗建议；如明显不适请及时就医。',
-    ].join('\n');
-  }
+function buildMessage({ trigger, relation, tmax, tmin }) {
+  const mom = ['母亲', '妈妈', '妈'].includes(relation);
+  const dad = ['父亲', '爸爸', '爸'].includes(relation);
+  const greeting = mom || dad
+    ? (mom ? '妈' : '爸') + '，今天要出门吗？走之前咱们再看看天气。'
+    : '您今天打算出门吗？出门前，咱们再看看当地的天气和预警。';
+  const lines = ['【天气行动提醒】', greeting];
   if (trigger === 'heat') {
-    let line1 = `【高温提醒】${address}，我看到你那边今天可能会很热`;
-    if (tmax != null) line1 += `（最高约 ${tmax}°C）`;
-    line1 += '。';
-    return [
-      line1,
-      '建议：避开中午外出，多喝水；室内开风扇/空调或找阴凉处休息。',
-      `地点：${locationText || '-'}`,
-      '说明：这是行动提醒，不提供医疗诊断/治疗建议；如明显不适请及时就医。',
-    ].join('\n');
+    lines.push('【高温提醒】今天最高约 ' + tmax + '°C，咱们尽量错开最热的时候。');
+  } else if (trigger === 'cold') {
+    lines.push('【低温提醒】今天最低约 ' + tmin + '°C，出门注意保暖，路滑慢点走。');
+  } else {
+    lines.push('今天最低约 ' + tmin + '°C，最高约 ' + tmax + '°C。');
   }
-  return [
-    `【日常提醒】${address}，我这边看看你那边天气有变化，注意劳逸结合，出门记得带水/外套。`,
-    `地点：${locationText || '-'}`,
-    '说明：这是行动提醒，不提供医疗诊断/治疗建议；如明显不适请及时就医。',
-  ].join('\n');
+  // 提醒会进入系统剪贴板，避免把姓名和具体住址带入聊天。
+  lines.push('数据来源：QWeather。出门前记得看看回程天气和当地预警。');
+  lines.push('如有明显不适，请及时寻求帮助。', '要我帮忙就给我打电话。');
+  return lines.join('\n');
 }
 
 Page(boundPage({
@@ -70,7 +55,9 @@ Page(boundPage({
         locationText: item.location_query || item.community_code || '',
       };
       const today = item.today;
-      if (today && today.weather_available === true && !today.is_mock) {
+      if (today && today.weather_available === true && !today.is_mock &&
+          Number.isFinite(today.temperature_min) && Number.isFinite(today.temperature_max) &&
+          today.temperature_min <= today.temperature_max && [null, 'heat', 'cold'].includes(today.trigger)) {
         template.tmax = today.temperature_max;
         template.tmin = today.temperature_min;
         template.trigger = today.trigger || '';
@@ -87,14 +74,14 @@ Page(boundPage({
     try {
       await new Promise((resolve, reject) => wx.setClipboardData({ data: message, success: resolve, fail: reject }));
       if (!request.current()) return;
-      wx.showToast({ title: '已复制', icon: 'success' });
+      wx.showToast({ title: '已复制，请到微信里发给家人', icon: 'none' });
       // 记录失败不改变已经完成的本机复制。
       api({
         method: 'POST', path: '/mp/api/v1/events', token: request.token,
         data: { event_type: 'template_copy', pair_id: pairId, meta: { trigger } },
       }).catch(() => {});
     } catch (error) {
-      if (request.current()) wx.showToast({ title: '复制失败', icon: 'none' });
+      if (request.current()) wx.showToast({ title: '没复制成功，请长按上面的文字复制', icon: 'none' });
     }
   },
 }));

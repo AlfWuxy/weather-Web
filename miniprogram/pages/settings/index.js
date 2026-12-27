@@ -71,7 +71,7 @@ Page(boundPage({
     } catch (error) {
       if (request.current()) {
         if (!this.data.ready) this.setData({ loadError: true });
-        wx.showModal({ title: '尚未退出绑定', content: '服务端撤销未完成。请检查网络后重试，或在网页个人设置中撤销此凭证。', showCancel: false });
+        wx.showModal({ title: '尚未解除绑定', content: '还不能确认绑定码是否已撤销。请联网后重试，或在网页“个人设置”里撤销绑定码。', showCancel: false });
       }
     } finally {
       if (request.current()) this.setData({ busy: false });

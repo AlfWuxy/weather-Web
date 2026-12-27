@@ -1,17 +1,17 @@
 <view style="padding: 16px;">
   <view class="card">
     <view style="font-size: 18px; font-weight: 700;">预警</view>
-    <view class="muted" style="margin-top: 6px; font-size: 12px;">
-      官方预警来自 QWeather；无官方预警时，页面仍会展示温度阈值信息供参考。
+    <view class="muted" style="margin-top: 6px; font-size: 14px;">
+      数据来源：QWeather。高低温只供参考，不能代替官方预警。出门前，请再看当地最新发布。
     </view>
     <view class="muted" style="margin-top: 10px;">
       地点：{{location.query || '-'}}
     </view>
     <view wx:if="{{weather.weather_available === true && !weather.is_mock && (weather.temperature_max != null || weather.temperature_min != null)}}"
-          class="muted" style="margin-top: 4px; font-size: 12px;">
-      Tmax {{weather.temperature_max == null ? '-' : weather.temperature_max}} · Tmin {{weather.temperature_min == null ? '-' : weather.temperature_min}}
+          class="muted" style="margin-top: 4px; font-size: 14px;">
+      最高 {{weather.temperature_max == null ? '待核实' : weather.temperature_max + '°C'}} · 最低 {{weather.temperature_min == null ? '待核实' : weather.temperature_min + '°C'}}
     </view>
-    <view wx:elif="{{!loading && !loadError}}" class="muted" style="margin-top: 4px; font-size: 12px;">天气更新中</view>
+    <view wx:elif="{{!loading && !loadError}}" class="muted" style="margin-top: 4px; font-size: 14px;">天气待核实</view>
   </view>
 
   <view style="height: 12px;"></view>
@@ -21,12 +21,12 @@
   </block>
 
   <block wx:if="{{loadError}}">
-    <view class="muted" style="text-align:center; padding: 20px;">预警加载失败。</view>
+    <view class="muted" style="text-align:center; padding: 20px;">暂时查不到可靠的预警，请另查当地气象部门的最新发布。</view>
     <button wx:if="{{pairId}}" class="btn-outline" bindtap="refresh">重新加载</button>
   </block>
 
   <block wx:if="{{!loading && warnings && warnings.length === 0}}">
-    <view class="muted" style="text-align:center; padding: 20px;">暂未收到官方预警</view>
+    <view class="muted" style="text-align:center; padding: 20px;">这次查询没有返回预警。请另查当地气象部门的最新发布。</view>
   </block>
 
   <block wx:for="{{warnings}}" wx:key="title">
@@ -34,15 +34,16 @@
       <view style="font-weight: 700;">{{item.title || '预警'}}</view>
       <view class="muted" style="margin-top: 6px;">{{item.type || ''}} {{item.level || ''}}</view>
       <view style="margin-top: 8px; line-height: 1.6;">{{item.text || ''}}</view>
-      <view class="muted" style="margin-top: 8px; font-size: 12px;">
-        {{item.start_time || ''}} {{item.end_time ? ('→ ' + item.end_time) : ''}}
+      <view class="muted" style="margin-top: 8px; font-size: 14px;">
+        {{item.validity}}
       </view>
+      <view wx:if="{{item.onsetText}}" class="muted">天气预计开始于 {{item.onsetText}}</view>
     </view>
   </block>
 
   <view class="card" style="margin-top: 6px;">
-    <view class="muted" style="font-size: 12px;">
-      说明：本工具提供通用行动建议，不提供医疗诊断/治疗建议；如明显不适请及时就医。
+    <view class="muted" style="font-size: 14px;">
+      使用说明：这里的提醒只供日常照护参考，不提供医疗诊断或治疗建议。如有明显不适，请及时就医。
     </view>
   </view>
 </view>

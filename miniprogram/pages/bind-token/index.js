@@ -22,19 +22,19 @@ async function showClearResult(page, active, result) {
   try {
     if (await result && active() && !storedToken()) {
       page._saved = '';
-      page.setData({ tokenInput: '' });
+      page.setData({ tokenInput: '', hasBinding: false });
     }
   } catch (error) {
-    if (active()) wx.showModal({ title: '尚未解除绑定', content: '服务端撤销未完成。请检查网络后重试，或在网页个人设置中撤销此凭证。', showCancel: false });
+    if (active()) wx.showModal({ title: '尚未解除绑定', content: '还不能确认绑定码是否已撤销。请联网后重试，或在网页“个人设置”里撤销绑定码。', showCancel: false });
   }
 }
 
 Page({
-  data: { tokenInput: '', busy: false },
+  data: { tokenInput: '', busy: false, hasBinding: false },
 
   onLoad() {
     this._saved = storedToken();
-    this.setData({ tokenInput: this._saved });
+    this.setData({ tokenInput: this._saved, hasBinding: !!this._saved });
   },
 
   onShow() {
@@ -43,7 +43,7 @@ Page({
       const saved = storedToken();
       const tokenInput = this.data.tokenInput === this._saved ? saved : this.data.tokenInput;
       this._saved = saved;
-      this.setData({ busy: false, tokenInput });
+      this.setData({ busy: false, tokenInput, hasBinding: !!saved });
     }
     const pending = pendingRevocation();
     if (pending) return act(this, (active) => showClearResult(this, active, pending));
@@ -64,7 +64,7 @@ Page({
     return act(this, async (active) => {
       const token = (this.data.tokenInput || '').trim();
       if (!token) {
-        wx.showToast({ title: '请先输入 Token', icon: 'none' });
+        wx.showToast({ title: '请先粘贴绑定码', icon: 'none' });
         return;
       }
       try {
@@ -74,7 +74,7 @@ Page({
         else wx.showToast({ title: '绑定状态已变化，请重试', icon: 'none' });
       } catch (error) {
         if (!active()) return;
-        const title = isUnauthorized(error) ? '凭证无效或已过期' : '暂时无法验证，请重试';
+        const title = isUnauthorized(error) ? '绑定码无效或已过期' : '暂时无法验证，请重试';
         wx.showToast({ title, icon: 'none' });
       }
     });

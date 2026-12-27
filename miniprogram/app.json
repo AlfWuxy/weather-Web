@@ -9,9 +9,9 @@
   ],
   "window": {
     "navigationBarTitleText": "宜老天气通",
-    "navigationBarBackgroundColor": "#ffffff",
+    "navigationBarBackgroundColor": "#fbf7ee",
     "navigationBarTextStyle": "black",
-    "backgroundColor": "#f5f7fb"
+    "backgroundColor": "#fbf7ee"
   },
   "style": "v2"
 }

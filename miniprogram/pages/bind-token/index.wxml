@@ -1,27 +1,27 @@
 <view style="padding: 16px;">
   <view class="card">
-    <view style="font-size: 18px; font-weight: 700;">绑定 API Token</view>
+    <view style="font-size: 18px; font-weight: 700;">用绑定码连接网页账号</view>
     <view class="muted" style="margin-top: 8px;">
-      试点阶段先在网页端生成 Token，在这里输入完成绑定。
+      先在网页“个人设置”里点“生成绑定码”，复制后粘贴到这里。
     </view>
 
     <view style="margin-top: 14px;">
       <input
-        placeholder="粘贴 Web 生成的 Token"
+        password aria-label="绑定码" placeholder="粘贴网页上生成的绑定码"
         value="{{tokenInput}}"
         disabled="{{busy}}"
         bindinput="onInput"
-        style="border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 12px; background: #fff;"
+        style="border: 1px solid #907b68; border-radius: 10px; padding: 10px 12px; background: #fff;"
       />
     </view>
 
-    <view style="display:flex; gap: 10px; margin-top: 14px;">
-      <button class="btn-primary" style="flex:1;" disabled="{{busy}}" bindtap="onBind">绑定并进入</button>
-      <button class="btn-outline" style="flex:1;" disabled="{{busy}}" bindtap="onClear">清空并解除绑定</button>
+    <view class="actions" style="display:flex; gap: 10px; margin-top: 14px;">
+      <button class="btn-primary" style="flex:1;" disabled="{{busy}}" bindtap="onBind">连接并进入</button>
+      <button class="btn-outline" style="flex:1;" disabled="{{busy}}" bindtap="onClear">{{hasBinding ? '解除小程序绑定' : '清空'}}</button>
     </view>
 
-    <view class="muted" style="margin-top: 10px; font-size: 12px;">
-      注意：小程序请求域名必须配置 HTTPS 合法域名，且与后端一致。
+    <view class="muted" style="margin-top: 10px; font-size: 14px;">
+      请自己保管绑定码，不要发给别人。解除绑定会撤销当前使用的绑定码。
     </view>
   </view>
 </view>
