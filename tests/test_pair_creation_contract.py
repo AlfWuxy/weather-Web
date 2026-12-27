@@ -123,7 +123,7 @@ def test_legacy_field_and_unmatched_member(client, db_session, owner, form_route
 
 
 @pytest.mark.parametrize('failure,notice', [
-    ('missing', '请填写老人所在地（支持任意中文地点）'),
+    ('missing', '请填写老人所在的县、市或乡镇。'),
     ('quota', '照护绑定数量已达到上限'),
     ('unexpected', '创建失败，请检查输入后重试。'),
 ])
@@ -145,8 +145,8 @@ def test_creation_failure_returns_to_origin(app, client, owner, form_route, monk
 
 
 @pytest.mark.parametrize('path,landing,notice', [
-    ('/pairs', '/dashboard', '游客模式无法创建绑定，请注册/登录正式账号'),
-    ('/caregiver/pair/create', '/caregiver', '游客模式无法创建绑定'),
+    ('/pairs', '/dashboard', '游客模式只能先看看。注册或登录家庭账号后，就能添加老人。'),
+    ('/caregiver/pair/create', '/caregiver', '游客模式不能添加老人。'),
 ])
 def test_guest_keeps_each_entry_message_and_redirect(client, db_session, path, landing, notice):
     assert client.get('/guest').status_code == 302

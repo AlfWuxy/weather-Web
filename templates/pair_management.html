@@ -2,22 +2,29 @@
 {% from "partials/reminder_fields.html" import validity %}
 {% from "partials/metric_info.html" import metric_info with context %}
 
-{% block title %}照护工作台 - 宜老天气通{% endblock %}
+{% block title %}家庭照护 · 宜老天气通{% endblock %}
 
 {% block content %}
 <div class="container my-4" id="pairWorkbench" data-events-url="{{ url_for('api.api_v1_events') }}">
     <div class="row mb-3">
         <div class="col-12">
-            <h2><i class="bi bi-people"></i> 子女首页 · 照护行动工作台</h2>
-            <p class="text-muted mb-0">
-                为家中老人设置所在地，高温或寒潮来临时及时收到提醒。慢病类别可选填，用于提供更贴合的日常建议。
-                所在地和关联档案仅用于天气查询与提醒，请勿填写精确门牌信息。
-            </p>
-            {% if not current_user.push_enabled or not current_user.wxpusher_uid %}
+            <h1 class="h2"><i class="bi bi-people"></i> 家庭照护</h1>
+            <p class="yl-purpose">查看老人所在地的天气，复制提醒的话发给家人。收到求助，请先联系家人。</p>
+            {% if not pair_cards and not pairs and pair_page|default(1) == 1 %}
+            <div class="yl-howto-card mt-3">
+                <h2>第一次用？三步就能开始</h2>
+                <ol class="yl-howto">
+                    <li><span><strong>添加老人。</strong>填好家人所在的县、市或乡镇，点“添加”。家人档案可以先不填。</span></li>
+                    <li><span><strong>把提醒发给家人。</strong>复制提醒的话，在微信里单独发给这位老人。不要把链接和短码发到群里。</span></li>
+                    <li><span><strong>回来看看。</strong>家人发来求助，请先联系对方。做了哪些事，另看确认记录。</span></li>
+                </ol>
+            </div>
+            {% endif %}
+            {% if push_channel_ready and (not current_user.push_enabled or not current_user.wxpusher_uid) %}
                 <div class="alert alert-warning mt-3 mb-0">
                     <div class="fw-semibold">尚未开启自动推送</div>
                     <div class="small">
-                        请到「<a href="{{ url_for('user.profile') }}">个人设置</a>」填写 WxPusher UID 并开启推送。
+                        请到「<a href="{{ url_for('user.profile') }}">个人设置</a>」填写微信提醒接收码（UID），再开启自动推送。
                     </div>
                 </div>
             {% endif %}
@@ -25,13 +32,13 @@
                 <div class="alert alert-danger mt-3 mb-0">
                     <div class="fw-semibold">自动推送暂不可用</div>
                     <div class="small">
-                        你仍可复制提醒话术并手动发送，行动记录不会受到影响。
+                        仍可复制提醒的话，自己发给家人。确认和求助照常记录。
                     </div>
                 </div>
             {% endif %}
             {% if current_user.role in ['caregiver', 'admin'] %}
                 <a class="btn btn-sm btn-outline-primary mt-2" href="{{ url_for('user.community_announce') }}">
-                    <i class="bi bi-megaphone"></i> 公共传播包
+                    <i class="bi bi-megaphone"></i> 宣传材料
                 </a>
             {% endif %}
         </div>
@@ -42,8 +49,8 @@
             <div class="card shadow-sm yl-workbench-card">
                 <div class="card-header bg-light yl-card-head-art">
                     <div class="yl-card-head-copy">
-                        <div class="yl-card-kicker">照护关系建立</div>
-                        <h5 class="mb-0"><i class="bi bi-person-plus"></i> 新增监测对象（老人）</h5>
+                        <div class="yl-card-kicker">第一步</div>
+                        <h5 class="mb-0"><i class="bi bi-person-plus"></i> 添加要关注的老人</h5>
                     </div>
                     <div class="yl-card-art" aria-hidden="true">
                         <img src="{{ url_for('static', filename='illustrations/dashboard/add-monitoring.png') }}" alt="">
@@ -53,29 +60,29 @@
                     <form method="POST" action="{{ pair_create_action or url_for('user.pair_management') }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <div class="mb-3">
-                            <label class="form-label">关联老人档案（可选）</label>
-                            <select class="form-select" name="member_id">
+                            <label class="form-label" for="pairMember">关联家人档案（可选）</label>
+                            <select class="form-select" name="member_id" id="pairMember">
                                 <option value="">暂不关联</option>
                                 {% for member in family_members %}
                                     <option value="{{ member.id }}">{{ member.relation or '家人' }} · {{ member.name }}</option>
                                 {% endfor %}
                             </select>
                             <div class="text-muted small mt-2">
-                                老人档案在「健康管理与照护 → <a href="{{ url_for('health.family_members') }}">家庭成员</a>」里维护（可登记慢病类别）。
+                                还没有档案？可以去<a href="{{ url_for('health.family_members') }}">家人档案</a>补充称呼和慢病信息。
                             </div>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">老人所在地</label>
-                            <input class="form-control" name="location_query" list="communityOptions" placeholder="例如：九江市都昌县/九江某乡镇">
+                            <label class="form-label" for="pairLocation">天气按哪里看</label>
+                            <input class="form-control" name="location_query" id="pairLocation" aria-describedby="pairLocationHint" list="communityOptions" placeholder="例如：都昌县" required>
                             <datalist id="communityOptions">
                                 {% for community in communities %}
                                     <option value="{{ community.name }}"></option>
                                 {% endfor %}
                             </datalist>
-                            <div class="text-muted small mt-2">填写县、市或乡镇即可，用于查询当地天气预警。</div>
+                            <div class="text-muted small mt-2" id="pairLocationHint">填家人所在的县、市或乡镇就行，不要写门牌号。出门前请另查当地天气和官方预警。</div>
                         </div>
                         <button class="btn btn-primary w-100" type="submit">
-                            <i class="bi bi-plus-circle"></i> 添加监测对象
+                            <i class="bi bi-plus-circle"></i> 添加
                         </button>
                     </form>
                 </div>
@@ -111,8 +118,8 @@
             <div class="card shadow-sm mt-4 yl-workbench-card" id="alt-contact-card">
                 <div class="card-header bg-light yl-card-head-art">
                     <div class="yl-card-head-copy">
-                        <div class="yl-card-kicker">本地协助链</div>
-                        <h6 class="mb-0"><i class="bi bi-person-plus"></i> 本地备选联系人</h6>
+                        <div class="yl-card-kicker">联系不上家人时</div>
+                        <h6 class="mb-0"><i class="bi bi-person-plus"></i> 备选联系人</h6>
                     </div>
                     <div class="yl-card-art" aria-hidden="true">
                         <img src="{{ url_for('static', filename='illustrations/dashboard/backup-contact.png') }}" alt="">
@@ -121,18 +128,18 @@
                 <div class="card-body">
                     <div class="mb-2">
                         <label class="form-label small" for="altContactName">联系人姓名</label>
-                        <input class="form-control" id="altContactName" placeholder="仅保存在本机">
+                        <input class="form-control" id="altContactName" placeholder="只存在这个浏览器里">
                     </div>
                     <div class="mb-2">
                         <label class="form-label small" for="altContactPhone">联系方式</label>
-                        <input class="form-control" id="altContactPhone" placeholder="仅保存在本机">
+                        <input class="form-control" id="altContactPhone" placeholder="只存在这个浏览器里">
                     </div>
                     <button class="btn btn-outline-secondary btn-sm w-100" type="button" id="addAltContact" aria-describedby="altContactStatus" disabled>
-                        <i class="bi bi-device-ssd"></i> 添加到本机列表
+                        <i class="bi bi-device-ssd"></i> 保存到这个浏览器
                     </button>
                     <div class="small" id="altContactStatus" role="status">本机联系人功能尚未就绪。</div>
                     <ul class="list-group list-group-flush mt-3" id="altContactList"></ul>
-                    <div class="text-muted small mt-2">备选联系人仅保存在当前设备。</div>
+                    <div class="text-muted small mt-2">姓名和电话只保存在这个浏览器里。和别人共用设备时，对方也可能看到。</div>
                 </div>
             </div>
         </div>
@@ -141,8 +148,8 @@
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
                     <div class="d-flex align-items-center justify-content-between flex-wrap gap-2">
-                        <h5 class="mb-0"><i class="bi bi-list-check"></i> 老人卡片（{{ status_date.strftime('%Y-%m-%d') }}）</h5>
-                        <span class="text-muted small">倒计时默认至每日 20:00</span>
+                        <h5 class="mb-0"><i class="bi bi-list-check"></i> 关注的老人（{{ status_date.month }}月{{ status_date.day }}日）</h5>
+                        <span class="text-muted small">{{ care_timezone }} · 每天 20:00 看看家人有没有消息</span>
                     </div>
                 </div>
                 <div class="card-body">
@@ -154,17 +161,22 @@
                                 <div class="col-md-6">
                                     <div class="card border-0 shadow-sm h-100">
                                         <div class="card-body">
-                                            <div class="d-flex justify-content-between align-items-start">
+                                            {% if item.help_flag %}
+                                                <div class="alert alert-danger py-2 mb-2">
+                                                    <strong>{{ item.elder_name or '家人' }}发来了求助。</strong>请先联系对方，问问需要什么帮助。
+                                                </div>
+                                            {% endif %}
+                                            <div class="d-flex flex-wrap gap-2 justify-content-between align-items-start">
                                                 <div>
                                                     {% if item.reminder_entry and item.reminder_entry.code %}<div class="text-muted small">短码 {{ item.reminder_entry.code }}</div>{% endif %}
                                                     <div class="fs-5 fw-bold">{{ item.elder_name or '老人' }}</div>
                                                     <div class="text-muted small">地点 {{ item.location_display or item.pair.community_code }}</div>
                                                     {% if item.weather_available %}
                                                     <div class="mt-2">
-                                                        <span class="badge bg-{{ alert_badge }}">{{ item.alert_label }}</span>
+                                                        <span class="badge text-wrap text-start bg-{{ alert_badge }}">{{ item.alert_label }}</span>
                                                         <span class="text-muted small ms-2">
-                                                            Tmax {{ item.temperature_max if item.temperature_max is not none else '-' }} ·
-                                                            Tmin {{ item.temperature_min if item.temperature_min is not none else '-' }}
+                                                            今天最高 {{ item.temperature_max if item.temperature_max is not none else '--' }}°C ·
+                                                            最低 {{ item.temperature_min if item.temperature_min is not none else '--' }}°C
                                                         </span>
                                                     </div>
                                                     {% set pair_heat_context = {
@@ -173,7 +185,7 @@
                                                         '夜间最低温': ((item.heat_result.night_min|string) ~ '°C') if item.heat_result and item.heat_result.night_min is not none else '--',
                                                         '连续高温': ((item.heat_result.consecutive_hot_days|string) ~ '天') if item.heat_result and item.heat_result.consecutive_hot_days is not none else '--'
                                                     } %}
-                                                    <div class="text-muted small mt-1">热风险：{{ item.risk_label }} {{ metric_info('heat_risk_score', pair_heat_context) }}</div>
+                                                    <div class="text-muted small mt-1">高温风险等级：{{ item.risk_label }} {{ metric_info('heat_risk_score', pair_heat_context) }}</div>
                                                     {% else %}
                                                     <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small" role="status">
                                                         <strong>天气更新中</strong><br>
@@ -181,31 +193,26 @@
                                                     </div>
                                                     {% endif %}
                                                 </div>
-                                                <div class="text-end">
-                                                    {% if status and status.confirmed_at %}
-                                                        <span class="badge bg-success">已确认</span>
-                                                        <div class="text-muted small">{{ status.confirmed_at.strftime('%H:%M') }}</div>
-                                                    {% else %}
-                                                        <span class="badge bg-secondary">未确认</span>
-                                                    {% endif %}
-                                                </div>
                                             </div>
-                                            <div class="text-muted small mt-2">
-                                                倒计时 <span class="countdown" data-deadline-hour="20"></span>
+                                            <div class="mt-2">
+                                                {% if item.confirmed %}
+                                                    <span class="badge bg-success">已提交确认</span>
+                                                    <div class="text-muted small">{{ item.confirmed_at_local_display }}</div>
+                                                    {% if not status.actions_done_count %}<div class="small">没有勾选做过的事。</div>{% endif %}
+                                                {% else %}
+                                                    <span>今天做了哪些事，还没有记录。</span>
+                                                    {% if not item.help_flag %}
+                                                        {% if item.is_overdue %}
+                                                            <div class="text-muted small">已过 20:00，可以给家人打个电话。</div>
+                                                        {% else %}
+                                                            <div class="text-muted small countdown" data-deadline-ms="{{ deadline_ms }}"></div>
+                                                        {% endif %}
+                                                    {% endif %}
+                                                {% endif %}
+                                                {% if item.relay_stage_label %}
+                                                    <div class="text-muted small mt-1">跟进记录：{{ item.relay_stage_label }}</div>
+                                                {% endif %}
                                             </div>
-                                            {% if item.help_flag or item.relay_stage_label or item.is_overdue %}
-                                                <div class="d-flex flex-wrap gap-2 mt-2">
-                                                    {% if item.help_flag %}
-                                                        <span class="badge bg-danger">求助</span>
-                                                    {% endif %}
-                                                    {% if item.relay_stage_label %}
-                                                        <span class="badge bg-warning text-dark">升级链 {{ item.relay_stage_label }}</span>
-                                                    {% endif %}
-                                                    {% if item.is_overdue %}
-                                                        <span class="badge bg-secondary">超时未响应</span>
-                                                    {% endif %}
-                                                </div>
-                                            {% endif %}
                                             <div class="d-flex flex-wrap gap-2 mt-3">
                                                 <div>
                                                     {% if item.reminder_message %}
@@ -241,31 +248,37 @@
                                                             data-kind="acted"
                                                             data-pair-id="{{ item.pair.id }}"
                                                             data-member-id="{{ item.member_id or '' }}">
-                                                        <i class="bi bi-person-check"></i> 已采取行动
+                                                        <i class="bi bi-person-check"></i> 我已帮忙
                                                     </button>
                                                     <small class="d-block" id="pair-{{ item.pair.id }}-acted-status" role="status"></small>
                                                 </div>
+                                                {% if (item.relay_stage or 'none') == 'none' %}
                                                 <form method="POST" action="{{ pair_backup_action or url_for('user.pair_backup_contact', pair_id=item.pair.id) }}">
+                                                    <input type="hidden" name="relay_snapshot" value="{{ status_date.isoformat() }}:{{ item.relay_stage or 'none' }}">
                                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                                     {% if pair_backup_requires_id %}
                                                         <input type="hidden" name="pair_id" value="{{ item.pair.id }}">
                                                     {% endif %}
                                                     <button class="btn btn-outline-secondary btn-sm" type="submit">
-                                                        <i class="bi bi-telephone"></i> 已联系备选联系人
+                                                        <i class="bi bi-telephone"></i> 记下要联系备选联系人
                                                     </button>
                                                 </form>
+                                                {% endif %}
+                                                {% if (item.relay_stage or 'none') in relay_buttons %}
                                                 <form method="POST" action="{{ pair_escalate_action or url_for('user.pair_escalate', pair_id=item.pair.id) }}">
+                                                    <input type="hidden" name="relay_snapshot" value="{{ status_date.isoformat() }}:{{ item.relay_stage or 'none' }}">
                                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                                     {% if pair_escalate_requires_id %}
                                                         <input type="hidden" name="pair_id" value="{{ item.pair.id }}">
                                                     {% endif %}
                                                     <button class="btn btn-outline-warning btn-sm" type="submit">
-                                                        <i class="bi bi-arrow-up-right"></i> 升级链按钮
+                                                        <i class="bi bi-arrow-up-right"></i> {{ relay_buttons.get(item.relay_stage or 'none', '核对跟进记录') }}
                                                     </button>
                                                 </form>
+                                                {% endif %}
                                                 {% if pair_detail_endpoint %}
                                                     <a class="btn btn-outline-secondary btn-sm" href="{{ url_for(pair_detail_endpoint, pair_id=item.pair.id) }}">
-                                                        <i class="bi bi-eye"></i> 详情
+                                                        <i class="bi bi-eye"></i> 照护详情
                                                     </a>
                                                 {% endif %}
                                             </div>
@@ -281,21 +294,29 @@
                                             </details>
                                             {% endif %}
                                             <div class="text-muted small mt-2">
-                                                行动入口：<a href="{{ item.action_link }}" target="_blank">打开短码页</a>
+                                                <a href="{{ item.action_link }}" target="_blank" rel="noopener noreferrer">打开老人的“确认和求助”页</a>
+                                                    <span class="d-block">这是家人实际用的页面。你打开或输入短码，也可能留下访问记录。</span>
                                             </div>
                                         </div>
                                     </div>
                                 </div>
                             {% endfor %}
                         </div>
-                        <div class="text-muted small mt-3">升级链仅记录状态，请结合实际情况与社区沟通。</div>
-                        <nav class="d-flex gap-3 mt-3" aria-label="监测对象分页">
+                        <div class="text-muted small mt-3">记录下一步要联系谁后，请直接联系对方，确认谁能帮忙。这里只记下进展，不会代你打电话。</div>
+                        <nav class="d-flex gap-3 mt-3" aria-label="关注的老人分页">
                             {% if pair_page > 1 %}<a href="{{ url_for(request.endpoint, page=pair_page - 1) }}">上一页</a>{% endif %}
                             <span>第 {{ pair_page }} 页</span>
                             {% if pair_has_more %}<a href="{{ url_for(request.endpoint, page=pair_page + 1) }}">下一页</a>{% endif %}
                         </nav>
+                    {% elif pair_page|default(1) > 1 %}
+                        <a href="{{ url_for(request.endpoint, page=1) }}">这一页没有记录，回到第一页</a>
+                    {% elif pairs %}
+                        <div class="alert alert-warning mb-0">暂时无法显示这些老人的记录。请稍后刷新，有事请直接联系家人。</div>
                     {% else %}
-                        <div class="text-muted">暂无监测对象，请先在左侧添加老人并设置所在地。</div>
+                        <div class="alert alert-info mb-0">
+                            <div class="fw-semibold">还没有添加老人</div>
+                            <div>在“第一步”填好家人所在的地方，再点“添加”。</div>
+                        </div>
                     {% endif %}
                 </div>
             </div>

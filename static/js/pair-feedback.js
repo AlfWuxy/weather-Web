@@ -98,15 +98,18 @@
         });
     });
 
+    // 使用服务端给出的当日截止时刻，不按浏览器时区推到明天。
     const countdowns = page.querySelectorAll('.countdown');
     function updateCountdowns() {
-        const now = new Date();
+        const now = Date.now();
         countdowns.forEach(counter => {
-            const deadline = new Date(now);
-            deadline.setHours(Number(counter.dataset.deadlineHour || 20), 0, 0, 0);
-            if (deadline < now) deadline.setDate(deadline.getDate() + 1);
-            const minutes = Math.floor((deadline - now) / 60000);
-            counter.textContent = `${Math.floor(minutes / 60)}小时${minutes % 60}分钟`;
+            const remaining = Number(counter.dataset.deadlineMs) - now;
+            if (!Number.isFinite(remaining) || remaining <= 0) {
+                counter.textContent = '请刷新页面，看看最新记录。';
+                return;
+            }
+            const minutes = Math.ceil(remaining / 60000);
+            counter.textContent = `离 20:00 还有 ${Math.floor(minutes / 60)}小时${minutes % 60}分钟`;
         });
     }
     if (countdowns.length) {

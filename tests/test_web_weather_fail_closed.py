@@ -123,8 +123,8 @@ def test_caregiver_dashboard_does_not_calculate_mock_weather(
     assert '请另查当地的天气和预警' in body
     assert '复制短码和说明' in body
     assert 'data-weather-text=' not in body
-    assert '热风险：极高' not in body
-    assert '高温（39°C）' not in body
+    assert '高温风险等级：极高' not in body
+    assert '站内高温提醒（39°C）' not in body
     assert DailyStatus.query.count() == 0
 
 
@@ -149,7 +149,6 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
         data={
             'csrf_token': 'test-csrf-token',
             'caregiver_actions': 'remind',
-            'caregiver_note': '已电话确认',
         },
         follow_redirects=False,
     )
@@ -162,7 +161,7 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
     ).one()
     assert status.risk_level is None
     assert json.loads(status.caregiver_actions) == ['remind']
-    assert status.caregiver_note == '已电话确认'
+    assert status.caregiver_note is None
 
 
 def test_community_pages_do_not_generate_mock_risk_messages(
@@ -237,7 +236,7 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
 
     assert caregiver.status_code == 200
     caregiver_body = caregiver.get_data(as_text=True)
-    assert '热风险：极高' in caregiver_body
+    assert '高温风险等级：极高' in caregiver_body
     assert 'data-weather-text=' in caregiver_body
     assert '这份天气有效到北京时间' in caregiver_body
     assert '天气更新中' not in caregiver_body
