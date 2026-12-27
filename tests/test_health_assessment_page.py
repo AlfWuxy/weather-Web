@@ -3,6 +3,7 @@ import json
 from html.parser import HTMLParser
 
 import pytest
+from flask import template_rendered
 
 from core.db_models import Community, HealthRiskAssessment, MedicalRecord, User
 from core.time_utils import utcnow
@@ -415,7 +416,7 @@ def test_stored_weather_description_uses_only_the_assessment_snapshot(authentica
         weather_condition=json.dumps({'weather_condition': '合成原始天气'}, ensure_ascii=False),
     )
     db_session.add(record)
-    missing = '本次评估未记录天气状况'
+    missing = '本次评估摘要缺少天气状况'
     zero_measurements = {'academic_profile': {'weather': {'temperature': 0, 'humidity': 0}}}
     cases = [
         ({'academic_profile': {'weather': {'condition': '兼容字段小雨'}}}, '兼容字段小雨'),
@@ -462,4 +463,60 @@ def test_guest_weather_description_reads_its_temporary_assessment(client, db_ses
                         lambda _location: pytest.fail('游客查看已保存的评估不应再取天气'))
     response = client.get('/health-assessment')
     assert response.status_code == 200
-    assert _AssessmentPage(response.get_data(as_text=True)).weather_description == '合成阵雨'
+    page = _AssessmentPage(response.get_data(as_text=True))
+    assert page.weather_description == '合成阵雨'
+    assert '温度 31.0°C / 湿度 68.0%' in page.text
+
+
+def test_assessment_weather_numbers_preserve_valid_display(authenticated_client, db_session):
+    user = User.query.filter_by(username='testuser').one()
+    record = HealthRiskAssessment(user_id=user.id, risk_score=52, risk_level='中风险', recommendations='[]')
+    db_session.add(record)
+    cases = [
+        (None, True, '--', '--'), (False, '非数字', '--', '--'),
+        (float('nan'), float('inf'), '--', '--'), ('-Infinity', 'NaN', '--', '--'),
+        ([], {'value': 40}, '--', '--'),
+        (0, 0.0, '0', '0.0'), (-12.3456789, 43.25789, '-12.3456789', '43.25789'),
+        ('-02.5000', '4.0e1', '-02.5000', '4.0e1'), ('0', '0.00', '0', '0.00'),
+    ]
+    for temperature, humidity, expected_temp, expected_humidity in cases:
+        weather = {'weather_condition': '合成天气', 'temperature': temperature, 'humidity': humidity}
+        record.explain = json.dumps({'academic_profile': {'weather': weather}}, ensure_ascii=False)
+        db_session.commit()
+        response = authenticated_client.get('/health-assessment')
+        assert response.status_code == 200
+        page = _AssessmentPage(response.get_data(as_text=True))
+        assert f'温度 {expected_temp}°C / 湿度 {expected_humidity}%' in page.text, weather
+
+
+def test_assessment_get_only_decodes_the_saved_academic_input(authenticated_client, db_session, monkeypatch):
+    from services.user import profile_service
+
+    explanation = json.dumps({'academic_profile': {'weather': {'weather_condition': '合成晴'}}}, ensure_ascii=False)
+    diseases = '{"synthetic_marker":42}'
+    user = User.query.filter_by(username='testuser').one()
+    record = HealthRiskAssessment(user_id=user.id, risk_score=52, risk_level='中风险', recommendations='[]',
+                                  explain=explanation, disease_risks=diseases)
+    db_session.add(record)
+    db_session.commit()
+    decoded = []
+    contexts = []
+
+    def capture_decode(value, default):
+        decoded.append(value)
+        return safe_json_loads(value, default)
+
+    def capture_template(_sender, template, context, **_kwargs):
+        if template.name == 'health_assessment.html':
+            contexts.append(context)
+
+    monkeypatch.setattr(profile_service, 'safe_json_loads', capture_decode)
+    with template_rendered.connected_to(capture_template, authenticated_client.application):
+        response = authenticated_client.get('/health-assessment')
+    assert response.status_code == 200
+    assert decoded == [explanation]
+    assert len(contexts) == 1
+    assert 'assessment_academic' in contexts[0]
+    assert {'assessment_explain', 'assessment_disease_risks'}.isdisjoint(contexts[0])
+    db_session.refresh(record)
+    assert (record.explain, record.disease_risks) == (explanation, diseases)

@@ -28,7 +28,7 @@ from core.weather import (
     is_qweather_online_weather,
     normalize_location_name,
 )
-from utils.parsers import json_or_none, safe_json_loads
+from utils.parsers import json_or_none, parse_finite_number, safe_json_loads
 from utils.validators import (
     sanitize_input,
     validate_age,
@@ -67,6 +67,29 @@ def _safe_referrer_or_dashboard():
     if not referrer.startswith('/') or referrer.startswith(("//", "\\\\", "/\\")):
         return fallback
     return referrer
+
+
+def _assessment_academic_summary(raw_explain):
+    """读取评估当时保存的摘要，供普通账号和游客的结果页使用。"""
+    explain = safe_json_loads(raw_explain, {}) if raw_explain else {}
+    academic = explain.get('academic_profile') if isinstance(explain, dict) else None
+    if not isinstance(academic, dict):
+        academic = {}
+    saved_weather = academic.get('weather')
+    weather = saved_weather.copy() if isinstance(saved_weather, dict) else {}
+
+    description = '本次评估摘要缺少天气状况'
+    for field in ('weather_condition', 'condition'):
+        text = weather.get(field)
+        if isinstance(text, str) and text.strip():
+            description = text.strip()
+            break
+    weather['weather_condition'] = description
+    for field in ('temperature', 'humidity'):
+        # 仅用浮点解析验证有限性，保留合法历史数字文本和原显示精度。
+        if parse_finite_number(weather.get(field)) is None:
+            weather[field] = '--'
+    return {**academic, 'weather': weather}
 
 
 def health_assessment():
@@ -207,25 +230,11 @@ def health_assessment():
         latest_assessment = HealthRiskAssessment.query.filter_by(
             user_id=current_user.id
         ).order_by(HealthRiskAssessment.assessment_date.desc()).first()
-    explain_data = {}
-    disease_risks_data = {}
-    academic_profile = {}
-    if latest_assessment and getattr(latest_assessment, 'explain', None):
-        explain_data = safe_json_loads(latest_assessment.explain, {})
-    if latest_assessment and getattr(latest_assessment, 'disease_risks', None):
-        disease_risks_data = safe_json_loads(latest_assessment.disease_risks, {})
-    if isinstance(explain_data, dict):
-        academic_profile = explain_data.get('academic_profile', {})
-    if not isinstance(disease_risks_data, dict):
-        disease_risks_data = {}
-
     return render_template(
         'health_assessment.html',
         questions=SCREENING_QUESTIONS,
         assessment=latest_assessment,
-        assessment_explain=explain_data,
-        assessment_disease_risks=disease_risks_data,
-        assessment_academic=academic_profile
+        assessment_academic=_assessment_academic_summary(latest_assessment.explain) if latest_assessment else {},
     )
 
 
