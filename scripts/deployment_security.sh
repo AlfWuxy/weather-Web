@@ -65,7 +65,7 @@ upload_files() {
         --exclude 'data/research/*.xlsx' --exclude 'data/research/*.xls' \
         --exclude '.git' --exclude '.claude' --exclude '.superpowers' --exclude '.pytest_cache' \
         --exclude '.mypy_cache/' --exclude '.ruff_cache/' \
-        --exclude '/htmlcov/' --exclude '/.coverage' --exclude '/.coverage.*' \
+        --exclude '/build/architecture/' --exclude '/htmlcov/' --exclude '/.coverage' --exclude '/.coverage.*' \
         --exclude '/scripts/node_modules/' --exclude '.playwright-cli' --exclude '.vscode' --exclude '.DS_Store' \
         --exclude 'venv' --exclude '.venv*' --exclude '.env*' --exclude 'backups' \
         --exclude 'tmp' --exclude 'output' --exclude 'blueprints/tools 2.py' --exclude=/analysis/ \

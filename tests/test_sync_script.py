@@ -26,11 +26,13 @@ def test_upload_filters_development_files_and_keeps_runtime_assets(tmp_path):
     target_only = destination / "existing-file"
     target_only.write_text("keep", encoding="utf-8")
     kept = {"app.py", "scripts/check_responsive_ui.cjs", "static/js/site.js", "static/vendor/icons/font.woff2",
-            "templates/page.html", "services/analysis/rules.py", ".coveragerc", "static/htmlcov/product.css"}
+            "templates/page.html", "services/analysis/rules.py", ".coveragerc", "static/htmlcov/product.css",
+            "build/architecture-assets/manifest.json", "build/runtime/site.js", "static/build/architecture/site.css"}
     excluded = {".mypy_cache/3.12/module.json", "services/.mypy_cache/3.12/module.json",
                 ".ruff_cache/version/check", "utils/.ruff_cache/version/check", ".pytest_cache/report",
                 "htmlcov/index.html", ".coverage", ".coverage.worker", "scripts/node_modules/runtime/index.js",
-                "analysis/artifact.csv", "instance/private.db", ".env.example"}
+                "analysis/artifact.csv", "instance/private.db", ".env.example", "build/architecture/index.html",
+                "build/architecture/runtime.dot", "build/architecture/all.dot", "build/architecture/routes.txt"}
     for name in kept | excluded:
         fixture = source / name
         fixture.parent.mkdir(parents=True, exist_ok=True)
