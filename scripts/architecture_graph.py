@@ -177,13 +177,19 @@ def dependency_graph(root=ROOT, *, include_tooling=False, include_ui=False):
         modules[name.removesuffix('.__init__')] = path
 
     graph = {name: set() for name in modules}
+    # 无 __init__.py 的源码目录也是可导入的包，仅在代码显式导入时产生边。
+    for path in files:
+        for directory in path.relative_to(root).parents:
+            if directory.parts:
+                graph.setdefault('.'.join(directory.parts), set())
+
     for name, path in modules.items():
         package = name if path.name == '__init__.py' else name.rpartition('.')[0]
-        # 默认 pytest 会把无 __init__.py 的测试目录放入搜索路径，可直接导入同级文件。
+        # 默认 pytest 将无 __init__.py 的用例目录加入搜索路径，可从这里按点名导入。
         def local_module(target):
-            if name.startswith('tests.') and package not in modules and '.' not in target:
+            if name.startswith('tests.') and package not in modules:
                 sibling = f'{package}.{target}'
-                if sibling in modules:
+                if sibling in graph:
                     return sibling
             return target
 
@@ -191,14 +197,17 @@ def dependency_graph(root=ROOT, *, include_tooling=False, include_ui=False):
         graph[name].update(_literal_runpy_targets(tree, modules))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
-                graph[name].update(target for alias in node.names if (target := local_module(alias.name)) in modules)
+                graph[name].update(target for alias in node.names if (target := local_module(alias.name)) in graph)
             elif isinstance(node, ast.ImportFrom):
-                base = local_module(resolve_name('.' * node.level + (node.module or ''), package))
+                base = resolve_name('.' * node.level + (node.module or ''), package)
+                if not node.level:
+                    base = local_module(base)
                 for alias in node.names:
                     child = f'{base}.{alias.name}'
-                    if child in modules:
+                    # 包属性可能与子模块同名，静态图保留仓内子模块这条候选边。
+                    if child in graph:
                         graph[name].add(child)
-                    elif base in modules:
+                    elif base in graph:
                         graph[name].add(base)
             elif include_ui and isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 if node.func.id == 'render_template' and node.args and isinstance(node.args[0], ast.Constant):
@@ -255,9 +264,13 @@ def _graph_node(value, graph):
         except ValueError:
             return None
     name = path.as_posix()
+    if name in graph:
+        return name
     if path.suffix == '.py':
-        name = '.'.join(path.with_suffix('').parts).removesuffix('.__init__')
-    return name if name in graph else None
+        module = '.'.join(path.with_suffix('').parts).removesuffix('.__init__')
+        return module if module in graph and (ROOT / path).is_file() else None
+    module = '.'.join(path.parts)
+    return module if module in graph and (ROOT / path).is_dir() else None
 
 
 def main():

@@ -75,18 +75,16 @@ def test_upward_imports_match_reviewed_edges(graph):
     assert not reviewed - actual, f'可删除的历史例外：{sorted(reviewed - actual)}'
 
 
-def test_only_weather_store_uses_minute_and_forecast_tables(graph):
+def test_only_weather_store_uses_minute_and_forecast_tables():
     # app.py 保留旧的模型导出。运行包中的读写必须共用键、有效期和事务边界。
-    for module in graph:
-        if module in {'core.db_models', 'core.weather_cache'} or module.partition('.')[0] not in RUNTIME:
-            continue
-        path = ROOT.joinpath(*module.split('.')).with_suffix('.py')
-        if not path.is_file():
-            path = path.with_suffix('') / '__init__.py'
-        tree = ast.parse(path.read_bytes())
-        references = {node.name for node in ast.walk(tree) if isinstance(node, ast.alias)}
-        references.update(node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute))
-        assert not references.intersection({'WeatherCache', 'ForecastCache'}), module
+    for directory in RUNTIME:
+        for path in (ROOT / directory).rglob('*.py'):
+            if path.relative_to(ROOT).as_posix() in {'core/db_models.py', 'core/weather_cache.py'}:
+                continue
+            tree = ast.parse(path.read_bytes())
+            references = {node.name for node in ast.walk(tree) if isinstance(node, ast.alias)}
+            references.update(node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute))
+            assert not references.intersection({'WeatherCache', 'ForecastCache'}), path
 
 
 def _is_pipeline(module):
@@ -187,6 +185,18 @@ def test_cross_test_imports_include_pytest_sibling_modules(tmp_path):
     }
 
 
+@pytest.mark.parametrize('statement', ['from helpers import formatter as fmt', 'import helpers.formatter as fmt'])
+def test_pytest_resolves_sibling_namespace_modules_only_in_test_directories(tmp_path, statement):
+    for directory in (tmp_path / 'tests', tmp_path / 'services' / 'pipelines'):
+        (directory / 'helpers').mkdir(parents=True)
+        (directory / 'helpers' / 'formatter.py').touch()
+        (directory / 'test_entry.py').write_text(statement)
+    (tmp_path / 'services' / '__init__.py').touch()
+    graph = dependency_graph(tmp_path, include_tooling=True)
+    assert graph['tests.test_entry'] == {'tests.helpers.formatter'}
+    assert graph['services.pipelines.test_entry'] == set()
+
+
 def test_only_offline_callers_can_import_pipeline_jobs(tmp_path):
     package = 'services.pipelines'
     training = 'services.pipelines.train_binary_model'
@@ -206,6 +216,36 @@ def test_only_offline_callers_can_import_pipeline_jobs(tmp_path):
     graph = dependency_graph(tmp_path, include_tooling=True)
     invalid = {(origin, target) for origin in online for target in (package, training)}
     assert _offline_dependency_violations(graph) == invalid | {(training, script)}
+
+
+def test_offline_guard_recognizes_namespace_packages_without_initializers(tmp_path):
+    sources = {
+        'services/__init__.py': '',
+        'services/pipelines/job.py': '',
+        'services/online.py': 'from services import pipelines as jobs\nfrom services import weather\n',
+        'services/other.py': 'import services.pipelines as jobs\nimport scripts\nfrom scripts import gis as maps\n',
+        'services/weather.py': 'import external_provider.weather\nimport services.missing\n',
+        'scripts/gis/maintenance.py': 'from services.pipelines import job\n',
+    }
+    for name, source in sources.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source)
+    graph = dependency_graph(tmp_path, include_tooling=True)
+
+    assert graph['services.online'] == {'services.pipelines', 'services.weather'}
+    assert graph['services.other'] == {'services.pipelines', 'scripts', 'scripts.gis'}
+    assert graph['services.weather'] == set()
+    assert not {'external_provider', 'external_provider.weather', 'services.missing'} & graph.keys()
+    assert graph['scripts.gis.maintenance'] == {'services.pipelines.job'}
+    assert 'scripts' not in dependency_graph(tmp_path)
+    assert _offline_dependency_violations(graph) == {
+        ('services.online', 'services.pipelines'), ('services.other', 'services.pipelines'),
+        ('services.other', 'scripts'), ('services.other', 'scripts.gis'),
+    }
+    # 导入命名空间本身不会执行其下的作业。
+    assert graph['services.pipelines'] == set()
+    assert change_impact(graph, {'services.pipelines'}) == [['services.online', 'services.other']]
 
 
 def test_ui_graph_connects_real_entry_points_and_resolves_all_files():
@@ -233,13 +273,15 @@ def test_impact_cli_resolves_python_and_frontend_paths_and_rejects_typos():
     import sys
 
     command = [sys.executable, 'scripts/architecture_graph.py', '--impact']
-    result = subprocess.run(command + ['blueprints/api/__init__.py', 'templates/partials/heat_adjust.html'],
-                            cwd=ROOT, check=True, capture_output=True, text=True)
+    result = subprocess.run(command + [
+        'blueprints/api/__init__.py', 'templates/partials/heat_adjust.html', 'services/pipelines', 'services.pipelines',
+    ], cwd=ROOT, check=True, capture_output=True, text=True)
+    assert 'services.pipelines' in result.stdout.splitlines()[0]
     assert 'blueprints.api' in result.stdout
     assert 'core.app' in result.stdout
     assert 'templates/risk.html' in result.stdout
-    missing = subprocess.run(command + ['services/not_a_real_module.py'], cwd=ROOT, capture_output=True)
-    assert missing.returncode == 2
+    for missing in ('services/not_a_real_module.py', 'services/pipelines/__init__.py'):
+        assert subprocess.run(command + [missing], cwd=ROOT, capture_output=True).returncode == 2
 
 
 def test_shell_wrappers_and_entrypoint_tests_reach_the_executed_modules():
