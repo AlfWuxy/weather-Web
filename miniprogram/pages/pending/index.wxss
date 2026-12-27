@@ -8,9 +8,9 @@
 }
 
 .section-title {
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 700;
-  margin: 8px 0 10px;
+  margin: 22px 0 10px;
 }
 
 .pair-card {
@@ -22,29 +22,46 @@
   font-weight: 700;
 }
 
-.strip {
+.heading {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 10px;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
 }
 
-.cell {
-  font-size: 11px;
-  padding: 4px 6px;
-  border-radius: 999px;
-  min-width: 4.5rem;
-  text-align: center;
+.heading .inspect {
+  color: #145b50;
+  font-size: 14px;
+  margin: 0;
+  padding: 4px 8px;
+  background: #edf8f4;
 }
 
-.cell.on {
-  background: #dcfce7;
-  color: #166534;
+.day {
+  margin: 10px 0 4px;
+  font-size: 16px;
+  font-weight: 600;
 }
 
-.cell.off {
-  background: #f3f4f6;
-  color: #6b7280;
+.prior {
+  color: #86420d;
+}
+
+.hint, .description {
+  color: #425565;
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.actions button, .retry {
+  min-height: 44px;
+  font-size: 15px;
+  margin: 0;
+}
+
+.retry {
+  margin-top: 12px;
 }
 
 .actions {

@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 import json
 
+from config import DEFAULT_LOCATION
+from core.weather_evidence import point_hash
+from core.time_utils import utcnow
+
 
 def _dummy_weather_payload():
     return {
@@ -47,11 +51,14 @@ class DummyWeatherFetcher:
 
         self.qweather_forecast_calls += 1
         start = today_local()
+        batch = {'update_time': utcnow().isoformat(), 'update_time_kind': 'provider',
+                 'forecast_point_hash': point_hash(DEFAULT_LOCATION)}
         return {
             'success': True,
             'daily': [
                 {
                     'date': (start + timedelta(days=idx)).strftime('%Y-%m-%d'),
+                    **batch, 'temperature_unit': '°C', 'wind_speed_unit': 'km/h',
                     'temperature_max': 26,
                     'temperature_min': 18,
                     'temperature_mean': 22,
@@ -65,7 +72,7 @@ class DummyWeatherFetcher:
             ],
             'meta': {
                 'source': 'QWeather',
-                'update_time': '2026-04-26T19:43+08:00',
+                **batch, 'location_code': DEFAULT_LOCATION,
             },
         }
 
@@ -98,13 +105,38 @@ class FakeRedis:
 
 
 def test_weather_cache_db_roundtrip(app, db_session):
+    from core.db_models import WeatherCache
+    from core.time_utils import utcnow
     from core.weather import get_weather_with_cache, register_weather_fetcher
+
+    class TrustedWeatherFetcher(DummyWeatherFetcher):
+        def get_current_weather(self, location):
+            self.calls += 1
+            payload = _dummy_weather_payload()
+            payload.update({
+                'is_mock': False,
+                'data_source': 'QWeather',
+                'observed_at': utcnow().isoformat(),
+                'weather_point_hash': point_hash(DEFAULT_LOCATION),
+                'quality_version': 1,
+            })
+            return payload
 
     with app.app_context():
         app.config['DEMO_MODE'] = False
         app.extensions['redis_client'] = None
 
-        fetcher = DummyWeatherFetcher()
+        mock_fetcher = DummyWeatherFetcher()
+        register_weather_fetcher(mock_fetcher)
+        mock_1, mock_cached_1 = get_weather_with_cache('北京')
+        mock_2, mock_cached_2 = get_weather_with_cache('北京')
+        assert mock_1 and mock_2
+        assert mock_fetcher.calls == 2
+        assert mock_cached_1 is False
+        assert mock_cached_2 is False
+        assert WeatherCache.query.count() == 0
+
+        fetcher = TrustedWeatherFetcher()
         register_weather_fetcher(fetcher)
 
         data_1, from_cache_1 = get_weather_with_cache('北京')
@@ -140,9 +172,12 @@ def test_forecast_cache_prefers_redis(app, db_session):
 
         data, from_cache = get_forecast_with_cache('北京', days=3)
 
-        assert from_cache is True
-        assert data == cached_forecast
+        assert from_cache is False
+        assert data != cached_forecast
+        assert len(data) == 3 and all(x['data_source'] == 'QWeather' for x in data)
+        assert fetcher.qweather_forecast_calls == 1
         assert fetcher.forecast_calls == 0
+        assert get_forecast_with_cache('北京', days=3) == (data, True)
 
 
 def test_qweather_only_forecast_ignores_legacy_mock_cache(app, db_session):
@@ -260,12 +295,29 @@ def test_short_code_action_resolve_pair(app, db_session):
         assert refreshed.redeemed_at is not None
 
 
-def test_api_current_weather_structure(client):
+def test_api_current_weather_rejects_unverified_weather(client, monkeypatch):
+    monkeypatch.setattr('services.api_service.get_weather_with_cache',
+                        lambda *_: (_dummy_weather_payload(), False))
+    response = client.get('/api/weather/current')
+    assert response.status_code == 200
+    assert response.json['success'] is False and response.json['data'] is None
+
+
+def test_api_current_weather_structure(client, monkeypatch):
+    raw = dict(_dummy_weather_payload(), is_mock=False, data_source='QWeather',
+               weather_point_hash=point_hash(DEFAULT_LOCATION), temperature_unit='°C',
+               observed_at=utcnow().isoformat(), temperature=0, quality_version=1,
+               wind_speed_unit='m/s', audience_location='不得回传')
+    monkeypatch.setattr('services.api_service.get_weather_with_cache', lambda *_: (raw, False))
     response = client.get('/api/weather/current')
     assert response.status_code == 200
     payload = response.get_json()
     assert payload['success'] is True
     data = payload.get('data') or {}
+    assert data['temperature'] == 0
+    assert data['temperature_max'] is None and data['aqi'] is None
+    assert data['wind_speed_unit'] == 'm/s'
+    assert '不得回传' not in str(payload)
     for key in ('temperature', 'humidity', 'data_source', 'from_cache'):
         assert key in data
 

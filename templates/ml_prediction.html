@@ -1,108 +1,112 @@
 {% extends "base.html" %}
 {% from "partials/metric_info.html" import metric_info with context %}
-{% block title %}健康关注线索 · 宜老天气通{% endblock %}
+{% block title %}天气与就诊类别对照 · 宜老天气通{% endblock %}
 
 {% block content %}
-<div class="container" style="max-width:1100px;">
+<div class="container" style="max-width:1060px">
     <section class="section-heading yl-fade-up">
-        <span class="section-kicker"><i class="bi bi-cpu"></i> 健康关注线索</span>
-        <h2>基于年龄、性别与当前天气的类别排序</h2>
-        <p>根据年龄、性别和当前天气，整理需要优先关注的健康类别。分数用于安排日常观察，不代表发病概率，也不能用于诊断。</p>
+        <span class="section-kicker"><i class="bi bi-cpu"></i> 机器学习分类</span>
+        <h2>今天的天气与历史就诊类别</h2>
+        <p>安排出门先看今天的天气。研究对照使用已结束日期的整天资料，不能推算个人患病概率。</p>
     </section>
-
     <div class="row g-4">
-        <div class="col-lg-4">
-            <form method="POST" action="{{ url_for('tools.ml_prediction') }}" class="yl-section yl-fade-up yl-fade-up-d1">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <h4 style="font-size:1.05rem;">输入信息</h4>
-                {% if guest_demo %}
-                <div class="alert alert-warning small mt-3 mb-0" role="note">
-                    游客可预览本页；生成关注线索需注册或登录正式账号。
-                </div>
+        <div class="col-lg-5">
+            <section class="yl-section yl-fade-up yl-fade-up-d1" aria-labelledby="mlWeatherTitle">
+                <h3 id="mlWeatherTitle" class="h5">都昌县公共参考点</h3>
+                {% if weather %}
+                <p class="small text-muted">{{ weather.source }}{% if weather.time %} · {{ weather.time }} 北京时间{% endif %}</p>
+                {% if weather.temperature is not none %}
+                <p class="mb-1">{{ '格点气温' if weather.source == 'Open-Meteo' else '实况气温' }}
+                    <strong class="fs-3">{{ '%g'|format(weather.temperature) }}°C</strong></p>
                 {% endif %}
-
-                <div class="mb-3 mt-3">
-                    <label class="form-label">对象</label>
-                    <select name="member_id" class="form-select">
+                {% if weather.low is not none %}
+                <p class="mb-1">今日预报 {{ '%g'|format(weather.low) }} 至 {{ '%g'|format(weather.high) }}°C</p>
+                {% endif %}
+                {% if weather.wind_ms is not none %}
+                <p>风速 {{ '%.1f'|format(weather.wind_ms) }} 米/秒</p>
+                {% endif %}
+                {% for line in weather.notices %}
+                <p class="alert alert-warning" role="note">{{ line }}</p>
+                {% endfor %}
+                {% elif submitted %}
+                <p role="status">当前天气资料不足。出门前请核对当地预报和路况。</p>
+                {% else %}
+                <p>查看当前气温和今天的预报。出门时间较长时，记得也查返程。</p>
+                {% endif %}
+                {% if guest_demo %}
+                <p class="text-muted small">游客可预览本页。使用正式账号后可查询。</p>
+                {% else %}
+                <form method="post" action="{{ url_for('tools.ml_prediction') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="btn btn-primary w-100 mb-2" name="intent" value="weather">{{ '重新查看天气' if submitted else '查看今天的天气' }}</button>
+                </form>
+                {% endif %}
+                <a class="btn btn-outline-primary w-100 mb-2" href="{{ url_for('trip_reference.index') }}">按乡镇查看去程和返程</a>
+                <a class="btn btn-link w-100" href="{{ url_for('public.action_check') }}">打开照护确认和求助入口</a>
+            </section>
+        </div>
+        <div class="col-lg-7">
+            <section class="yl-section yl-fade-up yl-fade-up-d2" aria-labelledby="mlHistoryTitle">
+                <h3 id="mlHistoryTitle" class="h5">历史就诊类别对照 {{ metric_info('ml_class_probability') }}</h3>
+                <p>这项研究只比较已经就诊的记录中，各类别在模型里的相对权重。没有未就诊人群的数据，无法判断谁会生病。</p>
+                {% if not ready %}
+                <p class="alert alert-light border" role="status">
+                    {% if guest_demo %}请使用正式账号查看已核验的研究对照。{% else %}
+                    {% if submitted %}健康关注线索暂时无法生成。{% endif %}
+                    {% if not reference_status.model_loaded %}当前没有通过核验的分类模型。{% else %}尚缺同一参考点的完整日汇总。{% endif %}
+                    {% endif %}
+                </p>
+                {% else %}
+                <p><strong>对照日 {{ reference_status.reference_date }}</strong> · 设定就诊时段 {{ reference_status.reference_hour }} 时</p>
+                <form method="post" action="{{ url_for('tools.ml_prediction') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <label for="mlMember" class="form-label">参考对象</label>
+                    <select class="form-select mb-3" id="mlMember" name="member_id">
                         <option value="">我本人</option>
-                        {% for m in (family_members or []) %}
-                        <option value="{{ m.id }}" {% if form_state and form_state.member_id|string == m.id|string %}selected{% endif %}>{{ m.name }}</option>
+                        {% for m in family_members %}
+                        <option value="{{ m.id }}" {% if form_state.member_id == m.id|string %}selected{% endif %}>{{ m.name }}</option>
                         {% endfor %}
                     </select>
-                </div>
-                <div class="mb-3">
-                    <label class="form-label">所在地</label>
-                    <input type="text" class="form-control" name="location" value="{{ form_state.location if form_state else (current_location or '') }}" list="locOpts">
-                    <datalist id="locOpts">{% for loc in (location_options or []) %}<option value="{{ loc }}"></option>{% endfor %}</datalist>
-                </div>
-                <div class="mb-3">
-                    <label class="form-label">年龄</label>
-                    <input type="number" class="form-control" name="age" value="{{ form_state.age if form_state else (age or 65) }}" min="1" max="120">
-                </div>
-                <div class="alert alert-light border small" role="note">
-                    慢病档案不会参与这项类别排序。需要查看慢病与天气的关系，请使用“慢病风险评估”。
-                </div>
-                <button type="submit" class="btn btn-primary w-100" {% if guest_demo %}disabled aria-disabled="true"{% endif %}><i class="bi bi-magic me-1"></i>生成类别线索</button>
-            </form>
-        </div>
-
-        <div class="col-lg-8">
-            {% if prediction_error %}
-            <section class="yl-section yl-fade-up yl-fade-up-d2 mb-3">
-                <div class="alert alert-warning mb-0">健康关注线索暂时无法生成，请稍后再试。</div>
-            </section>
-            {% endif %}
-            {% if prediction %}
-            <section class="yl-section yl-fade-up yl-fade-up-d2 mb-3">
-                <h4 style="font-size:1.1rem;">本次天气调整关注分 {{ metric_info('ml_class_probability') }}</h4>
-                <div class="row g-3 mt-1">
-                    {% for p in prediction %}
-                    <div class="col-md-4">
-                        <div class="card h-100">
-                            <div class="card-body text-center">
-                                <div class="text-muted" style="font-size:.85rem;">{{ p.disease }}</div>
-                                <div style="font-size:2.2rem; font-weight:600; color:var(--yl-orange-600);" class="my-2 mt-3">
-                                    {{ p.score }}/100 {{ metric_info('ml_class_probability', {
-                                        '类别': p.disease,
-                                        '基础关注度': (p.original_score|string) ~ '%',
-                                        '天气影响': '×' ~ (p.weather_multiplier|string),
-                                        '本次关注分': (p.score|string) ~ '/100',
-                                        '排序': p.label
-                                    }) }}
-                                </div>
-                                <div class="progress mb-2"><div class="progress-bar" style="width:{{ p.score }}%"></div></div>
-                                <div class="text-muted" style="font-size:.8rem;">{{ p.label }}</div>
-                            </div>
+                    <div class="row g-3">
+                        <div class="col-sm-6">
+                            <label for="mlAge" class="form-label">设定年龄</label>
+                            <input type="number" class="form-control" id="mlAge" name="age" value="{{ form_state.age }}" min="0" max="120">
+                        </div>
+                        <div class="col-sm-6">
+                            <label for="mlGender" class="form-label">设定性别</label>
+                            <select class="form-select" id="mlGender" name="gender">
+                                <option value="">使用档案</option>
+                                {% for gender in ('男', '女') %}
+                                <option {% if form_state.gender == gender %}selected{% endif %}>{{ gender }}</option>
+                                {% endfor %}
+                            </select>
                         </div>
                     </div>
-                    {% endfor %}
-                </div>
-            </section>
-            {% else %}
-            <div class="yl-section text-center yl-fade-up yl-fade-up-d2" style="padding:56px 30px;">
-                <div style="font-size:3rem; color:var(--yl-orange-400);"><i class="bi bi-graph-up-arrow"></i></div>
-                <h4 class="mt-3">填写信息后查看类别线索</h4>
-                <p class="text-muted mb-0">填写所在地和年龄后，可查看需要优先留意的健康类别。</p>
-            </div>
-            {% endif %}
-
-            {% if factors %}
-            <section class="yl-section yl-fade-up yl-fade-up-d3">
-                <h4 style="font-size:1.1rem;">影响排序的主要因素 {{ metric_info('ml_feature_importance') }}</h4>
-                <p class="text-muted" style="font-size:.88rem;">这些因素用于解释整体类别排序，不代表本次个人诊断结果。</p>
-                <div class="mt-3">
-                    {% for f in factors %}
-                    <div class="mb-2">
-                        <div class="d-flex justify-content-between" style="font-size:.88rem;">
-                            <span>{{ f.name }} <span class="text-muted">({{ f.effect }})</span></span>
-                            <span class="fw-semibold">{{ f.value }}%</span>
+                    <p class="mt-2 small text-muted">留空时使用所选对象档案里的年龄和性别。慢病与用药信息不参与对照。</p>
+                    <button class="btn btn-primary w-100" name="intent" value="history">查看历史构成</button>
+                </form>
+                {% endif %}
+                {% if error %}<p class="alert alert-warning mt-3" role="alert">{{ error }}</p>{% endif %}
+                {% if result %}
+                <h4 class="h6 mt-4">13 类中的模型权重 {{ metric_info('ml_class_probability', {'对照日期': result.reference_date, '天气来源': result.source}) }}</h4>
+                <p class="small">{{ result.disclaimer }}</p>
+                <details open>
+                    <summary>展开或收起各类别</summary>
+                    <dl class="mt-3">
+                        {% for item in result.predictions %}
+                        <div class="d-flex justify-content-between gap-2 border-bottom py-2">
+                            <dt>{{ item.disease }}</dt><dd class="mb-0">{{ '%.1f'|format(item.probability * 100) }}%</dd>
                         </div>
-                        <div class="progress"><div class="progress-bar" style="width:{{ f.value }}%"></div></div>
-                    </div>
-                    {% endfor %}
-                </div>
+                        {% endfor %}
+                    </dl>
+                </details>
+                <p class="small text-muted">展示值经四舍五入，合计可能略有差异。类别权重不能用于诊断或调整用药。</p>
+                {% endif %}
+                <details class="mt-3">
+                    <summary>为什么要等一天结束？</summary>
+                    <p class="mt-2 mb-0">模型用到一天的平均气温、平均风速、累计降水和日照。早上测到的气温没法替代整天的资料。</p>
+                </details>
             </section>
-            {% endif %}
         </div>
     </div>
 </div>

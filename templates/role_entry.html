@@ -7,7 +7,7 @@
     <div class="row mb-3">
         <div class="col-12">
             <h2><i class="bi bi-diagram-3"></i> 选择适合你的入口</h2>
-            <p class="text-muted mb-0">行动短码用于确认或求助，大字今日页用于阅读今天的风险和行动；家属与社区入口各自处理跟进。</p>
+            <p class="text-muted mb-0">老人用短码确认或求助，也可以看大字版。家人和社区人员各有入口。</p>
         </div>
     </div>
 
@@ -19,16 +19,16 @@
                         <div class="icon-box bg-primary bg-opacity-10 text-primary rounded p-2 me-2">
                             <i class="bi bi-person"></i>
                         </div>
-                        <h5 class="mb-0">老人行动短码</h5>
+                        <h5 class="mb-0">老人用短码</h5>
                     </div>
                     <p class="text-muted small flex-grow-1">
-                        已收到家属提供的行动码时，从这里输入短码，完成今日确认或记录求助。
+                        家人给了短码，就从这里输入，告诉家人今天做到了，或者求助。
                     </p>
                     <a class="btn btn-outline-primary w-100" data-entry-key="elder" href="{{ elder_target }}">
-                        进入行动短码
+                        输入短码
                     </a>
                     <a class="btn btn-link w-100 mt-2" data-entry-key="elder-mode" href="{{ url_for('public.guest_login', next=url_for('user.elder_dashboard')) if not current_user.is_authenticated else url_for('user.elder_dashboard') }}">
-                        打开大字今日页
+                        打开大字版
                     </a>
                 </div>
             </div>
@@ -43,7 +43,7 @@
                         <h5 class="mb-0">家属 / 子女</h5>
                     </div>
                     <p class="text-muted small flex-grow-1">
-                        关注家人所在地，查看风险提醒，复制沟通话术并记录是否完成。
+                        设好家人所在地，看风险提醒，复制提醒的话，记下有没有做到。
                     </p>
                     {% if current_user.is_authenticated and current_user.role == 'community' %}
                         <div class="text-muted small mb-2">当前是社区账号。家庭照护需使用家庭账号登录。</div>
@@ -71,7 +71,7 @@
                         </div>
                         <h5 class="mb-0">社区人员</h5>
                     </div>
-                    <p class="text-muted small flex-grow-1">查看哪些社区需要优先提醒、走访和安排避暑资源。</p>
+                    <p class="text-muted small flex-grow-1">查看哪些社区需要优先提醒、走访和安排避暑地点。</p>
                     {% if community_requires_login %}
                         <div class="text-muted small mb-2">登录后可查看公开风险；社区工作台需管理员开通角色。</div>
                     {% endif %}
@@ -87,7 +87,7 @@
         <div class="col-12">
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
-                    <h6 class="mb-0"><i class="bi bi-shield-check"></i> 使用提醒</h6>
+                    <h6 class="mb-0"><i class="bi bi-shield-check"></i> 使用说明</h6>
                 </div>
                 <div class="card-body">
                     {% include "partials/disclaimer_block.html" %}

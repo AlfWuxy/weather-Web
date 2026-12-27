@@ -8,7 +8,7 @@
         <div class="col-12 d-flex justify-content-between align-items-center">
             <div>
                 <h2><i class="bi bi-geo-alt"></i> 社区管理</h2>
-                <p class="text-muted mb-0">管理社区信息和风险评估</p>
+                <p class="text-muted mb-0">旧档人数和比例可能来自就诊记录，使用前请核对居民统计来源。</p>
             </div>
             <div class="d-flex gap-2">
                 <form method="POST" action="{{ url_for('admin.admin_sync_community_coordinates') }}">
@@ -38,12 +38,12 @@
                         <dt class="col-sm-5">位置：</dt>
                         <dd class="col-sm-7">{{ community.location or '-' }}</dd>
                         
-                        <dt class="col-sm-5">人口：</dt>
-                        <dd class="col-sm-7">{{ community.population or '-' }}</dd>
+                        <dt class="col-sm-5">登记人数</dt>
+                        <dd class="col-sm-7">{{ community.population or '待核对' }}</dd>
                         
                         <dt class="col-sm-5">老年人比例：</dt>
                         <dd class="col-sm-7">
-                            {% if community.elderly_ratio %}
+                            {% if community.elderly_ratio is not none %}
                                 {{ (community.elderly_ratio * 100)|round(1) }}%
                             {% else %}
                                 -
@@ -52,32 +52,19 @@
                         
                         <dt class="col-sm-5">慢性病比例：</dt>
                         <dd class="col-sm-7">
-                            {% if community.chronic_disease_ratio %}
+                            {% if community.chronic_disease_ratio is not none %}
                                 {{ (community.chronic_disease_ratio * 100)|round(1) }}%
                             {% else %}
                                 -
                             {% endif %}
                         </dd>
                         
-                        <dt class="col-sm-5">脆弱性指数：</dt>
-                        <dd class="col-sm-7">
-                            {% if community.vulnerability_index %}
-                                <strong>{{ community.vulnerability_index|round(2) }}</strong>
-                            {% else %}
-                                -
-                            {% endif %}
-                        </dd>
-                        
-                        <dt class="col-sm-5">风险等级：</dt>
+                        <dt class="col-sm-5">脆弱性与等级</dt>
                         <dd class="col-sm-7 mb-0">
-                            {% if community.risk_level == '高' %}
-                                <span class="badge bg-danger">高风险</span>
-                            {% elif community.risk_level == '中' %}
-                                <span class="badge bg-warning">中风险</span>
-                            {% elif community.risk_level == '低' %}
-                                <span class="badge bg-success">低风险</span>
+                            {% if community.vulnerability_index is not none or community.risk_level %}
+                                旧档来源待核实
                             {% else %}
-                                -
+                                资料不足
                             {% endif %}
                         </dd>
                     </dl>

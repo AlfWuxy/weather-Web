@@ -1,13 +1,14 @@
 {% extends "base.html" %}
-{% block title %}避暑资源 · 宜老天气通{% endblock %}
+{% block title %}避暑地点 · 宜老天气通{% endblock %}
 
 {% block content %}
 <div class="container" style="max-width:1160px;">
     <section class="section-heading yl-fade-up">
-        <span class="section-kicker"><i class="bi bi-snow2"></i> 避暑资源</span>
-        <h1 class="h2">已录入的纳凉点</h1>
-        <p class="mb-2">资源点信息由志愿者电话或现场核验，标注核验日期；未核验点仅供参考。</p>
-        <p>按所在地和类型查看已录入资源。开放时间、费用和进入要求请以现场或资源方最新说明为准。</p>
+        <span class="section-kicker"><i class="bi bi-snow2"></i> 避暑地点</span>
+        <h1 class="h2">附近能去避暑的地方</h1>
+        <p class="yl-purpose">家里太热、待不住的时候，在这里找一个能去凉快的地方。</p>
+        <p class="mb-2">地点信息由志愿者打电话或到现场核实，写明了核实日期；没核实的只作参考。</p>
+        <p>按所在地和类型查找。开放时间、费用和进门要求，去之前先打电话问。</p>
     </section>
 
     {% if outdoor_temp is not none %}
@@ -65,19 +66,19 @@
             <div class="card h-100{% if r.is_unverified %} yl-cooling-unverified{% endif %}" data-verify-status="{{ r.verify_status }}">
                 <div class="card-body">
                     {% if r.is_closed_reported %}
-                    <div class="alert alert-warning py-2 px-3 small mb-3">有用户反馈已关闭，待复核</div>
+                    <div class="alert alert-warning py-2 px-3 small mb-3">有人反馈这里关门了，正在核实</div>
                     {% endif %}
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <h5 class="mb-0" style="font-size:1.05rem;">{{ r.name }}</h5>
                         {% if r.is_unverified %}
-                        <span class="badge bg-secondary">未核验</span>
+                        <span class="badge bg-secondary">还没核实</span>
                         {% elif r.has_ac %}
                         <span class="badge bg-success-subtle">有空调</span>
                         {% else %}
                         <span class="badge bg-secondary-subtle">未标注空调</span>
                         {% endif %}
                     </div>
-                    <div class="text-muted" style="font-size:.85rem;">{{ r.resource_type or '避暑资源' }} · {{ r.community_code or '未标注社区' }}</div>
+                    <div class="text-muted" style="font-size:.85rem;">{{ r.resource_type or '避暑地点' }} · {{ r.community_code or '未标注社区' }}</div>
 
                     <div class="mt-3" style="font-size:.88rem; color:var(--yl-ink-soft);">
                         <div class="mb-1"><i class="bi bi-clock me-1 text-muted"></i>{{ r.open_hours or '开放时间未标注' }}</div>
@@ -127,9 +128,9 @@
             <section class="yl-section text-center mb-0">
                 <div style="font-size:2rem; color:var(--yl-orange-500);"><i class="bi bi-geo-alt"></i></div>
                 <h4 class="mt-2" style="font-size:1.05rem;">
-                    {{ selected_community or current_location or '当前查询地' }}暂无已录入资源
+                    {{ selected_community or current_location or '当前查询地' }}还没有登记的避暑地点
                 </h4>
-                <p class="text-muted mb-0" style="font-size:.9rem;">可以调整所在地或类型后重新查询。页面只展示已录入条目，不推断附近是否一定存在开放资源。</p>
+                <p class="text-muted mb-0" style="font-size:.9rem;">可以换个所在地或类型再查。这里只列已登记的地点，没列出来不代表附近没有。</p>
             </section>
         </div>
         {% endif %}

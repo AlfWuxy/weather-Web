@@ -31,7 +31,7 @@
             <div class="yl-stat-card accent">
                 <div class="k">高关注档案 {{ metric_info('member_risk_score') }}</div>
                 <div class="v" style="color:var(--yl-danger);">{{ risk_counts.high or 0 }}</div>
-                <div class="sub">档案关注等级</div>
+                <div class="sub">{% if risk_counts.unknown %}另有 {{ risk_counts.unknown }} 份待完善{% else %}档案关注等级{% endif %}</div>
             </div>
         </div>
         <div class="col-6 col-md-3">
@@ -64,6 +64,7 @@
                     <option value="high" {% if risk_filter == 'high' %}selected{% endif %}>高关注</option>
                     <option value="medium" {% if risk_filter == 'medium' %}selected{% endif %}>中关注</option>
                     <option value="low" {% if risk_filter == 'low' %}selected{% endif %}>常规关注</option>
+                    <option value="unknown" {% if risk_filter == 'unknown' %}selected{% endif %}>待完善</option>
                 </select>
             </div>
             <div class="col-md-2 d-grid">
@@ -76,21 +77,12 @@
     <div class="alert alert-warning yl-fade-up yl-fade-up-d1" role="status">
         <i class="bi bi-cloud-slash me-1"></i>天气正在更新，家庭成员的阈值提醒稍后恢复。你仍可查看档案并做好日常防护。
     </div>
-    {% elif not heat_action_weather_ready and not air_quality_available %}
-    <div class="alert alert-warning yl-fade-up yl-fade-up-d1" role="status">
-        <i class="bi bi-exclamation-triangle me-1"></i>当前天气可查看，阈值所需字段仍不完整，暂不判断是否达到。
+    {% else %}
+    <div class="text-muted mb-3">
+        气温实况 {{ today_weather.observed_local }}，北京时间 · {{ weather_source_label }}
+        {% if not heat_action_weather_ready %} · 湿度暂不可判断{% endif %}
+        {% if not air_quality_available %} · AQI 暂不可判断{% endif %}
     </div>
-    {% elif not air_quality_available %}
-    <div class="alert alert-info yl-fade-up yl-fade-up-d1" role="status">
-        <i class="bi bi-info-circle me-1"></i>温湿度阈值可检查；AQI 需要新鲜、非估算且同时含 PM2.5 的和风实况，当前暂不判断 AQI 阈值。
-    </div>
-    {% elif not heat_action_weather_ready %}
-    <div class="alert alert-info yl-fade-up yl-fade-up-d1" role="status">
-        <i class="bi bi-info-circle me-1"></i>AQI 阈值可检查；温湿度字段不完整，当前暂不判断温湿度阈值。
-    </div>
-    {% endif %}
-    {% if weather_available %}
-    <div class="text-muted small mb-3">当前天气来源：{{ weather_source_label or '未标明' }}</div>
     {% endif %}
 
     {# 家人卡片 #}
@@ -99,18 +91,22 @@
             {% for m in family_members %}
             {% set attention_label = {'high': '高关注', 'medium': '中关注', 'low': '常规关注'}.get(m.risk_level, '待完善') %}
             <div class="col-md-6 col-xl-4">
-                <div class="card member-card risk-{{ m.risk_level or 'low' }} h-100">
+                <div class="card member-card risk-{{ m.risk_level or 'unknown' }} h-100">
                     <div class="card-body">
                         <div class="d-flex align-items-center gap-3 mb-3">
                             <div class="member-avatar">{{ m.name[:1] }}</div>
                             <div class="flex-grow-1 min-w-0">
                                 <h5 class="mb-0 text-truncate">{{ m.name }}</h5>
                                 <div class="text-muted" style="font-size:.85rem;">
-                                    {{ m.age }}岁 · {{ m.gender or '—' }} · 与我的关系:{{ m.relation or '—' }}
+                                    {{ (m.age ~ ' 岁') if m.risk_level != 'unknown' else '年龄待核对' }} · {{ m.gender or '—' }} · {{ m.relation or '关系待填' }}
                                 </div>
                             </div>
-                            <span class="risk-badge risk-{{ m.risk_level or 'low' }} badge">{{ attention_label }}</span>
-                            {{ metric_info('member_risk_score', {'成员': m.name, '本次得分': m.risk.score if m.risk else '--', '原因': m.risk.reasons|join('、') if m.risk and m.risk.reasons else '暂无加分原因'}) }}
+                            {% if m.risk.score is none %}
+                                <span class="badge bg-secondary">待完善</span>
+                            {% else %}
+                                <span class="risk-badge risk-{{ m.risk_level }} badge">{{ attention_label }}</span>
+                                {{ metric_info('member_risk_score', {'本次得分': m.risk.score, '原因': m.risk.reasons|join('、') if m.risk.reasons else '暂无加分原因'}) }}
+                            {% endif %}
                         </div>
 
                         <div class="d-flex flex-wrap gap-2 mb-3" style="font-size:.85rem;">
@@ -136,6 +132,11 @@
                         </div>
                         {% endif %}
 
+                        {% if m.risk.static_med_prep_alerts %}
+                        <a class="d-block mb-3" href="{{ url_for('health.family_member_detail', member_id=m.id, _anchor='medication-checklist') }}">
+                            核对取药与保管（{{ m.risk.static_med_prep_alerts|length }} 项）
+                        </a>
+                        {% endif %}
                         <div class="d-flex gap-2">
                             <a href="{{ url_for('health.family_member_detail', member_id=m.id) }}" class="btn btn-sm btn-outline-primary flex-grow-1">
                                 <i class="bi bi-eye me-1"></i>查看

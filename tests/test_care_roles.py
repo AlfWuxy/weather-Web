@@ -215,11 +215,9 @@ def test_pair_management_context_exposes_push_matrix_and_location_suggestions(
     if pair_count:
         _create_pair(db_session, user.id, suffix='03')
 
-    monkeypatch.setattr(
-        caregiver_service,
-        'resolve_location',
-        lambda label: {'location_code': '', 'display_name': label},
-    )
+    monkeypatch.setattr('services.location_resolver.resolve_location',
+                        lambda *_args, **_kwargs: pytest.fail('不得解析家庭地址'))
+    monkeypatch.setattr(caregiver_service, 'get_weather_with_cache', lambda _county: ({}, False))
     monkeypatch.setattr(
         caregiver_service,
         '_build_pair_action_link',

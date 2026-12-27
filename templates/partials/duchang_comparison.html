@@ -1,0 +1,66 @@
+<section id="dcScenario" class="dc-scenario" aria-label="比较同一网格的两种人口口径" hidden>
+    <div class="dc-lead">
+        <div role="group" aria-label="查看哪张图" class="dc-axis">
+            <button type="button" data-view="hvi_intensity_score">老年占比</button>
+            <button type="button" data-view="risk_burden_score">老年估计量</button>
+            <button type="button" data-view="route_distance_km" data-route>同院往返</button>
+        </div>
+        <div id="dcSummary" aria-live="polite"></div>
+    </div>
+    <div class="dc-line">
+        <label>合成方式
+            <select id="dc-method">
+                <option value="fixed">固定刻度 · 加权</option>
+                <option value="equal">固定 · 等权算术平均</option>
+                <option value="fixed_geo">固定 · 等权几何平均</option>
+                <option value="ranked">固定参照秩 · 加权</option>
+                <option value="historical">原版秩 · 几何平均</option>
+                <option value="no_surface">去掉地表项 · 各半</option>
+            </select>
+        </label>
+        <label>昼夜样本
+            <select id="dc-days">
+                <option value="all">分别取样</option>
+                <option value="paired">同一产品日</option>
+            </select>
+        </label>
+        <label>路程起点
+            <select id="dc-start" data-route>
+                <option value="center">网格中心</option>
+                <option value="settlements">公开聚落</option>
+            </select>
+        </label>
+        <label>起点到路网
+            <select id="dc-radius" data-route>
+                {% for n in [100,200,250,500] %}
+                <option value="{{ n }}" {% if n == 200 %}selected{% endif %}>≤ {{ n }} 米</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>桥涵待核段
+            <select id="dc-water" data-route>
+                <option value="strict">全部排除</option>
+                <option value="short">试留 &lt; 30 米</option>
+                <option value="medium">试留 ≤ 100 米</option>
+                <option value="all">试留全部</option>
+            </select>
+        </label>
+        <label>路程怎么用
+            <select id="dc-access" data-route>
+                <option value="apart">单独看路程</option>
+                <option value="filter">仅筛有路程格</option>
+                <option value="combine">路程占 20%</option>
+            </select>
+        </label>
+    </div>
+    <div class="dc-cases">
+        <span>看一格</span>
+        <button type="button" data-case="coast">湖面待核</button>
+        <button type="button" data-case="population">两图分歧</button>
+        <button type="button" data-case="crossing" data-route>桥涵影响</button>
+        <button type="button" data-case="village" data-route>换聚落起点</button>
+        <button type="button" data-case="reset">还原</button>
+        <span id="dcHint" role="status"></span>
+    </div>
+</section>
+<p id="dcFailure" class="alert alert-warning" hidden role="status"></p>

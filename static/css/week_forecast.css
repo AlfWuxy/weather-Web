@@ -1,0 +1,105 @@
+.week-plan {
+    --wp-ink: #193934;
+    --wp-soft: #47655e;
+    --wp-green: #0c6258;
+    --wp-line: #d8e4df;
+    color: var(--wp-ink);
+    max-width: 70rem;
+    margin: 0 auto;
+    line-height: 1.6;
+    font-size: 1.08rem;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.week-plan :is(h1,h2,p,ol) { margin: 0; color: inherit }
+.week-plan :is(h1,h2) { line-height: 1.38; font-weight: 730; }
+.week-plan h1 { font-size: clamp(1.65rem, 3.3vw, 2.25rem); margin: .3rem 0; letter-spacing: -.025em }
+.week-plan h2 { font-size: 1.3rem; }
+.week-plan .wp-kicker { color: var(--wp-green); font-weight: 700; letter-spacing: .04em }
+.week-plan .wp-note { font-size: .94rem; color: var(--wp-soft); margin-top: .65rem; }
+.week-plan a { color: var(--wp-green); text-underline-offset: .17em; text-decoration: underline }
+.week-plan :is(a,button,summary,select):focus-visible { outline: 3px solid #136375; outline-offset: 3px }
+.week-plan .wp-top, .week-plan .wp-next, .wp-top form div {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 1.25rem;
+}
+.wp-top form div { gap: .45rem; margin-top: .25rem }
+.wp-top label { color: var(--wp-soft); font-size: 1rem; font-weight: 650 }
+.wp-top select { background: white; border: 1px solid #839e96; color: inherit; min-width: 0; max-width: 100%; padding: .55rem .4rem; border-radius: .6rem; flex: 1 }
+.wp-top button, .week-plan .wp-button {
+    display: inline-block;
+    border: 1px solid var(--wp-green);
+    background: var(--wp-green);
+    color: #fff;
+    border-radius: .65rem;
+    padding: .6rem 1rem;
+    min-height: 46px;
+    font-weight: 650;
+    text-align: center;
+    text-decoration: none;
+}
+.wp-top button:hover, .week-plan .wp-button:hover { background: #124d43; color: #fff }
+.week-plan .wp-top { padding: .5rem .15rem 0 }
+.wp-next, .week-plan .wp-empty { margin: 1.4rem 0 1.1rem; background: #e2f1ea; border: 1px solid #c7e3d9; border-radius: 1.15rem; padding: 1.15rem 1.4rem }
+.week-plan .wp-next h2 { font-size: 1.5rem; margin: .2rem 0 .32rem }
+.wp-next > div { flex: 1 1 25rem }
+.week-plan .wp-empty { background: #fff9ee; border-color: #deccb1 }
+.week-plan .wp-empty p { margin: .5rem 0 }
+.wp-grid { display: grid; grid-template-columns: minmax(0,1.95fr) minmax(16rem, 1fr); align-items: start; gap: 1.1rem; }
+.week-plan .wp-box { min-width: 0; background: #fff; border: 1px solid var(--wp-line); border-radius: 1rem; padding: 1.25rem; margin-bottom: 1rem; }
+.wp-head { padding-bottom: 1rem }
+.wp-head .wp-note { margin-top: .25rem }
+.week-plan .wp-legend, .week-plan .wp-row { display: grid; grid-template-columns: minmax(4.75rem, .55fr) minmax(9rem, 1.6fr) minmax(7rem, 1fr); align-items: center; gap: .45rem .8rem }
+.week-plan .wp-legend { font-size: .93rem; color: var(--wp-soft); margin-bottom: .35rem }
+.wp-legend span:nth-child(2) { text-align: center }
+.week-plan .wp-range { list-style: none; padding: 0; }
+.week-plan .wp-row { padding: .7rem 0; border-top: 1px solid var(--wp-line); }
+.wp-date time, .wp-condition span:last-child { display: block; font-size: .93rem; color: var(--wp-soft); }
+.wp-temps { display: grid; grid-template-columns: 5.6ch minmax(0, 1fr) 5.6ch; align-items: center; gap: .5rem; font-size: 1.18rem; font-weight: 700; white-space: nowrap }
+.wp-temps > span:first-child { text-align: right; color: #245e81; }
+.wp-temps > span:last-child { color: #9d480f; }
+.wp-track { background: #e7efef; border-radius: 8px; height: .55rem; position: relative; flex: 1 }
+.wp-track i { display: block; position: absolute; left: var(--left); border-radius: inherit; width: max(3px,var(--size)); height: 100%; background: linear-gradient(90deg,#46849c,#76aa9b 48%,#dd893e) }
+.wp-flags { display: flex; flex-wrap: wrap; gap: .3rem; grid-column: 2 / -1; }
+.wp-flags span { color: #1a526e; background: #e3f1fa; padding: .08rem .48rem; border-radius: .4rem; font-weight: 650; font-size: .99rem }
+.wp-flags [data-signal=rain] { color: #44378b; background: #eeecff }
+.wp-flags [data-signal=heat] { color: #913c06; background: #fff0dd }
+.week-plan summary { cursor: pointer; font-weight: 700; padding-block: .58rem; color: var(--wp-green); min-height: 46px }
+.week-plan summary::marker { color: var(--wp-green) }
+.wp-actions details { margin-top: .35rem; border-top: 1px solid var(--wp-line); }
+.wp-actions details:first-of-type { margin-top: .8rem }
+.wp-actions article { margin: 0 0 .85rem; }
+.wp-actions article > p { margin-top: .28rem }
+.wp-actions article .wp-period { color: #824613; font-weight: 640 }
+.week-plan aside > .wp-note { padding: .3rem .5rem; margin: .8rem 0 }
+.week-plan .wp-method { padding-block: .65rem }
+.week-plan .wp-method p { margin: .35rem 0 .75rem }
+.wp-method-row { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1.1rem; border-top: 1px solid var(--wp-line); padding-block: .6rem; font-size: 1rem }
+@media (max-width: 62rem) {
+    .week-plan .wp-grid { grid-template-columns: 1fr; gap: 0 }
+    .wp-actions details:first-of-type { margin-top: .6rem }
+}
+@media (max-width: 37rem) {
+    .week-plan .wp-top, .week-plan .wp-next { gap: .8rem }
+    .week-plan .wp-top form,.week-plan .wp-button { width: 100%; }
+    .week-plan .wp-next,.week-plan .wp-empty,.week-plan .wp-box { padding: .95rem; border-radius: .85rem }
+    .week-plan .wp-legend { display: none }
+    .week-plan .wp-row { grid-template-columns: minmax(3.35rem, auto) minmax(0, 1fr); gap: .35rem .6rem; }
+    .wp-condition, .wp-flags { grid-column: 1 / -1 }
+    .wp-condition { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .7rem }
+    .wp-temps { gap: .2rem; font-size: 1.05rem }
+    .wp-temps span { white-space: normal }
+    .wp-method-row { display: grid; grid-template-columns: 1fr }
+}
+@media (max-width: 23rem) {
+    .week-plan .wp-top h1 { font-size: 1.45rem }
+    .week-plan .wp-row { grid-template-columns: 1fr }
+    .wp-date { display: flex; align-items: baseline; gap: .6rem }
+    .wp-temps { font-size: 1.12rem }
+}
+@media (forced-colors: active) {
+    .wp-track i { border: 3px solid CanvasText }
+}

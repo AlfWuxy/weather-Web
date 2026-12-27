@@ -3,9 +3,16 @@ import json
 
 import pytest
 
-from core.db_models import Community, HealthRiskAssessment, MedicalRecord, User
-from core.time_utils import utcnow
+from core.db_models import Community, HealthRiskAssessment, User
+from core.time_utils import today_local, utcnow
 from utils.parsers import safe_json_loads
+
+
+@pytest.fixture(autouse=True)
+def no_optional_calls(monkeypatch):
+    """所有页面测试都用合成资料，不写站内通知，不补取网络预报。"""
+    monkeypatch.setattr('core.weather.with_care_hours', lambda data: data, raising=False)
+    monkeypatch.setattr('services.user.profile_service.create_notification', lambda *_a, **_kw: None)
 
 
 def _qweather_payload():
@@ -13,6 +20,9 @@ def _qweather_payload():
         'temperature': 31,
         'temperature_max': 34,
         'temperature_min': 26,
+        'temperature_range_source': 'daily', 'temperature_range_date': today_local().isoformat(),
+        'temperature_range_updated_at': utcnow().isoformat(), 'temperature_estimated': False,
+        'aqi_standard': 'cn-mee', 'wind_speed_unit': 'm/s',
         'humidity': 68,
         'pressure': 1006,
         'weather_condition': '多云',
@@ -44,11 +54,6 @@ def _seed_health_assessment_user(db_session):
     user.community = '测试社区'
     user.has_chronic_disease = True
     user.chronic_diseases = json.dumps(['高血压', '慢性支气管炎'], ensure_ascii=False)
-    db_session.add(MedicalRecord(
-        patient_name='测试病例',
-        visit_time=utcnow(),
-        community='测试社区'
-    ))
     db_session.commit()
 
 
@@ -87,7 +92,7 @@ def test_health_assessment_post_persists_academic_payload(
         '/health-assessment',
         data={
             'outdoor_exposure': 'high',
-            'symptom_level': 'moderate',
+            'symptom_level': 'mild',
             'hydration': 'poor',
             'medication_adherence': 'partial',
             'sleep_quality': 'poor',
@@ -98,9 +103,12 @@ def test_health_assessment_post_persists_academic_payload(
 
     assert response.status_code == 200
     html = response.get_data(as_text=True)
-    assert '最新评估结果' in html
+    assert '今天出门前，先核对这些事' in html
     assert '评估依据' in html
-    assert '风险分布' in html
+    assert '探索性行动优先级评分' in html
+    assert '尚未按个人健康结局校准' in html
+    assert '风险分布' not in html
+    assert '如不适持续或加重' in html
 
     assessment = HealthRiskAssessment.query.order_by(HealthRiskAssessment.id.desc()).first()
     assert assessment is not None
@@ -111,35 +119,34 @@ def test_health_assessment_post_persists_academic_payload(
     assert 'academic_profile' in explain_payload
 
     academic = explain_payload['academic_profile']
-    assert 'risk_interval' in academic
-    assert 'risk_probabilities' in academic
+    assert academic['subject'] == 'self'
+    assert academic['probability_status'] == 'uncalibrated'
+    assert 'risk_interval' not in academic
+    assert 'risk_probabilities' not in academic
+    assert 'impact_likelihood' not in academic
     assert 'cap_semantics' in academic
-    assert 'impact_likelihood' in academic
-    assert 'model_paths' in academic
-    assert len(academic['model_paths']) == 4
-    assert 'fusion_breakdown' in academic
-    assert abs(
-        sum(path['contribution'] for path in academic['model_paths'])
-        - academic['fusion_breakdown']['final_score']
-    ) <= 0.2
-    assert 'impact_score' in academic['impact_likelihood']
-    assert 'likelihood_score' in academic['impact_likelihood']
+    assert len(academic['model_paths']) == 3
+    assert all('contribution' not in item for item in academic['model_paths'])
+    assert academic['fusion_breakdown']['action_priority_score'] == assessment.risk_score
+    assert academic['fusion_breakdown']['community_used_in_score'] is False
+    assert academic['fusion_breakdown']['med_prep_used_in_score'] is False
+    assert len(assessment.weather_condition) <= 100
     assert 'component_scores' in academic
     assert 'community_context' in academic
     community_context = academic['community_context']
     assert community_context['community'] == '测试社区'
     assert community_context['source'] == 'community_table'
-    assert community_context['vulnerability_source'] == 'community_table'
-    assert community_context['vulnerability_index'] == 58.0
-    assert community_context['cases_30d'] == 1
-    assert community_context['burden_available'] is True
-    assert community_context['burden_per_1000'] == pytest.approx(0.833, abs=0.001)
+    assert community_context['vulnerability_source'] == 'missing'
+    assert community_context['vulnerability_index'] is None
+    assert community_context['population'] is None
+    assert community_context['cases_30d'] is None
+    assert community_context['burden_available'] is False
+    assert community_context['burden_per_1000'] is None
     assert community_context['imputed'] is False
     assert '所在社区的参考情况' in html
     assert '社区资料' in html
     assert '社区脆弱性' in html
-    assert '1 条' in html
-    assert '0.833 条 / 千人' in html
+    assert '完整就诊汇总待核实' in html
     assert '路径 C' not in html
     assert '代理值' not in html
     assert 'methodology' in academic
@@ -226,7 +233,7 @@ def test_health_assessment_post_waits_for_real_weather_without_side_effects(
     assert HealthRiskAssessment.query.count() == 0
 
 
-def test_community_context_marks_default_vi_and_unavailable_burden(db_session):
+def test_community_context_keeps_missing_vi_and_unavailable_burden(db_session):
     from services.health_risk_service import HealthRiskService
 
     db_session.add(Community(
@@ -242,23 +249,25 @@ def test_community_context_marks_default_vi_and_unavailable_burden(db_session):
     service = HealthRiskService()
     missing_community = service._build_community_context('')
     assert missing_community['source'] == 'user_profile_missing'
-    assert missing_community['vulnerability_source'] == 'default_proxy'
+    assert missing_community['vulnerability_source'] == 'missing'
     assert missing_community['burden_available'] is False
     assert missing_community['cases_30d'] is None
     assert missing_community['burden_per_1000'] is None
-    assert missing_community['imputed_fields'] == ['vulnerability_index', 'burden_score']
+    assert missing_community['imputed_fields'] == []
+    assert missing_community['vulnerability_index'] is None
 
     missing_population = service._build_community_context('人口缺失社区')
     assert missing_population['source'] == 'community_table'
-    assert missing_population['vulnerability_source'] == 'default_proxy'
-    assert missing_population['vulnerability_index'] == 45.0
+    assert missing_population['vulnerability_source'] == 'missing'
+    assert missing_population['vulnerability_index'] is None
     assert missing_population['population_available'] is False
     assert missing_population['population_source'] == 'missing'
-    assert missing_population['cases_30d'] == 0
+    assert missing_population['cases_30d'] is None
     assert missing_population['burden_available'] is False
     assert missing_population['burden_per_1000'] is None
     assert missing_population['burden_source'] == 'unavailable_missing_population'
-    assert set(missing_population['imputed_fields']) == {
+    assert missing_population['imputed_fields'] == []
+    assert set(missing_population['missing_fields']) == {
         'population',
         'vulnerability_index',
         'burden_score'
@@ -289,7 +298,8 @@ def test_legacy_assessment_without_matrix_does_not_render_false_low_bucket(
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     assert '这条历史记录没有完整的评估依据' in html
-    assert '影响程度：<strong>--</strong>' in html
-    assert '发生可能性：<strong>--</strong>' in html
-    assert '综合位置 -- / 16' in html
+    assert '本人上次评估' in html
+    assert '综合位置' not in html
+    assert '发生可能性：<strong>' not in html
+    assert 'id="assessment-result"' not in html
     assert '影响程度：<strong>low</strong>' not in html

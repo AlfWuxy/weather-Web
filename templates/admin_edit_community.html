@@ -46,23 +46,23 @@
 
                         <div class="row">
                             <div class="col-md-4 mb-3">
-                                <label for="population" class="form-label">人口数量</label>
-                                <input type="number" class="form-control" id="population" name="population" value="{{ community.population or '' }}">
+                                <label for="population" class="form-label">常住人口（人数）</label>
+                                <input type="number" class="form-control" id="population" name="population" min="1" max="2147483647" value="{{ community.population or '' }}">
                             </div>
                             <div class="col-md-4 mb-3">
                                 <label for="elderly_ratio" class="form-label">老年人比例</label>
-                                <input type="number" step="0.01" class="form-control" id="elderly_ratio" name="elderly_ratio" value="{{ community.elderly_ratio or '' }}" min="0" max="1">
+                                <input type="number" step="any" class="form-control" id="elderly_ratio" name="elderly_ratio" value="{{ community.elderly_ratio if community.elderly_ratio is not none else '' }}" min="0" max="1">
                                 <small class="text-muted">0-1之间的小数</small>
                             </div>
                             <div class="col-md-4 mb-3">
                                 <label for="chronic_disease_ratio" class="form-label">慢性病比例</label>
-                                <input type="number" step="0.01" class="form-control" id="chronic_disease_ratio" name="chronic_disease_ratio" value="{{ community.chronic_disease_ratio or '' }}" min="0" max="1">
+                                <input type="number" step="any" class="form-control" id="chronic_disease_ratio" name="chronic_disease_ratio" value="{{ community.chronic_disease_ratio if community.chronic_disease_ratio is not none else '' }}" min="0" max="1">
                                 <small class="text-muted">0-1之间的小数</small>
                             </div>
                         </div>
 
                         <div class="alert alert-info">
-                            <i class="bi bi-info-circle"></i> 保存后系统将自动重新计算社区的脆弱性指数和风险等级
+                            <i class="bi bi-info-circle"></i> 旧档数字可能来自就诊记录，请按居民统计核对人口与比例。资料不明请留空。修改名称或统计数字后，旧等级将清除。缺少完整资料时不自动评分。
                         </div>
 
                         <hr>

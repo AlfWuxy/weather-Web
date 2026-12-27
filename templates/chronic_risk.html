@@ -1,129 +1,142 @@
 {% extends "base.html" %}
-{% from "partials/metric_info.html" import metric_info with context %}
-{% block title %}慢病风险评估 · 宜老天气通{% endblock %}
+{% block title %}慢病照护清单 · 宜老天气通{% endblock %}
+
+{% block extra_css %}
+<style>
+    .chronic-care { max-width:880px; line-height:1.65; }
+    .chronic-care .yl-section { padding:clamp(16px,3vw,28px); }
+    .chronic-care :is(input,select,.btn,summary) { min-height:48px; font-size:1rem; }
+    .chronic-care .btn { display:inline-flex; align-items:center; justify-content:center; }
+    .chronic-care summary { padding-block:.8rem; cursor:pointer; font-weight:650; }
+    .chronic-care label { font-weight:650; }
+    .chronic-care :is(#chronic-help,#chronic-summary) { scroll-margin-top:6rem; }
+    .chronic-care .care-alert { border:2px solid #9e2c2c; color:#572626; }
+    .chronic-care .care-alert .btn { background:#9e2c2c; color:white; }
+    .chronic-care [hidden] { display:none !important; }
+    .chronic-care li { padding-block:.7rem; }
+    .chronic-care li + li { border-block-start:1px solid #e6e1db; }
+    .chronic-care li::marker { color:#934110; font-weight:700; }
+    @media(max-width:576px) {
+        .chronic-care { padding-inline:0; }
+        .chronic-care .form-select { white-space:nowrap; text-overflow:ellipsis; }
+    }
+</style>
+{% endblock %}
+
+{% macro assistance(info, dynamic=false) %}
+<section role="alert" class="alert alert-danger care-alert mt-3" id="chronic-help"
+    {% if dynamic %}hidden data-moderate="{{ help_options.moderate.title }}" data-severe="{{ help_options.severe.title }}"{% endif %}>
+    <h2 class="h4">{{ info.title }}</h2>
+    <p>{{ info.actions[0] }}</p>
+    <a class="btn btn-danger mb-3" href="tel:120">紧急时拨打 120</a>
+    <p class="mb-0">{{ info.actions[1] }}</p>
+</section>
+{% endmacro %}
 
 {% block content %}
-<div class="container" style="max-width:1100px;">
-    <section class="section-heading yl-fade-up">
-        <span class="section-kicker"><i class="bi bi-heart-pulse"></i> 慢病风险评估</span>
-        <h2>你当前的慢病控制得怎么样?</h2>
-        <p>填写近 7 天血压、血糖和当前状态，结合天气查看今天需要留意的事项。结果只用于日常照护参考。</p>
-    </section>
-
-    <form method="POST" action="{{ url_for('tools.chronic_risk') }}" class="yl-section mb-4 yl-fade-up yl-fade-up-d1">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        {% if guest_demo %}
-        <div class="alert alert-warning small mb-3" role="note">
-            游客可预览本页；生成评估需注册或登录正式账号。
+<div class="container chronic-care">
+{% if gate %}
+    {{ assistance(gate) }}
+    <a class="btn btn-outline-secondary" href="{{ url_for('tools.chronic_risk') }}">返回本人清单</a>
+{% elif suggestions %}
+    <section class="yl-section" id="chronic-summary">
+        <span class="section-kicker">本人 · {{ diseases[form_state.disease] }}</span>
+        <h2 class="h3 mt-2">今天先核对这些事</h2>
+        {% if observation %}
+        <p class="mb-1"><strong>{{ observation.location }}实况 {{ observation.temperature }}°C</strong></p>
+        <p class="mb-1">{{ observation.source }} · 北京时间 {{ observation.time }}</p>
+        <p>这是当地参考点的天气，家里和沿途的情况可能不同。{% if not observation.has_air %}空气质量暂未核实。{% endif %}</p>
+        {% endif %}
+        <ol class="ps-4">{% for item in suggestions %}<li>{{ item }}</li>{% endfor %}</ol>
+        <p>如有突发或持续胸痛、呼吸困难或意识模糊等紧急情况，请立即<a href="tel:120">拨打 120</a>。</p>
+        {% if hold %}
+        <div class="alert alert-secondary mb-2" role="status">{{ hold }}
+            {% if needs_profile %}<a href="{{ url_for('user.profile') }}">前往个人设置</a>{% endif %}
         </div>
         {% endif %}
-
-        <div class="row g-3">
-            <div class="col-md-4">
-                <label class="form-label">慢病类型</label>
-                <select name="disease" class="form-select">
-                    <option value="hypertension" {% if form_state and form_state.disease == 'hypertension' %}selected{% endif %}>高血压</option>
-                    <option value="diabetes" {% if form_state and form_state.disease == 'diabetes' %}selected{% endif %}>糖尿病</option>
-                    <option value="chd" {% if form_state and form_state.disease == 'chd' %}selected{% endif %}>冠心病</option>
-                    <option value="copd" {% if form_state and form_state.disease == 'copd' %}selected{% endif %}>慢阻肺</option>
-                </select>
-            </div>
-            <div class="col-md-4">
-                <label class="form-label">近 7 天最高血压(mmHg)</label>
-                <input type="number" class="form-control" name="sbp" value="{{ form_state.sbp if form_state else '' }}" placeholder="例:142">
-            </div>
-            <div class="col-md-4">
-                <label class="form-label">近 7 天空腹血糖(mmol/L)</label>
-                <input type="number" step="0.1" class="form-control" name="fbg" value="{{ form_state.fbg if form_state else '' }}" placeholder="例:7.8">
-            </div>
-            <div class="col-md-4">
-                <label class="form-label">用药依从</label>
-                <select name="adherence" class="form-select">
-                    <option value="strict" {% if form_state and form_state.adherence == 'strict' %}selected{% endif %}>规律</option>
-                    <option value="loose" {% if form_state and form_state.adherence == 'loose' %}selected{% endif %}>偶尔漏服</option>
-                    <option value="none" {% if form_state and form_state.adherence == 'none' %}selected{% endif %}>最近没吃</option>
-                </select>
-            </div>
-            <div class="col-md-4">
-                <label class="form-label">自觉症状</label>
-                <input type="text" class="form-control" name="symptoms" value="{{ form_state.symptoms if form_state else '' }}" placeholder="头晕、胸闷、气短…">
-            </div>
-            <div class="col-md-4 d-grid align-self-end">
-                <button class="btn btn-primary" {% if guest_demo %}disabled aria-disabled="true"{% endif %}><i class="bi bi-clipboard-pulse me-1"></i>开始评估</button>
-            </div>
+        {% if scenario %}
+        <details>
+            <summary>了解历史人群曲线</summary>
+            <p>将这一次的实况气温作为情景值，{{ scenario.population }}的历史曲线相对值为 <strong>{{ scenario.value }}</strong>，曲线参考点取 1。</p>
+            <p>单次实况不能代表全天平均温度。人群曲线没有按你的病种、用药和自测值调整，不能用来判断个人病情或发病概率。</p>
+        </details>
+        {% endif %}
+        <div class="d-flex flex-wrap gap-2 mt-3">
+            <a class="btn btn-primary" href="{{ url_for('tools.chronic_risk') }}">重新填写</a>
+            <a class="btn btn-outline-secondary" href="{{ url_for('user.health_assessment') }}">本人健康评估</a>
+            {% if may_view_family %}<a class="btn btn-outline-secondary" href="{{ url_for('health.family_members') }}">家人档案</a>{% endif %}
         </div>
-    </form>
-
-    {% if risk_error %}
-    <div class="alert alert-warning yl-fade-up yl-fade-up-d2" role="status">
-        <i class="bi bi-cloud-slash me-1"></i>天气正在更新，本次提醒暂未生成。请稍后再试。
-    </div>
-    {% endif %}
-
-    {# 结果 #}
-    {% if risk_score is none %}
-    <section class="yl-section text-center yl-fade-up yl-fade-up-d2">
-        <div style="font-size:2rem; color:var(--yl-orange-500);"><i class="bi bi-clipboard2-pulse"></i></div>
-        <h4 class="mt-2" style="font-size:1.1rem;">填写信息后生成评估</h4>
-        <p class="text-muted mb-0" style="font-size:.9rem;">填写近 7 天指标和当前状态后，可查看风险提示与行动建议。</p>
     </section>
-    {% else %}
-    <div class="row g-4">
-        <div class="col-lg-5">
-            <section class="yl-section text-center yl-fade-up yl-fade-up-d2">
-                <div class="text-muted" style="font-size:.85rem;">综合风险评分 {{ metric_info('chronic_risk_score', {'本次得分': risk_score, '重点慢病': form_state.disease, '近7天最高血压': form_state.sbp or '未填', '近7天空腹血糖': form_state.fbg or '未填'}) }}</div>
-                <div class="my-3" style="font-size:4rem; font-weight:600; color:{% if risk_score>=70 %}var(--yl-risk-high){% elif risk_score>=40 %}var(--yl-risk-mid){% else %}var(--yl-success){% endif %};">
-                    {{ risk_score }}
-                </div>
-                <span class="badge {% if risk_score>=70 %}bg-danger-subtle{% elif risk_score>=40 %}bg-warning-subtle{% else %}bg-success-subtle{% endif %}" style="font-size:.95rem;">
-                    {% if risk_score>=70 %}高风险{% elif risk_score>=40 %}中等风险{% else %}低风险{% endif %}
-                </span>
-                <p class="text-muted mt-3 mb-0" style="font-size:.9rem;">{{ risk_comment or '本次评估已完成,暂无补充说明。' }}</p>
-            </section>
-        </div>
-
-        <div class="col-lg-7">
-            <section class="yl-section yl-fade-up yl-fade-up-d3 mb-3">
-                <h4 style="font-size:1.1rem;">评分路径与补充观察 {{ metric_info('chronic_risk_score') }}</h4>
-                <div class="mt-3">
-                    {% if breakdown %}
-                        {% for f in breakdown %}
-                        <div class="mb-3">
-                            <div class="d-flex justify-content-between" style="font-size:.9rem;">
-                                <span>{{ f.name }} <small class="text-muted">{% if f.included %}计入总分{% else %}仅作观察{% endif %}</small></span>
-                                <span class="fw-semibold">{{ f.value }}</span>
-                            </div>
-                            {% if f.rr_components %}
-                            <div class="d-flex flex-wrap gap-1 my-2" aria-label="{{ f.name }} RR 计算分解">
-                                {% for component in f.rr_components %}
-                                <span class="badge bg-light text-dark border fw-normal">{{ component.label }} {{ component.value }}</span>
-                                {% endfor %}
-                            </div>
-                            {% endif %}
-                            {% if f.calculation %}<div class="text-muted" style="font-size:.76rem;">{{ f.calculation }}</div>{% endif %}
-                            <div class="progress"><div class="progress-bar {% if f.level=='high' %}bg-danger{% elif f.level=='mid' %}bg-warning{% else %}bg-success{% endif %}" style="width:{{ f.value }}%"></div></div>
-                        </div>
-                        {% endfor %}
-                    {% else %}
-                    <p class="text-muted mb-0" style="font-size:.9rem;">暂无可用分解。</p>
-                    {% endif %}
-                </div>
-            </section>
-
-            <section class="yl-section yl-fade-up yl-fade-up-d3">
-                <h4 style="font-size:1.1rem;">行动建议</h4>
-                {% if suggestions %}
-                <ul class="mb-0" style="color:var(--yl-ink-soft); line-height:1.8;">
-                    {% for s in suggestions %}
-                    <li>{{ s }}</li>
-                    {% endfor %}
-                </ul>
-                {% else %}
-                <p class="text-muted mb-0" style="font-size:.9rem;">暂无可用建议。</p>
-                {% endif %}
-            </section>
-        </div>
+{% else %}
+    <section class="section-heading">
+        <span class="section-kicker">本人 · 慢病照护</span>
+        <h2 class="h3 mt-2">今天出门或取药，要准备什么？</h2>
+        <p>按本人情况填写，再查看天气和照护清单。此处无法判断病情或替你呼救。</p>
+    </section>
+    {% if error %}
+    <div class="alert alert-warning" role="alert">{{ error }}
+        {{ help_options.severe.actions[0] }} <a href="tel:120">紧急时拨打 120</a>
     </div>
     {% endif %}
+    {% if guest_demo %}
+    <p class="alert alert-warning">游客可预览选项，生成本人清单需登录正式账号。</p>
+    {% endif %}
+    <form action="{{ url_for('tools.chronic_risk') }}" method="post" id="chronic-form" class="yl-section" autocomplete="off" novalidate>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="chronic-symptom" class="form-label">现在身体有没有不舒服？</label>
+        <select id="chronic-symptom" class="form-select" name="symptom_level" required>
+            <option value="">请选择</option>
+            {% for key, text in [('none','无明显不适'),('mild','轻微不适'),('moderate','中等不适'),('severe','明显或严重')] %}
+            <option value="{{ key }}" {% if form_state.symptom_level == key %}selected{% endif %}>{{ text }}</option>
+            {% endfor %}
+        </select>
+        {{ assistance(help_options.severe, true) }}
+        <noscript>
+            <div class="alert alert-danger mt-3">{{ help_options.severe.actions[0] }} <a href="tel:120">紧急时拨打 120</a></div>
+        </noscript>
+        <fieldset id="chronic-details" class="mt-3">
+            <label for="chronic-disease" class="form-label">这次关注哪种慢病？</label>
+            <select id="chronic-disease" class="form-select mb-3" name="disease" required>
+                <option value="">请选择</option>
+                {% for key, text in diseases.items() %}
+                <option value="{{ key }}" {% if form_state.disease == key %}selected{% endif %}>{{ text }}</option>
+                {% endfor %}
+            </select>
+            <label for="chronic-adherence" class="form-label">近期服药情况（选填）</label>
+            <select id="chronic-adherence" class="form-select mb-2" name="adherence">
+                {% for key, text in [('', '暂不填写'), ('strict', '按医嘱服药'), ('loose','偶尔漏服'), ('none', '最近中断'), ('not_applicable','没有用药安排')] %}
+                <option value="{{ key }}" {% if form_state.adherence == key %}selected{% endif %}>{{ text }}</option>
+                {% endfor %}
+            </select>
+            <details>
+                <summary>核对近 7 天的自测值（选填）</summary>
+                <p>只用于提醒核对记录，不据此调整药量。请确认单位后填写。</p>
+                <label for="chronic-sbp" class="form-label">最高收缩压（高压，mmHg）</label>
+                <input id="chronic-sbp" class="form-control mb-3" name="sbp" type="number" inputmode="decimal" step="any">
+                <label for="chronic-fbg" class="form-label">最近一次空腹血糖（mmol/L）</label>
+                <input id="chronic-fbg" class="form-control mb-2" name="fbg" type="number" inputmode="decimal" step="any">
+            </details>
+        </fieldset>
+        <button type="submit" class="btn btn-primary mt-3" {% if guest_demo %}disabled{% endif %}>查看本人清单</button>
+    </form>
+    <script>
+    (function () {
+        const form = document.getElementById('chronic-form');
+        const select = document.getElementById('chronic-symptom');
+        const panel = document.getElementById('chronic-help');
+        const details = document.getElementById('chronic-details');
+        function sync() {
+            const urgent = ['severe', 'moderate'].includes(select.value);
+            panel.hidden = !urgent;
+            details.hidden = details.disabled = urgent;
+            form.querySelector('button[type=submit]').hidden = urgent;
+            if (urgent) panel.querySelector('h2').textContent = panel.dataset[select.value];
+        }
+        select.addEventListener('change', sync);
+        window.addEventListener('pageshow', sync);
+        sync();
+    })();
+    </script>
+{% endif %}
 </div>
 {% endblock %}

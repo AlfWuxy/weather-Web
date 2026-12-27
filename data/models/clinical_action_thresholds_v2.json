@@ -1,0 +1,5 @@
+{
+  "status": "retired",
+  "reason": "旧候选线和冻结线的验证数值曾混用。此文件不能作为任何模型的参数或验证结果。",
+  "replacement": "clinic_protocol_v3.json"
+}

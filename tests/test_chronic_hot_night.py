@@ -132,3 +132,64 @@ def test_safe_context_does_not_fake_missing_hot_night_temp(chronic_service):
     safe = chronic_service._build_safe_context({'hot_night': False})
     assert safe['hot_night'] is False
     assert safe['hot_night_temp'] is None
+
+
+def test_hot_night_guidance_replaces_unconditional_fan_copy(chronic_service):
+    result = chronic_service.predict_individual_risk(
+        {'age': 50, 'gender': '女', 'chronic_diseases': ['高血压']},
+        {'temperature': 29, 'temperature_min': 23.0, 'humidity': 55},
+        target_diseases=['cardiovascular'],
+    )
+    blob = _advice_blob(result)
+    assert '使用空调或风扇' not in blob
+    assert result['fan_safety']['fan_allowed'] is None
+    assert result['fan_safety']['fan_alone_sufficient'] is False
+    assert '风扇' in blob or '空调' in blob
+
+
+def test_hot_night_outdoor_dry_heat_does_not_determine_indoor_fan_use(chronic_service):
+    result = chronic_service.predict_individual_risk(
+        {'age': 55, 'gender': '男', 'chronic_diseases': ['高血压']},
+        {'temperature': 36.0, 'temperature_min': 26.0, 'humidity': 30.0},
+        target_diseases=['cardiovascular'],
+    )
+    blob = _advice_blob(result)
+    assert result['fan_safety']['quadrant'] == 'indoor_conditions_unverified'
+    assert result['fan_safety']['fan_allowed'] is None
+    assert '室温' in result['fan_safety']['guidance_zh']
+    assert '使用空调或风扇' not in blob
+
+
+def test_hot_night_age_and_medication_do_not_assign_personal_fan_ceilings(chronic_service):
+    elder_result = chronic_service.predict_individual_risk(
+        {'age': 72, 'gender': '男', 'chronic_diseases': ['高血压']},
+        {'temperature': 38.0, 'temperature_min': 27.0, 'humidity': 50.0},
+        target_diseases=['cardiovascular'],
+    )
+    assert elder_result['fan_safety']['fan_upper_limit_c'] is None
+    assert elder_result['fan_safety']['fan_allowed'] is None
+
+    anticholinergic_result = chronic_service.predict_individual_risk(
+        {
+            'age': 50,
+            'gender': '女',
+            'chronic_diseases': ['慢性阻塞性肺疾病'],
+            'medication_class_codes': ['MED_ANTICHOLINERGIC'],
+        },
+        {'temperature': 37.0, 'temperature_min': 26.5, 'humidity': 50.0},
+        target_diseases=['respiratory'],
+    )
+    assert anticholinergic_result['fan_safety']['fan_upper_limit_c'] is None
+    assert anticholinergic_result['fan_safety']['fan_allowed'] is None
+
+
+def test_hot_night_missing_humidity_does_not_blindly_recommend_fan(chronic_service):
+    result = chronic_service.predict_individual_risk(
+        {'age': 50, 'gender': '男', 'chronic_diseases': ['高血压']},
+        {'temperature': 30.0, 'temperature_min': 23.0},
+        target_diseases=['cardiovascular'],
+    )
+    blob = _advice_blob(result)
+    assert result['fan_safety']['status'] == 'unavailable'
+    assert '使用空调或风扇' not in blob
+    assert '暂不建议单凭电风扇降温' in blob

@@ -29,6 +29,7 @@ def elder_dashboard():
 @bp.route('/elder-mode/understood', methods=['POST'], endpoint='elder_mode_understood')
 @login_required
 def elder_mode_understood():
+    """记录极简老人模式已理解动作。"""
     if not current_app.config.get('FEATURE_ELDER_MODE'):
         abort(404)
     return user_service.handle_elder_mode_event('understood')
@@ -37,6 +38,7 @@ def elder_mode_understood():
 @bp.route('/elder-mode/select', methods=['POST'], endpoint='elder_mode_select')
 @login_required
 def elder_mode_select():
+    """记录极简老人模式勾选行动卡片。"""
     if not current_app.config.get('FEATURE_ELDER_MODE'):
         abort(404)
     return user_service.handle_elder_mode_event('action_selected')
@@ -45,6 +47,7 @@ def elder_mode_select():
 @bp.route('/elder-mode/confirm', methods=['POST'], endpoint='elder_mode_confirm')
 @login_required
 def elder_mode_confirm():
+    """记录极简老人模式完成确认打卡。"""
     if not current_app.config.get('FEATURE_ELDER_MODE'):
         abort(404)
     return user_service.handle_elder_mode_event('self_reported')
@@ -53,14 +56,16 @@ def elder_mode_confirm():
 @bp.route('/elder-mode/help', methods=['POST'], endpoint='elder_mode_help')
 @login_required
 def elder_mode_help():
+    """记录极简老人模式求助动作。"""
     if not current_app.config.get('FEATURE_ELDER_MODE'):
         abort(404)
     return user_service.handle_elder_mode_event('help_requested')
 
 
-@bp.route('/elder-mode/state', methods=['GET'], endpoint='elder_mode_state')
+@bp.route('/elder-mode/state', methods=['GET', 'POST'], endpoint='elder_mode_state')
 @login_required
 def elder_mode_state():
+    """读取极简老人模式当日行动链状态。"""
     if not current_app.config.get('FEATURE_ELDER_MODE'):
         abort(404)
     return user_service.handle_elder_mode_state()

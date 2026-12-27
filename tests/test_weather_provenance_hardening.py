@@ -5,6 +5,9 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 
 import pytest
+
+from config import DEFAULT_LOCATION
+from core.weather_evidence import point_hash
 import requests
 
 from core.time_utils import today_local, utcnow
@@ -12,6 +15,10 @@ from core.time_utils import today_local, utcnow
 
 def _production_weather(**overrides):
     payload = {
+        'temperature_range_source': 'daily', 'temperature_range_date': today_local().isoformat(),
+        'temperature_range_updated_at': utcnow().isoformat(), 'temperature_estimated': False,
+        'weather_point_hash': point_hash(DEFAULT_LOCATION),
+        'wind_speed_unit': 'm/s', 'aqi_standard': 'cn-mee',
         'temperature': 36.0,
         'temperature_max': 39.0,
         'temperature_min': 27.0,
@@ -57,6 +64,12 @@ class _Response:
     status_code = 200
 
     def __init__(self, payload):
+        from email.utils import format_datetime
+        from services import weather_service as weather_module
+        self.headers = {
+            'Content-Type': 'application/json',
+            'Date': format_datetime(weather_module.utcnow().astimezone(timezone.utc), usegmt=True),
+        }
         self.payload = payload
         self.text = 'test response'
 
@@ -148,7 +161,7 @@ def test_legacy_zero_aqi_without_explicit_availability_is_untrusted():
     ) is True
 
 
-@pytest.mark.parametrize('timestamp_field', ('pubTime', 'updateTime'))
+@pytest.mark.parametrize('timestamp_field', ('obsTime', 'validTime'))
 def test_qweather_air_observation_time_is_parsed(
     app,
     monkeypatch,
@@ -169,17 +182,11 @@ def test_qweather_air_observation_time_is_parsed(
         },
     }
     air_payload = {
-        'code': '200',
-        'now': {
-            'pm2p5': '18',
-            'aqi': '42',
-            'category': '优',
-        },
+        timestamp_field: observed_at,
+        'metadata': {'tag': 'opaque-cache-key'},
+        'indexes': [{'code': 'cn-mee', 'aqi': 42, 'category': '优'}],
+        'pollutants': [{'code': 'pm2p5', 'concentration': {'value': 18, 'unit': 'μg/m³'}}],
     }
-    if timestamp_field == 'pubTime':
-        air_payload['now']['pubTime'] = observed_at
-    else:
-        air_payload['updateTime'] = observed_at
     responses = iter([_Response(weather_payload), _Response(air_payload)])
 
     with app.app_context():
@@ -192,7 +199,7 @@ def test_qweather_air_observation_time_is_parsed(
         monkeypatch.setattr(
             service,
             '_resolve_qweather_current_temperature_range',
-            lambda _location: (34.0, 24.0, 'daily', 'high'),
+            lambda _location: {},
         )
 
         result = service.get_current_weather('都昌')
@@ -248,7 +255,7 @@ def test_qweather_air_without_valid_observation_time_is_unavailable(
         monkeypatch.setattr(
             service,
             '_resolve_qweather_current_temperature_range',
-            lambda _location: (34.0, 24.0, 'daily', 'high'),
+            lambda _location: {},
         )
 
         result = service.get_current_weather('都昌')
@@ -280,7 +287,7 @@ def test_stale_current_cache_is_rejected_and_refetched_canonically(
     class _Fetcher:
         def get_current_weather(self, location):
             calls.append(location)
-            return _production_weather(location='北京')
+            return _production_weather(location='都昌县')
 
     with app.app_context():
         app.config['DEMO_MODE'] = False
@@ -315,6 +322,7 @@ def test_sync_aliases_dedupe_to_one_canonical_location(app, monkeypatch):
 
 
 def test_hot_day_history_uses_only_finite_canonical_quality_v1_rows(app, db_session):
+    """合成同点、同日观测。旧表未记录日最高来源，不能只凭旧最高温计数。"""
     from core.db_models import WeatherData
     from core.weather import get_consecutive_hot_days
 
@@ -324,6 +332,8 @@ def test_hot_day_history_uses_only_finite_canonical_quality_v1_rows(app, db_sess
             date=target - timedelta(days=1),
             location='都昌县',
             temperature_max=38,
+            temperature=36,
+            observed_at=utcnow() - timedelta(days=1),
             data_source='QWeather',
             quality_version=1,
         ),
@@ -354,11 +364,16 @@ def test_hot_day_history_uses_only_finite_canonical_quality_v1_rows(app, db_sess
     with app.app_context():
         app.config['DEMO_MODE'] = False
         app.config['QWEATHER_CANONICAL_LOCATION'] = '116.20,29.27'
+        daily = {
+            'temperature_range_date': target.isoformat(), 'temperature_range_source': 'daily',
+            'temperature_range_updated_at': utcnow().isoformat(), 'temperature_estimated': False,
+            'location': '都昌县',
+        }
         assert get_consecutive_hot_days(
             '北京',
             target_date=target,
             today_max=39,
-            weather_data=_production_weather(),
+            weather_data=_production_weather(**daily),
         ) == 2
         assert get_consecutive_hot_days(
             '都昌',
@@ -367,67 +382,50 @@ def test_hot_day_history_uses_only_finite_canonical_quality_v1_rows(app, db_sess
             weather_data=_production_weather(
                 data_source='Open-Meteo',
                 air_quality_available=False,
+                **daily,
             ),
         ) == 1
 
 
-def test_qweather_hourly_extremes_only_use_local_today(app, monkeypatch):
+@pytest.mark.parametrize('provider', ('QWeather', 'Open-Meteo'))
+def test_hourly_extremes_only_use_contiguous_local_hours(app, monkeypatch, provider):
     from services import weather_service as weather_module
 
-    today = today_local()
-    tomorrow = today + timedelta(days=1)
-    payload = {
-        'code': '200',
-        'hourly': [
-            {'fxTime': f'{today.isoformat()}T0{hour}:00+08:00', 'temp': 28 + hour}
-            for hour in range(3)
-        ] + [
-            {'fxTime': f'{tomorrow.isoformat()}T{hour:02d}:00+08:00', 'temp': 45}
-            for hour in range(20)
-        ],
-    }
+    clock = datetime.fromisoformat('2026-08-27T19:30+08:00')
+    monkeypatch.setattr(weather_module, 'utcnow', lambda: clock)
+    monkeypatch.setattr(weather_module, 'today_local', lambda: clock.date())
+    times = [clock.replace(minute=0) + timedelta(hours=h) for h in range(1, 25)]
+    temps = [28, 29, 30, 31] + [45] * 20
     with app.app_context():
         service = weather_module.WeatherService()
-        service.qweather_key = 'test-key'
-        service.api_base_url = 'https://qweather.invalid'
-        monkeypatch.setattr(weather_module, 'reserve_qweather_request', lambda _endpoint: True)
-        monkeypatch.setattr(weather_module, '_record_external_api_timing', lambda *_args: None)
-        monkeypatch.setattr(weather_module.requests, 'get', lambda *_args, **_kwargs: _Response(payload))
-
-        assert service._get_qweather_hourly_extremes('116.20,29.27') == (None, None, 'none')
-        payload['hourly'].append({
-            'fxTime': f'{today.isoformat()}T03:00+08:00',
-            'temp': 31,
-        })
-        assert service._get_qweather_hourly_extremes('116.20,29.27') == (31.0, 28.0, 'low')
-
-
-def test_openmeteo_hourly_extremes_only_use_local_today(app, monkeypatch):
-    from services import weather_service as weather_module
-
-    today = today_local()
-    tomorrow = today + timedelta(days=1)
-    payload = {
-        'hourly': {
-            'time': [
-                f'{today.isoformat()}T0{hour}:00'
-                for hour in range(3)
-            ] + [
-                f'{tomorrow.isoformat()}T{hour:02d}:00'
-                for hour in range(20)
-            ],
-            'temperature_2m': [28, 29, 30] + [45] * 20,
-        },
-    }
-    with app.app_context():
-        service = weather_module.WeatherService()
-        monkeypatch.setattr(weather_module, '_record_external_api_timing', lambda *_args: None)
-        monkeypatch.setattr(weather_module.requests, 'get', lambda *_args, **_kwargs: _Response(payload))
-
-        assert service._get_openmeteo_hourly_extremes(116.20, 29.27) == (None, None, 'none')
-        payload['hourly']['time'].append(f'{today.isoformat()}T03:00')
-        payload['hourly']['temperature_2m'].append(31)
-        assert service._get_openmeteo_hourly_extremes(116.20, 29.27) == (31.0, 28.0, 'low')
+        if provider == 'QWeather':
+            payload = {
+                'code': '200', 'updateTime': clock.isoformat(),
+                'hourly': [{'fxTime': t.isoformat(), 'temp': v} for t, v in zip(times, temps)],
+            }
+            monkeypatch.setattr(service, '_fetch_qweather_hourly_24h_payload', lambda _loc: payload)
+            summary = service._get_qweather_hourly_extremes(DEFAULT_LOCATION)
+            payload['hourly'].pop(3)
+            assert service._get_qweather_hourly_extremes(DEFAULT_LOCATION) == {}
+        else:
+            payload = {
+                'timezone': 'Asia/Shanghai', 'utc_offset_seconds': 28800,
+                'latitude': 29.28, 'longitude': 116.23,
+                'current': {'time': '2026-08-27T19:15', 'temperature_2m': 32.2},
+                'current_units': {'time': 'iso8601', 'temperature_2m': '°C'},
+                'hourly_units': {'time': 'iso8601', 'temperature_2m': '°C'},
+                'hourly': {'time': [t.strftime('%Y-%m-%dT%H:%M') for t in times],
+                           'temperature_2m': list(temps)},
+            }
+            monkeypatch.setattr(weather_module.requests, 'get', lambda *_args, **_kwargs: _Response(payload))
+            summary = service._get_openmeteo_weather()
+            payload['hourly']['time'].pop(3)
+            payload['hourly']['temperature_2m'].pop(3)
+            assert service._get_openmeteo_weather()['temperature_max'] is None
+        assert summary['temperature_max'] == 31 and summary['temperature_min'] == 28
+        assert summary['temperature_range_confidence'] == 'low'
+        assert summary['temperature_range_source'] == 'hourly'
+        assert summary['temperature_range_hours'] == [[t.isoformat(), v] for t, v in zip(times[:4], temps[:4])]
 
 
 def test_qweather_daily_zero_must_be_local_today(app, monkeypatch):
@@ -444,7 +442,7 @@ def test_qweather_daily_zero_must_be_local_today(app, monkeypatch):
             weather_module.requests,
             'get',
             lambda *_args, **_kwargs: _Response({
-                'code': '200',
+                'code': '200', 'updateTime': utcnow().isoformat(),
                 'daily': [{
                     'fxDate': tomorrow.isoformat(),
                     'tempMax': '39',
@@ -453,7 +451,7 @@ def test_qweather_daily_zero_must_be_local_today(app, monkeypatch):
             }),
         )
 
-        assert service._get_qweather_today_extremes('116.20,29.27') == (None, None)
+        assert service._get_qweather_today_extremes('116.20,29.27') == {}
 
 
 def test_current_providers_require_upstream_observation_time(app, monkeypatch):
@@ -669,3 +667,69 @@ def test_dashboard_passes_latest_three_family_members_for_current_user_only(
         '家人2',
         '家人1',
     ]
+
+
+@pytest.mark.parametrize('change', [
+    {'location': '北京'}, {'weather_location': '异地'}, {'location_code': '0,0'},
+    {'reference_code': 'zhouxi'}, {'success': False}, {'error': True}, {'is_stale': True},
+    {'temperature_unit': '°F'}, {'weather_point_hash': '0' * 64},
+    {'expires_at': '2020-01-01T00:00:00+08:00'}, {'fetched_at': '2098-01-01T00:00:00+08:00'},
+])
+def test_other_source_is_not_relabelled_and_cached(app, db_session, monkeypatch, change):
+    from core import weather
+    from core.db_models import WeatherCache
+
+    class Provider:
+        def get_current_weather(self, location):
+            assert location == '都昌县'
+            return _production_weather(**change)
+    with app.app_context():
+        app.config.update(DEMO_MODE=False, QWEATHER_CANONICAL_LOCATION=DEFAULT_LOCATION)
+        monkeypatch.setattr(weather, 'get_weather_fetcher', lambda: Provider())
+        monkeypatch.setattr(weather, '_get_redis_client', lambda: None)
+        monkeypatch.setattr(weather, '_redis_set_json', lambda *args: pytest.fail('不能缓存冲突天气'))
+        raw, cached = weather.get_weather_with_cache('都昌')
+        assert not cached and raw['data_source'] == 'Unavailable' and raw.get('temperature') is None
+        assert WeatherCache.query.count() == 0
+
+
+def test_hourly_precipitation_belongs_to_interval_ending_at_next_tick():
+    from core.heat_inputs import LOCAL
+    from core.weather_evidence import normalize_hours
+    base = datetime(2026, 8, 27, 23, tzinfo=LOCAL)
+    ticks = [(base + timedelta(hours=i)).strftime('%Y-%m-%dT%H:%M') for i in range(5)]
+    raw = {
+        'timezone': 'Asia/Shanghai', 'utc_offset_seconds': 28800,
+        'hourly_units': {'time': 'iso8601', 'temperature_2m': '°C', 'precipitation_probability': '%'},
+        'hourly': {'time': ticks, 'temperature_2m': [1, 2, 3, 4, 5],
+                   'precipitation_probability': [99, 0, 42, 100, 77]},
+    }
+    rows = normalize_hours(raw, at=base)
+    assert [r['hour'] for r in rows] == [23, 0, 1, 2, 3]
+    assert [r['temperature'] for r in rows] == [1, 2, 3, 4, 5]
+    assert [r['precip_probability'] for r in rows] == [0, 42, 100, 77, None]
+    for key in ('time', 'temperature_2m', 'precipitation_probability'):
+        raw['hourly'][key].pop(2)
+    assert normalize_hours(raw, at=base) == []
+
+
+def test_midnight_discards_old_hour_summary_but_retains_clocked_series(app, monkeypatch):
+    from core import weather
+    from core.heat_inputs import LOCAL
+    now = datetime(2026, 8, 28, 0, 2, tzinfo=LOCAL)
+    issue = (now - timedelta(minutes=5)).isoformat()
+    monkeypatch.setattr(weather, 'utcnow', lambda: now)
+    monkeypatch.setattr(weather, 'today_local', lambda: now.date())
+    raw = _production_weather(
+        temperature_range_source='hourly', temperature_estimated=True,
+        temperature_range_date='2026-08-27', temperature_range_updated_at=issue,
+        temperature_range_hours=[['2026-08-27T23:00:00+08:00', 38]],
+        hourly_series=[{'time': (now.replace(minute=0) + timedelta(hours=i)).isoformat(),
+                        'temperature': i, 'data_source': 'QWeather', 'update_time': issue}
+                       for i in range(1, 25)],
+    )
+    with app.app_context():
+        result = weather._weather_payload_for_caller(raw, '都昌县')
+    assert result['temperature_max'] is None and result['temperature_range_date'] is None
+    assert result['temperature_range_source'] == 'unavailable' and 'temperature_range_hours' not in result
+    assert result['hourly_temps'] == list(range(1, 25)) and len(result['hourly_series']) == 24

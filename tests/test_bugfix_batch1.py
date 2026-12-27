@@ -368,246 +368,138 @@ class TestMpApiAtomicCreate:
 
 
 class TestOpenMeteoAqiFlag:
-    """Bug #4: Open-Meteo 回退时 AQI/PM2.5 不应标记为真实数据。"""
+    """用同一固定时钟验证气温、日预报、小时范围和空气各自的可用性。"""
 
-    def test_openmeteo_returns_estimated_aqi(self, app):
-        """正向: Open-Meteo 回退明确标记空气质量不可用。"""
-        from unittest.mock import patch, MagicMock
+    @pytest.fixture
+    def source(self, app, monkeypatch):
+        from datetime import timedelta
+        from email.utils import format_datetime
+        from unittest.mock import MagicMock
+        from core.heat_inputs import LOCAL
+        from services import weather_service as module
+
+        now = datetime(2026, 8, 27, 8, 15, tzinfo=LOCAL)
+        ticks = [now.replace(minute=0) + timedelta(hours=i) for i in range(1, 7)]
+        temperatures = [18, 22, 30, 35, 26, 20]
+        monkeypatch.setattr(module, 'utcnow', lambda: now)
+        monkeypatch.setattr(module, 'today_local', lambda: now.date())
+        monkeypatch.setattr(module, 'reserve_qweather_request', lambda _endpoint: True)
+        monkeypatch.setattr(module, '_record_external_api_timing', lambda *_args: None)
+
+        def response(body, status=200):
+            res = MagicMock()
+            res.json.return_value = body
+            res.status_code = status
+            res.headers = {'Content-Type': 'application/json',
+                           'Date': format_datetime(now.astimezone(timezone.utc), usegmt=True)}
+            return res
+
+        data = {
+            'timezone': 'Asia/Shanghai', 'utc_offset_seconds': 28800,
+            'latitude': 29.279436, 'longitude': 116.23272,
+            'current': {
+                'time': '2026-08-27T08:15', 'temperature_2m': 28, 'relative_humidity_2m': 65,
+                'surface_pressure': 1010, 'weather_code': 1, 'wind_speed_10m': 5,
+            },
+            'current_units': {'time': 'iso8601', 'temperature_2m': '°C', 'relative_humidity_2m': '%',
+                              'surface_pressure': 'hPa', 'weather_code': 'wmo code', 'wind_speed_10m': 'km/h'},
+            'daily': {'time': ['2026-08-27'], 'temperature_2m_max': [36], 'temperature_2m_min': [18]},
+            'daily_units': {'time': 'iso8601', 'temperature_2m_min': '°C', 'temperature_2m_max': '°C'},
+            'hourly': {'time': [t.strftime('%Y-%m-%dT%H:%M') for t in ticks],
+                       'temperature_2m': temperatures},
+            'hourly_units': {'time': 'iso8601', 'temperature_2m': '°C'},
+        }
+        qnow = {
+            'code': '200', 'now': {'temp': '30', 'humidity': '60', 'pressure': '1013', 'text': '晴',
+                                    'windSpeed': '5', 'obsTime': now.isoformat()},
+        }
+        qdaily = {
+            'code': '200', 'updateTime': now.isoformat(),
+            'daily': [{'fxDate': '2026-08-27', 'tempMax': '37', 'tempMin': '19'}],
+        }
+        qhourly = {
+            'code': '200', 'updateTime': now.isoformat(),
+            'hourly': [{'fxTime': t.isoformat(), 'temp': str(v)} for t, v in zip(ticks, temperatures)],
+        }
+        calls = []
+
+        def request(url, **kwargs):
+            calls.append(url)
+            if url.endswith('/forecast'):
+                return response(data)
+            for suffix, result in (('/now', qnow), ('/7d', qdaily), ('/24h', qhourly)):
+                if url.endswith(suffix):
+                    return response(result, 200 if result else 500)
+            if '/airquality/v1/current/' in url:
+                return response({'code': '404'})
+            pytest.fail('测试只使用已指定的合成报文')
+
+        monkeypatch.setattr(module.requests, 'get', request)
         with app.app_context():
-            from services.weather_service import WeatherService
-            ws = WeatherService()
-
-            mock_resp = MagicMock()
-            mock_resp.status_code = 200
-            mock_resp.json.return_value = {
-                'current': {
-                    'time': datetime.now().astimezone().isoformat(timespec='minutes'),
-                    'temperature_2m': 28,
-                    'relative_humidity_2m': 65,
-                    'surface_pressure': 1010,
-                    'weather_code': 1,
-                    'wind_speed_10m': 5,
-                },
-                'daily': {
-                    'time': [datetime.now().astimezone().date().isoformat()],
-                    'temperature_2m_max': [36],
-                    'temperature_2m_min': [18],
-                },
-            }
-            with patch.object(ws, '_get_location', return_value='120.0,30.0'), \
-                 patch.object(ws, '_parse_lon_lat', return_value=('120.0', '30.0')), \
-                 patch('requests.get', return_value=mock_resp):
-                result = ws._get_openmeteo_weather('测试城市')
-
-            assert result is not None
-            assert result['aqi'] is None
-            assert result['pm25'] is None
-            assert result.get('air_quality_available') is False
-            assert result.get('observed_at')
-            assert result['temperature_max'] == 36
-            assert result['temperature_min'] == 18
-            assert result.get('temperature_estimated') is False, "应优先采用 daily 的真实高低温"
-            assert result['is_mock'] is False, "Open-Meteo 是真实来源，非 mock"
-
-    def test_qweather_realtime_uses_daily_extremes(self, app):
-        """正向: QWeather 实况应优先使用 daily 的当日最高/最低温。"""
-        from unittest.mock import patch, MagicMock
-        with app.app_context():
-            from services.weather_service import WeatherService
-            ws = WeatherService()
+            ws = module.WeatherService()
             ws.qweather_key = 'test_key'
-            ws.api_base_url = 'https://test.api'
+            ws.api_base_url = 'https://synthetic.invalid/v7'
+            ws.canonical_location = '116.20,29.27'
+            yield ws, data, qdaily, qhourly, calls
 
-            mock_resp = MagicMock()
-            mock_resp.status_code = 200
-            mock_resp.json.return_value = {
-                'code': '200',
-                'now': {
-                    'temp': '30',
-                    'humidity': '60',
-                    'pressure': '1013',
-                    'text': '晴',
-                    'windSpeed': '5',
-                    'feelsLike': '32',
-                    'obsTime': datetime.now(timezone.utc).isoformat(),
-                }
-            }
-            # 空气质量请求 mock
-            mock_air = MagicMock()
-            mock_air.status_code = 200
-            mock_air.json.return_value = {'code': '404'}
+    def test_openmeteo_returns_estimated_aqi(self, source):
+        """备用来源提供的格点值有有效时刻，但没有空气观测。"""
+        ws, *_ = source
+        result = ws._get_openmeteo_weather()
+        assert result['aqi'] is None and result['pm25'] is None
+        assert result['air_quality_available'] is False
+        assert result['observed_at_kind'] == 'model_valid_time'
+        assert result['temperature'] == 28 and result['temperature_unit'] == '°C'
+        assert result['temperature_max'] == 36 and result['temperature_min'] == 18
+        assert result['temperature_range_time_kind'] == 'retrieved'
+        assert result['temperature_estimated'] is False and result['is_mock'] is False
+        assert result['data_source'] == 'Open-Meteo'
 
-            # 当日预报请求 mock
-            mock_daily = MagicMock()
-            mock_daily.status_code = 200
-            mock_daily.json.return_value = {
-                'code': '200',
-                'daily': [{
-                    'fxDate': datetime.now().astimezone().date().isoformat(),
-                    'tempMax': '37',
-                    'tempMin': '19',
-                }]
-            }
+    def test_qweather_realtime_uses_daily_extremes(self, source):
+        ws, _, _, _, calls = source
+        result = ws.get_current_weather()
+        assert result['data_source'] == 'QWeather'
+        assert result['temperature'] == 30 and result['air_quality_available'] is False
+        assert result['temperature_max'] == 37 and result['temperature_min'] == 19
+        assert result['temperature_estimated'] is False and result['temperature_range_source'] == 'daily'
+        assert result['temperature_range_time_kind'] == 'provider'
+        assert not any(url.endswith('/24h') for url in calls)
 
-            with patch('requests.get', side_effect=[mock_resp, mock_daily, mock_air]):
-                result = ws.get_current_weather('测试城市')
+    def test_openmeteo_uses_hourly_when_daily_missing(self, source):
+        ws, data, _, _, calls = source
+        data.pop('daily')
+        result = ws._get_openmeteo_weather()
+        assert len(calls) == 1
+        assert result['temperature_max'] == 35 and result['temperature_min'] == 18
+        assert result['temperature_estimated'] is True and result['temperature_range_source'] == 'hourly'
+        assert result['temperature_range_hours'][0] == ['2026-08-27T09:00:00+08:00', 18]
+        assert result['temperature_range_hours'][-1] == ['2026-08-27T14:00:00+08:00', 20]
 
-            assert result is not None
-            assert result['temperature_max'] == 37.0
-            assert result['temperature_min'] == 19.0
-            assert result.get('temperature_estimated') is False
+    def test_qweather_realtime_fallback_estimated_when_daily_unavailable(self, source):
+        ws, _, daily, _, _ = source
+        daily.clear()
+        result = ws.get_current_weather()
+        assert result['temperature_max'] == 35 and result['temperature_min'] == 18
+        assert result['temperature_estimated'] is True and result['temperature_range_source'] == 'hourly'
+        assert len(result['temperature_range_hours']) == 6
+        assert result['hourly_mode'] == 'partial_24h' and result['hourly_temps'] is None
 
-    def test_openmeteo_uses_hourly_when_daily_missing(self, app):
-        """负向: Open-Meteo 缺失 daily 时应回退 hourly 推导，不使用固定 ±3。"""
-        from unittest.mock import patch, MagicMock
-        with app.app_context():
-            from services.weather_service import WeatherService
-            ws = WeatherService()
+    def test_qweather_realtime_marks_unavailable_when_no_daily_and_hourly(self, source):
+        ws, _, daily, hourly, _ = source
+        daily.clear()
+        hourly.clear()
+        result = ws.get_current_weather()
+        assert result['temperature'] == 30 and result['temperature_max'] is None and result['temperature_min'] is None
+        assert result['temperature_range_source'] == 'unavailable' and result['temperature_range_confidence'] == 'none'
 
-            mock_now = MagicMock()
-            mock_now.status_code = 200
-            mock_now.json.return_value = {
-                'current': {
-                    'time': datetime.now().astimezone().isoformat(timespec='minutes'),
-                    'temperature_2m': 28,
-                    'relative_humidity_2m': 65,
-                    'surface_pressure': 1010,
-                    'weather_code': 1,
-                    'wind_speed_10m': 5,
-                },
-                'daily': {
-                    'temperature_2m_max': [],
-                    'temperature_2m_min': [],
-                },
-            }
-            mock_hourly = MagicMock()
-            mock_hourly.status_code = 200
-            mock_hourly.json.return_value = {
-                'hourly': {
-                    'time': [
-                        f"{datetime.now().astimezone().date().isoformat()}T00:00",
-                        f"{datetime.now().astimezone().date().isoformat()}T06:00",
-                        f"{datetime.now().astimezone().date().isoformat()}T12:00",
-                        f"{datetime.now().astimezone().date().isoformat()}T18:00",
-                    ],
-                    'temperature_2m': [18, 22, 35, 25],
-                }
-            }
-            with patch.object(ws, '_get_location', return_value='120.0,30.0'), \
-                 patch.object(ws, '_parse_lon_lat', return_value=('120.0', '30.0')), \
-                 patch('requests.get', side_effect=[mock_now, mock_hourly]):
-                result = ws._get_openmeteo_weather('测试城市')
-
-            assert result['temperature_max'] == 35.0
-            assert result['temperature_min'] == 18.0
-            assert result.get('temperature_estimated') is True
-            assert result.get('temperature_range_source') == 'hourly'
-
-    def test_qweather_realtime_fallback_estimated_when_daily_unavailable(self, app):
-        """负向: daily 失败时回退 hourly 推导，不再使用固定 temp±3。"""
-        from unittest.mock import patch, MagicMock
-        with app.app_context():
-            from services.weather_service import WeatherService
-            ws = WeatherService()
-            ws.qweather_key = 'test_key'
-            ws.api_base_url = 'https://test.api'
-
-            mock_now = MagicMock()
-            mock_now.status_code = 200
-            mock_now.json.return_value = {
-                'code': '200',
-                'now': {
-                    'temp': '30',
-                    'humidity': '60',
-                    'pressure': '1013',
-                    'text': '晴',
-                    'windSpeed': '5',
-                    'obsTime': datetime.now(timezone.utc).isoformat(),
-                }
-            }
-            mock_daily_fail = MagicMock()
-            mock_daily_fail.status_code = 500
-            mock_daily_fail.json.return_value = {}
-            mock_hourly = MagicMock()
-            mock_hourly.status_code = 200
-            mock_hourly.json.return_value = {
-                'code': '200',
-                'hourly': [
-                    {'fxTime': f"{datetime.now().astimezone().date().isoformat()}T00:00+08:00", 'temp': '18'},
-                    {'fxTime': f"{datetime.now().astimezone().date().isoformat()}T04:00+08:00", 'temp': '22'},
-                    {'fxTime': f"{datetime.now().astimezone().date().isoformat()}T08:00+08:00", 'temp': '30'},
-                    {'fxTime': f"{datetime.now().astimezone().date().isoformat()}T12:00+08:00", 'temp': '35'},
-                    {'fxTime': f"{datetime.now().astimezone().date().isoformat()}T16:00+08:00", 'temp': '26'},
-                    {'fxTime': f"{datetime.now().astimezone().date().isoformat()}T20:00+08:00", 'temp': '20'},
-                ]
-            }
-            mock_air = MagicMock()
-            mock_air.status_code = 200
-            mock_air.json.return_value = {'code': '404'}
-
-            with patch('requests.get', side_effect=[mock_now, mock_daily_fail, mock_hourly, mock_air]):
-                result = ws.get_current_weather('测试城市')
-
-            assert result['temperature_max'] == 35.0
-            assert result['temperature_min'] == 18.0
-            assert result.get('temperature_estimated') is True
-            assert result.get('temperature_range_source') == 'hourly'
-
-    def test_qweather_realtime_marks_unavailable_when_no_daily_and_hourly(self, app):
-        """负向: daily+hourly 均失败时，温差字段应明确 unavailable，不返回伪造值。"""
-        from unittest.mock import patch, MagicMock
-        with app.app_context():
-            from services.weather_service import WeatherService
-            ws = WeatherService()
-            ws.qweather_key = 'test_key'
-            ws.api_base_url = 'https://test.api'
-
-            mock_now = MagicMock()
-            mock_now.status_code = 200
-            mock_now.json.return_value = {
-                'code': '200',
-                'now': {
-                    'temp': '30',
-                    'humidity': '60',
-                    'pressure': '1013',
-                    'text': '晴',
-                    'windSpeed': '5',
-                    'obsTime': datetime.now(timezone.utc).isoformat(),
-                }
-            }
-            mock_daily_fail = MagicMock()
-            mock_daily_fail.status_code = 500
-            mock_daily_fail.json.return_value = {}
-            mock_hourly_fail = MagicMock()
-            mock_hourly_fail.status_code = 500
-            mock_hourly_fail.json.return_value = {}
-            mock_air = MagicMock()
-            mock_air.status_code = 200
-            mock_air.json.return_value = {'code': '404'}
-
-            with patch('requests.get', side_effect=[mock_now, mock_daily_fail, mock_hourly_fail, mock_air]):
-                result = ws.get_current_weather('测试城市')
-
-            assert result['temperature_max'] is None
-            assert result['temperature_min'] is None
-            assert result.get('temperature_range_source') == 'unavailable'
-            assert result.get('temperature_range_confidence') == 'none'
-
-    def test_extreme_weather_can_detect_large_diurnal_range(self, app):
-        """正向: 当日温差>15°C 时，极端天气识别应触发温差预警。"""
-        with app.app_context():
-            from services.weather_service import WeatherService
-            ws = WeatherService()
-            result = ws.identify_extreme_weather({
-                'temperature': 27,
-                'temperature_max': 38,
-                'temperature_min': 20,
-                'humidity': 60,
-                'wind_speed': 2,
-                'aqi': 50
-            })
-            types = [item['type'] for item in result.get('conditions', [])]
-            assert '温差过大' in types
+    def test_extreme_weather_can_detect_large_diurnal_range(self, source):
+        ws, _, daily, _, _ = source
+        result = ws.get_current_weather()
+        assert '温差过大' in [c['type'] for c in ws.identify_extreme_weather(result)['conditions']]
+        # 同一温差如果只由未来六个小时推得，不能据此声称是全天预报。
+        daily.clear()
+        subset = ws.get_current_weather()
+        assert '温差过大' not in [c['type'] for c in ws.identify_extreme_weather(subset)['conditions']]
 
 
 class TestSunshineInputNormalization:

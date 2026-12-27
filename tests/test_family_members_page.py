@@ -20,6 +20,7 @@ def _fresh_qweather(**overrides):
         'aqi': 88,
         'pm25': 35,
         'air_quality_available': True,
+        'aqi_standard': 'cn-mee',
         'observed_at': utcnow().isoformat(),
         'air_observed_at': utcnow().isoformat(),
         'data_source': 'QWeather',
@@ -222,8 +223,10 @@ def test_guest_is_rejected_from_family_health_domain(client):
     (
         {'pm25': None, 'air_quality_available': False},
         {'aqi_estimated': True},
+        {'aqi_standard': None},
+        {'aqi_standard': 'us-epa'},
     ),
-    ids=('missing-pm25', 'estimated-aqi'),
+    ids=('missing-pm25', 'estimated-aqi', 'unknown-standard', 'incompatible-standard'),
 )
 def test_family_detail_does_not_trigger_or_clear_unavailable_aqi(
     client,

@@ -98,3 +98,58 @@ def test_init_db_recovers_empty_alembic_version_shell(monkeypatch, tmp_path):
     result = app.test_cli_runner().invoke(args=['init-db'])
     assert result.exit_code == 0, result.output
     _assert_schema_is_at_head(app)
+
+
+def test_migration_reuses_exact_connection_despite_later_environment_change(tmp_path, monkeypatch):
+    """调用者选择内存库。即便环境稍后变化，建表、升级与版本也不能分散到两个库。"""
+    from core.app import create_app, run_migrations
+    from core.extensions import db
+
+    other = tmp_path / 'other.db'
+    _create_test_app(monkeypatch, other)
+    app = create_app(config_overrides={'SQLALCHEMY_DATABASE_URI': 'sqlite://', 'TESTING': True})
+    run_migrations(app)
+    _assert_schema_is_at_head(app)
+    with app.app_context(), db.engine.begin() as conn:
+        conn.exec_driver_sql('DROP TABLE forecast_vintages')
+        conn.exec_driver_sql("UPDATE alembic_version SET version_num='0016_cooling_verification'")
+    run_migrations(app)
+    _assert_schema_is_at_head(app)
+    with app.app_context():
+        assert 'forecast_vintages' in inspect(db.engine).get_table_names()
+    assert not other.exists()
+
+
+def test_empty_database_schema_rolls_back_when_version_stamp_fails(tmp_path, monkeypatch):
+    from alembic import command
+    import pytest
+    from core.app import run_migrations
+    from core.extensions import db
+
+    app = _create_test_app(monkeypatch, tmp_path / 'only.db')
+
+    def reject_stamp(cfg, *args, **kwargs):
+        assert 'forecast_vintages' in inspect(cfg.attributes['connection']).get_table_names()
+        raise RuntimeError('synthetic_stamp_failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(command, 'stamp', reject_stamp)
+        with pytest.raises(RuntimeError, match='synthetic_stamp_failure'):
+            run_migrations(app)
+    with app.app_context():
+        assert not inspect(db.engine).get_table_names()
+    run_migrations(app)
+    _assert_schema_is_at_head(app)
+
+
+def test_config_override_recomputes_options_before_engine_initialization(tmp_path, monkeypatch):
+    """仅覆盖地址也必须移除上个驱动的参数，测试不向任何服务器发起连接。"""
+    from core.app import create_app
+    from core.extensions import db
+
+    _create_test_app(monkeypatch, tmp_path / 'unused.db')
+    monkeypatch.setenv('DATABASE_URI', 'postgresql+psycopg://example.invalid/sample')
+    app = create_app(config_overrides={'SQLALCHEMY_DATABASE_URI': 'sqlite://', 'TESTING': True})
+    with app.app_context():
+        assert app.config['SQLALCHEMY_ENGINE_OPTIONS'] == {}
+        assert db.engine.url.drivername == 'sqlite' and not inspect(db.engine).get_table_names()

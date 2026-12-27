@@ -1,7 +1,11 @@
 # -*- coding: utf-8 -*-
-"""Open-Meteo 7 日 weather-only 兜底回归测试。"""
+"""独立的 Open-Meteo 七天预报批次、口径和页面回归。"""
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
+from email.utils import format_datetime
+
+from core.time_utils import utcnow
+from week_inputs import week, use_week
 
 import pytest
 
@@ -10,6 +14,8 @@ class _Response:
     status_code = 200
 
     def __init__(self, payload):
+        self.headers = {'Content-Type': 'application/json', 'Date': format_datetime(
+            utcnow().astimezone(timezone.utc), usegmt=True)}
         self._payload = payload
 
     def json(self):
@@ -18,6 +24,9 @@ class _Response:
 
 def _openmeteo_daily_payload(start_date, days=7):
     return {
+        'timezone': 'Asia/Shanghai', 'utc_offset_seconds': 28800, 'latitude': 29.27, 'longitude': 116.2,
+        'daily_units': {'time': 'iso8601', 'temperature_2m_max': '°C', 'temperature_2m_min': '°C',
+                        'precipitation_probability_max': '%', 'weather_code': 'wmo code'},
         'daily': {
             'time': [(start_date + timedelta(days=index)).isoformat() for index in range(days)],
             'temperature_2m_max': [34.0 + index for index in range(days)],
@@ -26,25 +35,6 @@ def _openmeteo_daily_payload(start_date, days=7):
             'weather_code': [1, 2, 3, 61, 63, 80, 95][:days],
         },
     }
-
-
-def _openmeteo_entries(start_date, days=7):
-    return [
-        {
-            'date': (start_date + timedelta(days=index)).isoformat(),
-            'forecast_date': (start_date + timedelta(days=index)).isoformat(),
-            'temperature_max': 34.0 + index,
-            'temperature_min': 25.0 + index / 2,
-            'temperature_mean': 29.5 + index * 0.75,
-            'condition': '晴' if index < 3 else '小雨',
-            'condition_night': '晴' if index < 3 else '小雨',
-            'humidity': None,
-            'precip_probability': 20 + index * 5,
-            'data_source': 'Open-Meteo',
-            'is_mock': False,
-        }
-        for index in range(days)
-    ]
 
 
 @pytest.mark.parametrize(
@@ -108,7 +98,7 @@ def test_openmeteo_forecast_cache_is_provider_specific_and_duchang_canonical(
     from core.weather import get_openmeteo_forecast_with_cache, register_weather_fetcher
 
     calls = []
-    entries = _openmeteo_entries(today_local())
+    entries, batch = week('Open-Meteo')
 
     class FakeFetcher:
         def get_openmeteo_daily_forecast(self, location, days=7):
@@ -116,7 +106,7 @@ def test_openmeteo_forecast_cache_is_provider_specific_and_duchang_canonical(
             return {
                 'success': True,
                 'daily': entries[:days],
-                'meta': {'source': 'Open-Meteo'},
+                'meta': batch,
             }
 
     with app.app_context():
@@ -140,116 +130,32 @@ def test_openmeteo_forecast_cache_is_provider_specific_and_duchang_canonical(
         assert cache.is_mock is False
 
 
-def test_forecast_page_uses_openmeteo_weather_only_without_forecast_service(
-    authenticated_client,
-    monkeypatch,
+@pytest.mark.parametrize('source', ['QWeather', 'Open-Meteo'])
+def test_verified_week_keeps_temperatures_and_daily_attention_without_real_time_aqi(
+    authenticated_client, monkeypatch, source,
 ):
-    from core.time_utils import today_local
-
-    entries = _openmeteo_entries(today_local())
-    monkeypatch.setattr(
-        'blueprints.tools.get_qweather_forecast_with_cache',
-        lambda _location, days=7: ([], False, {'source': 'QWeather', 'error': 'unavailable'}),
-    )
-    monkeypatch.setattr(
-        'blueprints.tools.get_openmeteo_forecast_with_cache',
-        lambda _location, days=7: (entries[:days], False, {'source': 'Open-Meteo'}),
-    )
-    monkeypatch.setattr(
-        'blueprints.tools.get_forecast_service',
-        lambda: pytest.fail('Open-Meteo weather-only 路径不得调用 ForecastService'),
-    )
-    monkeypatch.setattr(
-        'blueprints.tools.get_weather_with_cache',
-        lambda *_args, **_kwargs: pytest.fail('Open-Meteo weather-only 路径不得读取 AQI 实况上下文'),
-    )
-
+    rows, meta = week(source)
+    use_week(monkeypatch, rows, meta)
     response = authenticated_client.get('/forecast-7day')
     body = response.get_data(as_text=True)
+    assert response.status_code == 200 and response.cache_control.no_store
+    assert source in body and body.count('data-day=') == 7
+    assert '暴露参考' in body and '预报最低 0°C' in body
+    assert '预报最高 35°C' in body and '34.99°' in body
+    assert 'NB2' not in body and '10% 回退' not in body
+    if source == 'Open-Meteo':
+        assert '取得于' in body and '小时概率最高 50%' in body and '预报降水 0.5 毫米' not in body
+    else:
+        assert '更新于' in body and '预报降水 0.5 毫米' in body and '小时概率最高 50%' not in body
 
-    assert response.status_code == 200
-    assert '来源：Open-Meteo' in body
-    assert '7 天天气预报' in body
-    assert '未生成健康风险' in body
-    assert '查看“7 天复合暴露评分（0–100）”的计算说明' not in body
-    assert '降水概率' in body
-    assert '默认AQI 50代理' not in body
-    assert '本周高风险日' not in body
 
-
-def test_forecast_page_keeps_complete_qweather_health_scoring(
-    authenticated_client,
-    monkeypatch,
-):
-    from core.time_utils import today_local
-
-    start_date = today_local()
-    qweather_days = [
-        {
-            'date': (start_date + timedelta(days=index)).isoformat(),
-            'temperature_max': 34.0,
-            'temperature_min': 25.0,
-            'temperature_mean': 29.5,
-                'humidity': 65.0,
-                'condition': '晴',
-                'wind_speed': 3.0,
-            'precip_probability': 10.0,
-            'data_source': 'QWeather',
-            'is_mock': False,
-        }
-        for index in range(7)
-    ]
-    calls = []
-
-    class FakeForecastService:
-        def generate_7day_forecast(self, weather_days, start_date=None, context=None):
-            calls.append((weather_days, start_date, context))
-            return [
-                {
-                    'date': item['date'],
-                    'composite_exposure': {
-                        'final_score': 72,
-                        'components': {},
-                        'inputs': {},
-                    },
-                }
-                for item in weather_days
-            ], {'recommendations': []}
-
-    monkeypatch.setattr(
-        'blueprints.tools.get_qweather_forecast_with_cache',
-        lambda _location, days=7: (qweather_days[:days], False, {'source': 'QWeather'}),
-    )
-    monkeypatch.setattr(
-        'blueprints.tools.get_openmeteo_forecast_with_cache',
-        lambda *_args, **_kwargs: pytest.fail('完整 QWeather 不应调用 Open-Meteo fallback'),
-    )
-    monkeypatch.setattr('blueprints.tools.get_forecast_service', lambda: FakeForecastService())
-    monkeypatch.setattr(
-        'blueprints.tools.get_weather_with_cache',
-        lambda _location: ({
-            'temperature': 31,
-            'temperature_max': 34,
-            'temperature_min': 25,
-            'humidity': 65,
-            'pressure': 1008,
-            'weather_condition': '晴',
-            'wind_speed': 3,
-            'data_source': 'QWeather',
-            'is_mock': False,
-            'pm25': 20,
-            'aqi': 40,
-            'air_quality_available': True,
-            'observed_at': datetime.now(timezone.utc).isoformat(),
-            'air_observed_at': datetime.now(timezone.utc).isoformat(),
-        }, False),
-    )
-
-    response = authenticated_client.get('/forecast-7day')
-    body = response.get_data(as_text=True)
-
-    assert response.status_code == 200
-    assert calls
-    assert '来源：和风天气' in body
-    assert '风险 72' in body
-    assert '本周高风险日' in body
+def test_invalid_primary_falls_back_as_a_whole(authenticated_client, monkeypatch):
+    broken, broken_meta = week()
+    broken[6]['date'] = broken[5]['date']
+    complete, meta = week('Open-Meteo')
+    use_week(monkeypatch, complete, meta)
+    monkeypatch.setattr('blueprints.tools.get_qweather_forecast_with_cache',
+                        lambda *_a, **_k: (broken, False, broken_meta))
+    body = authenticated_client.get('/forecast-7day').get_data(as_text=True)
+    assert 'Open-Meteo · 取得于' in body
+    assert body.count('data-day=') == 7 and '预报降水 0.5 毫米' not in body

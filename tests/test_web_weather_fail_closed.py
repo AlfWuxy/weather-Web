@@ -4,6 +4,9 @@ import json
 
 import pytest
 
+from config import DEFAULT_LOCATION
+from core.weather_evidence import point_hash
+
 from core.db_models import Community, DailyStatus, Pair, User
 from core.security import hash_short_code
 from core.time_utils import today_local, utcnow
@@ -20,6 +23,10 @@ MOCK_WEATHER = {
 }
 
 REAL_WEATHER = {
+    'temperature_range_source': 'daily', 'temperature_range_date': today_local().isoformat(),
+    'temperature_range_updated_at': utcnow().isoformat(), 'temperature_estimated': False,
+    'weather_point_hash': point_hash(DEFAULT_LOCATION),
+    'wind_speed_unit': 'm/s', 'aqi_standard': 'cn-mee',
     'temperature': 37.0,
     'temperature_max': 39.0,
     'temperature_min': 29.0,
@@ -86,11 +93,8 @@ def _create_pair(db_session, user_id, short_code='31415926'):
 
 def _patch_caregiver_location(monkeypatch):
     monkeypatch.setattr(
-        'services.user.caregiver_service.resolve_location',
-        lambda _label: {
-            'location_code': '101240201',
-            'display_name': '都昌',
-        },
+        'services.location_resolver.resolve_location',
+        lambda *_args, **_kwargs: pytest.fail('不得把家人信息发往地理编码服务'),
     )
 
 
@@ -142,7 +146,7 @@ def test_caregiver_dashboard_does_not_calculate_mock_weather(
     assert '天气更新中' in body
     assert '风险等级暂不显示' in body
     assert '仍可发送行动链接并记录确认结果' in body
-    assert '复制行动链接说明' in body
+    assert '复制链接和短码' in body
     assert '热风险：极高' not in body
     assert '高温（39°C）' not in body
     assert DailyStatus.query.count() == 0
@@ -182,8 +186,8 @@ def test_caregiver_dashboard_shows_openmeteo_locally_without_shareable_risk(
     assert '热风险：极高' in body
     assert '数据来源：Open-Meteo' in body
     assert '不代表官方预警' in body
-    assert '高温行动阈值（39°C）' in body
-    assert '<i class="bi bi-clipboard"></i> 复制行动链接说明' in body
+    assert '今日预报最高 39°C' in body and '37°C' in body
+    assert '<i class="bi bi-clipboard"></i> 复制链接和短码' in body
     assert '<i class="bi bi-clipboard"></i> 复制提醒话术' not in body
 
 
@@ -364,11 +368,11 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
     assert caregiver.request.path == '/pairs'
     caregiver_body = caregiver.get_data(as_text=True)
     assert '热风险：极高' in caregiver_body
-    assert '复制提醒话术' in caregiver_body
+    assert '复制提醒的话' in caregiver_body
     assert '天气更新中' not in caregiver_body
 
     assert community.status_code == 200
     community_body = community.get_data(as_text=True)
     assert 'id="groupMessage-1"' in community_body
-    assert '今日热风险：极高' in community_body
+    assert '今天的风险等级：极高' in community_body
     assert '天气更新中' not in community_body

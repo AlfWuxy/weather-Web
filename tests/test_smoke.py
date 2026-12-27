@@ -61,7 +61,7 @@ def test_public_pages(client):
     assert login.status_code == 200
     assert client.get("/register").status_code == 200
     login_body = login.get_data(as_text=True)
-    assert "查看风险提醒" in login_body
+    assert "看风险提醒" in login_body
     assert "沉淀试点数据" not in login_body
     assert "管理员账号" not in login_body
 

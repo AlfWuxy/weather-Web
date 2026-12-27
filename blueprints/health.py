@@ -3,29 +3,40 @@
 import json
 import logging
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from flask import Blueprint, flash, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
-from core.constants import CHRONIC_OPTIONS, RISK_TAG_OPTIONS
+from core.constants import (
+    CHRONIC_OPTIONS,
+    INDOOR_COOLING_LABELS,
+    INDOOR_HEATING_LABELS,
+    MEDICATION_CLASS_LABELS,
+    MEDICATION_CLASS_ORDER,
+    MED_CLIMATE_REVIEW_LABELS,
+    MED_STORAGE_ENV_LABELS,
+    MED_SUPPLY_BUFFER_LABELS,
+    RISK_TAG_OPTIONS,
+)
 from core.extensions import db
 from core.guest import is_guest_user
+from core.heat_inputs import measurement, observed_temperature, parse_stamp, verified_air
 from core.health_profiles import (
     _build_member_profile_form_payload,
     _parse_chronic_diseases_from_form,
     compute_member_risk,
     compute_profile_completion,
     member_weather_triggered,
+    medication_form_error,
     profile_to_context
 )
-from core.time_utils import today_local
+from core.time_utils import ensure_utc_aware, today_local
 from core.usage import log_usage_event
 from core.weather import (
     ensure_user_location_valid,
     get_weather_with_cache,
-    is_air_quality_available,
-    is_heat_action_weather_ready,
-    is_live_observational_weather,
+    resolve_weather_city_label,
     weather_source_label,
 )
 from core.db_models import FamilyMember, FamilyMemberProfile, HealthDiary, MedicationReminder, WeatherData
@@ -49,16 +60,34 @@ def require_family_care_role():
     return redirect(url_for('public.role_entry'))
 
 
-def _member_alerts_for_capabilities(profile, weather, heat_ready, air_ready):
-    """按温热与空气质量能力门过滤个人阈值结果。"""
-    if not weather or not (heat_ready or air_ready):
-        return []
-    reasons = member_weather_triggered(profile, weather)
-    return [
-        reason for reason in reasons
-        if (reason.startswith('AQI') and air_ready)
-        or (not reason.startswith('AQI') and heat_ready)
-    ]
+def _family_weather():
+    """查询失败时依然允许核对该成员的余药与储运安排。"""
+    try:
+        location = ensure_user_location_valid()
+        data, _ = get_weather_with_cache(location)
+    except Exception:
+        logger.warning('家人档案天气读取失败，暂不判断天气阈值')
+        return None, None
+    temperature = observed_temperature(data)
+    if temperature is None:
+        return location, None
+    observed = parse_stamp(data['observed_at'])
+    if observed.astimezone(ZoneInfo('Asia/Shanghai')).date() != today_local():
+        return location, None
+    # 成员阈值只比较已通过对应检查的实况值。温度不依赖日预报或空气资料。
+    air = verified_air(data)
+    return location, SimpleNamespace(
+        temperature=temperature, humidity=measurement(data.get('humidity'), 0, 100),
+        aqi=measurement(data.get('aqi'), 0, 500) if air else None,
+        observed_local=_family_stamp(observed), data_source=weather_source_label(data),
+        air_observed_local=_family_stamp(parse_stamp(data['air_observed_at'])) if air else None,
+    )
+
+
+def _family_stamp(dt):
+    if not dt:
+        return None
+    return ensure_utc_aware(dt).astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M')
 
 
 def _empty_family_member():
@@ -75,27 +104,31 @@ def _empty_family_member():
 
 def _apply_family_member_form(member):
     """将表单内容写回成员对象，并返回画像载荷。"""
-    member.name = sanitize_input(request.form.get('name'), max_length=50)
-    member.relation = sanitize_input(request.form.get('relation'), max_length=20)
+    error = medication_form_error(request.form)
+    if error:
+        return None, error
+    if any(request.form.getlist('medications')):
+        return None, '请通过勾选类别核对用药，无需填写药名。'
+    name = sanitize_input(request.form.get('name'), max_length=50)
+    if not name:
+        return None, '成员姓名不能为空'
     valid, age = validate_age(request.form.get('age'))
     if not valid:
         return None, age
-    member.age = age
-
-    raw_gender = request.form.get('gender')
-    member.gender = sanitize_input(raw_gender, max_length=10)
-
-    chronic_diseases = _parse_chronic_diseases_from_form(request.form)
-    member.chronic_diseases = json.dumps(chronic_diseases, ensure_ascii=False) if chronic_diseases else None
-
-    if not member.name:
-        return None, '成员姓名不能为空'
-
-    valid, gender = validate_gender(raw_gender)
+    valid, gender = validate_gender(request.form.get('gender'))
     if not valid:
         return None, gender
+
+    chronic = _parse_chronic_diseases_from_form(request.form)
+    payload = _build_member_profile_form_payload(request.form)
+    # 不把历史备注当成类别，也不在编辑其他选项时覆盖旧值。
+    payload.pop('medications', None)
+    member.name = name
+    member.relation = sanitize_input(request.form.get('relation'), max_length=20)
+    member.age = age
     member.gender = gender
-    return _build_member_profile_form_payload(request.form), None
+    member.chronic_diseases = json.dumps(chronic, ensure_ascii=False) if chronic else None
+    return payload, None
 
 
 def _render_family_member_form(member, profile=None, *, is_create_mode=False):
@@ -109,6 +142,16 @@ def _render_family_member_form(member, profile=None, *, is_create_mode=False):
         chronic_diseases_list=chronic_diseases,
         risk_tag_options=RISK_TAG_OPTIONS,
         chronic_options=CHRONIC_OPTIONS,
+        medication_class_options=[
+            (code, MEDICATION_CLASS_LABELS[code])
+            for code in MEDICATION_CLASS_ORDER
+            if code in MEDICATION_CLASS_LABELS
+        ],
+        med_storage_env_options=list(MED_STORAGE_ENV_LABELS.items()),
+        med_supply_buffer_options=list(MED_SUPPLY_BUFFER_LABELS.items()),
+        med_climate_review_options=list(MED_CLIMATE_REVIEW_LABELS.items()),
+        indoor_cooling_options=list(INDOOR_COOLING_LABELS.items()),
+        indoor_heating_options=list(INDOOR_HEATING_LABELS.items()),
         is_create_mode=is_create_mode,
         page_title='添加家庭成员' if is_create_mode else '编辑家庭成员',
         submit_label='创建成员' if is_create_mode else '保存修改',
@@ -172,16 +215,14 @@ def family_members():
         if reminder.member_id and reminder.member_id not in last_reminder_map:
             last_reminder_map[reminder.member_id] = reminder
 
-    user_location = ensure_user_location_valid()
-    weather_data, _ = get_weather_with_cache(user_location)
-    weather_available = is_live_observational_weather(weather_data)
-    heat_action_weather_ready = is_heat_action_weather_ready(weather_data)
-    air_quality_available = is_air_quality_available(weather_data)
-    current_weather_source = weather_source_label(weather_data)
-    weather = SimpleNamespace(**weather_data) if weather_available else None
+    user_location, weather = _family_weather()
+    weather_available = weather is not None
+    heat_action_weather_ready = weather_available and weather.humidity is not None
+    air_quality_available = weather_available and weather.aqi is not None
+    current_weather_source = weather.data_source if weather_available else None
 
     member_cards = []
-    risk_counts = {'low': 0, 'medium': 0, 'high': 0}
+    risk_counts = {'low': 0, 'medium': 0, 'high': 0, 'unknown': 0}
     completion_values = []
     chronic_count = 0
     alert_trigger_count = 0
@@ -200,12 +241,7 @@ def family_members():
 
         alerts = []
         if profile_ctx['alert_enabled']:
-            alerts = _member_alerts_for_capabilities(
-                profile,
-                weather,
-                heat_action_weather_ready,
-                air_quality_available,
-            )
+            alerts = member_weather_triggered(profile, weather)
         if alerts:
             alert_trigger_count += 1
 
@@ -238,7 +274,7 @@ def family_members():
         if search_query:
             if search_query not in (card['name'] or '') and search_query not in (card['relation'] or ''):
                 continue
-        if risk_filter in ('low', 'medium', 'high'):
+        if risk_filter in risk_counts:
             if card['risk']['level'] != risk_filter:
                 continue
         filtered_cards.append(card)
@@ -249,8 +285,8 @@ def family_members():
         relation_counts[relation] = relation_counts.get(relation, 0) + 1
 
     avg_completion = int(round(sum(completion_values) / len(completion_values))) if completion_values else 0
-    risk_chart_labels = ['常规关注', '中关注', '高关注']
-    risk_chart_values = [risk_counts['low'], risk_counts['medium'], risk_counts['high']]
+    risk_chart_labels = ['常规关注', '中关注', '高关注', '待完善']
+    risk_chart_values = [risk_counts[key] for key in ('low', 'medium', 'high', 'unknown')]
 
     return render_template(
         'family_members.html',
@@ -417,24 +453,22 @@ def family_member_detail(member_id):
     reminders = MedicationReminder.query.filter_by(user_id=current_user.id, member_id=member.id).order_by(
         MedicationReminder.created_at.desc()
     ).all()
-    user_location = ensure_user_location_valid()
-    weather_data, _ = get_weather_with_cache(user_location)
-    weather_available = is_live_observational_weather(weather_data)
-    heat_action_weather_ready = is_heat_action_weather_ready(weather_data)
-    air_quality_available = is_air_quality_available(weather_data)
-    current_weather_source = weather_source_label(weather_data)
-    weather = SimpleNamespace(**weather_data) if weather_available else None
-    alerts = []
-    if profile_ctx['alert_enabled']:
-        alerts = _member_alerts_for_capabilities(
-            profile,
-            weather,
-            heat_action_weather_ready,
-            air_quality_available,
-        )
+    user_location, weather = _family_weather()
+    weather_available = weather is not None
+    heat_action_weather_ready = weather_available and weather.humidity is not None
+    air_quality_available = weather_available and weather.aqi is not None
+    current_weather_source = weather.data_source if weather_available else None
+    alerts = member_weather_triggered(profile, weather) if profile_ctx['alert_enabled'] else []
+    # 如果只配置了空气阈值且当前只有气温，不可显示“未达到”。
+    checked = {
+        key for key, field in (('high_temp', 'temperature'), ('low_temp', 'temperature'),
+                               ('high_humidity', 'humidity'), ('high_aqi', 'aqi'))
+        if profile_ctx['weather_thresholds'].get(key) is not None and getattr(weather, field, None) is not None
+    }
 
     return render_template(
         'family_member_detail.html',
+        checked_thresholds=checked,
         member=member,
         profile=profile_ctx,
         chronic_diseases=chronic_diseases,
@@ -442,12 +476,21 @@ def family_member_detail(member_id):
         completion=completion,
         diary_entries=entries,
         reminders=reminders,
+        profile_stamp=_family_stamp(profile.updated_at if profile else None),
+        reminder_stamps={row.id: _family_stamp(row.last_notified_at) for row in reminders},
+        class_labels=MEDICATION_CLASS_LABELS,
+        prep_labels=[
+            ('余药', MED_SUPPLY_BUFFER_LABELS.get(profile_ctx['med_supply_buffer_code'])),
+            ('保管', MED_STORAGE_ENV_LABELS.get(profile_ctx['med_storage_env_code'])),
+            ('复核', MED_CLIMATE_REVIEW_LABELS.get(profile_ctx['med_climate_review_code'])),
+        ],
         weather=weather,
         weather_available=weather_available,
         heat_action_weather_ready=heat_action_weather_ready,
         air_quality_available=air_quality_available,
         weather_source_label=current_weather_source,
         weather_location=user_location,
+        weather_area=resolve_weather_city_label(user_location) if weather_available else None,
         weather_location_scope='current_query',
         alerts=alerts
     )

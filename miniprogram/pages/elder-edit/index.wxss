@@ -2,3 +2,35 @@
   margin-top: 10px;
 }
 
+.reference-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.reference-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 8px 0;
+  min-height: 46px;
+  line-height: 1.5;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid #93a8bc;
+  background: #fff;
+  color: #18374c;
+  font-size: 16px;
+}
+
+.reference-change {
+  flex-shrink: 0;
+  margin-left: 8px;
+  color: #16548b;
+}
+
+.reference-note {
+  color: #405567;
+  font-size: 15px;
+  line-height: 1.6;
+  margin-top: 5px;
+}

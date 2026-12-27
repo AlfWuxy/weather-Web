@@ -7,7 +7,7 @@ import secrets
 import time
 from datetime import datetime
 
-from flask import g, request, session, url_for as flask_url_for
+from flask import g, render_template, request, session, url_for as flask_url_for
 from flask_login import current_user
 
 from core.metric_explanations import (
@@ -62,6 +62,16 @@ def _valid_key_length(value):
 
 def register_hooks(app):
     """Register app hooks, filters, and context processors."""
+    @app.errorhandler(404)
+    def page_not_found(error):
+        # 接口、数据文件和不接受网页的请求保持原来的 404；只给浏览器页面换成中文说明。
+        path = request.path or ''
+        if (path.startswith(('/api/', '/mp/', '/static/', '/data/', '/_'))
+                or path.endswith(('.json', '.geojson', '.csv', '.txt', '.xml'))
+                or not request.accept_mimetypes.accept_html):
+            return error
+        return render_template('errors/404.html'), 404
+
     @app.before_request
     def init_request_context():
         """初始化请求上下文（结构化日志使用）"""
@@ -167,14 +177,16 @@ def register_hooks(app):
     @app.context_processor
     def inject_now():
         """注入当前时间到模板"""
-        current_location = normalize_location_name(get_user_location_value())
+        # 公共行程页只识别乡镇代码，渲染导航时也不提取账号位置。
+        public_trip = request.blueprint == 'trip_reference'
+        current_location = '' if public_trip else normalize_location_name(get_user_location_value())
         allowed_ai_models = app.config.get('AI_ALLOWED_MODELS', []) or []
         ai_api_key = (app.config.get('SILICONFLOW_API_KEY') or '').strip()
         payload = {
             'now': lambda: datetime.now(tz=__import__('zoneinfo').ZoneInfo('Asia/Shanghai')),
             'csrf_token': generate_csrf_token,
             'current_location': current_location,
-            'location_options': get_location_options(),
+            'location_options': [] if public_trip else get_location_options(),
             'ai_models': allowed_ai_models,
             'ai_available': bool(ai_api_key and allowed_ai_models),
             'metric_explanations': get_metric_explanations(),

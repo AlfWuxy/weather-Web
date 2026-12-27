@@ -263,13 +263,10 @@
                 if (data.success) {
                     if (data.triage && data.triage.is_emergency) {
                         const actions = (data.triage.actions || []).join(' ');
-                        const keywords = (data.triage.matched_keywords || []).join('、');
-                        const warningText = '紧急提醒：' + (actions || '请优先就医或拨打120。') +
-                            (keywords ? ' 识别到关键词：' + keywords + '。' : '') +
-                            '（提示仅供参考）';
-                        addMessage('system', warningText);
+                        addMessage('system', actions || data.answer || '如有紧急表现，请立即拨打 120。网站没有代你呼救。');
+                    } else {
+                        addMessage(data.local_guidance ? 'system' : 'assistant', data.answer || '');
                     }
-                    addMessage('assistant', data.answer || '');
                 } else {
                     addMessage('system', data.error || '请求失败，请稍后再试。');
                 }

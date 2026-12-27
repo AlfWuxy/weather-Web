@@ -488,8 +488,8 @@ def test_mp_elders_does_not_create_trigger_from_mock_weather(app, client, db_ses
         plain = create_api_token(user.id, name="mock-weather")
 
     monkeypatch.setattr(
-        'blueprints.mp_api.resolve_location',
-        lambda _label: {'location_code': '101240201', 'provider': 'QWeather'},
+        'services.location_resolver.resolve_location',
+        lambda _label: pytest.fail("不可为查询预警解析家庭地址"),
     )
     monkeypatch.setattr(
         'blueprints.mp_api.get_weather_with_cache',
@@ -515,7 +515,8 @@ def test_mp_elders_does_not_create_trigger_from_mock_weather(app, client, db_ses
     assert today['temperature_min'] is None
     assert today['is_mock'] is True
 
-    monkeypatch.setattr('blueprints.mp_api.get_qweather_warnings', lambda _code: [])
+    from services.warning_service import _unavailable
+    monkeypatch.setattr('blueprints.mp_api.get_warning_snapshot', lambda _code: _unavailable())
     alerts_response = client.get(
         f'/mp/api/v1/alerts?pair_id={pair_id}',
         headers={'Authorization': f'Bearer {plain}'},

@@ -262,21 +262,11 @@ def import_medical_records(surname_community_map=None):
         print(f"成功导入 {success_count} 条病历记录")
 
 def import_communities():
-    """从病历数据自动统计创建社区数据 - 根据实际数据中的社区自动创建"""
+    """只补登记现有目录中的地名参考点，不推断居民分布或改写已有行。"""
     with app.app_context():
-        # 清空现有社区数据
-        Community.query.delete()
-        
-        # 从病历数据中获取所有社区（自动识别）
-        all_communities = db.session.query(MedicalRecord.community).distinct().all()
-        community_names = [comm[0] for comm in all_communities if comm[0]]
-        
-        print(f"从病历数据中识别到 {len(community_names)} 个社区")
-        
-        # 获取实际村庄的详细信息
         community_details = get_community_detail_info()
-        
-        # 实际村庄的地理坐标（GCJ-02，用于高德地图）
+
+        # 旧目录明列的地名参考点（GCJ-02）。不代表户址或个人定位。
         actual_geo = {
             '牛家垄周村': {'latitude': 29.331309, 'longitude': 116.204529},
             '岭背徐村': {'latitude': 29.334777, 'longitude': 116.20334},
@@ -296,117 +286,23 @@ def import_communities():
             '上下付村': {'latitude': 29.324107, 'longitude': 116.19828}
         }
         
-        communities_data = []
-        
-        # 基础地理坐标（用于自动分配新村庄，可以后续手动调整）
-        base_latitude = 28.5200
-        base_longitude = 115.8300
-        
-        # 从病历数据统计每个社区的信息
-        for idx, comm_name in enumerate(community_names):
-            # 获取该社区的所有病历
-            comm_records = MedicalRecord.query.filter_by(community=comm_name).all()
-            
-            if not comm_records:
+        existing = set(db.session.scalars(db.select(Community.name)).all())
+        count = 0
+        for name, point in actual_geo.items():
+            if name in existing or name not in community_details:
                 continue
-            
-            # 获取地理位置（优先使用实际坐标，否则自动分配）
-            if comm_name in actual_geo:
-                latitude = actual_geo[comm_name]['latitude']
-                longitude = actual_geo[comm_name]['longitude']
-            else:
-                # 自动分配地理位置（按索引偏移）
-                latitude = base_latitude + (idx % 5) * 0.01
-                longitude = base_longitude + (idx // 5) * 0.01
-            
-            # 获取位置描述（如果有详细信息）
-            location = comm_name
-            if comm_name in community_details:
-                location = community_details[comm_name]['location']
-            
-            # 统计总人数（去重姓名）
-            unique_patients = set()
-            total_age = 0
-            elderly_count = 0
-            chronic_disease_count = 0
-            
-            for record in comm_records:
-                if record.patient_name:
-                    unique_patients.add(record.patient_name)
-                
-                # 统计老年人
-                if record.age and record.age >= 65:
-                    elderly_count += 1
-                    total_age += 1
-                elif record.age:
-                    total_age += 1
-                
-                # 统计慢性病（根据诊断判断）
-                if record.diagnosis:
-                    chronic_keywords = ['高血压', '糖尿病', '冠心病', '慢性', '关节炎']
-                    if any(keyword in record.diagnosis for keyword in chronic_keywords):
-                        chronic_disease_count += 1
-            
-            # 计算统计指标
-            population = len(comm_records)  # 总病例数作为人口基数
-            unique_patients_count = len(unique_patients)  # 唯一患者数
-            elderly_ratio = elderly_count / total_age if total_age > 0 else 0
-            chronic_ratio = chronic_disease_count / len(comm_records) if comm_records else 0
-            
-            communities_data.append({
-                'name': comm_name,
-                'location': location,  # 使用实际位置信息
-                'latitude': latitude,
-                'longitude': longitude,
-                'population': population,
-                'unique_patients': unique_patients_count,
-                'elderly_ratio': round(elderly_ratio, 4),
-                'chronic_disease_ratio': round(chronic_ratio, 4)
-            })
-        
-        print(f"\n从病历数据统计得到的社区信息：")
-        print("=" * 80)
-        
-        from services.health_risk_service import HealthRiskService
-        health_service = HealthRiskService()
-        
-        for comm_data in communities_data:
-            # 打印统计信息
-            print(f"{comm_data['name']}:")
-            print(f"  总病例数: {comm_data['population']}")
-            print(f"  唯一患者数: {comm_data['unique_patients']}")
-            print(f"  老年人比例: {comm_data['elderly_ratio']*100:.1f}%")
-            print(f"  慢性病比例: {comm_data['chronic_disease_ratio']*100:.1f}%")
-            
-            # 计算脆弱性指数（基于真实统计数据）
-            vulnerability_result = health_service.calculate_community_vulnerability_index({
-                'elderly_ratio': comm_data['elderly_ratio'],
-                'chronic_disease_ratio': comm_data['chronic_disease_ratio'],
-                'medical_accessibility': 60,  # 假设值
-                'env_quality_score': 70  # 假设值
-            })
-            
-            print(f"  脆弱性指数: {vulnerability_result['vulnerability_index']}")
-            print(f"  风险等级: {vulnerability_result['risk_level']}")
-            print()
-            
-            community = Community(
-                name=comm_data['name'],
-                location=comm_data['location'],
-                latitude=comm_data['latitude'],
-                longitude=comm_data['longitude'],
-                population=comm_data['population'],
-                elderly_ratio=comm_data['elderly_ratio'],
-                chronic_disease_ratio=comm_data['chronic_disease_ratio'],
-                vulnerability_index=vulnerability_result['vulnerability_index'],
-                risk_level=vulnerability_result['risk_level']
-            )
-            
-            db.session.add(community)
-        
-        db.session.commit()
-        print("=" * 80)
-        print(f"成功创建 {len(communities_data)} 个社区（数据来自真实病历统计）")
+            # 就诊次数、姓名去重数、就诊者构成都不能作为常住人口或居民比例。
+            db.session.add(Community(
+                name=name, location=community_details[name]['location'],
+                latitude=point['latitude'], longitude=point['longitude'],
+                population=None, elderly_ratio=None, chronic_disease_ratio=None,
+                vulnerability_index=None, risk_level=None,
+            ))
+            count += 1
+        if count:
+            db.session.commit()
+        print(f"已补充 {count} 个目录地名。居民统计与脆弱性资料待核实。")
+
 
 def import_sample_weather_data():
     """导入示例天气数据"""
@@ -486,8 +382,8 @@ if __name__ == '__main__':
     print("\n2. 导入病历数据...")
     import_medical_records(surname_community_map)
     
-    # 步骤3：从病历数据自动统计创建社区数据
-    print("\n3. 从病历数据自动创建社区...")
+    # 步骤3：补充目录中的地名，不使用病历推断人口。
+    print("\n3. 补充社区目录...")
     import_communities()
     
     # 步骤4：导入天气数据

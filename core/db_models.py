@@ -203,6 +203,12 @@ class FamilyMemberProfile(db.Model):
     share_with_community = db.Column(db.Boolean, default=False)
     alert_enabled = db.Column(db.Boolean, default=True)
     quiet_hours = db.Column(db.String(20))
+    medication_class_codes = db.Column(db.Text, nullable=True)  # JSON 闭合药码列表
+    med_storage_env_code = db.Column(db.String(32), nullable=True)
+    med_supply_buffer_code = db.Column(db.String(16), nullable=True)
+    med_climate_review_code = db.Column(db.String(32), nullable=True)
+    indoor_cooling_code = db.Column(db.String(24), nullable=True)
+    indoor_heating_code = db.Column(db.String(24), nullable=True)
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
@@ -591,4 +597,33 @@ class LocationCache(db.Model):
     __table_args__ = (
         db.Index('ix_location_cache_query', query_text),
         db.Index('ix_location_cache_updated_at', 'updated_at'),
+    )
+
+
+class ForecastVintage(db.Model):
+    """不可变预报版本归档表（记录发布日、目标日与 SHA-256 载荷摘要）。"""
+    __tablename__ = 'forecast_vintages'
+    id = db.Column(db.Integer, primary_key=True)
+    location = db.Column(db.String(100), nullable=False, default='都昌县', server_default='都昌县')
+    issue_date = db.Column(db.Date, nullable=False)
+    target_date = db.Column(db.Date, nullable=False)
+    lead_day = db.Column(db.Integer, nullable=False)
+    source = db.Column(db.String(32), nullable=False)
+    vintage_sha256 = db.Column(db.String(64), nullable=False)
+    payload_json = db.Column(db.Text, nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        db.UniqueConstraint(
+            'location',
+            'issue_date',
+            'target_date',
+            'source',
+            'vintage_sha256',
+            name='uq_forecast_vintages_identity',
+        ),
+        db.Index('ix_forecast_vintages_issue_date', 'issue_date'),
+        db.Index('ix_forecast_vintages_target_date', 'target_date'),
+        db.Index('ix_forecast_vintages_source', 'source'),
+        db.Index('ix_forecast_vintages_sha256', 'vintage_sha256'),
     )

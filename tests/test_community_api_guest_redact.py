@@ -4,12 +4,26 @@
 不变量：
 - 匿名与游客响应字段集合一致
 - 敏感键 population / elderly_ratio / chronic_disease_ratio / vulnerability_index 均不可见
-- 正式登录用户仍可见完整画像（list）/ 人口+VI（risk-map）
+- 正式登录用户只看核验过的居民汇总，缺资料时不展示脆弱性或等级
 """
 import json
 import re
+import pytest
 
 from core.db_models import Community
+
+
+@pytest.fixture(autouse=True)
+def verified_registry(app, monkeypatch):
+    """正向合成来源刻意与历史导入值不同，避免仅凭登录状态误用旧数据。"""
+    def lookup(name, _day):
+        return {
+            'community': name, 'scope': 'residents', 'population': 317, 'verified': True,
+            'as_of': '2021-01-01', 'available_at': '2021-01-31T11:00:00+08:00',
+            'indicators': {'elderly_ratio': 0.38, 'chronic_disease_ratio': 0.12,
+                           'medical_accessibility': 70, 'env_quality_score': 85},
+        }
+    monkeypatch.setitem(app.extensions, 'community_profile_summary', lookup)
 
 
 SENSITIVE_LIST_KEYS = frozenset({
@@ -103,6 +117,7 @@ def _embedded_communities(body):
 
 def test_anonymous_and_guest_list_same_redaction(client, app, db_session):
     """匿名与 is_guest 对 /api/community/list 字段集合一致且无敏感键。"""
+    _seed_community(db_session)
     # 匿名
     anon = client.get('/api/community/list')
     assert anon.status_code == 200
@@ -122,11 +137,9 @@ def test_anonymous_and_guest_list_same_redaction(client, app, db_session):
     guest_keys = _field_union(guest_items)
     assert SENSITIVE_LIST_KEYS.isdisjoint(guest_keys)
 
-    # 核心：guest 与未登录公开字段集合相同（有数据时）
-    if anon_items and guest_items:
-        assert anon_keys == guest_keys
-        # 白名单仅 name + vulnerability_level
-        assert guest_keys <= {'name', 'vulnerability_level'}
+    assert anon_items and guest_items
+    assert anon_keys == guest_keys
+    assert guest_keys <= {'name', 'vulnerability_level'}
 
 
 def test_anonymous_and_guest_risk_map_same_redaction(client, app, db_session):
@@ -168,7 +181,16 @@ def test_guest_community_risk_page_embeds_only_risk_map_whitelist(
     seed_item = next(item for item in items if item.get('name') == seed.name)
     assert set(seed_item) <= {'name', 'latitude', 'longitude', 'risk_level'}
     assert SENSITIVE_LIST_KEYS.isdisjoint(seed_item)
-    assert '游客预览仅显示社区名称、位置和粗粒度风险等级' in body
+    assert '游客可查看公共参考点' in body
+    assert 'risk-map-v2' not in body and 'id="riskFilterForm"' not in body
+    assert '正在确认可用数据' not in body
+    # 游客可以浏览公共点，不能绕过原有的计算权限。
+    for prefix in ('/api', '/api/v1'):
+        rejected = client.post(
+            f'{prefix}/community/risk-map-v2', json={},
+            headers={'X-CSRF-Token': 'guest-community-redact-csrf'},
+        )
+        assert rejected.status_code == 403
 
 
 def test_formal_user_community_risk_page_keeps_rich_context(
@@ -182,10 +204,38 @@ def test_formal_user_community_risk_page_keeps_rich_context(
     assert response.status_code == 200
     items = _embedded_communities(response.get_data(as_text=True))
     seed_item = next(item for item in items if item.get('name') == seed.name)
-    assert seed_item['population'] == 219
-    assert seed_item['elderly_ratio'] == 0.42
-    assert seed_item['chronic_disease_ratio'] == 0.15
-    assert seed_item['vulnerability_index'] == 0.88
+    assert seed_item['population'] == 317
+    assert seed_item['elderly_ratio'] == 0.38
+    assert seed_item['chronic_disease_ratio'] == 0.12
+    assert seed_item['vulnerability_index'] is seed_item['risk_level'] is None
+
+
+@pytest.mark.parametrize('mode', ('anonymous', 'guest_session', 'guest_role'))
+def test_guest_views_never_load_resident_source(mode, app, client, db_session, monkeypatch):
+    """连汇总读取也必须跳过，不能仅在序列化前删字段。"""
+    seed = _seed_community(db_session)
+    if mode == 'guest_session':
+        _login_guest(client, app)
+    elif mode == 'guest_role':
+        from core.db_models import User
+        user = User(username='synthetic_guest_role', role='guest')
+        user.set_password('testpass')
+        db_session.add(user)
+        db_session.commit()
+        with client.session_transaction() as session:
+            session['_user_id'] = user.get_id()
+            session['_fresh'] = True
+    accesses = []
+    monkeypatch.setitem(app.extensions, 'community_profile_summary', lambda *_: accesses.append(True))
+    for prefix in ('/api', '/api/v1'):
+        assert client.get(f'{prefix}/community/list').status_code == 200
+        assert client.get(f'{prefix}/community/risk-map').status_code == 200
+        assert client.get(f'{prefix}/community/vulnerability/{seed.name}').status_code == 403
+    if mode != 'anonymous':
+        body = client.get('/community-risk').get_data(as_text=True)
+        assert '游客可查看公共参考点' in body
+        assert 'risk-map-v2' not in body
+    assert accesses == []
 
 
 def _seed_list_community_and_reload(db_session, app, name='I05正式用户画像村'):
@@ -258,9 +308,9 @@ def test_real_user_still_sees_list_demographics(authenticated_client, app, db_se
         assert key in keys, f'正式用户 list 缺少画像键 {key}; 实际={keys}'
 
     seed_item = next(i for i in items if i.get('name') == seed.name)
-    assert seed_item.get('population') == 219
-    assert seed_item.get('elderly_ratio') == 0.42
-    assert seed_item.get('chronic_disease_ratio') == 0.15
+    assert seed_item.get('population') == 317
+    assert seed_item.get('elderly_ratio') == 0.38
+    assert seed_item.get('chronic_disease_ratio') == 0.12
 
 
 def test_real_user_sees_risk_map_population(authenticated_client, db_session):
@@ -275,8 +325,9 @@ def test_real_user_sees_risk_map_population(authenticated_client, db_session):
     assert 'vulnerability_index' in keys
 
     seed_item = next(i for i in data if i.get('name') == seed.name)
-    assert seed_item.get('population') == 219
-    assert seed_item.get('vulnerability_index') == 0.88
+    assert seed_item.get('population') == 317
+    assert seed_item.get('population_verified') is True
+    assert seed_item.get('vulnerability_index') is seed_item['risk_level'] is None
     # 公开字段也在
     assert 'latitude' in seed_item and 'longitude' in seed_item
 
@@ -309,7 +360,7 @@ def test_formal_roles_not_redacted_on_list_and_map(client, app, db_session):
         missing_map = required_map - map_keys
         assert not missing_map, f'role={role} risk-map 被误伤，缺键 {missing_map}'
         seed_map = next(i for i in map_data if i.get('name') == seed.name)
-        assert seed_map.get('population') == 219, role
+        assert seed_map.get('population') == 317, role
 
         # 登出，避免会话串角色
         with client.session_transaction() as sess:

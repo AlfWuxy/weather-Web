@@ -1,4 +1,37 @@
-.title {
-  font-weight: 700;
+.alerts {
+  padding: 16px;
+  font-size: 17px;
+  line-height: 1.6;
+  color: #172e43;
+  word-break: break-all;
 }
 
+.alerts .card {
+  margin-bottom: 14px;
+  padding: 18px 16px;
+}
+
+.overline, .kind, .source { font-weight: 600; }
+.overline { color: #205775; }
+.headline { margin: 6px 0; font-weight: 700; font-size: 23px; }
+.title { font-weight: 700; font-size: 20px; margin-bottom: 6px; }
+.time, .note, .credits { font-size: 15px; color: #405567; }
+.note, .credit { margin-top: 8px; }
+.refresh {
+  background: #125c6c;
+  color: #fff;
+  margin-top: 16px;
+  font-size: 17px;
+  line-height: 48px;
+}
+
+.message { border-top: 5px solid #47576a; }
+.active { border-color: #ae3a1e; }
+.active .overline { color: #983418; }
+.upcoming { border-color: #23668c; }
+.kind { margin: 5px 0; }
+.copy, .credit { white-space: pre-wrap; }
+.copy, .source { margin-top: 12px; }
+.instruction { background: #f1f5f9; padding: 12px; border-radius: 8px; }
+.temp { font-size: 19px; margin: 6px 0; font-weight: 600; }
+.credits { padding: 0 4px 16px; }

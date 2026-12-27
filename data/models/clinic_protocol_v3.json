@@ -1,0 +1,65 @@
+{
+  "claim_ceiling": "单一机构 60 岁及以上日到诊人次的开发回放。阈值仅供核对排班。不能据此判断个人健康、全县诊量或干预效果。",
+  "frozen_parameters": {
+    "allowed_delays": [
+      1,
+      3
+    ],
+    "change_adjustment": "source_indicator_pooled_recent",
+    "count_distribution": "Poisson",
+    "count_visibility": "max_delay_floor_and_first_decision_at_or_after_receipt",
+    "decision_hh": 7,
+    "design": "source_spline",
+    "event_min_visits": 6,
+    "grid_digest": "2cd88d02e0808dc265b18d6980f80650111d52c6a134e5735225786cd2a317be",
+    "historical_windows": "as_of_each_own_decision",
+    "knots_c": [
+      0.444,
+      6.81,
+      13.43,
+      22.62,
+      27.722
+    ],
+    "late_weather": "excluded_for_that_target",
+    "leads": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "mean_temperature": "local_00_23_arithmetic_24h",
+    "min_training_days": 90,
+    "minimum_scale": [
+      0.25,
+      0.15,
+      0.2,
+      0.2
+    ],
+    "no_weather_design": "source",
+    "origin_previous_hh": 20,
+    "penalty": 16.0,
+    "recent_windows": [
+      7,
+      21
+    ],
+    "review_line": 0.3,
+    "scope": "duchang-single-service-60plus",
+    "secondary_min_visits": 5,
+    "source_change": "2024-12-01",
+    "start": "2024-04-01",
+    "timezone": "Asia/Shanghai",
+    "valid_hours": "local_00_to_23_with_offset",
+    "version": "duchang-60plus/count-v3",
+    "warmup_days": 41,
+    "weather_product": "ecmwf-ifs-single-run"
+  },
+  "frozen_parameters_sha256": "e757bc4277fe8a54f3d7e65e977330b2bcf2b46a8d51af7444a0977b551b7ec6",
+  "integrity": {
+    "payload_sha256": "74405f7ab178a7a740cde0548c0a8431c03aa18ebb2addc6508a0da988a1e39c"
+  },
+  "outcome_validation": false,
+  "status": "development_only"
+}

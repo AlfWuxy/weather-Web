@@ -15,22 +15,26 @@ Endpoints:
 from __future__ import annotations
 
 import json
-import math
 import re
+from datetime import timedelta, timezone
 from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, request
 
 from core.audit import _get_client_ip
-from core.db_models import FamilyMember, FamilyMemberProfile, Pair, User
+from core.constants import DEFAULT_CITY_LABEL, WEATHER_CACHE_TTL_MINUTES
+from core.db_models import FamilyMember, FamilyMemberProfile, Pair, User, WeatherCache
 from core.extensions import db, limiter
+from core.heat_inputs import parse_stamp
 from core.security import hash_identifier
-from core.time_utils import utcnow
+from core.time_utils import ensure_utc_aware, utcnow
 from core.usage import log_usage_event, verify_api_token
-from core.weather import get_weather_with_cache, is_qweather_production_ready
+from core.weather import get_weather_with_cache
 from services.action_events import InvalidTransition, record_event, today_state
-from services.location_resolver import resolve_location
-from services.warning_service import get_qweather_warnings
+from services.alert_temperature import validated_point, verified_daily
+from services.family_revision import DailyReview, cached_week
+from services.warning_service import get_warning_snapshot, reference_pair, unavailable_snapshot
+from services.weather_alerts import parse_alert_time, recheck_snapshot
 from services.user._common import _create_pair_record
 from utils.parsers import safe_json_loads
 from utils.validators import sanitize_input
@@ -63,12 +67,6 @@ MP_PENDING_TODAY_KEYS = (
     "caregiver_verified",
     "closed",
 )
-TEMPLATE_COPY_META_FIELDS = (
-    "script_version",
-    "messenger_role",
-    "channel",
-    "scenario",
-)
 _GENDER_ALIASES = {
     "男": "男性",
     "男性": "男性",
@@ -78,6 +76,87 @@ _GENDER_ALIASES = {
     "未知": "未知",
 }
 _MISSING = object()
+
+
+_BEIJING = timezone(timedelta(hours=8))
+_REFERENCE = "都昌县参考点"
+
+
+def _reference_point():
+    """只取服务器为都昌配置的公共点，不读取家庭档案地点或设备定位。"""
+    point = current_app.config.get("QWEATHER_CANONICAL_LOCATION") or current_app.config.get("DEFAULT_LOCATION")
+    return validated_point(point)
+
+
+def _daily_weather(point, *, cache_only=False):
+    """预警详情只读已有的日预报，避免为补充温度等待实况、空气等多个接口。"""
+    if not point:
+        return {}
+    try:
+        if not cache_only:
+            return get_weather_with_cache(point)[0]
+        row = WeatherCache.query.filter_by(location=DEFAULT_CITY_LABEL).order_by(
+            WeatherCache.fetched_at.desc(), WeatherCache.id.desc(),
+        ).first()
+        ttl = current_app.config.get("WEATHER_CACHE_TTL_MINUTES", WEATHER_CACHE_TTL_MINUTES)
+        if (row and row.is_mock is False and row.fetched_at
+                and timedelta(0) <= utcnow() - ensure_utc_aware(row.fetched_at) < timedelta(minutes=ttl)):
+            data = safe_json_loads(row.payload)
+            if isinstance(data, dict):
+                # 缓存本身的到期时刻也必须传给客户端。报文自带的更短期限仍然有效。
+                end = ensure_utc_aware(row.fetched_at) + timedelta(minutes=ttl)
+                if 'expires_at' not in data or (parse_stamp(data['expires_at']) and parse_stamp(data['expires_at']) > end):
+                    data['expires_at'] = end.isoformat()
+                return data
+    except Exception:
+        db.session.rollback()
+        # 不记录地址、供应商响应或异常文本。不让补充信息失败覆盖预警。
+        current_app.logger.warning("小程序暂时不能核对参考点的日预报")
+    return {}
+
+
+def _read_daily(point, *, cache_only=False):
+    """先取县点现有资料，查询官方预警后再次验期。未知地点不读任何天气。"""
+    if not point:
+        return None
+    raw = _daily_weather(point, cache_only=cache_only)
+    now = utcnow()
+    return DailyReview(raw, cached_week(point, now), point, now)
+
+
+def _daily_summary(data, point, now):
+    """温度只作站内参考。旧缓存没有参考点、预报日或更新时间时不补值。"""
+    if isinstance(data, DailyReview) and data.point == point:
+        decision = data.at(now)
+        evidence = decision.daily
+        deadline = data.expiry(decision)
+        data = data.raw
+    else:
+        data = data if isinstance(data, dict) else {}
+        evidence = verified_daily(data, point, now)
+        deadline = parse_stamp(data.get('expires_at'))
+    if evidence is None:
+        return dict(weather_available=False, is_mock=data.get("is_mock") is True,
+                    temperature_min=None, temperature_max=None, trigger=None, triggers=[],
+                    forecast_date=None, updated_at=None, expires_at=None)
+    low, high, stamp = evidence
+    local = now.astimezone(_BEIJING)
+    today = local.date().isoformat()
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    expires = min(midnight.astimezone(timezone.utc), stamp + timedelta(hours=12))
+    if deadline:
+        expires = min(expires, deadline)
+    # 站内当日参考线固定为 35°C 和 5°C，独立于连续高温日配置。单值只表达一项。
+    triggers = [code for code, reached in (("heat", high >= 35), ("cold", low <= 5)) if reached]
+    return dict(weather_available=True, is_mock=False, temperature_min=low, temperature_max=high,
+                trigger=triggers[0] if len(triggers) == 1 else None, triggers=triggers,
+                forecast_date=today, updated_at=stamp.isoformat(), expires_at=expires.isoformat())
+
+
+def _private_json(data, now, **extra):
+    response = jsonify(success=True, data=data, served_at=now.isoformat(), **extra)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _bearer_token() -> str:
@@ -115,11 +194,29 @@ def require_api_token(fn):
     return wrapper
 
 
+def _owned_pairs():
+    """分页前核对绑定和成员的归属。允许未建档的绑定，排除错连或丢失的档案。"""
+    return Pair.query.outerjoin(FamilyMember, FamilyMember.id == Pair.member_id).filter(
+        Pair.caregiver_id == g.api_user_id, Pair.status == "active",
+        Pair.member_id.is_(None) | (FamilyMember.user_id == g.api_user_id),
+    )
+
+
 def _pair_for_user(pair_id: int):
-    q = Pair.query.filter_by(id=pair_id, status="active")
-    # admin token is not supported in pilot; restrict to owner
-    q = q.filter_by(caregiver_id=g.api_user_id)
-    return q.first()
+    return _owned_pairs().filter(Pair.id == pair_id).populate_existing().first()
+
+
+def _weather_binding(pair):
+    # 仅在本次请求中比对，不把家庭备注作为天气请求参数或缓存键。
+    return pair.member_id, pair.community_code, pair.location_query
+
+
+def _query_pair_id():
+    values = request.args.getlist("pair_id")
+    if len(values) != 1 or not re.fullmatch(r"[1-9][0-9]{0,18}", values[0]):
+        return None
+    value = int(values[0])
+    return value if value <= 9223372036854775807 else None
 
 
 def _parse_strict_bool(value) -> bool:
@@ -209,7 +306,7 @@ def _parse_positive_id(value, error_code):
         parsed = int(value.strip())
     else:
         raise ValueError(error_code)
-    if parsed <= 0:
+    if not 0 < parsed <= 9223372036854775807:
         raise ValueError(error_code)
     return parsed
 
@@ -230,17 +327,16 @@ def _pending_today(state):
 
 
 def _template_copy_meta_invalid(meta):
-    if not isinstance(meta, dict):
-        return True
-    for key in TEMPLATE_COPY_META_FIELDS:
-        value = meta.get(key)
-        if value is None:
-            return True
-        if isinstance(value, bool):
-            return True
-        if not str(value).strip():
-            return True
-    return False
+    # 只记复制类别，不收话术、姓名、地址。未核实角色和发出渠道时保留未知。
+    allowed = {
+        "script_version": {"v1", "v2"},
+        "messenger_role": {"unknown", "child", "grandchild", "spouse", "neighbor", "village_cadre", "village_doctor", "self"},
+        "channel": {"clipboard", "wechat_text", "wechat_voice", "phone_call", "in_person"},
+        "scenario": {"heat", "cold", "heat_cold", "routine", "unavailable"},
+    }
+    return not isinstance(meta, dict) or set(meta) != set(allowed) or any(
+        not isinstance(meta[key], str) or meta[key] not in choices for key, choices in allowed.items()
+    )
 
 
 @bp.route("/me", endpoint="me")
@@ -316,75 +412,52 @@ def me_patch():
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_MP_READ", "120 per minute"), key_func=_mp_rate_limit_key)
 @require_api_token
 def elders_list():
-    pairs = Pair.query.filter_by(caregiver_id=g.api_user_id, status="active").order_by(Pair.created_at.desc()).all()
-    member_ids = [p.member_id for p in pairs if p.member_id]
-    members = (
-        FamilyMember.query.filter(FamilyMember.id.in_(member_ids)).all() if member_ids else []
-    )
-    member_map = {m.id: m for m in members}
+    query = _owned_pairs().add_entity(FamilyMember).order_by(Pair.created_at.desc(), Pair.id.desc())
+    page, has_more = 1, False
+    if "pair_id" in request.args:
+        pair_id = _query_pair_id()
+        if not pair_id:
+            return jsonify({"success": False, "error": "invalid_pair_id"}), 400
+        pairs = query.filter(Pair.id == pair_id).all()
+    elif "page" in request.args:
+        page = max(1, min(request.args.get("page", 1, type=int), 10000))
+        page_size = min(50, max(1, int(current_app.config.get("PAIR_LIST_PAGE_SIZE", 20))))
+        pairs = query.offset((page - 1) * page_size).limit(page_size + 1).all()
+        has_more = len(pairs) > page_size
+        pairs = pairs[:page_size]
+    else:
+        # 旧编辑页依靠未分页列表取成员。新列表和话术页仅取各自所需信息。
+        pairs = query.all()
 
+    point = _reference_point()
+    scopes = {pair.id: _weather_binding(pair) for pair, _member in pairs if reference_pair(pair)}
+    if scopes:
+        # 查询完成时可能已撤销授权或修改档案。只重读本页，不把后续页面挪到本页。
+        keys = {pair.id: pair.member_id for pair, _ in pairs}
+        data = _read_daily(point)
+        current = query.filter(Pair.id.in_(keys)).populate_existing().all()
+        pairs = [(pair, member) for pair, member in current if pair.member_id == keys[pair.id]]
+    else:
+        data = {}
+    if point != _reference_point():
+        data = {}
+    now = utcnow()
+    summary = _daily_summary(data, point, now)
     result = []
-    for p in pairs:
-        label = (p.location_query or p.community_code or "").strip()
-        resolved = resolve_location(label)
-        code = resolved.get("location_code") or ""
-        weather_data, _ = get_weather_with_cache(code or label)
-        # Lightweight summary; detailed warnings via /alerts
-        trigger = None
-        tmax_value = None
-        tmin_value = None
-        try:
-            tmax = weather_data.get("temperature_max")
-            tmin = weather_data.get("temperature_min")
-            tmax_value = float(tmax) if tmax is not None else None
-            tmin_value = float(tmin) if tmin is not None else None
-        except (AttributeError, TypeError, ValueError):
-            tmax_value = None
-            tmin_value = None
-        weather_available = (
-            is_qweather_production_ready(weather_data)
-            and tmax_value is not None
-            and tmin_value is not None
-            and math.isfinite(tmax_value)
-            and math.isfinite(tmin_value)
-        )
-        if weather_available:
-            if tmax_value >= 35:
-                trigger = "heat"
-            elif tmin_value <= 5:
-                trigger = "cold"
-
-        member = member_map.get(p.member_id) if p.member_id else None
-        result.append(
-            {
-                "pair_id": p.id,
-                "location_query": p.location_query,
-                "community_code": p.community_code,
-                "member": (
-                    {
-                        "id": member.id,
-                        "name": member.name,
-                        "relation": member.relation,
-                        "age": member.age,
-                        "gender": member.gender,
-                        "chronic_diseases": safe_json_loads(member.chronic_diseases, []),
-                    }
-                    if member
-                    else None
-                ),
-                "today": {
-                    "trigger": trigger,
-                    "temperature_max": tmax_value if weather_available else None,
-                    "temperature_min": tmin_value if weather_available else None,
-                    "weather_available": weather_available,
-                    "is_mock": bool(weather_data.get("is_mock")),
-                    "location": weather_data.get("location"),
-                    "observed_at": weather_data.get("observed_at") if weather_available else None,
-                },
-            }
-        )
-
-    return jsonify({"success": True, "data": result})
+    brief = request.args.get("view") == "summary"
+    for pair, member in pairs:
+        unchanged = reference_pair(pair) and scopes.get(pair.id) == _weather_binding(pair)
+        daily = summary if unchanged else _daily_summary({}, None, now)
+        row = {"pair_id": pair.id, "today": daily, "member": None}
+        if member:
+            row["member"] = {"name": member.name, "relation": member.relation}
+        if not brief:
+            row.update(location_query=pair.location_query, community_code=pair.community_code)
+            if member:
+                row["member"].update(id=member.id, age=member.age, gender=member.gender,
+                                     chronic_diseases=safe_json_loads(member.chronic_diseases, []))
+        result.append(row)
+    return _private_json(result, now, page=page, has_more=has_more)
 
 
 @bp.route("/elders", methods=["POST"], endpoint="elders_create")
@@ -452,7 +525,7 @@ def elders_create():
         pair_id=pair.id,
         member_id=member.id,
         source="miniprogram",
-        meta={"location_query": location_query},
+        meta={"via": "mp_api"},
     )
 
     return jsonify({"success": True, "data": {"pair_id": pair.id, "member_id": member.id}})
@@ -519,41 +592,77 @@ def elders_patch(pair_id: int):
     return jsonify({"success": True})
 
 
+def _legacy_warning_cards(snapshot):
+    """旧版仅能显示标题和正文，遇到空数组会直接写无预警。单独标出状态说明，绝不作为预警处理。"""
+    def local(value):
+        return parse_alert_time(value).astimezone(_BEIJING).strftime("%Y-%m-%d %H:%M:%S")
+
+    status = snapshot["status"]
+    credits = ["QWeather", *snapshot["attributions"]]
+    if snapshot["checked_at"]:
+        credits.append("北京时间 " + local(snapshot["checked_at"]) + " 查询")
+    credits.append("信息可能延迟。请核对当地最新发布，更新小程序后重新查询。")
+    cards = []
+    for row in snapshot["warnings"] + snapshot["changes"]:
+        phase = {"active": "正在生效", "upcoming": "尚未生效", "cancelled": "撤销通知"}[row["phase"]]
+        lines = [row["sender"], "发布于 " + local(row["issued_time"])]
+        if row["onset_time"]:
+            lines.append("天气预计开始于 " + local(row["onset_time"]))
+        lines.extend([row["text"], row["instruction"], *credits])
+        cards.append({
+            **row, "title": f"【{phase}】{row['title']}", "text": "\n".join(filter(None, lines)),
+            "start_time": local(row["start_time"]), "end_time": local(row["end_time"]),
+        })
+    if cards:
+        return cards
+    title = {"empty": "本次查询未返回预警", "ended": "本次返回的预警已结束"}.get(status, "暂时无法核实预警")
+    return [{"message_type": "status", "is_official": False, "title": title,
+             "type": "查询状态", "text": "\n".join(credits)}]
+
+
 @bp.route("/alerts", endpoint="alerts_list")
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_MP_ALERTS", "30 per minute"), key_func=_mp_rate_limit_key)
 @require_api_token
 def alerts_list():
-    pair_id = request.args.get("pair_id", type=int)
+    pair_id = _query_pair_id()
     if not pair_id:
-        return jsonify({"success": False, "error": "missing pair_id"}), 400
+        return jsonify({"success": False, "error": "invalid_pair_id"}), 400
     pair = _pair_for_user(pair_id)
     if not pair:
         return jsonify({"success": False, "error": "not_found"}), 404
 
-    label = (pair.location_query or pair.community_code or "").strip()
-    resolved = resolve_location(label)
-    code = resolved.get("location_code") or ""
-    warnings = get_qweather_warnings(code) if code else []
-    weather_data, _ = get_weather_with_cache(code or label)
-    weather_available = is_qweather_production_ready(weather_data)
+    scope = _weather_binding(pair)
+    in_scope = reference_pair(pair)
+    point = _reference_point() if in_scope else None
+    weather = _read_daily(point, cache_only=True)
+    try:
+        snapshot = get_warning_snapshot(point) if in_scope else unavailable_snapshot()
+    except Exception:
+        snapshot = unavailable_snapshot()
+    current = _pair_for_user(pair_id)
+    if not current or current.member_id != scope[0]:
+        return jsonify({"success": False, "error": "not_found"}), 404
+    if scope != _weather_binding(current) or not reference_pair(current) or point != _reference_point():
+        in_scope, point, weather, snapshot = False, None, None, unavailable_snapshot()
 
-    return jsonify(
-        {
-            "success": True,
-            "data": {
-                "location": {"query": label, "code": code, "provider": resolved.get("provider")},
-                "warnings": warnings,
-                "weather": {
-                    "temperature_max": weather_data.get("temperature_max") if weather_available else None,
-                    "temperature_min": weather_data.get("temperature_min") if weather_available else None,
-                    "weather_available": weather_available,
-                    "is_mock": bool(weather_data.get("is_mock")),
-                    "location": weather_data.get("location"),
-                    "observed_at": weather_data.get("observed_at") if weather_available else None,
-                },
-            },
-        }
-    )
+    now = utcnow()
+    try:
+        if snapshot.get("status") != "unavailable":
+            snapshot = recheck_snapshot(snapshot, now)
+        else:
+            snapshot = unavailable_snapshot()
+    except Exception:
+        # 预警失效后仍保留同一地点下独立核验过的天气。
+        snapshot = unavailable_snapshot()
+    if request.args.getlist("snapshot") != ["v1"]:
+        # 旧版只在显示层使用状态卡，订阅、计分和新版接口均使用原快照。
+        snapshot = dict(snapshot, warnings=_legacy_warning_cards(snapshot))
+    return _private_json({
+        **snapshot,
+        "scope": "reference_point" if in_scope else "out_of_scope",
+        "location": {"query": _REFERENCE if in_scope else None, "code": None, "provider": "QWeather"},
+        "weather": _daily_summary(weather, point, now),
+    }, now)
 
 
 @bp.route("/events", methods=["POST"], endpoint="events")
@@ -629,37 +738,54 @@ def events():
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_MP_READ", "120 per minute"), key_func=_mp_rate_limit_key)
 @require_api_token
 def pending():
-    pairs = (
-        Pair.query.filter_by(caregiver_id=g.api_user_id, status="active")
-        .order_by(Pair.created_at.desc())
-        .all()
-    )
-    member_ids = [p.member_id for p in pairs if p.member_id]
-    members = FamilyMember.query.filter(FamilyMember.id.in_(member_ids)).all() if member_ids else []
-    member_map = {m.id: m for m in members}
+    from core.time_utils import today_local
+    from services.action_events import pending_help, unverified_help_days
+    from services.user._common import CARE_ROLES
 
+    owner = db.session.get(User, g.api_user_id)
+    if not owner or owner.role not in CARE_ROLES:
+        return jsonify({"success": False, "error": "forbidden"}), 403
+    day = today_local()
+    pairs = _owned_pairs().add_entity(FamilyMember).order_by(Pair.created_at.desc(), Pair.id.desc()).all()
+    # 只带关系称谓。早期关系字段允许自由填写，不能当作受控标签直接带到求助卡。
+    labels = {
+        "爸", "妈", "爸爸", "妈妈", "父亲", "母亲", "爷爷", "奶奶", "祖父", "祖母", "外公", "外婆",
+        "外祖父", "外祖母", "姥姥", "姥爷", "岳父", "岳母", "公公", "婆婆", "丈夫", "妻子", "爱人",
+        "配偶", "叔叔", "阿姨", "伯父", "伯母", "家人", "亲属", "长辈", "邻居", "朋友", "本人",
+    }
     items = []
-    for pair in pairs:
-        member = member_map.get(pair.member_id) if pair.member_id else None
+    for pair, member in pairs:
+        label = _elder_label(member)
         items.append(
             {
                 "pair_id": pair.id,
-                "elder_label": _elder_label(member),
-                "today": _pending_today(today_state(pair)),
+                "elder_label": label if label in labels else "",
+                "today": _pending_today(today_state(pair, day)),
+                "pending_help": pending_help(pair),
+                "unverified_help_days": [d.isoformat() for d in unverified_help_days(pair)],
             }
         )
 
-    payload = {"pairs": items}
-    return jsonify({"success": True, "data": payload, "pairs": items})
+    if today_local() != day:
+        return jsonify({"success": False, "error": "day_changed"}), 409
+    # 保留旧版的 pairs 和 today。跨日待办独立列出，不覆盖当日状态。
+    payload = {"business_day": day.isoformat(), "pairs": items}
+    response = jsonify({"success": True, "data": payload, "pairs": items})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @bp.route("/pairs/<int:pair_id>/events", methods=["POST"], endpoint="pair_events")
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_MP_WRITE", "30 per minute"), key_func=_mp_rate_limit_key)
 @require_api_token
 def pair_events(pair_id: int):
-    payload = request.get_json(silent=True)
-    if payload is None:
-        payload = {}
+    from services.user._common import CARE_ROLES
+    from services.user.caregiver_service import care_event_json, care_event_scope, refresh_care_counts
+
+    owner = db.session.get(User, g.api_user_id)
+    if not owner or owner.role not in CARE_ROLES:
+        return jsonify({"success": False, "error": "forbidden"}), 403
+    payload = care_event_json()
     if not isinstance(payload, dict):
         return jsonify({"success": False, "error": "invalid_payload"}), 400
 
@@ -667,13 +793,14 @@ def pair_events(pair_id: int):
     if not pair:
         return jsonify({"success": False, "error": "not_found"}), 404
 
-    stage = sanitize_input(payload.get("stage"), max_length=32) or ""
-    if stage not in MP_CAREGIVER_STAGES:
+    stage = payload.get("stage")
+    if not isinstance(stage, str) or stage not in MP_CAREGIVER_STAGES:
         return jsonify({"success": False, "error": "forbidden"}), 403
 
-    messenger_role = sanitize_input(payload.get("messenger_role"), max_length=20)
-    messenger_channel = sanitize_input(payload.get("channel"), max_length=24)
-    script_version = sanitize_input(payload.get("script_version"), max_length=16)
+    try:
+        scope = care_event_scope(payload, stage, mini=True)
+    except ValueError:
+        return jsonify({"success": False, "error": "invalid_payload"}), 400
 
     try:
         event = record_event(
@@ -681,13 +808,14 @@ def pair_events(pair_id: int):
             stage,
             "caregiver",
             "miniprogram",
-            script_version=script_version,
+            script_version=payload.get("script_version"),
+            **scope,
         )
     except InvalidTransition as exc:
         db.session.rollback()
         return exc.to_response()
 
-    if stage == "delivered":
+    if stage == "delivered" and getattr(event, "was_created", True):
         log_usage_event(
             "caregiver_delivered",
             user_id=g.api_user_id,
@@ -695,16 +823,21 @@ def pair_events(pair_id: int):
             member_id=getattr(pair, "member_id", None),
             source="miniprogram",
             meta={
-                "messenger_role": messenger_role,
-                "channel": messenger_channel,
+                "messenger_role": payload.get("messenger_role"),
+                "channel": payload.get("channel"),
                 "event": "delivered",
             },
         )
 
-    state = _pending_today(today_state(pair))
+    day = event.local_date
+    refreshed = refresh_care_counts(pair, day)
+    state = _pending_today(today_state(pair, day))
     return jsonify(
         {
             "success": True,
-            "data": {"event_id": event.id, "state": state},
+            "data": {
+                "event_id": event.id, "state": state, "business_day": day.isoformat(),
+                "summary_updated": refreshed,
+            },
         }
     )

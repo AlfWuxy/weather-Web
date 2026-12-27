@@ -268,6 +268,8 @@ def test_weather_service_uses_jwt_for_seven_day_forecast(jwt_material, monkeypat
     monkeypatch.setattr(weather_module, "_record_external_api_timing", lambda *_args: None)
     monkeypatch.setattr(weather_module, "reserve_qweather_request", lambda _endpoint: True)
 
+    from datetime import datetime
+    monkeypatch.setattr(weather_module, "utcnow", lambda: datetime.fromisoformat("2026-07-17T12:30+08:00"))
     result = service.get_qweather_daily_forecast("任意村庄", days=7)
 
     assert result["success"] is True

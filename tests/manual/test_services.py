@@ -36,7 +36,12 @@ def test_dlnm_service():
         print("\n温度-RR映射测试:")
         for temp in [-5, 5, 15, 25, 35]:
             rr, breakdown = service.calculate_rr(temp)
-            print(f"  温度 {temp:3d}°C: RR = {rr:.3f}")
+            if temp in (-5, 35):
+                assert rr is None and breakdown["reason"] == "outside_profile_range"
+                print(f"  温度 {temp:3d}°C 超出已加载曲线范围")
+            else:
+                assert rr is not None and rr > 0
+                print(f"  温度 {temp:3d}°C: RR = {rr:.3f}")
         
         # 测试极端天气识别
         print("\n极端天气识别测试:")
@@ -64,27 +69,15 @@ def test_forecast_service():
         
         service = ForecastService()
         
-        # 测试服务状态
-        status = service.get_service_status()
-        print(f"\n历史天气数据: {status['weather_history_days']} 天")
-        print(f"门诊量P90阈值: {status['visit_threshold_p90']}")
-        
-        # 测试7天预测
-        print("\n7天健康预测测试:")
-        forecast_temps = [15, 18, 22, 28, 32, 25, 18]  # 模拟预报温度
-        forecasts, summary = service.generate_7day_forecast(forecast_temps)
-        
-        print(f"预测期间: {summary['forecast_period']['start']} 至 {summary['forecast_period']['end']}")
-        print(f"预计总门诊量: {summary['total_expected_visits']:.0f} 人次")
-        print(f"高风险天数: {summary['high_risk_days']} 天")
-        
-        print("\n每日预测:")
-        for f in forecasts[:3]:  # 只显示前3天
-            print(f"  {f['date']} ({f['day_of_week']}): "
-                  f"温度{f['temperature']['corrected']:.1f}°C, "
-                  f"预计{f['visits']['point_estimate']}人次, "
-                  f"{f['risk_level']}")
-        
+        assert service.get_service_status()['protocol_matches']
+        # 气温情景可以标记单项，不具备门诊汇总和未来空气资料。
+        values = [0, 18, 22, 28, 35, 25, 18]
+        forecasts, summary = service.generate_7day_forecast(values)
+        assert len(forecasts) == 7 and summary['scenario']
+        assert summary['total_expected_visits'] is summary['high_risk_days'] is None
+        assert forecasts[0]['signals'][0]['code'] == 'cold'
+        assert forecasts[4]['signals'][0]['code'] == 'heat'
+        assert all(d['visits']['point_estimate'] is None for d in forecasts)
         print("\n✅ 预报服务测试通过")
         
     except Exception as e:
@@ -109,24 +102,14 @@ def test_community_service():
         communities = service.get_all_communities()
         print(f"\n已加载社区数: {len(communities)} 个")
         
-        if communities:
-            print("\n社区脆弱性排名 (Top 3):")
-            for i, comm in enumerate(communities[:3]):
-                print(f"  {i+1}. {comm['name']}: VI={comm['vulnerability_index']:.2f}, "
-                      f"老龄率={comm['elderly_ratio']*100:.0f}%")
-        
+        assert not communities
         # 测试风险地图
         print("\n社区风险地图测试 (35°C高温):")
         weather = {'temperature': 35, 'humidity': 80, 'aqi': 100}
         result = service.generate_community_risk_map(weather)
         
-        print(f"高风险社区: {result['summary']['high_risk_count']} 个")
-        print(f"中风险社区: {result['summary']['medium_risk_count']} 个")
-        
-        if result['rankings']:
-            print(f"\n最高风险社区: {result['rankings'][0]['community']} "
-                  f"(风险分数: {result['rankings'][0]['risk_score']})")
-        
+        assert not result['macro_weather']['available']
+        assert not result['management_suggestions']
         print("\n✅ 社区服务测试通过")
         
     except Exception as e:
@@ -161,7 +144,10 @@ def test_chronic_service():
         
         result1 = service.predict_individual_risk(user1, weather1)
         print(f"\n用例1: 72岁高血压冠心病患者 + 35°C高温")
-        print(f"  总体风险: {result1['overall_risk']['level']} (RR={result1['overall_risk']['rr']:.2f})")
+        assert result1['status'] == 'unavailable'
+        assert result1['reason'] == 'outside_profile_range'
+        assert result1['overall_risk']['rr'] is None
+        assert result1['recommendations']
         if result1['recommendations']:
             print(f"  首要建议: {result1['recommendations'][0]['advice'][:50]}...")
         
@@ -209,23 +195,24 @@ def test_integration():
         print(f"\n场景: 极端高温 {temperature}°C")
         
         # 1. DLNM风险
-        rr, _ = dlnm.calculate_rr(temperature)
+        rr, details = dlnm.calculate_rr(temperature)
         events = dlnm.identify_extreme_weather_events(temperature)
-        print(f"\n宏观RR: {rr:.3f}")
+        assert rr is None and details["reason"] == "outside_profile_range"
+        assert events
+        print("\n超出曲线范围，保留独立高温提示")
         print(f"极端事件: {[e['type'] for e in events]}")
         
         # 2. 社区风险
         comm_result = community.generate_community_risk_map(weather)
-        print(f"\n社区风险摘要:")
-        print(f"  高风险社区: {comm_result['summary']['high_risk_count']} 个")
-        
+        assert not comm_result['macro_weather']['available']
+        assert not comm_result['management_suggestions']
+
         # 3. 7天预测
         forecast_temps = [38, 36, 35, 32, 28, 25, 22]  # 高温后降温
         forecasts, summary = forecast.generate_7day_forecast(forecast_temps)
-        print(f"\n7天预测摘要:")
-        print(f"  高风险天数: {summary['high_risk_days']} 天")
-        print(f"  预计总门诊: {summary['total_expected_visits']:.0f} 人次")
-        
+        assert summary['high_risk_days'] is None and summary['total_expected_visits'] is None
+        assert all(day['signals'][0]['code'] == 'heat' for day in forecasts[:3])
+
         # 4. 慢病风险
         user = {'age': 75, 'chronic_diseases': ['高血压', '冠心病']}
         chronic_result = chronic.predict_individual_risk(user, weather)
@@ -233,7 +220,9 @@ def test_integration():
         print(f"  风险等级: {chronic_result['overall_risk']['level']}")
         
         # 确定综合预警
-        if rr >= 1.4 or summary['high_risk_days'] >= 3:
+        if rr is None or summary.get('high_risk_days') is None:
+            alert = '资料不全，优先查看官方预警和出行天气'
+        elif rr >= 1.4 or summary['high_risk_days'] >= 3:
             alert = '红色预警'
         elif rr >= 1.2 or summary['high_risk_days'] >= 1:
             alert = '橙色预警'
@@ -299,4 +288,3 @@ def main():
 if __name__ == '__main__':
     success = main()
     sys.exit(0 if success else 1)
-
