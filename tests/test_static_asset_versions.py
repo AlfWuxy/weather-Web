@@ -8,6 +8,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from flask import render_template_string, url_for
 
+from utils.file_digest import stream_sha256
+
 
 @pytest.fixture
 def asset_root(app, tmp_path, monkeypatch):
@@ -54,17 +56,16 @@ def test_hash_reuse_respects_available_file_metadata(asset_root, monkeypatch, ha
     monkeypatch.setattr("core.hooks._HAS_STAT_CHANGE_TIME", has_change_time)
     (asset_root / "shared.css").write_bytes(b"body {}")
     reads = []
-    file_digest = hashlib.file_digest
 
-    def record_read(file, algorithm):
-        reads.append(algorithm)
-        return file_digest(file, algorithm)
+    def record_read(file):
+        reads.append(file.name)
+        return stream_sha256(file)
 
-    monkeypatch.setattr(hashlib, "file_digest", record_read)
+    monkeypatch.setattr("core.hooks.stream_sha256", record_read)
     first = _template_url("shared.css")
     assert _template_url("shared.css") == first
     assert url_for("static", filename="shared.css") == first
-    assert reads == ["sha256"] * expected_reads
+    assert reads == [str(asset_root / "shared.css")] * expected_reads
 
 
 def test_explicit_version_and_url_options_are_preserved(asset_root):
@@ -84,7 +85,7 @@ def test_other_assets_keep_the_modification_time(asset_root, filename, monkeypat
     def unexpected_read(*_args):
         pytest.fail("图片和数据文件不需要读取内容")
 
-    monkeypatch.setattr(hashlib, "file_digest", unexpected_read)
+    monkeypatch.setattr("core.hooks.stream_sha256", unexpected_read)
     asset = asset_root / filename
     asset.write_bytes(b"offline fixture")
     assert _template_url(filename) == f"/static/{filename}?v={int(asset.stat().st_mtime)}"

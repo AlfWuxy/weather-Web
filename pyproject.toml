@@ -29,6 +29,7 @@ files = [
     "services/personal_risk_levels.py",
     "services/precipitation_nowcast.py",
     "services/weather_alerts.py",
+    "utils/file_digest.py",
     "utils/parsers.py",
     "utils/statistics.py",
 ]

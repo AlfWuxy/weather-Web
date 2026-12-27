@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """Request/response hooks and template helpers."""
-import hashlib
 import json
 import logging
 import os
@@ -24,6 +23,7 @@ from core.weather import (
     get_user_location_value,
     normalize_location_name
 )
+from utils.file_digest import file_revision, stream_sha256
 from utils.parsers import parse_display_json
 
 logger = logging.getLogger(__name__)
@@ -34,11 +34,6 @@ _HAS_STAT_CHANGE_TIME = os.name == 'posix'
 
 def _valid_key_length(value):
     return isinstance(value, str) and 20 <= len(value) <= 100
-
-
-def _asset_revision(info):
-    # 文件替换、原位改写或在发布时恢复修改时间，都要重新核对内容。
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def _static_asset_version(root, filename, versions):
@@ -61,16 +56,16 @@ def _static_asset_version(root, filename, versions):
     if path.suffix.lower() not in ('.css', '.js'):
         return int(info.st_mtime)
 
-    revision = _asset_revision(info)
+    revision = file_revision(info)
     cached = versions.get(revision) if _HAS_STAT_CHANGE_TIME else None
     if cached is not None:
         return cached
     with path.open('rb') as asset:
-        if _asset_revision(os.fstat(asset.fileno())) != revision:
+        if file_revision(os.fstat(asset.fileno())) != revision:
             return None
-        version = hashlib.file_digest(asset, 'sha256').hexdigest()[:12]
+        version = stream_sha256(asset)[:12]
         # 校验读取期间的版本，避免缓存发布时写到一半的文件。
-        if _asset_revision(os.fstat(asset.fileno())) != revision:
+        if file_revision(os.fstat(asset.fileno())) != revision:
             return None
     if _HAS_STAT_CHANGE_TIME:
         versions[revision] = version
