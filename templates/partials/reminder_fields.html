@@ -1,0 +1,7 @@
+{% macro validity(window, message, entry, button_id, notice_id) -%}
+{% if window %}
+data-weather-text="{{ message }}" data-server-ms="{{ window.server_ms }}"
+data-until-ms="{{ window.end_ms }}" data-until-label="{{ window.label }}"
+data-neutral-label="{{ entry.label }}" data-reminder-button="{{ button_id }}" data-reminder-notice="{{ notice_id }}"
+{% endif %}
+{%- endmacro %}

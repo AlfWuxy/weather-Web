@@ -110,8 +110,8 @@ def test_mobile_navigation_requires_patient_data_authorization(client, db_sessio
 @pytest.mark.parametrize(
     ('role', 'family_target', 'community_target', 'community_label'),
     [
-        ('user', '/pairs', '/cooling', '查看避暑资源'),
-        ('caregiver', '/caregiver', '/cooling', '查看避暑资源'),
+        ('user', '/pairs', '/cooling', '查看避暑地点'),
+        ('caregiver', '/caregiver', '/cooling', '查看避暑地点'),
         ('community', '/pairs', '/community', '进入社区工作台'),
         ('admin', '/caregiver', '/community', '进入社区工作台'),
     ],
@@ -172,10 +172,11 @@ def test_admin_more_trigger_is_active_without_claiming_current_page(client, db_s
 def test_role_entry_uses_consistent_community_role_name(client):
     body = client.get('/entry').get_data(as_text=True)
     assert '<h5 class="mb-0">社区人员</h5>' in body
-    assert '<h5 class="mb-0">老人自用</h5>' in body
+    assert '<h5 class="mb-0">老人</h5>' in body
     assert '<h5 class="mb-0">家属 / 子女</h5>' in body
     assert '选择适合你的入口' in body
-    assert '家属也能代为记录' in body
+    assert '告诉家人今天做到了什么，或者求助' in body
+    assert '打开大字版' in body
     assert '试点核心闭环' not in body
 
 
@@ -197,10 +198,10 @@ def test_care_destination_is_role_aware(client, db_session, role, destination):
 @pytest.mark.parametrize(
     ('role', 'expected_target', 'expected_label'),
     [
-        ('user', '/cooling', '查看避暑资源'),
-        ('caregiver', '/cooling', '查看避暑资源'),
-        ('community', '/community', '进入社区看板'),
-        ('admin', '/community', '进入社区看板'),
+        ('user', '/cooling', '查看避暑地点'),
+        ('caregiver', '/cooling', '查看避暑地点'),
+        ('community', '/community', '进入社区工作台'),
+        ('admin', '/community', '进入社区工作台'),
     ],
 )
 def test_role_entry_uses_authorized_community_destination(
@@ -269,7 +270,7 @@ def test_more_menu_uses_shared_navigation_script(client, db_session):
 
     assert 'aria-controls="appMegaMenu"' in body
     assert 'id="appMegaMenu"' in body
-    assert 'class="navbar-toggler-icon"' in body
+    assert 'class="yl-menu-label">菜单</span>' in body
     assert body.count('/static/js/navigation.js') == 1
     with client.get('/static/js/navigation.js') as response:
         assert response.status_code == 200
@@ -289,3 +290,13 @@ def test_large_text_switches_follow_profile_access(client, db_session, monkeypat
     for name in ('elderModeDesktop', 'elderModeToggle'):
         assert body.count(f'id="{name}"') == int(shown)
         assert body.count(f'for="{name}"') == int(shown)
+
+
+def test_home_has_clear_links_for_family_and_elder(client):
+    body = client.get('/').get_data(as_text=True)
+    assert 'aria-label="常用入口"' in body
+    assert 'href="/entry#care-entry"' in body
+    assert 'id="care-entry"' in client.get('/entry').get_data(as_text=True)
+    assert '大字版</strong><span>看天气' in body
+    assert '给家人</strong><span>复制提醒的话' in body
+    assert '出门前</strong><span>查避暑地点</span>' in body

@@ -29,6 +29,7 @@ REAL_WEATHER = {
     'humidity': 70.0,
     'data_source': 'QWeather',
     'is_mock': False,
+    'observed_at': utcnow().isoformat(),
 }
 
 
@@ -119,10 +120,11 @@ def test_caregiver_dashboard_does_not_calculate_mock_weather(
     body = response.get_data(as_text=True)
     assert '天气更新中' in body
     assert '风险等级暂不显示' in body
-    assert '仍可发送行动链接并记录确认结果' in body
-    assert '复制行动链接说明' in body
-    assert '热风险：极高' not in body
-    assert '高温（39°C）' not in body
+    assert '请另查当地的天气和预警' in body
+    assert '复制短码和说明' in body
+    assert 'data-weather-text=' not in body
+    assert '高温风险等级：极高' not in body
+    assert '站内高温提醒（39°C）' not in body
     assert DailyStatus.query.count() == 0
 
 
@@ -147,7 +149,6 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
         data={
             'csrf_token': 'test-csrf-token',
             'caregiver_actions': 'remind',
-            'caregiver_note': '已电话确认',
         },
         follow_redirects=False,
     )
@@ -160,7 +161,7 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
     ).one()
     assert status.risk_level is None
     assert json.loads(status.caregiver_actions) == ['remind']
-    assert status.caregiver_note == '已电话确认'
+    assert status.caregiver_note is None
 
 
 def test_community_pages_do_not_generate_mock_risk_messages(
@@ -192,20 +193,20 @@ def test_community_pages_do_not_generate_mock_risk_messages(
     assert '风险等级和转发内容暂缓更新' in dashboard_body
     assert 'd-flex flex-wrap gap-2 community-card-actions' in dashboard_body
     assert 'id="groupMessage-1"' not in dashboard_body
-    assert 'class="btn btn-outline-primary btn-sm copy-community"' not in dashboard_body
+    assert 'data-copy-target="groupMessage-1"' not in dashboard_body
 
     assert wechat.status_code == 200
     wechat_body = wechat.get_data(as_text=True)
     assert '天气更新中' in wechat_body
     assert '可转发提醒暂缓更新' in wechat_body
     assert 'id="wechatMessage"' not in wechat_body
-    assert '今日热风险：极高' not in wechat_body
+    assert '今天的风险等级：极高' not in wechat_body
 
     assert announce.status_code == 200
     announce_body = announce.get_data(as_text=True)
     assert '状态：天气更新中' in announce_body
-    assert 'class="btn btn-primary mt-3 copy-message"' not in announce_body
-    assert '今日热风险：极高' not in announce_body
+    assert 'data-copy-target="announce' not in announce_body
+    assert '今天的风险等级：极高' not in announce_body
     assert DailyStatus.query.count() == 0
 
 
@@ -235,14 +236,15 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
 
     assert caregiver.status_code == 200
     caregiver_body = caregiver.get_data(as_text=True)
-    assert '热风险：极高' in caregiver_body
-    assert '复制提醒话术' in caregiver_body
+    assert '高温风险等级：极高' in caregiver_body
+    assert 'data-weather-text=' in caregiver_body
+    assert '这份天气有效到北京时间' in caregiver_body
     assert '天气更新中' not in caregiver_body
 
     assert community.status_code == 200
     community_body = community.get_data(as_text=True)
     assert 'id="groupMessage-1"' in community_body
-    assert '今日热风险：极高' in community_body
+    assert '今天的风险等级：极高' in community_body
     assert '天气更新中' not in community_body
 
 

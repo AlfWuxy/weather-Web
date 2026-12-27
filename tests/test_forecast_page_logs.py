@@ -93,7 +93,7 @@ def test_forecast_page_keeps_weather_cards_on_model_error(app, client, db_sessio
     response = client.get('/forecast-7day', query_string={'location': LOCATION})
     assert response.status_code == 200
     html = response.get_data(as_text=True)
-    assert '来源：和风天气' in html
+    assert '数据来源：QWeather（和风天气）' in html
     assert html.count('data-risk="unknown"') == 7
     for day in days:
         assert f"{day['temperature_max']}° / {day['temperature_min']}°" in html

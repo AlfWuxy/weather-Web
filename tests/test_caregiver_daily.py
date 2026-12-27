@@ -37,7 +37,7 @@ def pair(client, db_session, monkeypatch):
 
 def _log_action(client, pair_id):
     return client.post(f'/caregiver/pair/{pair_id}/action-log', data={
-        'csrf_token': 'daily-csrf', 'caregiver_actions': 'remind', 'caregiver_note': '完成提醒',
+        'csrf_token': 'daily-csrf', 'caregiver_actions': 'remind',
     })
 
 
@@ -78,14 +78,14 @@ def test_daily_record_follows_pair_and_date(client, db_session, pair, monkeypatc
     assert final.risk_level == risk_label
     assert final.relay_stage == 'caregiver'
     assert json.loads(final.caregiver_actions) == ['remind']
-    assert final.caregiver_note == '完成提醒'
+    assert final.caregiver_note is None
     load_risk.assert_called_once_with('101240215')
 
     expected_action = ('success', '行动记录已保存。')
     if first is _log_action and risk_label is None:
-        expected_action = ('warning', '行动记录已保存。天气更新后会补充今日风险。')
+        expected_action = ('warning', '行动记录已保存。天气暂时查不到，请另查当地天气和预警。')
     with client.session_transaction() as session:
-        assert sorted(session['_flashes']) == sorted([expected_action, ('success', '升级已记录（照护人）')])
+        assert sorted(session['_flashes']) == sorted([expected_action, ('success', '已记下下一步要联系家属。请直接联系对方，确认谁能帮忙。')])
 
 
 def test_failed_action_does_not_commit_an_empty_daily_record(client, db_session, pair, monkeypatch):
@@ -132,7 +132,7 @@ def test_public_actions_fill_the_caregiver_snapshot_once(client, db_session, pai
         snapshot = DailyStatus.query.one()
         assert (snapshot.id, snapshot.community_code, snapshot.risk_level) == (first_id, '登记社区', '高风险')
     assert snapshot.confirmed_at is not None and snapshot.help_flag
-    assert snapshot.caregiver_note == '完成提醒'
+    assert snapshot.caregiver_note is None
 
 
 def _race_first_daily_read(monkeypatch, app, on_miss):

@@ -65,16 +65,20 @@ def test_forecast_skips_family_reads_and_ml_keeps_its_member_picker(client, db_s
     assert '其他账户测试成员' not in choices
 
 
-def test_forecast_page_loads_chartjs(client, db_session):
+def test_forecast_page_omits_empty_chart_and_default_health_tips(client, db_session, monkeypatch):
     user = _create_user(db_session, username='forecast_user')
     _login_as(client, user.id)
+
+    monkeypatch.setattr('blueprints.tools.get_qweather_forecast_with_cache', lambda *_a, **_k: ([], False, {}))
 
     response = client.get('/forecast-7day')
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert 'id="forecastChart"' in body
-    assert '/static/vendor/chartjs/chart.umd.min.js' in body
+    assert 'id="forecastChart"' not in body
+    assert '补水 1.5L+' not in body
+    assert body.count('7 天天气正在更新') == 1
+    assert '没有达到 70 分的日期' not in body
 
 
 def test_forecast_page_uses_qweather_only_data(client, db_session, monkeypatch):
@@ -150,9 +154,13 @@ def test_forecast_page_uses_qweather_only_data(client, db_session, monkeypatch):
     assert captured['days'] == 7
     assert captured['start_date'] == start
     assert captured['context'] == {'pm25': 18.0, 'aqi': 42.0}
+    assert 'id="forecastChart"' in body
+    assert '/static/vendor/chartjs/chart.umd.min.js' in body
+    assert '这周哪天要调整安排？' in body
+    assert f'{start.month}月{start.day}日' in body
     assert '26° / 18°' in body
-    assert '来源：和风天气' in body
-    assert '2026-04-26 19:43' in body
+    assert '数据来源：QWeather（和风天气）' in body
+    assert '2026年4月26日 19:43 更新（北京时间）' in body
     assert '34° / 26°' not in body
     assert 'value="都昌"' in body
 
@@ -671,7 +679,7 @@ def test_cooling_page_empty_database_does_not_render_default_resources(client, d
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '暂无录入的避暑资源' in body
+    assert '按这些条件没查到登记的避暑地点' in body
     assert '都昌县图书馆' not in body.split('data-publication-status=')[0]
     assert '万达广场' not in body
     assert '人民公园纳凉亭' not in body
@@ -819,3 +827,12 @@ def test_cooling_community_filter_supports_new_and_legacy_query_names(client, db
     assert '甲村纳凉点' not in legacy_body
     assert 'name="community"' in legacy_body
     assert 'value="乙村"' in legacy_body
+
+
+def test_forecast_display_time_is_beijing_and_rejects_unknown_timezone():
+    from blueprints.tools import _format_qweather_update_time
+
+    assert _format_qweather_update_time('2026-12-31T16:05:00Z') == '2027年1月1日 00:05'
+    assert _format_qweather_update_time('2026-07-03T08:05:00+08:00') == '2026年7月3日 08:05'
+    assert _format_qweather_update_time('2026-07-03T08:05:00') == ''
+    assert _format_qweather_update_time('invalid') == ''

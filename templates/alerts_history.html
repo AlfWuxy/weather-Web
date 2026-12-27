@@ -206,7 +206,7 @@
         <div class="col-12 d-flex flex-wrap justify-content-between align-items-start gap-2">
             <div>
                 <h2 class="mb-1"><i class="bi bi-journal-medical me-1"></i>预警历史记录</h2>
-                <p class="text-muted mb-0">查看过去预警及实际情况</p>
+                <p class="text-muted mb-0">按时间和地点查看过去的预警，再对照当时的记录。要查当前预警，请看当地气象部门的最新发布。</p>
             </div>
             <div class="d-flex flex-wrap gap-2">
                 <span class="ah-chip">CAP语义：severity / certainty / urgency</span>
@@ -404,7 +404,7 @@
         <div class="col-xl-8">
             <div class="card ah-card h-100">
                 <div class="card-body">
-                    <h6 class="mb-2">预警时间线（发布 vs 实况）</h6>
+                    <h6 class="mb-2">预警发布时间和实况对照</h6>
                     <div class="ah-timeline">
                         {% for item in timeline_rows %}
                             <div class="ah-timeline-item">
@@ -474,7 +474,7 @@
 
     <div class="card ah-card">
         <div class="card-body">
-            <h6 class="mb-2">预警明细（含 CAP 语义与核验）</h6>
+            <h6 class="mb-2">预警明细和核实结果</h6>
             <div class="ah-table-wrap">
                 <table class="table ah-table">
                     <thead>
@@ -529,7 +529,7 @@
                             </tr>
                         {% else %}
                             <tr>
-                                <td colspan="11" class="text-muted">暂无预警记录</td>
+                                <td colspan="11" class="text-muted">按这些条件没查到历史预警记录</td>
                             </tr>
                         {% endfor %}
                     </tbody>

@@ -52,7 +52,7 @@ function render(canvases, { library = true, onCreate } = {}) {
     return { configs, emptyStates, instances };
 }
 
-test('近期风险和确认独立触发双轴图，缺项记为零', () => {
+test('近期风险和确认独立触发双轴图，缺少风险时折线断开', () => {
     const riskOnly = canvas('trend', 'risk', { series: JSON.stringify([
         { date: '12-01' }, { date: '12-02', risk_value: 4 }
     ]) });
@@ -66,8 +66,8 @@ test('近期风险和确认独立触发双轴图，缺项记为零', () => {
     const [risk, confirmed] = data.datasets;
     assert.deepEqual([...data.labels], ['12-01', '12-02']);
     assert.deepEqual([risk.type, risk.label, risk.yAxisID], ['line', '风险等级', 'y']);
-    assert.deepEqual([confirmed.type, confirmed.label, confirmed.yAxisID], ['bar', '确认', 'y1']);
-    assert.deepEqual([...risk.data], [0, 4]);
+    assert.deepEqual([confirmed.type, confirmed.label, confirmed.yAxisID], ['bar', '已提交确认', 'y1']);
+    assert.deepEqual([...risk.data], [null, 4]);
     assert.deepEqual([...confirmed.data], [0, 0]);
     assert.deepEqual([...configs.get(confirmedOnly).data.datasets[1].data], [1]);
     const { y, y1 } = options.scales;
@@ -75,7 +75,7 @@ test('近期风险和确认独立触发双轴图，缺项记为零', () => {
     assert.deepEqual([0, 1, 2, 3, 4].map(y.ticks.callback), ['', '低', '中', '高', '极']);
     assert.deepEqual([y1.min, y1.max, y1.ticks.stepSize, y1.position], [0, 1, 1, 'right']);
     assert.equal(y1.grid.drawOnChartArea, false);
-    assert.deepEqual([0, 1].map(y1.ticks.callback), ['', '已确认']);
+    assert.deepEqual([0, 1].map(y1.ticks.callback), ['', '已提交确认']);
     assert.deepEqual([options.responsive, options.plugins.legend.position], [true, 'top']);
 });
 
@@ -92,7 +92,7 @@ test('社区逐卡绘制，风险顺序固定，未确认数量最低为零', ()
     assert.equal(type, 'bar');
     assert.deepEqual([...data.labels], ['低风险', '中风险', '高风险', '极高']);
     const [confirmed, outstanding] = data.datasets;
-    assert.deepEqual([confirmed.label, outstanding.label], ['已确认', '未确认']);
+    assert.deepEqual([confirmed.label, outstanding.label], ['已提交确认', '未提交确认']);
     assert.deepEqual([...confirmed.data], [1, 0, 2, 0]);
     assert.deepEqual([...outstanding.data], [3, 0, 0, 2]);
     assert.deepEqual([...configs.get(second).data.datasets[1].data], [0, 7, 0, 0]);

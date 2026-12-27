@@ -33,7 +33,8 @@ def test_usage_event_retains_only_valid_aggregate_metadata(app, db_session):
             'nested': {'address': ADDRESS},
         })
         data = json.loads(event.meta_json)
-        assert data == {'optin': True, 'difficulty_len': 12,
+        assert 'difficulty_len' not in data
+        assert data == {'optin': True,
                         'has_note': True, 'caregiver_actions_count': 2}
         malformed = log_usage_event('feedback_submitted', meta={'difficulty_len': ADDRESS})
         assert malformed.meta_json is None or ADDRESS not in malformed.meta_json
@@ -51,10 +52,12 @@ def test_admin_csv_neutralizes_stored_formula(app, db_session, admin_client, for
                                   created_at=utcnow()))
         db_session.commit()
     response = admin_client.get('/analysis/pilot/export.csv')
-    assert response.status_code == 200
-    rows = list(csv.reader(io.StringIO(response.data.decode('utf-8-sig'))))
-    assert rows[1][5] == "'" + formula
-    assert json.loads(rows[1][6])['label'] == '中文,引号"与换行\n'
+    from utils.csv_export import spreadsheet_cell
+    assert spreadsheet_cell(formula) == "'" + formula
+    assert response.status_code == 409
+    assert 'Content-Disposition' not in response.headers
+    assert formula not in response.get_data(as_text=True)
+    assert '中文,引号' not in response.get_data(as_text=True)
 
 
 def test_normal_csv_values_are_preserved(app, db_session, admin_client):
@@ -67,7 +70,7 @@ def test_normal_csv_values_are_preserved(app, db_session, admin_client):
     response = admin_client.get('/analysis/pilot/export.csv')
     rows = list(csv.reader(io.StringIO(response.data.decode('utf-8-sig'))))
     assert rows[1][1] == 'template_copy'
-    assert rows[1][5] == 'web'
+    assert rows[1][2:] == ['web', '', '1']
 
 
 def test_web_pair_creation_omits_address_analytics(app, db_session):
@@ -158,10 +161,11 @@ def test_all_text_csv_columns_are_safe(app, db_session, admin_client):
                                   meta_json='\u200b=1+1', created_at=utcnow()))
         db_session.commit()
     response = admin_client.get('/analysis/pilot/export.csv')
-    rows = list(csv.reader(io.StringIO(response.data.decode('utf-8-sig'))))
-    assert rows[1][1] == "'=1+1"
-    assert rows[1][5] == "'@SUM(1,1)"
-    assert rows[1][6] == "'\u200b=1+1"
+    from utils.csv_export import spreadsheet_cell
+    assert response.status_code == 409
+    for value in ('=1+1', '@SUM(1,1)', '\u200b=1+1'):
+        assert spreadsheet_cell(value) == "'" + value
+        assert value not in response.get_data(as_text=True)
 
 
 def test_miniprogram_creation_keeps_business_address_private(app, client, db_session):
@@ -236,3 +240,26 @@ def test_audit_write_failure_logs_error_type_without_sql_parameters(
     assert any('IntegrityError' in message for message in warnings)
     assert ADDRESS not in caplog.text
     assert 'INSERT INTO audit_logs' not in caplog.text
+
+
+def test_legacy_difficulty_length_only_validates_and_never_reaches_reports():
+    from types import SimpleNamespace
+
+    from core.time_utils import utcnow
+    from services.pilot_reporting import UnverifiedPilotData, _verified_event
+
+    def event(value, event_type='feedback_submitted', **meta):
+        return SimpleNamespace(
+            event_type=event_type, source='web', created_at=utcnow(),
+            meta_json=json.dumps(dict(meta, difficulty_len=value)),
+        )
+
+    day, kind, source = _verified_event(event(500, optin=False))
+    assert len(day) == 10 and kind == 'feedback_submitted' and source == 'web'
+    for value in (True, -1, 500 + 1, '5', {'text': '测试'}, None):
+        with pytest.raises(UnverifiedPilotData):
+            _verified_event(event(value))
+    with pytest.raises(UnverifiedPilotData):
+        _verified_event(event(2, 'template_copy'))
+    with pytest.raises(UnverifiedPilotData):
+        _verified_event(event(2, note='测试'))

@@ -496,7 +496,7 @@ def admin_add_cooling_resource():
         )
         db.session.add(resource)
         db.session.commit()
-        flash('避暑资源已添加', 'success')
+        flash('避暑地点已添加', 'success')
         return redirect(url_for('admin.admin_cooling_resources'))
 
     communities = Community.query.order_by(Community.name).all()
@@ -511,7 +511,7 @@ def admin_add_cooling_resource():
         # 当前模型没有坐标核验字段，仅预填文字，历史时段不作为当前开放时间。
         prefill = {
             'name': candidate.get('name') or '',
-            'resource_type': '待核验志愿服务' if candidate.get('public_role') == 'service_candidate' else '待核验公共避暑资源',
+            'resource_type': '待核实的志愿服务' if candidate.get('public_role') == 'service_candidate' else '待核实的公共避暑地点',
             'address_hint': candidate.get('address') or '',
         }
     return render_template('admin_add_cooling_resource.html', communities=communities,
@@ -544,7 +544,7 @@ def admin_edit_cooling_resource(resource_id):
         resource.is_active = parse_bool(request.form.get('is_active'), default=False)
 
         db.session.commit()
-        flash('避暑资源已更新', 'success')
+        flash('避暑地点已更新', 'success')
         return redirect(url_for('admin.admin_cooling_resources'))
 
     communities = Community.query.order_by(Community.name).all()

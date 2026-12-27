@@ -206,6 +206,11 @@ def configure_app(app, logger):
         logger.warning("SECRET_KEY 未配置，已使用临时随机值；生产环境请设置 SECRET_KEY。")
 
     app.config['SECRET_KEY'] = secret_key
+    app.config['SECRET_KEY_IS_GENERATED'] = secret_key_is_generated
+    app.config['ANALYTICS_TEST_USER_IDS'] = _normalized_env_value('ANALYTICS_TEST_USER_IDS', '')
+    app.config['ANALYTICS_MIN_LOCATION_COUNT'] = max(
+        3, parse_int(os.getenv('ANALYTICS_MIN_LOCATION_COUNT', '3'), default=3)
+    )
     # 请求体限制由 Werkzeug 在读取流时执行，覆盖 JSON 和表单。
     for name, default in {
         'MAX_CONTENT_LENGTH': 1024 * 1024,

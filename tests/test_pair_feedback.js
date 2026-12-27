@@ -93,7 +93,7 @@ function setupAction({storage = contactStorage(), focus = false, reduced = false
     return {ids, calls, scrolls};
 }
 
-function setup({request = async () => accepted(), token = 'synthetic', storage = contactStorage(), copy = async () => true, scripts = true} = {}) {
+function setup({clock, request = async () => accepted(), token = 'synthetic', storage = contactStorage(), copy = async () => true, scripts = true} = {}) {
     const calls = [], copied = [], timers = new Map();
     let nextTimer = 0;
     const ids = new Map();
@@ -115,7 +115,7 @@ function setup({request = async () => accepted(), token = 'synthetic', storage =
         ids.set(statusId, button.status);
         return button;
     };
-    const copyButton = makeButton('copy-reminder', '复制行动链接说明');
+    const copyButton = makeButton('copy-reminder', '复制短码和说明');
     const feedback = makeButton('feedback-btn', '我已提醒', 'reminded');
     const acted = makeButton('feedback-btn', '已采取行动', 'acted');
     const page = ids.get('pairWorkbench');
@@ -125,18 +125,20 @@ function setup({request = async () => accepted(), token = 'synthetic', storage =
     document.getElementById = id => ids.get(id);
     document.querySelector = () => token ? {getAttribute: () => token} : null;
     document.querySelectorAll = page.querySelectorAll = selector => {
-        if (selector === '.countdown') return [];
+        if (selector === '.countdown') return clock ? [clock.counter] : [];
         const buttons = [];
         if (selector.includes('.copy-reminder')) buttons.push(copyButton);
         if (selector.includes('.feedback-btn')) buttons.push(feedback, acted);
         return buttons;
     };
     const window = {
+        setInterval(callback) { clock.tick = callback; },
         CWClipboard: {copyText(value) { copied.push(value); return copy(); }},
         setTimeout(callback, delay) { timers.set(++nextTimer, {callback, delay}); return nextTimer; },
         clearTimeout(id) { timers.delete(id); }
     };
     const context = {
+        Date: clock ? {now: () => clock.now} : Date,
         document, window, AbortController, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout, setInterval() {}, alert() {},
         localStorage: storage,
         fetch(url, options) { calls.push({url, payload: JSON.parse(options.body), headers: {...options.headers}}); return request(); }
@@ -210,8 +212,8 @@ test('无天气时复制完整原文，埋点再慢也不改变反馈或原按�
     page.fireTimer(delay => delay === 1200);
     slow.resolve({ok: false});
     await Promise.all([click, repeat]);
-    assert.equal(page.copyButton.textContent, '复制行动链接说明');
-    assert.equal(page.copyButton.status.textContent, '');
+    assert.equal(page.copyButton.textContent, '复制短码和说明');
+    assert.match(page.copyButton.status.textContent, /请到微信里单独发给这位老人/);
 });
 
 test('剪贴板不可用时展开该卡片的原文，给键盘焦点和选择区域', async () => {
@@ -223,7 +225,7 @@ test('剪贴板不可用时展开该卡片的原文，给键盘焦点和选择�
     assert.equal(page.calls.length, 0);
     assert.equal(page.copyButton.getAttribute('aria-disabled'), null);
     assert.match(page.copyButton.status.textContent, /手动复制/);
-    assert.match(template, /<textarea\b[^>]*readonly[^>]*>\{\{\s*item\.reminder_message\s*\}\}<\/textarea>/);
+    assert.match(template, /<textarea\b[^>]*readonly[^>]*>\{\{\s*item\.neutral_message\|default\(item\.reminder_message\)\s*\}\}<\/textarea>/);
 });
 
 test('损坏或不可访问的本机联系人不阻断复制和反馈，也不覆盖原存储', async () => {
@@ -428,4 +430,18 @@ test('无脚本时两个页面的保存均锁定并有提示，只在成功初�
         assert.equal(ready.ids.get(buttonId).disabled, false);
         assert.equal(ready.ids.get(statusId).textContent, '');
     }
+});
+
+
+test('倒计时使用服务端给出的时刻，到点后不顺延到第二天', () => {
+    const clock = {now: Date.UTC(2026, 11, 31, 11, 59), counter: element()};
+    clock.counter.dataset.deadlineMs = String(clock.now + 60000);
+    setup({clock});
+    assert.equal(clock.counter.textContent, '离 20:00 还有 0小时1分钟');
+    clock.now += 60000;
+    clock.tick();
+    assert.equal(clock.counter.textContent, '请刷新页面，看看最新记录。');
+    clock.now += 5 * 3600000;
+    clock.tick();
+    assert.equal(clock.counter.textContent, '请刷新页面，看看最新记录。');
 });

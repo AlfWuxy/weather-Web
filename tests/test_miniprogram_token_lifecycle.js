@@ -43,7 +43,7 @@ for (const [pageName, handler] of [['settings', 'logout'], ['bind-token', 'onCle
     await page[handler]();
     assert.equal(calls.some(([type]) => type === 'remove' || type === 'navigate'), false);
     assert.equal(calls[1][0], 'modal');
-    assert.match(calls[1][1].content, /撤销未完成/);
+    assert.match(calls[1][1].content, /还不能确认绑定码是否已撤销.*重试.*网页.*撤销绑定码/);
     assert.equal(page.data.busy, false);
   });
   test(`${pageName}: 已失效凭证允许清理本地绑定`, async () => {

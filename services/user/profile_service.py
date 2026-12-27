@@ -57,7 +57,7 @@ def _save_profile_form(*, basic, push):
             logger.info("用户更新个人信息")
             flash('个人信息更新成功', 'success')
         if disabled_without_uid:
-            flash('已关闭自动推送：需要先填写 WxPusher UID', 'warning')
+            flash('已关闭自动推送。请先填写微信提醒接收码（UID）。', 'warning')
         elif not basic:
             flash('推送设置已保存', 'success')
     return redirect(url_for('user.profile'))
@@ -77,12 +77,12 @@ def profile():
         if form_id in ('revoke_api_token', 'revoke_all_api_tokens'):
             token_id = request.form.get('token_id', type=int)
             if form_id == 'revoke_api_token' and token_id is None:
-                flash('凭证不存在', 'error')
+                flash('找不到这个绑定码。', 'error')
                 return redirect(url_for('user.profile'))
             revoke_api_tokens(current_user.id, token_id if form_id == 'revoke_api_token' else None)
             db.session.commit()
             session.pop('last_api_token_plain', None)
-            flash('绑定凭证已撤销', 'success')
+            flash('绑定码已撤销', 'success')
             return redirect(url_for('user.profile'))
 
         if form_id == 'api_token':
@@ -90,7 +90,7 @@ def profile():
             try:
                 plain = create_api_token(current_user.id, name=token_name)
                 session['last_api_token_plain'] = plain
-                flash('API Token 已生成（仅展示一次，请立即复制保存）', 'success')
+                flash('绑定码已生成，只显示这一次，请马上复制。', 'success')
             except Exception as exc:
                 logger.error("API token create failed: %s", type(exc).__name__)
                 flash('生成失败，请稍后重试。', 'error')
@@ -113,7 +113,7 @@ def profile():
                 current_user.set_password(result)
                 db.session.commit()
                 session.pop('last_api_token_plain', None)
-                flash('密码已更新，所有小程序绑定凭证已撤销', 'success')
+                flash('密码已更新，所有小程序绑定码已撤销', 'success')
             else:
                 flash('未填写新密码', 'info')
             return redirect(url_for('user.profile'))

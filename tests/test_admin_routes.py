@@ -132,7 +132,7 @@ def test_pilot_export_csv_returns_empty_export_for_admin(client, db_session):
     assert response.mimetype == 'text/csv'
     assert 'pilot_events_last_30d.csv' in response.headers['Content-Disposition']
     assert response.get_data(as_text=True).startswith(
-        '\ufeffcreated_at,event_type,user_id,pair_id,member_id,source,meta_json'
+        '\ufefflocal_date,event_type,source,pair_hash,event_count'
     )
 
 

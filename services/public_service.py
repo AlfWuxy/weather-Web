@@ -16,6 +16,7 @@ from core.extensions import db
 from core.security import hash_identifier
 from core.time_utils import utcnow, ensure_utc_aware
 from core.weather import get_weather_with_cache, normalize_location_name
+from core.weather_values import is_live_observation, weather_source_label
 from core.guest import GuestUser, guest_experience_error_response, is_guest_user
 from services.guest_experience import GuestExperienceError, delete_experience, get_experience
 from core.db_models import Community, CoolingResource, ShortCodeAttempt, User
@@ -26,7 +27,7 @@ from services.care_guidance import (
     personal_heat_levels,
 )
 from services.heat_action_service import HeatActionService
-from utils.parsers import parse_bool
+from utils.parsers import parse_bool, parse_finite_number
 from utils.validators import (
     validate_username,
     validate_password,
@@ -189,7 +190,7 @@ def render_role_entry():
     is_guest = is_authenticated and is_guest_user(current_user)
     is_real_user = is_authenticated and not is_guest
     role = getattr(current_user, 'role', None) if is_authenticated else None
-    # Pilot定位：老人不一定会用网页；主要入口是子女端（照护工作台）
+    # 按现有权限选择入口。体验、公开查询和正式工作台分别标注。
     default_caregiver_next = url_for('user.pair_management')
     caregiver_next = (
         url_for('user.caregiver_dashboard')
@@ -204,7 +205,7 @@ def render_role_entry():
         caregiver_requires_login = False
     elif is_real_user:
         caregiver_target = caregiver_next
-        caregiver_action_label = '进入照护工作台'
+        caregiver_action_label = '进入家庭照护'
         caregiver_requires_login = False
     else:
         caregiver_target = url_for('public.guest_login', next=url_for('guest_experience.page', view='overview'))
@@ -214,18 +215,18 @@ def render_role_entry():
     if is_real_user:
         if role in ('community', 'admin'):
             community_target = community_next
-            community_action_label = '进入社区看板'
+            community_action_label = '进入社区工作台'
         else:
             community_target = url_for('public.cooling_resources')
-            community_action_label = '查看避暑资源'
+            community_action_label = '查看避暑地点'
         community_requires_login = False
     elif is_guest:
         community_target = url_for('public.cooling_resources')
-        community_action_label = '查看避暑资源'
+        community_action_label = '查看避暑地点'
         community_requires_login = False
     else:
         community_target = url_for('public.login', next=community_next)
-        community_action_label = '进入社区看板'
+        community_action_label = '社区人员登录'
         community_requires_login = True
 
     return render_template(
@@ -434,8 +435,8 @@ def render_cooling_resources_page(community, resource_type, has_ac_raw, is_acces
         logger.warning("避暑资源页天气读取失败，已隐藏室外温度计: %s", type(exc).__name__)
         cooling_weather = {}
     outdoor_temp = None
-    if cooling_weather and not cooling_weather.get('is_mock'):
-        outdoor_temp = cooling_weather.get('temperature')
+    if is_live_observation(cooling_weather):
+        outdoor_temp = parse_finite_number(cooling_weather.get('temperature'))
 
     query = CoolingResource.query.filter_by(is_active=True)
     if community:
@@ -503,6 +504,7 @@ def render_cooling_resources_page(community, resource_type, has_ac_raw, is_acces
         amap_security_js_code=amap_security_js_code,
         cooling_weather=cooling_weather,
         cooling_weather_location=weather_location,
+        cooling_weather_source=weather_source_label(cooling_weather),
         outdoor_temp=outdoor_temp
     )
 

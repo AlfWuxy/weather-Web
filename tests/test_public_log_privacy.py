@@ -110,6 +110,8 @@ def test_wxoa_event_failure_still_renders_landing_page(client, db_session, monke
 
     response = client.get('/wxoa', query_string={'from': ACCOUNT, 'article': DETAIL})
     assert response.status_code == 200
-    assert f'article={DETAIL}' in response.get_data(as_text=True)
+    body = response.get_data(as_text=True)
+    assert '为什么要家人参与' in body
+    assert ACCOUNT not in body and DETAIL not in body
     event.assert_called_once_with('wxoa_land', user_id=None, source='web', meta={'from': ACCOUNT, 'article': DETAIL})
     _assert_logs(caplog, public, [('DEBUG', 'wxoa_land 埋点写入失败: ValueError')])

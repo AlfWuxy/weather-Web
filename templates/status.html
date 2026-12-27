@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+
+{% block title %}使用说明 · 宜老天气通{% endblock %}
+
+{% block content %}
+<article class="container py-3 col-lg-8">
+    <h1 class="h2">使用说明</h1>
+    <p class="lead">{% include 'partials/prototype_notice.html' %}</p>
+    <section class="mb-4">
+        <h2 class="h4">想看看今天的天气？</h2>
+        <p><a href="{{ url_for('public.public_risk') }}">看今天的天气风险</a>，也可以<a href="{{ url_for('public.role_entry') }}">选择适合你的入口</a>。天气资料可能延迟。这里的提醒不能代替医疗建议。</p>
+        <p>查到<a href="{{ url_for('public.cooling_resources') }}">避暑地点</a>后，出门前请先问问今天开不开门。</p>
+    </section>
+    <section class="mb-4">
+        <h2 class="h4">需要帮忙怎么办？</h2>
+        <p>输入家人给的短码，可以确认做过的事，也可以直接求助，不用先勾选。</p>
+        <p><strong>求助被记下，不代表家人已经收到。着急就直接打电话，别等网页回复。</strong> 填写事后记录不会发出求助。</p>
+        <a class="btn btn-primary" href="{{ url_for('public.action_check') }}">确认和求助</a>
+    </section>
+    <section>
+        <h2 class="h4">想给家人发提醒？</h2>
+        <p>复制提醒的话后，还要在微信里单独发给家人。请不要把专属链接或短码发到群里。游客体验只用示例资料，不会发送真实提醒。</p>
+        <p>想了解具体方法，可以看<a href="{{ url_for('public.about_trust_network') }}">为什么要家人参与</a>和<a href="{{ url_for('public.transparency') }}#privacy">隐私说明</a>。</p>
+    </section>
+</article>
+{% endblock %}

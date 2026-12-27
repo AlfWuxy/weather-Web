@@ -16,7 +16,7 @@ from utils.parsers import safe_json_loads
 RELAY_STAGE_ORDER = ['none', 'caregiver', 'backup', 'community', 'emergency']
 
 RELAY_STAGE_LABELS = {
-    'caregiver': '照护人',
+    'caregiver': '家属',
     'backup': '备选联系人',
     'community': '社区',
     'emergency': '紧急'
@@ -193,35 +193,41 @@ def _member_snapshot(member_ids, rows, record=None):
     return _summarize_statuses(len(member_ids), statuses, record)
 
 
+def _contact_summary(total_people, confirmed_count, help_count, escalation_count):
+    """求助和跟进可以重叠。转到备选联系人阶段也不能推断社区已经接手。"""
+    if total_people <= 0:
+        return '当天没有有效照护关系。'
+    notices = []
+    if help_count > 0:
+        notices.append(f'{help_count} 组有求助记录。')
+    if escalation_count > 0:
+        notices.append(f'{escalation_count} 组标为需要跟进。')
+    if notices:
+        return ''.join(notices) + '请先核对联系情况。'
+    pending = total_people - confirmed_count
+    if pending > 0:
+        return f'还有 {pending} 组没有提交确认。'
+    return '各组都提交了确认。'
+
+
 def _summarize_statuses(total_people, statuses, record=None):
     confirmed_count = sum(1 for s in statuses if s.confirmed_at)
     help_count = sum(1 for s in statuses if s.help_flag)
     flag_count = sum(
         1 for s in statuses if relay_stage_rank(s.relay_stage) >= relay_stage_rank(AUTO_ESCALATE_STAGE)
     )
+    contact_summary = _contact_summary(total_people, confirmed_count, help_count, flag_count)
     if record:
         risk_dist = safe_json_loads(record.risk_distribution, {})
         for label in HEAT_RISK_LABELS.values():
             risk_dist.setdefault(label, 0)
         summary = record.outreach_summary or ''
     else:
+        summary = contact_summary
         risk_dist = dict.fromkeys(HEAT_RISK_LABELS.values(), 0)
         for status in statuses:
             if status.risk_level in risk_dist:
                 risk_dist[status.risk_level] += 1
-
-        if total_people <= 0:
-            summary = '暂无可用行动数据。'
-        else:
-            pending = total_people - confirmed_count
-            if flag_count > 0:
-                summary = f'已有{flag_count}个家庭进入升级链，优先安排社区跟进。'
-            elif help_count > 0:
-                summary = f'已有{help_count}个家庭发出求助，请尽快联系。'
-            elif pending > 0:
-                summary = f'仍有{pending}个家庭未确认，建议分批提醒。'
-            else:
-                summary = '全部家庭已完成确认，继续关注高温变化。'
 
     confirm_rate = (confirmed_count / total_people) if total_people else 0
     escalation_rate = (flag_count / total_people) if total_people else 0
@@ -233,6 +239,7 @@ def _summarize_statuses(total_people, statuses, record=None):
         'escalation_rate': round(escalation_rate, 4),
         'risk_distribution': risk_dist,
         'outreach_summary': summary,
+        'contact_summary': contact_summary,
         'help_rate': round(help_rate, 4),
         'flag_count': flag_count
     }

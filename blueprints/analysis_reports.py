@@ -5,7 +5,7 @@ import json
 import logging
 from datetime import timedelta
 
-from flask import flash, redirect, render_template, request, send_file, url_for
+from flask import current_app, flash, redirect, render_template, request, send_file, url_for
 from flask_login import current_user, login_required
 
 from core.audit import log_audit
@@ -23,6 +23,7 @@ from core.db_models import (
 from core.extensions import db
 from core.guest import is_guest_user
 from core.time_utils import date_to_utc_end, date_to_utc_start, today_local, utcnow
+from services.pilot_reporting import PilotScope, UnverifiedPilotData, pilot_counts
 from utils.csv_export import spreadsheet_cell
 
 logger = logging.getLogger('blueprints.analysis')
@@ -216,54 +217,40 @@ def pilot_dashboard():
     start_7d = now - timedelta(days=7)
     start_30d = now - timedelta(days=30)
 
-    pairs_total = Pair.query.filter_by(status='active').count()
-    elders_total = Pair.query.filter(Pair.status == 'active', Pair.member_id.isnot(None)).count()
+    try:
+        scope = PilotScope()
+    except UnverifiedPilotData:
+        return '暂时无法统计，请核对测试账号设置。', 409, {'Cache-Control': 'private, no-store'}
 
-    # 活跃 caregiver：近N天有 usage_events
-    active_7d = db.session.query(db.func.count(db.func.distinct(UsageEvent.user_id))).filter(
-        UsageEvent.user_id.isnot(None),
-        UsageEvent.created_at >= start_7d
-    ).scalar() or 0
-    active_30d = db.session.query(db.func.count(db.func.distinct(UsageEvent.user_id))).filter(
-        UsageEvent.user_id.isnot(None),
-        UsageEvent.created_at >= start_30d
-    ).scalar() or 0
+    pairs_total = scope.pairs.count()
+    elders_total = scope.pairs.filter(Pair.member_id.isnot(None)).count()
 
-    # 推送投递与CTR
-    sent = AlertDelivery.query.filter(AlertDelivery.sent_at >= start_ts, AlertDelivery.status == 'sent').count()
-    failed = AlertDelivery.query.filter(AlertDelivery.sent_at >= start_ts, AlertDelivery.status == 'failed').count()
-    clicked = AlertDelivery.query.filter(AlertDelivery.sent_at >= start_ts, AlertDelivery.clicked_at.isnot(None)).count()
+    def active_accounts(start):
+        return scope.usage_since(start, now).with_entities(UsageEvent.user_id).filter(
+            UsageEvent.user_id.isnot(None)
+        ).distinct().count()
+
+    active_7d = active_accounts(start_7d)
+    active_30d = active_accounts(start_30d)
+
+    delivery_query = scope.deliveries.filter(AlertDelivery.sent_at.between(start_ts, now))
+    sent_query = delivery_query.filter(AlertDelivery.status == 'sent')
+    sent = sent_query.count()
+    failed = delivery_query.filter(AlertDelivery.status == 'failed').count()
+    clicked = sent_query.filter(AlertDelivery.clicked_at.isnot(None)).count()
     ctr = round(clicked / sent, 4) if sent else 0.0
 
-    template_copy = UsageEvent.query.filter(
-        UsageEvent.created_at >= start_ts,
-        UsageEvent.event_type == 'template_copy'
-    ).count()
-    template_pairs = db.session.query(db.func.count(db.func.distinct(UsageEvent.pair_id))).filter(
-        UsageEvent.created_at >= start_ts,
-        UsageEvent.event_type == 'template_copy',
+    usage = scope.usage_since(start_ts, now)
+    copies = usage.filter(UsageEvent.event_type == 'template_copy')
+    template_copy = copies.count()
+    template_pairs = copies.with_entities(UsageEvent.pair_id).filter(
         UsageEvent.pair_id.isnot(None)
-    ).scalar() or 0
+    ).distinct().count()
+    feedback_count = usage.filter(UsageEvent.event_type == 'feedback_submitted').count()
+    wxoa_land = usage.filter(UsageEvent.event_type == 'wxoa_land').count()
 
-    feedback_count = UsageEvent.query.filter(
-        UsageEvent.created_at >= start_ts,
-        UsageEvent.event_type == 'feedback_submitted'
-    ).count()
-
-    wxoa_land = UsageEvent.query.filter(
-        UsageEvent.created_at >= start_ts,
-        UsageEvent.event_type == 'wxoa_land'
-    ).count()
-
-    location_expr = db.func.coalesce(Pair.location_query, Pair.community_code).label('location')
-    cnt_expr = db.func.count(Pair.id).label('cnt')
-    location_rows = db.session.query(
-        location_expr,
-        cnt_expr
-    ).filter(
-        Pair.status == 'active'
-    ).group_by(location_expr).order_by(cnt_expr.desc()).limit(20).all()
-    location_coverage = [{'location': r[0] or '', 'count': int(r[1] or 0)} for r in location_rows]
+    location_min_count = max(3, int(current_app.config.get('ANALYTICS_MIN_LOCATION_COUNT', 3) or 3))
+    location_coverage = scope.location_coverage(location_min_count)
 
     return render_template(
         'analysis_pilot.html',
@@ -281,41 +268,37 @@ def pilot_dashboard():
         feedback_count=feedback_count,
         wxoa_land=wxoa_land,
         location_coverage=location_coverage,
+        location_min_count=location_min_count,
     )
 
 
 @admin_page_required
 def pilot_export_csv():
-    """导出试点埋点（CSV）"""
+    """按本地日期、事件、来源和脱敏关系编号汇总，禁止导出原始标识与元数据。"""
     days = request.args.get('days', default=30, type=int)
     days = max(1, min(days, 365))
-    start_ts = utcnow() - timedelta(days=days)
-
-    events = UsageEvent.query.filter(
-        UsageEvent.created_at >= start_ts
-    ).order_by(UsageEvent.created_at.desc()).all()
+    now = utcnow()
+    try:
+        rows = pilot_counts(PilotScope(), now - timedelta(days=days), now)
+    except UnverifiedPilotData:
+        return '没有生成文件。请管理员核实记录和导出设置后重试。', 409, {'Cache-Control': 'private, no-store'}
 
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow(['created_at', 'event_type', 'user_id', 'pair_id', 'member_id', 'source', 'meta_json'])
-    for e in events:
-        writer.writerow([spreadsheet_cell(value) for value in [
-            e.created_at.isoformat() if e.created_at else '',
-            e.event_type or '',
-            e.user_id or '',
-            e.pair_id or '',
-            e.member_id or '',
-            e.source or '',
-            e.meta_json or '',
-        ]])
+    writer.writerow(['local_date', 'event_type', 'source', 'pair_hash', 'event_count'])
+    for row in rows:
+        writer.writerow([spreadsheet_cell(value) for value in row])
 
-    data = out.getvalue().encode('utf-8-sig')  # Excel-friendly
-    return send_file(
-        io.BytesIO(data),
+    response = send_file(
+        io.BytesIO(out.getvalue().encode('utf-8-sig')),
         mimetype='text/csv',
         as_attachment=True,
         download_name=f'pilot_events_last_{days}d.csv',
+        conditional=False,
+        etag=False,
     )
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @admin_page_required

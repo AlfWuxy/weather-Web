@@ -43,7 +43,9 @@ document.addEventListener('DOMContentLoaded', () => {
     function renderRecentTrend(canvas) {
         const series = readJson(canvas.dataset.series);
         if (!Array.isArray(series) || !series.every(isRecord)) return;
-        if (!series.some(day => day.risk_value > 0 || day.confirmed > 0)) return;
+        // 风险缺测时折线断开，不把缺失画成低于最低等级的零。
+        const riskValues = series.map(day => [1, 2, 3, 4].includes(day.risk_value) ? day.risk_value : null);
+        if (!riskValues.some(value => value !== null) && !series.some(day => day.confirmed > 0)) return;
 
         draw(canvas, {
             data: {
@@ -52,17 +54,17 @@ document.addEventListener('DOMContentLoaded', () => {
                     {
                         type: 'line',
                         label: '风险等级',
-                        data: series.map(day => day.risk_value || 0),
-                        borderColor: '#dc2626',
-                        backgroundColor: 'rgba(220, 38, 38, 0.15)',
+                        data: riskValues,
+                        borderColor: '#225E82',
+                        backgroundColor: 'rgba(34, 94, 130, 0.15)',
                         tension: 0.3,
                         yAxisID: 'y'
                     },
                     {
                         type: 'bar',
-                        label: '确认',
+                        label: '已提交确认',
                         data: series.map(day => day.confirmed || 0),
-                        backgroundColor: 'rgba(14, 159, 110, 0.6)',
+                        backgroundColor: '#A74407',
                         yAxisID: 'y1'
                     }
                 ]
@@ -83,7 +85,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         grid: { drawOnChartArea: false },
                         ticks: {
                             stepSize: 1,
-                            callback: value => value === 1 ? '已确认' : ''
+                            callback: value => value === 1 ? '已提交确认' : ''
                         }
                     }
                 }
@@ -106,12 +108,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 labels,
                 datasets: [
                     {
-                        label: '已确认',
+                        label: '已提交确认',
                         data: confirmedValues,
-                        backgroundColor: 'rgba(14, 159, 110, 0.7)'
+                        backgroundColor: 'rgba(167, 68, 7, 0.88)'
                     },
                     {
-                        label: '未确认',
+                        label: '未提交确认',
                         data: totals.map((total, index) => Math.max(total - confirmedValues[index], 0)),
                         backgroundColor: 'rgba(107, 114, 128, 0.4)'
                     }

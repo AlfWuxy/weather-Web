@@ -1,32 +1,76 @@
 page {
-  background: #f5f7fb;
-  color: #111827;
-  font-size: 14px;
+  background: #fbf7ee;
+  color: #2a2620;
+  font-size: 16px;
+  line-height: 1.55;
 }
 
 .card {
   background: #ffffff;
+  overflow-wrap: anywhere;
+  word-break: break-all;
   border-radius: 12px;
   padding: 14px;
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.06);
+  box-shadow: 0 10px 24px rgba(87, 54, 31, 0.07);
 }
 
 .muted {
-  color: #6b7280;
+  color: #57504a;
 }
 
 .btn-primary {
-  background: #16a34a;
-  color: #ffffff;
+  background: #f68b33;
+  color: #2a1a0f;
+  font-weight: 700;
   border-radius: 10px;
   padding: 10px 14px;
 }
 
 .btn-outline {
-  background: transparent;
-  color: #111827;
-  border: 1px solid #d1d5db;
+  background: #fef8ee;
+  color: #a74407;
+  border: 1px solid #a74407;
   border-radius: 10px;
   padding: 10px 14px;
 }
 
+button.btn-primary,
+button.btn-outline {
+  min-height: 44px;
+  min-width: 0;
+  margin: 0;
+  line-height: 1.5;
+  font-size: 16px;
+  white-space: normal;
+}
+
+button.btn-outline[size="mini"] {
+  padding: 9px 12px;
+}
+
+button.btn-primary::after,
+button.btn-outline::after {
+  border: 0;
+}
+
+button.btn-primary[disabled],
+button.btn-outline[disabled] {
+  color: #57504a;
+  background: #eee9e2;
+  border-color: #cfbeac;
+}
+
+input {
+  min-height: 24px;
+}
+
+@media screen and (max-width: 360px) {
+  .actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .actions button {
+    width: 100%;
+  }
+}

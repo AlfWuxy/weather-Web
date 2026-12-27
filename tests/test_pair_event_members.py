@@ -66,7 +66,9 @@ def test_pair_event_links_only_members_owned_by_pair_caregiver(client, db_sessio
         assert json.loads(DailyStatus.query.filter_by(pair_id=pair.id).one().caregiver_actions) == ['remind']
         source = 'web'
     else:
-        response = client.post(f'/action/{route}', data={**form, 'debrief_optin': '0'})
+        if route == 'debrief':
+            form.update(debrief_optin='0', question_1='部分完成')
+        response = client.post(f'/action/{route}', data=form)
         assert response.status_code == 200
         status = DailyStatus.query.filter_by(pair_id=pair.id).one()
         if route == 'confirm':

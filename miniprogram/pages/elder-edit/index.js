@@ -96,7 +96,7 @@ Page(boundPage({
     if (!request || !this.data.ready || this.data.busy) return;
     const { mode, pairId, name, relation, age, gender, locationQuery, chronicText } = this.data;
     if (!locationQuery || (mode === 'create' && !name)) {
-      wx.showToast({ title: !locationQuery ? '请填写所在地' : '请填写称呼/姓名', icon: 'none' });
+      wx.showToast({ title: !locationQuery ? '请先填好天气按哪里看' : '请填写称呼', icon: 'none' });
       return;
     }
     const creating = mode === 'create';
@@ -105,7 +105,7 @@ Page(boundPage({
     const saving = request.run({
       method: creating ? 'POST' : 'PATCH', path: creating ? '/mp/api/v1/elders' : `/mp/api/v1/elders/${pairId}`, data,
     }, () => {
-      wx.showToast({ title: creating ? '已创建' : '已保存', icon: 'success' });
+      wx.showToast({ title: creating ? '已添加' : '已保存', icon: 'success' });
       this.back();
     });
     if (creating) this._createResult = request.pendingWrite();

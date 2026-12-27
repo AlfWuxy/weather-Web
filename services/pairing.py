@@ -12,6 +12,7 @@ from core.extensions import db
 from core.resource_budget import ResourceLimitError, setting
 from core.security import hash_identifier, hash_pair_token, hash_short_code
 from core.time_utils import ensure_utc_aware, utcnow
+from services.reminder_links import public_link
 from utils.validators import sanitize_input
 
 
@@ -165,7 +166,8 @@ def _create_pair_action_token(pair, flush=False):
 
 
 def _action_link_url(short_code, token, external):
-    return url_for('public.elder_token_entry', token=token, short_code=short_code, _external=external)
+    path = url_for('public.elder_token_entry', token=token, short_code=short_code, _external=False)
+    return (public_link(path) or path) if external else path
 
 
 def build_pair_action_link(pair, external=True):

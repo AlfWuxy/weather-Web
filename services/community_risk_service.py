@@ -807,7 +807,7 @@ class CommunityRiskService:
             suggestions.append({
                 'category': '防暑措施',
                 'priority': 'high',
-                'advice': '高温天气，建议在高风险社区开放避暑点、发放防暑物资',
+                'advice': '高温天气，建议在高风险社区开放避暑地点、发放防暑物资',
                 'target_communities': [c['community'] for c in high_risk_communities]
             })
         elif temp < 5:

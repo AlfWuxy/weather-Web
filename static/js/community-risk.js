@@ -676,7 +676,7 @@
             if (!response.ok || data?.success !== true) {
                 if (lastAccess?.denied) return;
                 if (data?.error === 'weather_unavailable') {
-                    showUnavailableRisk('天气更新中', '天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。',
+                    showUnavailableRisk('天气更新中', '天气正在更新，社区风险暂不显示。你仍可查看避暑地点和居民反馈。',
                         '社区排序将在天气更新后显示。');
                     return;
                 }

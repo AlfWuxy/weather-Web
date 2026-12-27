@@ -112,7 +112,7 @@ def test_pages_render_existing_forecast_metrics(authenticated_client, forecasts)
         if path == '/forecast-7day':
             expected_visit['页面限幅'] = '是，上限 40.0'
             assert [row['页面限幅'] for row in visits[:3]] == ['是，上限 40.0', '否', '--']
-            assert '就诊负担升高 61.6%' in html
+            assert '门诊高负荷估算概率 61.6%' in html
         else:
             assert '高负荷 62.0%' in html
         assert visits[0] == expected_visit

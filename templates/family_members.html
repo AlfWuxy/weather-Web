@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "partials/metric_info.html" import metric_info with context %}
 
-{% block title %}照护工作台 · 宜老天气通{% endblock %}
+{% block title %}家人档案 · 宜老天气通{% endblock %}
 {% block body_class %}family-members-page{% endblock %}
 
 {% block content %}
@@ -9,9 +9,9 @@
 
     <div class="section-heading d-flex justify-content-between align-items-start flex-wrap gap-3 yl-fade-up">
         <div>
-            <span class="section-kicker"><i class="bi bi-people"></i> 照护工作台</span>
+            <span class="section-kicker"><i class="bi bi-people"></i> 家人档案</span>
             <h2>你正在关注的家人</h2>
-            <p>管理老人档案、慢病信息与天气阈值，风险变化时第一时间收到提醒。</p>
+            <p>在这里查看和编辑家人资料，也可以设置什么样的天气需要提醒。</p>
         </div>
         <a href="{{ url_for('health.family_member_new') }}" class="btn btn-primary">
             <i class="bi bi-plus-lg me-1"></i>添加家人
@@ -36,9 +36,9 @@
         </div>
         <div class="col-6 col-md-3">
             <div class="yl-stat-card">
-                <div class="k">今日触发</div>
-                <div class="v" style="color:var(--yl-success);">{{ alert_trigger_count or 0 }}</div>
-                <div class="sub">天气阈值提醒</div>
+                <div class="k">今天达到提醒条件的人数</div>
+                <div class="v">{{ alert_trigger_count if weather_available else '—' }}</div>
+                <div class="sub">{{ '按已开启的天气提醒统计' if weather_available else '暂无法判断' }}</div>
             </div>
         </div>
         <div class="col-6 col-md-3">
@@ -54,12 +54,12 @@
     <div class="yl-section mb-4 yl-fade-up yl-fade-up-d1">
         <form method="GET" class="row g-2 align-items-end">
             <div class="col-md-4">
-                <label class="form-label">搜索姓名</label>
-                <input type="text" class="form-control" name="q" value="{{ search_query or '' }}" placeholder="家人名字…">
+                <label class="form-label" for="memberSearch">搜索姓名</label>
+                <input type="text" class="form-control" id="memberSearch" name="q" value="{{ search_query or '' }}" placeholder="家人名字…">
             </div>
             <div class="col-md-3">
-                <label class="form-label">风险等级</label>
-                <select name="risk_level" class="form-select">
+                <label class="form-label" for="memberRisk">风险等级</label>
+                <select id="memberRisk" name="risk_level" class="form-select">
                     <option value="">全部</option>
                     <option value="high" {% if risk_filter == 'high' %}selected{% endif %}>高风险</option>
                     <option value="medium" {% if risk_filter == 'medium' %}selected{% endif %}>中等</option>
@@ -74,7 +74,7 @@
 
     {% if not weather_available %}
     <div class="alert alert-warning yl-fade-up yl-fade-up-d1" role="status">
-        <i class="bi bi-cloud-slash me-1"></i>天气正在更新，家庭成员的阈值提醒稍后恢复。你仍可查看档案并做好日常防护。
+        <i class="bi bi-cloud-slash me-1"></i>天气正在更新，暂时不能判断是否需要提醒。你仍可查看家人档案。
     </div>
     {% endif %}
 
@@ -83,7 +83,7 @@
         <div class="row g-3 yl-fade-up yl-fade-up-d2">
             {% for m in family_members %}
             <div class="col-md-6 col-xl-4">
-                <div class="card member-card risk-{{ m.risk.level or 'low' }} h-100">
+                <div class="card member-card risk-{{ m.risk.level or 'unknown' }} h-100">
                     <div class="card-body">
                         <div class="d-flex align-items-center gap-3 mb-3">
                             <div class="member-avatar">{{ m.name[:1] }}</div>
@@ -93,12 +93,12 @@
                                     {{ m.age }}岁 · {{ m.gender or '—' }} · 与我的关系:{{ m.relation or '—' }}
                                 </div>
                             </div>
-                            <span class="risk-badge risk-{{ m.risk.level or 'low' }} badge">{{ m.risk.label or '低风险' }}</span>
+                            <span class="risk-badge risk-{{ m.risk.level or 'unknown' }} badge">{{ m.risk.label or '待核实' }}</span>
                             {{ metric_info('member_risk_score', {'成员': m.name, '本次得分': m.risk.score if m.risk else '--', '原因': m.risk.reasons|join('、') if m.risk and m.risk.reasons else '暂无加分原因'}) }}
                         </div>
 
                         <div class="d-flex flex-wrap gap-2 mb-3" style="font-size:.85rem;">
-                            <span class="badge bg-light"><i class="bi bi-geo-alt me-1"></i>{{ m.location or '当前监测地' }}</span>
+                            <span class="badge bg-light"><i class="bi bi-geo-alt me-1"></i>{{ m.location or '当前地点' }}</span>
                             {% if m.chronic_diseases %}
                                 {% for c in m.chronic_diseases %}
                                     <span class="badge bg-info-subtle">{{ c }}</span>
@@ -135,7 +135,7 @@
         <div class="yl-section text-center yl-fade-up yl-fade-up-d2" style="padding:60px 30px;">
             <div style="font-size:3rem; color:var(--yl-orange-400);"><i class="bi bi-people"></i></div>
             <h4 class="mt-3">还没有添加家人</h4>
-            <p class="text-muted">添加要关注的老人,我们会在风险变化时提醒你。</p>
+            <p class="text-muted">先添加家人。你可以随时回来查看和编辑档案。</p>
             <a href="{{ url_for('health.family_member_new') }}" class="btn btn-primary mt-2">
                 <i class="bi bi-plus-lg me-1"></i>添加第一位家人
             </a>

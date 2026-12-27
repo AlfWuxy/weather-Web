@@ -12,17 +12,17 @@
     {% set workspace_label = '进入社区工作台' %}
 {% elif current_user.role in ['caregiver', 'admin'] %}
     {% set workspace_url = url_for('user.caregiver_dashboard') %}
-    {% set workspace_label = '进入照护工作台' %}
+    {% set workspace_label = '进入家庭照护' %}
 {% else %}
     {% set workspace_url = url_for('user.pair_management') %}
-    {% set workspace_label = '进入照护工作台' %}
+    {% set workspace_label = '进入家庭照护' %}
 {% endif %}
 {% if current_user.is_authenticated and current_user.role in ['community', 'admin'] %}
     {% set community_url = url_for('user.community_dashboard') %}
     {% set community_cta = '进入社区工作台' %}
 {% elif current_user.is_authenticated %}
     {% set community_url = url_for('public.cooling_resources') %}
-    {% set community_cta = '查看避暑资源' %}
+    {% set community_cta = '查看避暑地点' %}
 {% else %}
     {% set community_url = url_for('public.login', next=url_for('user.community_dashboard')) %}
     {% set community_cta = '社区人员登录' %}
@@ -42,13 +42,12 @@
         <div class="yl-lifestyle-copy">
             <h1 data-words>把天气预警变成今天能做的事。</h1>
             <p class="hero-lead">
-                高温、寒潮、气压变化对老人不是抽象天气。宜老天气通把风险翻译成清楚行动，
-                让家属、老人和社区都知道下一步。
+                看看今天的天气风险，给家里老人发个提醒。老人也可以自己看大字版，需要帮忙时联系家人。
             </p>
 
             {% if not current_user.is_authenticated %}
                 <div class="hero-actions">
-                    <a href="{{ url_for('public.guest_login') }}" class="btn btn-primary btn-lg">先体验今天怎么用</a>
+                    <a href="{{ url_for('public.public_risk') }}" class="btn btn-primary btn-lg">看今天的天气风险</a>
                     <a href="{{ workspace_url }}" class="btn btn-outline-secondary btn-lg">体验家庭照护</a>
                 </div>
             {% else %}
@@ -58,17 +57,22 @@
                 </div>
             {% endif %}
 
-            <div class="yl-home-proof">
-                <div><strong>少操作</strong><span>老人不用学复杂 App</span></div>
-                <div><strong>看得懂</strong><span>家属收到可转述的话</span></div>
-                <div><strong>有依据</strong><span>天气、风险、行动分开呈现</span></div>
-            </div>
+            <nav class="yl-home-proof" aria-label="常用入口">
+                <a href="{{ url_for('public.guest_login', next=url_for('user.elder_dashboard')) if not current_user.is_authenticated else url_for('user.elder_dashboard') }}"><strong>大字版</strong><span>看天气</span></a>
+                <a href="{{ url_for('public.role_entry') }}#care-entry"><strong>给家人</strong><span>复制提醒的话</span></a>
+                <a href="{{ url_for('public.cooling_resources') }}"><strong>出门前</strong><span>查避暑地点</span></a>
+            </nav>
         </div>
 
         <figure class="yl-lifestyle-media yl-parallax-media">
             <img src="{{ url_for('static', filename='illustrations/lifestyle/home-hero-elder-window.jpg') }}" alt="老人坐在窗边，桌上有水杯和手机" width="1536" height="1024" loading="eager" decoding="async" fetchpriority="high">
         </figure>
     </section>
+
+    <p class="yl-home-boundary text-muted small mb-4">
+        {% include 'partials/prototype_notice.html' %}
+        <a href="{{ url_for('public.status') }}">查看使用说明</a>
+    </p>
 
     {# ============== 行动叙事 ============== #}
     <section class="yl-home-section-head yl-fade-up yl-fade-up-d1">
@@ -78,10 +82,10 @@
 
     <section class="yl-home-story">
         {% for item in [
-            ('01', '识别风险', '结合官方预警和实时天气，判断今天是否需要加强防护。', 'weather-action-water-phone.jpg'),
-            ('02', '发出提醒', '生成可以直接转发的话，清楚告诉家人现在该做什么。', 'family-care-video-call.jpg'),
+            ('01', '识别风险', '看看今天的天气风险。出门前，再核对当地的官方预警。', 'weather-action-water-phone.jpg'),
+            ('02', '发出提醒', '复制提醒的话，再用微信单独发给家人。', 'family-care-video-call.jpg'),
             ('03', '记录行动', '记录是否已提醒、是否已做到，方便家人继续跟进。', 'weather-action-water-phone.jpg'),
-            ('04', '找到避暑点', '家里降温条件不足时，查看附近避暑点和社区支持。', 'community-cooling-room.jpg')
+            ('04', '找避暑地点', '家里太热、降不了温时，按所在地查已登记的避暑地点。', 'community-cooling-room.jpg')
         ] %}
         <article class="yl-story-row yl-fade-up {% if loop.index is odd %}is-reversed{% endif %}" data-step="{{ item[0] }}">
             <div class="yl-story-copy">
@@ -99,25 +103,27 @@
     {# ============== 角色入口 ============== #}
     <section class="yl-home-section-head yl-fade-up">
         <h2>选择适合你的入口。</h2>
+        <p class="yl-purpose">想帮家人看天气，选“家属 / 子女”。想把字看得更清楚，选“大字版”。</p>
+        <a class="btn btn-outline-primary" href="{{ url_for('public.elder_entry') }}">家人给了短码？输入短码</a>
     </section>
 
     <div class="yl-role-strip">
         <a href="{{ family_role_url }}" class="yl-role-card variant-family" data-role-card="family">
             <div class="yl-role-icon"><i class="bi bi-people"></i></div>
             <h3>家属 / 子女</h3>
-            <p>管理家人所在地、查看今日风险、复制提醒话术。</p>
-            <span class="role-cta">进入照护路径 <i class="bi bi-arrow-right"></i></span>
+            <p>设好家人所在地，看今天的风险，复制提醒的话。</p>
+            <span class="role-cta">{{ '体验家庭照护' if not current_user.is_authenticated or current_user.role == 'guest' else '进入家庭照护' }} <i class="bi bi-arrow-right"></i></span>
         </a>
         <a href="{{ url_for('public.guest_login', next=url_for('user.elder_dashboard')) if not current_user.is_authenticated else url_for('user.elder_dashboard') }}" class="yl-role-card variant-elder">
             <div class="yl-role-icon"><i class="bi bi-eyeglasses"></i></div>
-            <h3>老人自用</h3>
-            <p>大字号、高对比，只看今天风险和该做的事。</p>
-            <span class="role-cta">打开极简模式 <i class="bi bi-arrow-right"></i></span>
+            <h3>老人自用 · 大字版</h3>
+            <p>用大字看今天的天气风险和可以做的事。</p>
+            <span class="role-cta">打开大字版 <i class="bi bi-arrow-right"></i></span>
         </a>
         <a href="{{ community_url }}" class="yl-role-card variant-doctor" data-role-card="community">
             <div class="yl-role-icon"><i class="bi bi-building"></i></div>
             <h3>社区人员</h3>
-            <p>查看社区风险，安排提醒、走访和避暑资源。</p>
+            <p>查看社区风险，安排提醒、走访和避暑地点。</p>
             <span class="role-cta">{{ community_cta }} <i class="bi bi-arrow-right"></i></span>
         </a>
     </div>

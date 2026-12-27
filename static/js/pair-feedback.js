@@ -46,25 +46,27 @@
             button.removeAttribute('aria-disabled');
             return;
         }
-        let copied = false;
+        let result = 'failed';
         try {
-            copied = await window.CWClipboard?.copyText(source.value);
+            result = window.CWClipboard?.copySource
+                ? await window.CWClipboard.copySource(source)
+                : await window.CWClipboard?.copyText(source.value) ? 'copied' : 'failed';
         } catch {
             // 剪贴板不可用时，保留可交给用户手动复制的同一份原文。
         }
-        if (!copied) {
+        if (result !== 'copied') {
             details.open = true;
-            status.textContent = '请手动复制下方选中的原文';
+            status.textContent = result === 'expired' ? '复制时天气已过期。别发送刚才的内容，请重新复制。'
+                : '没复制成功。请手动复制下方选中的原文。';
             button.removeAttribute('aria-disabled');
             source.focus();
             source.select();
             return;
         }
 
-        status.textContent = '已复制';
+        status.textContent = '已复制。请到微信里单独发给这位老人，别发到群里。';
         button.classList.add('btn-success');
         window.setTimeout(() => {
-            status.textContent = '';
             button.classList.remove('btn-success');
             button.removeAttribute('aria-disabled');
         }, 1200);
@@ -96,15 +98,18 @@
         });
     });
 
+    // 使用服务端给出的当日截止时刻，不按浏览器时区推到明天。
     const countdowns = page.querySelectorAll('.countdown');
     function updateCountdowns() {
-        const now = new Date();
+        const now = Date.now();
         countdowns.forEach(counter => {
-            const deadline = new Date(now);
-            deadline.setHours(Number(counter.dataset.deadlineHour || 20), 0, 0, 0);
-            if (deadline < now) deadline.setDate(deadline.getDate() + 1);
-            const minutes = Math.floor((deadline - now) / 60000);
-            counter.textContent = `${Math.floor(minutes / 60)}小时${minutes % 60}分钟`;
+            const remaining = Number(counter.dataset.deadlineMs) - now;
+            if (!Number.isFinite(remaining) || remaining <= 0) {
+                counter.textContent = '请刷新页面，看看最新记录。';
+                return;
+            }
+            const minutes = Math.ceil(remaining / 60000);
+            counter.textContent = `离 20:00 还有 ${Math.floor(minutes / 60)}小时${minutes % 60}分钟`;
         });
     }
     if (countdowns.length) {

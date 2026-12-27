@@ -162,6 +162,13 @@ def ensure_utc_aware(dt):
     return dt.replace(tzinfo=timezone.utc)
 
 
+def utc_to_local_datetime(dt):
+    """将数据库中的 UTC 时间转为应用时区的本地显示时间。"""
+    if dt is None:
+        return None
+    return ensure_utc_aware(dt).astimezone(_resolve_timezone()).replace(tzinfo=None)
+
+
 def utc_to_local_date(dt):
     """将 UTC 时间戳转换为本地日期（date）
 

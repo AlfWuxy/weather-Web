@@ -223,6 +223,13 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False, *,
                 continue
 
             _, risk_level = assess_heat_weather(code, weather_data, target_date=target_date)
+            if not risk_level:
+                skipped_communities[code] = {
+                    'reason': 'risk_unavailable',
+                    'weather_source': validation['weather_source'],
+                    'missing_fields': [],
+                }
+                continue
             write_daily_observation(code, target_date, weather_data)
             prepared[code] = DailyRiskPlan(
                 communities[code], day=target_date, community=code, risk_level=risk_level, overwrite=overwrite,

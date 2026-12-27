@@ -49,7 +49,7 @@
         </div>
         <div id="hrwPoiCounts" class="hrw-poi-counts" aria-live="polite"></div>
         <p id="hrwPoiInventoryHint" class="hrw-panel-note"></p>
-        <p class="hrw-panel-note">以下为已收录点位数量，行政村完整覆盖率仍未知。避暑候选未核验开放，出发前需联系确认。</p>
+        <p class="hrw-panel-note">以下为已收录点位数量，行政村完整覆盖率仍未知。候选避暑地点是否开放还需核实，请先联系场所再出发。</p>
         <details class="hrw-poi-browser">
             <summary id="hrwPoiListTitle">浏览当前范围点位</summary>
             <div id="hrwPoiList" class="hrw-poi-list"></div>
@@ -126,8 +126,8 @@
                         <label><input type="checkbox" data-overlay="townships" checked> 乡镇边界</label>
                         <label><input type="checkbox" data-overlay="villages" checked> 村点</label>
                         <label><input type="checkbox" data-overlay="medical" checked> 已收录医疗机构</label>
-                        <label><input type="checkbox" data-overlay="candidates" checked> 避暑候选（开放待核实）</label>
-                        <label><input type="checkbox" data-overlay="cooling" checked> 已发布避暑资源</label>
+                        <label><input type="checkbox" data-overlay="candidates" checked> 候选避暑地点（开放待核实）</label>
+                        <label><input type="checkbox" data-overlay="cooling" checked> 已发布的避暑地点</label>
                         <label><input type="checkbox" data-overlay="references"> 模型可达性参考点 {{ metric_info('gis_facility_access') }}</label>
                     </div>
                 </div>
@@ -173,7 +173,7 @@
             <summary>比较 24 乡镇点位收录数量</summary>
             <p id="hrwPoiCoverageNote" class="hrw-panel-note">0 表示尚未收录，不代表当地没有村落或机构；完整覆盖率未知。</p>
             <div class="hrw-table-wrap"><table class="hrw-table">
-                <thead><tr><th scope="col">乡镇（点击筛选）</th><th scope="col">聚落点</th><th scope="col">医疗机构</th><th scope="col">避暑候选</th><th scope="col">已发布避暑资源</th><th scope="col">医疗待定位</th><th scope="col">避暑待定位</th><th scope="col">列名待复核</th><th scope="col">行政村完整覆盖率</th></tr></thead>
+                <thead><tr><th scope="col">乡镇（点击筛选）</th><th scope="col">聚落点</th><th scope="col">医疗机构</th><th scope="col">候选避暑地点</th><th scope="col">已发布的避暑地点</th><th scope="col">医疗待定位</th><th scope="col">避暑待定位</th><th scope="col">列名待复核</th><th scope="col">行政村完整覆盖率</th></tr></thead>
                 <tbody id="hrwPoiCoverageBody"></tbody>
             </table></div>
         </details>

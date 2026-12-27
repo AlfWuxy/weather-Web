@@ -42,11 +42,11 @@ def test_usable_zero_still_triggers_large_temperature_range():
 
 
 @pytest.mark.parametrize('maximum, minimum, kind, label, push, humidity, listed', [
-    ('35', '5', 'heat', '高温（35°C）', '最高气温预计 ≥ 35°C（当前估计 35.0°C）', 54, True),
-    (35.75, 20, 'heat', '高温（36°C）', '最高气温预计 ≥ 35°C（当前估计 35.8°C）', 54, True),
-    (34.99, 5.01, None, '暂无预警', None, 54, True),
-    (20, 5, 'cold', '寒潮（5°C）', '最低气温预计 ≤ 5°C（当前估计 5.0°C）', 54, True),
-    ('8', '0', 'cold', '寒潮（0°C）', '最低气温预计 ≤ 5°C（当前估计 0.0°C）', 54, True),
+    ('35', '5', 'heat', '站内高温提醒（35°C）', '最高气温预计 ≥ 35°C（当前估计 35.0°C）', 54, True),
+    (35.75, 20, 'heat', '站内高温提醒（36°C）', '最高气温预计 ≥ 35°C（当前估计 35.8°C）', 54, True),
+    (34.99, 5.01, None, '未触发站内高低温提醒', None, 54, True),
+    (20, 5, 'cold', '站内低温提醒（5°C）', '最低气温预计 ≤ 5°C（当前估计 5.0°C）', 54, True),
+    ('8', '0', 'cold', '站内低温提醒（0°C）', '最低气温预计 ≤ 5°C（当前估计 0.0°C）', 54, True),
     (35, None, 'heat', '天气待更新', '最高气温预计 ≥ 35°C（当前估计 35.0°C）', 54, False),
     (None, 0, 'cold', '天气待更新', '最低气温预计 ≤ 5°C（当前估计 0.0°C）', 54, False),
     (35, False, None, '天气待更新', None, 54, False),

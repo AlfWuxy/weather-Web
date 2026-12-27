@@ -26,7 +26,7 @@
         bivariate: '高温 × 高龄',
         facility_km: '距可达性参考点（直线）'
     };
-    const POI_KINDS = {villages: '聚落点', medical: '医疗机构', candidates: '避暑候选', cooling: '已发布避暑资源'};
+    const POI_KINDS = {villages: '聚落点', medical: '医疗机构', candidates: '候选避暑地点', cooling: '已发布的避暑地点'};
     const WATER_FILL = '#a9cfe3';
     const NODATA_FILL = '#c9cdc6';
     const UNKNOWN_RISK = '风险暂不可判定';
@@ -897,8 +897,8 @@
             nodes.push(row);
         }
         if (state.overlays.medical) nodes.push(legendRow('#46734b', '已收录医疗机构（开放待核实）'));
-        if (state.overlays.candidates) nodes.push(legendRow('#cce5e7', '避暑候选（未核验开放）'));
-        if (state.overlays.cooling) nodes.push(legendRow('#2466b0', '已发布避暑资源'));
+        if (state.overlays.candidates) nodes.push(legendRow('#cce5e7', '候选避暑地点（开放待核实）'));
+        if (state.overlays.cooling) nodes.push(legendRow('#2466b0', '已发布的避暑地点'));
         if (state.overlays.references) nodes.push(el('p', 'hrw-legend-note', '◇ 可达性参考点，非医疗机构位置'));
         ui.legend.replaceChildren(...nodes);
     }
@@ -1108,7 +1108,7 @@
     function renderPoiDetails() {
         const entry = state.poiById.get(state.selectedPoiId);
         if (!entry) {
-            ui.poiDetails.replaceChildren(el('h2', null, '点位详情'), el('p', 'hrw-empty', '点击地图点位，或搜索村、医疗机构和避暑候选，查看来源与待核验信息。'));
+            ui.poiDetails.replaceChildren(el('h2', null, '点位详情'), el('p', 'hrw-empty', '点击地图点位，或搜索村、医疗机构和候选避暑地点，查看来源与待核验信息。'));
             return;
         }
         const p = entry.point;
@@ -1140,7 +1140,7 @@
             if (locationVerified) fact(details, '开放时间', p.open_hours || '未提供');
             fact(details, '开放情况', p.open_hours ? `来源记录时段：${p.open_hours}；当前开放情况待核实` : '开放情况待核实');
             if (p.coordinate_verification_expired) fact(details, '坐标核验有效性', '核验已过期，已降为候选；位置与当前开放情况需重新核验');
-            if (entry.kind === 'candidates') fact(details, '使用边界', locationVerified ? '地点已核验，开放时间与纳凉设施信息待补充' : '候选场所，尚不能作为已开放避暑点安排前往');
+            if (entry.kind === 'candidates') fact(details, '使用边界', locationVerified ? '地点已核验，开放时间与纳凉设施信息待补充' : '候选场所，尚不能作为已开放的避暑地点安排前往');
             resourceEvidenceRows(p).forEach(([label, value]) => fact(details, label, value));
             fact(details, '空调', p.has_ac === true ? '来源记录有空调，使用前核实' : p.has_ac === false ? '来源记录无空调，待复核' : locationVerified ? '未知' : '待核实');
             fact(details, '无障碍', p.is_accessible === true ? '来源记录可达，使用前核实' : p.is_accessible === false ? '来源记录不具备，待复核' : locationVerified ? '未知' : '待核实');
@@ -1403,7 +1403,7 @@
         if (!card) {
             target.replaceChildren(
                 el('div', 'hrw-action-title', UNKNOWN_RISK),
-                el('p', 'hrw-empty', '有效天气预报恢复前，暂不生成当日分级行动卡。静态风险、村点和避暑点仍可查阅。')
+                el('p', 'hrw-empty', '有效天气预报恢复前，暂不生成当日分级行动卡。静态风险、村点和避暑地点仍可查阅。')
             );
             return;
         }
@@ -1707,7 +1707,7 @@
     }
 
     function applyDaily(daily) {
-        // 即使无预报也保留村点、避暑点；请求失败时保留已载入的静态资源。
+        // 即使无预报也保留村点、避暑地点；请求失败时保留已载入的静态资源。
         const previous = state.daily;
         const payload = daily && typeof daily === 'object' ? daily : {
             forecast_status: 'unavailable', forecast_notice: '天气预报请求失败，请稍后重试。'
