@@ -49,7 +49,7 @@
 
     <view class="debrief-card">
       <view class="section-title">事后记录</view>
-      <view class="selection-hint">至少选一项。今天再提交会更新今天的回答。这里不会发送求助消息。</view>
+      <view class="selection-hint">至少选一项。这里不会发送求助消息。当天再保存会替换这位家人今天的回答和查看设置。</view>
       <view class="field-label">今天完成得怎么样？</view>
       <picker mode="selector" data-field="question1" range="{{choices.question1}}" value="{{question1Index}}" disabled="{{!contextReady || busyAction !== ''}}" bindchange="onChoice" aria-label="今天完成得怎么样？当前选择为{{choices.question1[question1Index]}}">
         <view class="picker-field"><text>{{choices.question1[question1Index]}}</text><image class="picker-icon" src="/assets/icons/chevron-right.png" mode="aspectFit" aria-hidden="true" /></view>
@@ -71,9 +71,11 @@
         <switch id="debriefOptinSwitch" checked="{{debriefOptin}}" disabled="{{!contextReady || busyAction !== ''}}" color="#a74407" bindchange="onDebriefOptin" aria-checked="{{debriefOptin}}" aria-label="允许家属在照护详情里查看今天的回答" />
         <view>允许家属在照护详情里查看今天的回答</view>
       </label>
-      <view class="selection-hint">关闭后，今天的回答不会显示在家属的照护详情里。事后记录仍由当前账号保存，在账号注销时删除。</view>
-      <view class="selection-hint">无论是否关联，都计入当天社区提交数量。社区只展示数量，不展示事后记录原文。</view>
+      <view class="selection-hint">开关只管这次填写，默认关闭，不显示上次的设置。点“保存事后记录”后，新的查看设置才生效。</view>
+      <view class="selection-hint">不想再让家属查看？请重新选好要保留的回答，关闭开关后保存。事后记录仍由当前账号保存，撤回健康授权或注销账号时删除。</view>
+      <view class="selection-hint">无论是否允许家属查看，都计入当天社区提交数量。同一人当天重复保存只算一份。社区只展示数量，不展示事后记录原文。</view>
       <button class="debrief-button" loading="{{busyAction === 'debrief'}}" disabled="{{!contextReady || busyAction !== ''}}" bindtap="submitDebrief">保存事后记录</button>
+      <view wx:if="{{debriefReceipt}}" class="selection-hint" role="status" aria-role="status" aria-live="polite">{{debriefReceipt}} 保存后开关自动回到关闭位置，不会改变刚才保存的设置。</view>
     </view>
   </block>
   <view wx:else class="state-box">请先返回家人列表，选择需要记录的家人。</view>

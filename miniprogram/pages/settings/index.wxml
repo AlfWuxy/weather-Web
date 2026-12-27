@@ -27,7 +27,7 @@
     <button wx:if="{{loggedIn}}" class="menu-row border-top" bindtap="goHealthConsent" hover-class="button-pressed">
       <view>
         <view class="menu-title">健康资料授权管理</view>
-        <view class="menu-copy">查看或撤回健康敏感个人信息的单独同意</view>
+        <view class="menu-copy">查看单独同意。撤回会删除相关健康资料，无法恢复</view>
       </view>
       <image class="chevron" src="/assets/icons/chevron-right.png" mode="aspectFit" aria-hidden="true" />
     </button>

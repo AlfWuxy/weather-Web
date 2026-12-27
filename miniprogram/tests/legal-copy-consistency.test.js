@@ -89,7 +89,7 @@ test('隐私候选文案完整披露健康筛查与日记字段', () => {
     assert.match(text, /500 字/);
     assert.match(text, /评估时间.*天气.*快照.*模型.*规则.*结果/s);
     assert.match(text, /用于.*(风险|家庭|回看|行动)/s);
-    assert.match(text, /账号注销时删除/);
+    assert.match(text, /撤回健康授权或注销账号时删除/);
     assert.match(text, /用药记录(?:可|支持)逐条删除/);
   }
 });
@@ -334,7 +334,7 @@ test('家庭关系码和结构化请求日志披露与当前运行态一致', ()
 
 test('事后记录关闭家人关联后仍由账号持有且社区只展示数量', () => {
   const actionCheckin = read(FILES.actionCheckinPage);
-  assert.match(actionCheckin, /关闭后，今天的回答不会显示在家属的照护详情里/);
+  assert.match(actionCheckin, /关闭开关后保存.*事后记录仍由当前账号保存.*撤回健康授权或注销账号时删除/);
 
   for (const file of [
     FILES.actionCheckinPage,
@@ -346,13 +346,13 @@ test('事后记录关闭家人关联后仍由账号持有且社区只展示数�
   ]) {
     const text = read(file);
     if (file === FILES.webActionCheckinPage) {
-      assert.match(text, /(?:事后记录|复盘).*账号.*保存.*(?:账号注销|注销账号)时删除/s);
-      assert.match(text, /无论是否(?:关联|勾选).*当天.*社区.*提交数量/s);
+      assert.match(text, /事后记录.*账号.*保存.*撤回健康授权或注销账号会删除这份记录/s);
+      assert.match(text, /不勾选也会按账号保存回答.*当天再填会更新这份记录.*保存事后记录.*新的查看设置才生效/s);
       assert.match(text, /社区.*只.*展示.*数量.*不展示(?:复盘原文|你的回答)/s);
       continue;
     }
-    assert.match(text, /事后记录.*账号.*保存.*账号注销时删除/s, `${file} 缺少账号生命周期说明`);
-    assert.match(text, /无论是否关联.*当天.*社区.*提交数量/s, `${file} 缺少社区计数口径`);
+    assert.match(text, /事后记录.*账号.*保存.*撤回健康授权或注销账号时删除/s, `${file} 缺少账号生命周期说明`);
+    assert.match(text, /无论是否允许家属查看.*当天.*社区.*提交数量.*重复保存只算一份/s, `${file} 缺少社区计数口径`);
     assert.match(text, /社区.*只.*展示.*数量.*不展示事后记录原文/s, `${file} 缺少社区原文隐私边界`);
   }
 });
@@ -477,7 +477,7 @@ test('发布材料统一披露地图语义与 120 条提醒边界', () => {
   for (const file of [FILES.privacyDoc, FILES.agreementDoc, FILES.privacyPage, FILES.agreementPage]) {
     const text = read(file);
     assert.match(text, /小程序.*不直接加载高德地图 SDK/s, `${file} 缺少小程序高德边界`);
-    assert.match(text, /高德.*(?:待核验资源记录|待核验地理编码记录).*人工核对.*公开/s, `${file} 缺少待核验资源核验边界`);
+    assert.match(text, /高德.*(?:待核验资源记录|待核验地理编码记录).*人工核对.*测距或打开地图/s, `${file} 缺少待核验资源核验边界`);
   }
 });
 
@@ -637,4 +637,32 @@ test('审核截图清单登记设备证据并覆盖五项关键审核状态', ()
   }
   assert.match(manifest, /待拍摄/);
   assert.match(manifest, /目标 commit hash/);
+});
+
+test('健康授权撤回会删除部分资料，退出与版本过期不会触发撤回', () => {
+  for (const file of [
+    FILES.privacyDoc, FILES.agreementDoc, FILES.privacyPage, FILES.agreementPage, FILES.healthConsentPage,
+    FILES.listing, FILES.handoff, FILES.releaseChecklist,
+  ]) {
+    const text = read(file);
+    assert.match(text, /撤回健康授权.*清空同意回执、慢病信息、行动选项和求助说明.*删除.*健康筛查、健康日记、用药记录、事后记录、通知和家人健康资料/);
+    assert.match(text, /删除后无法恢复.*重新同意也不能找回/);
+    assert.match(text, /仍保持登录.*家人基本档案、确认和求助状态会保留/);
+    assert.match(text, /退出登录不会撤回授权.*授权版本过期只暂停访问/);
+    assert.doesNotMatch(text, /撤回只清回执|不删除已有资料|不会自动删除此前|撤回[^。]*不会自动删除/);
+  }
+});
+
+test('事后记录开关保存才生效，事件不再包含困难字数', () => {
+  for (const file of [FILES.privacyDoc, FILES.agreementDoc, FILES.privacyPage, FILES.agreementPage]) {
+    const text = read(file);
+    assert.match(text, /开关默认关闭.*不显示上次设置.*保存事后记录.*查看设置才生效/);
+    assert.match(text, /关闭开关后保存.*替换.*回答和查看设置/);
+    assert.match(text, /分析事件中只附带是否允许家属查看（optin）.*不记录回答、困难选项或选项长度/);
+    assert.doesNotMatch(text, /difficulty_len/);
+    assert.match(text, /待核实的避暑地点.*只有坐标已核实的地点.*出发前请确认今天是否开放/);
+  }
+  const view = read(FILES.actionCheckinPage);
+  assert.match(view, /不显示上次的设置.*保存事后记录.*新的查看设置才生效/);
+  assert.match(view, /debriefReceipt.*不会改变刚才保存的设置/);
 });

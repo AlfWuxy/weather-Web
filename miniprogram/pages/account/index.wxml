@@ -1,5 +1,5 @@
 <view class="page-shell">
-  <view class="page-title">账号与隐私</view>
+  <view class="page-title">账号、隐私与注销</view>
   <view class="page-copy">管理本机登录状态，查看隐私边界，或提交账号注销申请。</view>
 
   <view wx:if="{{loading}}" class="state-box">正在加载账号信息…</view>

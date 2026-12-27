@@ -2,7 +2,7 @@
   <view class="hero cooling-hero">
     <view class="hero-kicker">都昌县 · 避暑地点</view>
     <view class="hero-title">家里降温条件不足，就近找帮助。</view>
-    <view class="hero-subtitle">出发前请先确认开放时间、接待条件和无障碍情况。</view>
+    <view class="hero-subtitle">列表也可能包含待核实的避暑地点。只有坐标已核实的地点可以计算直线距离或打开地图。出发前请确认今天是否开放。如果行动不便，请先问清接待和无障碍条件。</view>
   </view>
 
   <status-card wx:if="{{loading}}" state="loading" title="正在读取避暑地点" detail="页面会保留上次查到的地点，请先确认是否开放。" />
@@ -64,7 +64,7 @@
     <view class="safe-note">开放时间和设施可能临时变化。行动不便、独居或出现不适时，请优先联系家人、社区或急救服务。</view>
   </block>
   <block wx:elif="{{!loading && !error}}">
-    <status-card state="empty" title="还没有查到避暑地点" detail="这里只列出已经核实的地点。请联系当地社区，问问附近哪里可以避暑。" />
+    <status-card state="empty" title="还没有查到避暑地点" detail="请联系当地社区，问问附近哪里可以避暑。" />
     <view class="empty-guidance card">
       <view class="card-title">现在可以先做两件事</view>
       <view class="guidance-row"><view class="guidance-number">1</view><view>联系家人或所在社区，确认今天开放且适合停留的公共场所。</view></view>

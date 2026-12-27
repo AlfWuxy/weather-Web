@@ -59,7 +59,7 @@ Page({
     if (this.data.busy) return;
     wx.showModal({
       title: '退出登录？',
-      content: '退出后，这台设备仍能看天气。家人资料会保留，下次打开“照护”需要重新登录。',
+      content: '退出后，这台设备仍能看天气。退出不会撤回健康授权，也不会删除账号里的家人资料。下次打开“照护”需要重新登录。',
       confirmText: '退出登录',
       success: async (result) => {
         if (!result.confirm) return;

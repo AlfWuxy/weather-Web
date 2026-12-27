@@ -26,7 +26,9 @@ test('定位、手选与地图入口有可读语义和诚实空态', () => {
   assert.match(view, /role="status" aria-role="status" aria-live="polite"/);
   assert.match(view, /<picker[^>]*aria-label="手动选择所在社区"/);
   assert.match(view, /wx:if="\{\{item\.hasCoordinates\}\}"[^>]*bindtap="openResourceLocation"/);
-  assert.match(view, /还没有查到避暑地点.*只列出已经核实的地点.*请联系当地社区/);
+  assert.match(view, /还没有查到避暑地点.*请联系当地社区/);
+  assert.match(view, /待核实的避暑地点.*只有坐标已核实.*直线距离或打开地图.*出发前请确认今天是否开放/);
+  assert.doesNotMatch(view, /只列出已经核实的地点/);
 });
 
 test('避暑页局部交互控件达到 88rpx 且正文不小于 14px', () => {

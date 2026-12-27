@@ -534,6 +534,7 @@ mutationResumeScenarios.forEach((scenario) => {
     if (scenario.name === '健康日记') assert.equal(page.data.symptoms, '');
     if (scenario.name === '用药记录') assert.equal(page.data.medicineName, '');
     if (scenario.name === '事后记录') {
+      assert.match(page.data.debriefReceipt, /本次已保存，未允许家属/);
       assert.equal(page.data.question2, '');
       assert.equal(page.data.question3, '');
       assert.equal(page.data.difficulty, '');
@@ -737,7 +738,18 @@ test('确认和求助只允许固定选项，事后记录默认不分享，首�
   });
   assert.equal(page.data.debriefOptin, false);
   assert.equal(page.data.question3, '');
+  assert.match(page.data.debriefReceipt, /本次已保存，已允许家属/);
+  page.onDebriefOptin({ detail: { value: false } });
+  assert.equal(requests.length, 2);
+  assert.match(page.data.debriefReceipt, /本次已保存，已允许家属/);
+  choose('question1', '1');
+  await page.submitDebrief();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].data.debrief_optin, false);
+  assert.match(page.data.debriefReceipt, /本次已保存，未允许家属/);
   assert.equal(requests.some(({ path }) => path.endsWith('/help')), false);
+  page.onHealthConsentRequired();
+  assert.equal(page.data.debriefReceipt, '');
   const view = fs.readFileSync(path.join(__dirname, '../pages/action-checkin/index.wxml'), 'utf8');
   assert.doesNotMatch(view, /<(input|textarea)\b/);
   assert.match(view, /选“需要”也不会通知家人/);

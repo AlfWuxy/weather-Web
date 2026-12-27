@@ -44,6 +44,17 @@ function emptyDebrief() {
     question1: '', question2: '', question3: '', difficulty: '',
     question1Index: 0, question2Index: 0, question3Index: 0, difficultyIndex: 0,
     debriefOptin: false,
+    debriefReceipt: '',
+  };
+}
+
+// 只显示已经过家人编号和记录编号核对的回执，不把表单初值当成授权状态。
+function savedDebrief(receipt) {
+  return {
+    ...emptyDebrief(),
+    debriefReceipt: receipt.pair_id === null
+      ? '本次已保存，未允许家属在照护详情查看这份回答。'
+      : '本次已保存，已允许家属在照护详情查看这份回答。',
   };
 }
 
@@ -197,18 +208,20 @@ Page({
     const resumedDebrief = resumed.resumed && resumed.kind === 'action-debrief';
     if (resumed.resumed) {
       const nextData = { busyAction: '', loading: true };
-      if (resumedDebrief && resumed.ok) {
-        Object.assign(nextData, emptyDebrief());
+      if (resumedDebrief && resumed.ok && this.data.pairId && resumed.meta &&
+          resumed.meta.pairId === this.data.pairId) {
+        Object.assign(nextData, savedDebrief(resumed.value));
       }
       this.setData(nextData);
     }
     if (resumed.resumed && !requireToken()) return;
     if (!this.data.pairId && this._routePairId) this.setData({ pairId: this._routePairId, loading: true });
     await guardHealthSensitivePage(this, () => this.loadContext());
-    if (this._unloaded || this._hidden || !resumedDebrief) return;
+    if (this._unloaded || this._hidden || !resumedDebrief || !this.hasVerifiedContext() ||
+        !resumed.meta || resumed.meta.pairId !== this.data.pairId) return;
     wx.showToast({
-      title: resumed.ok ? '事后记录已保存' : '还不能确认是否保存，请核对后重试',
-      icon: resumed.ok ? 'success' : 'none',
+      title: resumed.ok ? this.data.debriefReceipt : '还不能确认是否保存，请核对后重试',
+      icon: 'none',
     });
   },
 
@@ -502,7 +515,7 @@ Page({
     }
     const lifecycle = Number(this._lifecycleGeneration || 0);
     const pairId = Number(this.data.pairId);
-    this.setData({ busyAction: 'debrief' });
+    this.setData({ busyAction: 'debrief', debriefReceipt: '' });
     let mutation = null;
     try {
       mutation = trackHealthMutation(
@@ -514,12 +527,14 @@ Page({
           difficulty: this.data.difficulty,
           debrief_optin: this.data.debriefOptin,
         }),
-        'action-debrief'
+        'action-debrief',
+        { pairId }
       );
-      await mutation;
-      if (!lifecycleIsActive(this, lifecycle)) return;
-      this.setData(emptyDebrief());
-      wx.showToast({ title: '事后记录已保存', icon: 'success' });
+      const receipt = await mutation;
+      if (!lifecycleIsActive(this, lifecycle) || pairId !== this.data.pairId) return;
+      const saved = savedDebrief(receipt);
+      this.setData(saved);
+      wx.showToast({ title: saved.debriefReceipt, icon: 'none' });
     } catch (error) {
       if (lifecycleIsActive(this, lifecycle)) wx.showToast({ title: '还不能确认是否保存，请核对后重试', icon: 'none' });
     } finally {

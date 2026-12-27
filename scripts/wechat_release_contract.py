@@ -32,13 +32,15 @@ RELEASE_ARTIFACTS = (
     ("WECHAT_HEALTH_CONSENT_PAGE_SHA256", HEALTH_CONSENT_PAGE_PATH),
 )
 CONTENT_PATHS = tuple(path for _, path in RELEASE_ARTIFACTS) + (CONFIG_PATH,)
+# 此表只固定待复核稿的字节，不能作为人工审批、微信审核或正式隐私版本的凭据。
+# 上一版已冻结文本及对应摘要可在提交 d12728e 的同名文件中复核。
 CANDIDATE_SHA256 = {
-    PRIVACY_DOC_PATH: "6e331bfcba2e0992ad1a274fc09156417116fc1ea2707dcf218e71d092262bfd",
-    AGREEMENT_DOC_PATH: "8cf0b89832d0ae3f716310e56a4f6d05b52e46975a97f67c615d6ddecfd6c3f2",
-    LISTING_COPY_PATH: "cb2570e8bf78997a9cfb474732769712ef7b6b4b18426530074cd3eee14e7468",
-    PRIVACY_PAGE_PATH: "54e8db4911ada1a94c3e6fc53aacc06aef322fbd0d2e7d300d8b7c631703157e",
-    AGREEMENT_PAGE_PATH: "058ff6aa5f62b1010813386b855c0bd23cde6d9b159d7332299de0918d2b3fbd",
-    HEALTH_CONSENT_PAGE_PATH: "817cfa2f741bfe9c8147c5825c603f6278856eddbabcceea65d3dd61a4142a08",
+    PRIVACY_DOC_PATH: "634f119bbcb2b40302b21a75c82755cbc23a8cf034496f87a7cbf084b40f7be1",
+    AGREEMENT_DOC_PATH: "f6e136a50154ed1f74a070274d59fd7fe7258d41a9e82f2d455965bab86ca26a",
+    LISTING_COPY_PATH: "07789b8c662712848d0b8f952fccd298ed1450b75e00469ef34c26271859da49",
+    PRIVACY_PAGE_PATH: "9dc1ee4d4ef50dda6ecbe794efbd38402eef845a0c7763a157d8565606fdddc9",
+    AGREEMENT_PAGE_PATH: "b474185d671b04864f5719851e7548420a68d92806300bbb6078d4eb1b29c02f",
+    HEALTH_CONSENT_PAGE_PATH: "ea48a1862acc985518ee9c763a885ecab7fc432cdca867c992f603a2aeb5552e",
     CONFIG_PATH: "788385e37f29f5cbcc5b701358f65495c701764767141733ecbb183f10178913",
 }
 FREEZE_KEYS = ("WECHAT_RELEASE_VERSION", "WECHAT_TARGET_COMMIT_SHA") + tuple(
@@ -166,7 +168,7 @@ def render_artifact(path: str, content: bytes, fields: PublicReleaseFields) -> b
 
 
 def _restore_candidate(path: str, content: bytes, fields: PublicReleaseFields) -> bytes:
-    """从正式文本严格恢复已人工复核的候选基线。"""
+    """从正式文本严格恢复仓库固定的候选稿。"""
     text = _text(content)
     if path == PRIVACY_DOC_PATH:
         text = _replace(text, f"# {fields.name}隐私说明\n\n{_markers(fields, dated=True, private=True)}\n\n{fields.visible_brand_relation}\n\n生效日期：{fields.effective_date}\n隐私版本：{fields.privacy_version}", "# 宜老天气通隐私说明发布候选版\n\n> 候选隐私版本：`2026-07-21`。本文尚未作为正式生效文本。正式提交审核时需要根据微信公众平台后台实际勾选的数据类型、接口权限、主体名称和联系方式逐项校对，并同时冻结生效日期、`WX_MINIPROGRAM_PRIVACY_VERSION`、目标 commit hash 和对应页面内容 hash；四者写入私有发布确认单后才可标记为正式版。")
@@ -205,11 +207,11 @@ def _restore_candidate(path: str, content: bytes, fields: PublicReleaseFields) -
 
 def _verify_candidate(contents: Mapping[str, bytes]) -> None:
     if any(hashlib.sha256(contents[path]).hexdigest() != CANDIDATE_SHA256[path] for path in CONTENT_PATHS):
-        raise ReleaseContractError("候选材料 SHA-256 不符合已审基线。")
+        raise ReleaseContractError("候选材料 SHA-256 不符合仓库候选稿基线。")
 
 
 def restore_candidate(contents: Mapping[str, bytes], fields: PublicReleaseFields) -> dict[str, bytes]:
-    """把完整正式材料严格回溯为已人工复核的候选基线。"""
+    """把完整正式材料严格回溯为仓库固定的候选稿。"""
     if set(contents) != set(CONTENT_PATHS):
         raise ReleaseContractError("发布材料清单不完整。")
     restored = {path: _restore_candidate(path, contents[path], fields) for path in CONTENT_PATHS}
