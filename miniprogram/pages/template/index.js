@@ -110,7 +110,6 @@ Page({
       const trigger = usesGenericWeather ? '' : weather.trigger;
       const message = buildReminderMessage({
         trigger,
-        elderName: member.name,
         relation: member.relation,
         tmax: weather.temperatureMax,
         tmin: weather.temperatureMin,
@@ -132,7 +131,7 @@ Page({
           contextReady: false,
           loadError: error && error.message === 'miniprogram_pair_unsupported'
             ? '该家人的地点不在小程序当前都昌县服务范围，请在网页版管理。'
-            : '提醒话术暂时无法生成，请检查网络后重试。',
+            : '提醒的话暂时无法生成，请检查网络后重试。',
         });
       }
     } finally {
@@ -142,7 +141,7 @@ Page({
 
   copyMessage() {
     if (!this.data.contextReady || !this.data.message || this._unloaded) {
-      if (!this._unloaded) wx.showToast({ title: '提醒话术尚未准备好', icon: 'none' });
+      if (!this._unloaded) wx.showToast({ title: '提醒的话尚未准备好', icon: 'none' });
       return;
     }
     const lifecycle = Number(this._lifecycleGeneration || 0);
@@ -150,7 +149,7 @@ Page({
       data: this.data.message,
       success: () => {
         if (!lifecycleIsActive(this, lifecycle)) return;
-        wx.showToast({ title: '已复制，可以发给家人', icon: 'success' });
+        wx.showToast({ title: '已复制，请到微信里发给家人', icon: 'none' });
         authApi({
           method: 'POST',
           path: '/mp/api/v1/events',
@@ -161,7 +160,7 @@ Page({
         }).catch(() => {});
       },
       fail: () => {
-        if (lifecycleIsActive(this, lifecycle)) wx.showToast({ title: '复制失败，请重试', icon: 'none' });
+        if (lifecycleIsActive(this, lifecycle)) wx.showToast({ title: '复制失败，请长按文字复制', icon: 'none' });
       },
     });
   },
@@ -169,7 +168,7 @@ Page({
   goCheckin() {
     if (this._unloaded) return;
     if (!this.data.contextReady || !this.data.message || !this.data.pairId) {
-      wx.showToast({ title: '请先生成提醒话术', icon: 'none' });
+      wx.showToast({ title: '请先生成提醒的话', icon: 'none' });
       return;
     }
     wx.redirectTo({ url: `/pages/action-checkin/index?pair_id=${this.data.pairId}` });

@@ -26,7 +26,7 @@
 
   <view wx:if="{{!alreadyLoggedIn}}" class="card login-card motion-enter">
     <view class="section-title">登录后管理家人</view>
-    <view class="section-copy">使用微信快捷登录。登录过程只读取所需的临时凭证，不读取你的聊天、通讯录或位置；避暑资源页的可选定位会另行逐次说明并征得同意。</view>
+    <view class="section-copy">使用微信快捷登录。登录过程只读取所需的临时凭证，不读取你的聊天、通讯录或位置；避暑地点页的可选定位会另行逐次说明并征得同意。</view>
 
     <view class="consent-row" role="group" aria-role="group" aria-label="登录协议确认区">
       <label class="consent-check" for="privacyAgreementCheckbox" aria-label="勾选表示已阅读并同意隐私说明和用户协议">

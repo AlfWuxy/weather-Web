@@ -1,20 +1,20 @@
 <view class="page-shell">
   <view class="hero cooling-hero">
-    <view class="hero-kicker">都昌县 · 避暑支持</view>
+    <view class="hero-kicker">都昌县 · 避暑地点</view>
     <view class="hero-title">家里降温条件不足，就近找帮助。</view>
     <view class="hero-subtitle">出发前请先确认开放时间、接待条件和无障碍情况。</view>
   </view>
 
-  <status-card wx:if="{{loading}}" state="loading" title="正在读取避暑资源" detail="资源由社区维护，页面会保留最近一次有效结果。" />
-  <status-card wx:elif="{{error && !counts.all}}" state="error" title="避暑资源暂不可用" detail="{{error}}" action-label="重试" bind:action="retry" />
+  <status-card wx:if="{{loading}}" state="loading" title="正在读取避暑地点" detail="页面会保留上次查到的地点，请先确认是否开放。" />
+  <status-card wx:elif="{{error && !counts.all}}" state="error" title="避暑地点暂不可用" detail="{{error}}" action-label="重试" bind:action="retry" />
 
   <block wx:if="{{counts.all}}">
     <freshness-bar updated-text="{{freshness.updatedText}}" stale="{{freshness.stale}}" source="{{freshness.source}}" refresh-deferred="{{freshness.refreshDeferred}}" refresh-started="{{freshness.refreshStarted}}" />
-    <view class="location-card card" role="region" aria-role="region" aria-label="附近避暑资源定位控制">
+    <view class="location-card card" role="region" aria-role="region" aria-label="附近避暑地点定位控制">
       <view class="card-title">按本次位置找附近资源</view>
       <view class="small muted location-privacy">每次使用前都会先请你确认。位置只在当前页面计算直线距离，不上传至本项目服务器、不写入本项目持久存储，也不会后台持续定位。</view>
       <view class="location-actions">
-        <button class="primary-button location-button" loading="{{locationBusy}}" disabled="{{locationBusy}}" bindtap="startNearbyLocation" aria-label="逐次确认后使用本次位置排列避暑资源">{{locationMode === 'located' ? '重新确认本次定位' : '按当前位置找附近'}}</button>
+        <button class="primary-button location-button" loading="{{locationBusy}}" disabled="{{locationBusy}}" bindtap="startNearbyLocation" aria-label="逐次确认后使用本次位置排列避暑地点">{{locationMode === 'located' ? '重新确认本次定位' : '按当前位置找附近'}}</button>
         <button class="secondary-button location-button" disabled="{{locationBusy}}" bindtap="showManualSelection" aria-label="不使用设备定位，手动选择社区">手动选择社区</button>
       </view>
       <view class="location-status" role="status" aria-role="status" aria-live="polite">{{locationHint}}</view>
@@ -29,8 +29,8 @@
       </view>
       <view wx:if="{{locationMode === 'located'}}" class="distance-note">距离为两点间直线估算，不代表步行或驾车路线；出发前请确认实际地址。</view>
     </view>
-    <scroll-view class="filters" scroll-x="true" show-scrollbar="false" aria-label="避暑资源筛选">
-      <view class="filter-row" role="tablist" aria-role="tablist" aria-label="避暑资源筛选条件">
+    <scroll-view class="filters" scroll-x="true" show-scrollbar="false" aria-label="避暑地点筛选">
+      <view class="filter-row" role="tablist" aria-role="tablist" aria-label="避暑地点筛选条件">
         <button class="filter-pill {{filter === 'all' ? 'active' : ''}}" data-filter="all" bindtap="chooseFilter" role="tab" aria-role="tab" aria-pressed="{{filter === 'all'}}" aria-selected="{{filter === 'all'}}" aria-label="全部 {{counts.all}} 个，{{filter === 'all' ? '已选择' : '未选择'}}"><image wx:if="{{filter === 'all'}}" class="filter-icon" src="/assets/icons/check-white.png" mode="aspectFit" aria-hidden="true" /><text wx:else class="filter-state" aria-hidden="true">未选</text><text>全部 {{counts.all}}</text></button>
         <button class="filter-pill {{filter === 'ac' ? 'active' : ''}}" data-filter="ac" bindtap="chooseFilter" role="tab" aria-role="tab" aria-pressed="{{filter === 'ac'}}" aria-selected="{{filter === 'ac'}}" aria-label="有空调 {{counts.ac}} 个，{{filter === 'ac' ? '已选择' : '未选择'}}"><image wx:if="{{filter === 'ac'}}" class="filter-icon" src="/assets/icons/check-white.png" mode="aspectFit" aria-hidden="true" /><text wx:else class="filter-state" aria-hidden="true">未选</text><text>有空调 {{counts.ac}}</text></button>
         <button class="filter-pill {{filter === 'accessible' ? 'active' : ''}}" data-filter="accessible" bindtap="chooseFilter" role="tab" aria-role="tab" aria-pressed="{{filter === 'accessible'}}" aria-selected="{{filter === 'accessible'}}" aria-label="无障碍 {{counts.accessible}} 个，{{filter === 'accessible' ? '已选择' : '未选择'}}"><image wx:if="{{filter === 'accessible'}}" class="filter-icon" src="/assets/icons/check-white.png" mode="aspectFit" aria-hidden="true" /><text wx:else class="filter-state" aria-hidden="true">未选</text><text>无障碍 {{counts.accessible}}</text></button>
@@ -64,7 +64,7 @@
     <view class="safe-note">开放时间和设施可能临时变化。行动不便、独居或出现不适时，请优先联系家人、社区或急救服务。</view>
   </block>
   <block wx:elif="{{!loading && !error}}">
-    <status-card state="empty" title="暂无录入的避暑资源" detail="系统不会显示虚构地点。请联系当地社区确认可用场所。" />
+    <status-card state="empty" title="还没有查到避暑地点" detail="这里只列出已经核实的地点。请联系当地社区，问问附近哪里可以避暑。" />
     <view class="empty-guidance card">
       <view class="card-title">现在可以先做两件事</view>
       <view class="guidance-row"><view class="guidance-number">1</view><view>联系家人或所在社区，确认今天开放且适合停留的公共场所。</view></view>

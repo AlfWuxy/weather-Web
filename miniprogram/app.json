@@ -71,7 +71,7 @@
   },
   "permission": {
     "scope.userLocation": {
-      "desc": "仅在你每次主动确认后，用于本次按直线距离排列附近避暑资源"
+      "desc": "仅在你每次主动确认后，用于本次按直线距离排列附近避暑地点"
     }
   },
   "requiredPrivateInfos": [

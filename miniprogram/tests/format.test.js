@@ -80,16 +80,16 @@ test('更新时间优先采用服务端真实抓取时间', () => {
 });
 
 test('都昌县时间展示不受运行环境时区影响', () => {
-  assert.equal(formatDateTime('2026-07-17T00:00:00Z'), '07月17日 08:00');
-  assert.equal(formatDateTime('2026-07-17 08:00:00'), '07月17日 08:00');
+  assert.equal(formatDateTime('2026-07-17T00:00:00Z'), '7月17日 08:00');
+  assert.equal(formatDateTime('2026-07-17 08:00:00'), '7月17日 08:00');
 });
 
 test('预报标签按都昌日期判断今天明天和其他日期', () => {
   const now = '2026-07-18T15:30:00Z';
-  assert.equal(formatDay('2026-07-17', 0, now), '7/17 周五');
+  assert.equal(formatDay('2026-07-17', 0, now), '7月17日 周五');
   assert.equal(formatDay('2026-07-18', 2, now), '今天');
   assert.equal(formatDay('2026-07-19', 0, now), '明天');
-  assert.equal(formatDay('2026-07-20', 1, now), '7/20 周一');
+  assert.equal(formatDay('2026-07-20', 1, now), '7月20日 周一');
   assert.equal(formatDay('2026-08-01', 0, '2026-07-31T15:30:00Z'), '明天');
 });
 
@@ -122,12 +122,12 @@ test('预警列表为空时区分暂无预警与来源不可用', () => {
   });
   assert.equal(noWarnings.warnings.length, 0);
   assert.equal(noWarnings.warningsSourceAvailable, true);
-  assert.equal(noWarnings.warningsStatusText, '当前暂无预警');
+  assert.equal(noWarnings.warningsStatusText, '这次未查到预警');
 
   const unknownSource = normalizeBootstrap({ warnings: [] });
   assert.equal(unknownSource.warningsSourceAvailable, false);
   assert.equal(unknownSource.warningsStatusText, '来源暂不可用');
-  assert.equal(warningStatusText([{}], true), '1 条有效信息');
+  assert.equal(warningStatusText([{}], true), '1 条预警');
 });
 
 test('预警保留发布单位、发布时间和生效时间', () => {
@@ -150,6 +150,7 @@ test('预警保留发布单位、发布时间和生效时间', () => {
   assert.equal(warning.expiresAt, '2026-07-17T20:00:00+08:00');
   assert.match(warning.issuedText, /08:00/);
   assert.match(warning.effectiveText, /08:30/);
+  assert.equal(warning.hasPeriod, true);
 
   const objectSender = normalizeBootstrap({
     warnings: [{ raw: { sender: { name: '九江市气象台' } } }],
@@ -162,7 +163,7 @@ test('预警保留发布单位、发布时间和生效时间', () => {
       raw: { pubTime: '2026-07-17T08:00:00+08:00' },
     }],
   });
-  assert.equal(publishedOnly.warnings[0].issuedText, '07月17日 08:00');
+  assert.equal(publishedOnly.warnings[0].issuedText, '7月17日 08:00');
   assert.equal(publishedOnly.warnings[0].effectiveText, '未提供');
 });
 
@@ -216,4 +217,25 @@ test('社区地图只接收完整有效的 GCJ-02 坐标', () => {
   assert.equal(result.communities[1].latitude, null);
   assert.equal(result.communities[2].hasCoordinates, false);
   assert.equal(result.communities[2].longitude, null);
+});
+
+test('预计发生、发布、生效、结束分别展示，日期不补零，时间保留两位', () => {
+  const onsetTime = '2026-07-03T06:07:00+08:00';
+  const expireTime = '2026-07-03T11:00:00+08:00';
+  const effectiveTime = '2026-07-03T05:30:00+08:00';
+  const [onlyOnset, complete, invalid] = normalizeBootstrap({
+    warnings: [
+      { start_time: onsetTime, raw: { onsetTime, expireTime } },
+      { start_time: onsetTime, raw: { onsetTime, effectiveTime, expireTime } },
+      { raw: { effectiveTime: expireTime, expireTime: effectiveTime } },
+    ],
+  }).warnings;
+  assert.equal(onlyOnset.onsetText, '7月3日 06:07');
+  assert.equal(onlyOnset.issuedText, '未提供');
+  assert.equal(onlyOnset.effectiveText, '未提供');
+  assert.equal(onlyOnset.hasPeriod, false);
+  assert.equal(complete.effectiveText, '7月3日 05:30');
+  assert.equal(complete.onsetText, '7月3日 06:07');
+  assert.equal(complete.hasPeriod, true);
+  assert.equal(invalid.hasPeriod, false);
 });

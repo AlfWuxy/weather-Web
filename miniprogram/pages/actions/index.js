@@ -170,7 +170,15 @@ Page({
       ? `\n\n还没确认：\n${lines.join('\n')}`
       : '';
     const text = `宜老天气通提醒：\n${dailyMessage}${remainingBlock}\n如明显不适，请及时就医。`;
-    wx.setClipboardData({ data: text });
+    wx.setClipboardData({
+      data: text,
+      success: () => {
+        if (pageCanRender(this)) wx.showToast({ title: '已复制，请到微信里发给家人', icon: 'none' });
+      },
+      fail: () => {
+        if (pageCanRender(this)) wx.showToast({ title: '没能复制提醒，请再试一次', icon: 'none' });
+      },
+    });
   },
 
   onShareAppMessage(options) {

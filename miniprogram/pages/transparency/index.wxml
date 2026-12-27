@@ -1,8 +1,8 @@
 <view class="page-shell">
   <view class="hero method-hero">
-    <view class="hero-kicker">计算方法与透明度</view>
-    <view class="hero-title">每一个风险数字都应该能被解释。</view>
-    <view class="hero-subtitle">这里公开输入、计算路径、缓存策略、缺失值处理和使用边界。</view>
+    <view class="hero-kicker">怎么算的</view>
+    <view class="hero-title">天气风险是怎么算出来的？</view>
+    <view class="hero-subtitle">这里说明数据从哪里来、多久更新一次、资料不全时怎么办。</view>
   </view>
 
   <view class="safe-note method-note">所有分数用于公共健康行动提醒、家庭照护或社区资源排序。它们不提供医疗诊断、处方或治疗建议。</view>

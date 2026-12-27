@@ -72,7 +72,7 @@ function formatDateTime(value) {
   const date = parseDate(value);
   if (!date) return '更新时间未知';
   const parts = duchangDateParts(date);
-  return `${pad2(parts.month)}月${pad2(parts.date)}日 ${pad2(parts.hours)}:${pad2(parts.minutes)}`;
+  return `${parts.month}月${parts.date}日 ${pad2(parts.hours)}:${pad2(parts.minutes)}`;
 }
 
 function formatDay(value, index, now) {
@@ -86,7 +86,7 @@ function formatDay(value, index, now) {
   }
   const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
   const parts = duchangDateParts(date);
-  return `${parts.month}/${parts.date} ${week[parts.day]}`;
+  return `${parts.month}月${parts.date}日 ${week[parts.day]}`;
 }
 
 function riskTone(level, score) {
@@ -142,7 +142,7 @@ function warningValue(source, raw, keys, fallback) {
 }
 
 function formatOptionalDateTime(value) {
-  return value ? formatDateTime(value) : '未提供';
+  return parseDate(value) ? formatDateTime(value) : '未提供';
 }
 
 function warningIssuer(source, raw) {
@@ -171,11 +171,12 @@ function normalizeWarning(item, index) {
   const explicitEffectiveAt = warningValue(
     source,
     raw,
-    ['effective_at', 'effective_time', 'onset_time', 'onsetTime', 'effectiveTime', 'startTime', 'effective', 'start'],
+    ['effective_at', 'effective_time', 'effectiveTime', 'startTime', 'effective', 'start'],
     ''
   );
-  const hasRaw = Object.keys(raw).length > 0;
-  const effectiveAt = String(explicitEffectiveAt || ((!hasRaw || !issuedAt)
+  const onsetAt = String(warningValue(source, raw, ['onset_time', 'onsetTime', 'onset'], ''));
+  // 旧接口的 start_time 也可能取自预计发生时间或发布时间，不能据此补齐有效期。
+  const effectiveAt = String(explicitEffectiveAt || ((!onsetAt && !issuedAt)
     ? firstDefined(source, ['start_time'], '')
     : ''));
   const expiresAt = String(warningValue(
@@ -184,6 +185,8 @@ function normalizeWarning(item, index) {
     ['expires_at', 'expire_time', 'end_time', 'expireTime', 'endTime', 'expires', 'end'],
     ''
   ));
+  const effectiveDate = parseDate(effectiveAt);
+  const expiresDate = parseDate(expiresAt);
   return {
     id: String(firstDefined(source, ['id', 'warning_id', 'title'], index)),
     title: String(firstDefined(source, ['title', 'headline', 'typeName'], '天气预警')),
@@ -194,6 +197,9 @@ function normalizeWarning(item, index) {
     issuer: warningIssuer(source, raw),
     issuedAt,
     issuedText: formatOptionalDateTime(issuedAt),
+    onsetAt,
+    onsetText: parseDate(onsetAt) ? formatDateTime(onsetAt) : '',
+    hasPeriod: Boolean(effectiveDate && expiresDate && expiresDate > effectiveDate),
     effectiveAt,
     effectiveText: formatOptionalDateTime(effectiveAt),
     expiresAt,
@@ -266,7 +272,7 @@ function warningSourceAvailable(sourceStatus) {
 function warningStatusText(warnings, sourceAvailable) {
   if (sourceAvailable !== true) return '来源暂不可用';
   const count = Array.isArray(warnings) ? warnings.length : 0;
-  return count ? `${count} 条有效信息` : '当前暂无预警';
+  return count ? `${count} 条预警` : '这次未查到预警';
 }
 
 function normalizeBootstrap(payload) {
@@ -385,8 +391,8 @@ function normalizeCoolingItem(item, index) {
   const source = item && typeof item === 'object' ? item : {};
   return {
     id: String(firstDefined(source, ['id', 'code'], index)),
-    name: String(firstDefined(source, ['name', 'title'], '避暑资源')),
-    type: String(firstDefined(source, ['resource_type', 'type'], '避暑点')),
+    name: String(firstDefined(source, ['name', 'title'], '避暑地点')),
+    type: String(firstDefined(source, ['resource_type', 'type'], '避暑地点')),
     community: String(firstDefined(source, ['community_name', 'community', 'community_code'], '都昌县')),
     address: String(firstDefined(source, ['address', 'address_hint', 'location'], '地址待维护')),
     hours: String(firstDefined(source, ['open_hours', 'hours'], '开放时间待确认')),

@@ -125,7 +125,7 @@ Page({
     if (this._unloaded || this._hidden) return;
     this.setData({
       loading: false,
-      loadError: '健康资料授权状态暂时没有核验成功，请检查网络后重试。',
+      loadError: '暂时无法确认是否已授权使用健康资料，请检查网络后重试。',
       busyPairId: 0,
       eldersPage: 0,
       eldersHasMore: false,

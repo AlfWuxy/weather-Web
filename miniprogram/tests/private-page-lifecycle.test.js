@@ -218,7 +218,7 @@ test('老人创建页门禁失败退出加载态，页面重试仍先经过守�
   await page.onLoad.call(page, { mode: 'create' });
   assert.equal(page.data.loading, false);
   assert.equal(page.data.contextReady, false);
-  assert.match(page.data.loadError, /授权状态/);
+  assert.match(page.data.loadError, /暂时无法确认是否已授权使用健康资料/);
   assert.equal(guardCount, 1);
   assert.equal(privateRequestCount, 0);
 
@@ -260,7 +260,7 @@ test('家庭照护门禁失败退出加载态，重试成功后显示老人资�
 
   await page.onShow.call(page);
   assert.equal(page.data.loading, false);
-  assert.match(page.data.loadError, /授权状态/);
+  assert.match(page.data.loadError, /暂时无法确认是否已授权使用健康资料/);
   assert.equal(guardCount, 1);
   assert.equal(privateRequestCount, 0);
 

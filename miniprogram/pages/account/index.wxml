@@ -31,8 +31,8 @@
       <image class="chevron-icon" src="/assets/icons/chevron-right.png" mode="aspectFit" aria-hidden="true" />
     </button>
     <view class="privacy-summary">
-      <view class="summary-title">健康信息使用边界</view>
-      <view class="summary-copy">老人资料、日记、用药记录和行动记录仅用于你主动使用的照护功能。健康筛查用于行动参考，不作医疗诊断。</view>
+      <view class="summary-title">健康资料怎么用</view>
+      <view class="summary-copy">家人档案、日记、用药记录和行动记录仅用于你主动使用的照护功能。健康筛查用于行动参考，不作医疗诊断。</view>
     </view>
   </view>
 

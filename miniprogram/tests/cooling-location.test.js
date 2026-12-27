@@ -155,7 +155,7 @@ test('每次点击先自定义确认，确认后仅用单次 GCJ-02 定位做端
   assert.deepEqual(page._locationPoint, { latitude: 29.3005, longitude: 116.0005 });
   assert.doesNotMatch(JSON.stringify(page.data), /29\.3005|116\.0005|accuracy|altitude/);
   assert.deepEqual(page.onShareAppMessage.call(page), {
-    title: '都昌县避暑资源',
+    title: '都昌县避暑地点',
     path: '/pages/cooling/index',
     imageUrl: '/assets/share/yilao-share-cover.jpg',
   });
@@ -433,7 +433,7 @@ test('没有真实资源时不请求定位并保留诚实空态提示', () => {
   assert.deepEqual(page.data.resources, []);
   assert.equal(modalCalls.length, 0);
   assert.equal(locationCalls.length, 0);
-  assert.match(page.data.locationHint, /暂无可排序的真实避暑资源/);
+  assert.match(page.data.locationHint, /还没有可以按距离排列的避暑地点/);
 });
 
 test('只有文字资源时直接手选社区且不申请定位', () => {
@@ -458,7 +458,7 @@ test('只有文字资源时直接手选社区且不申请定位', () => {
   assert.equal(page.data.locationMode, 'manual');
   assert.equal(modalCalls.length, 0);
   assert.equal(locationCalls.length, 0);
-  assert.match(page.data.locationHint, /尚无已核验坐标.*不会读取设备位置/);
+  assert.match(page.data.locationHint, /位置还没核实.*手动选择社区.*不会读取设备位置/);
   assert.deepEqual(page.data.communityOptions, ['甲社区']);
 });
 

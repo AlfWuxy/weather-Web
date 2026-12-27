@@ -80,12 +80,12 @@ Page({
 
   onShareAppMessage() {
     return createPageShare({
-      title: '宜老天气通计算方法与透明度',
+      title: '宜老天气通的风险等级是怎么算的？',
       route: '/pages/transparency/index',
     });
   },
 
   onShareTimeline() {
-    return createTimelineShare({ title: '宜老天气通计算方法与透明度' });
+    return createTimelineShare({ title: '宜老天气通的风险等级是怎么算的？' });
   },
 });

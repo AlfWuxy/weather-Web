@@ -1,6 +1,6 @@
 <view class="page-shell">
   <view class="page-title">给{{elderName}}的提醒</view>
-  <view class="page-copy">根据都昌县共享天气快照生成，可以直接复制到微信聊天。</view>
+  <view class="page-copy">复制后，请到微信里单独发给家人。这里不会自动发送。</view>
 
   <view wx:if="{{loading}}" class="state-box" role="status" aria-role="status">正在生成提醒…</view>
   <view wx:elif="{{loadError}}" class="error-state" role="alert" aria-role="alert">
@@ -14,17 +14,17 @@
       <view class="location">都昌县</view>
       <view class="weather-summary stale" wx:if="{{weather.available && weather.stale}}">较早：最高 {{weather.temperatureMax === null ? '--' : weather.temperatureMax}}° · 最低 {{weather.temperatureMin === null ? '--' : weather.temperatureMin}}°</view>
       <view class="weather-summary" wx:elif="{{weather.available}}">最高 {{weather.temperatureMax === null ? '--' : weather.temperatureMax}}° · 最低 {{weather.temperatureMin === null ? '--' : weather.temperatureMin}}°</view>
-      <view class="weather-summary" wx:else>天气正在更新</view>
+      <view class="weather-summary" wx:else>暂无最新天气</view>
     </view>
     <view wx:if="{{weatherNotice}}" class="weather-notice {{weather.stale ? 'stale' : ''}}" role="status" aria-role="status">{{weatherNotice}}</view>
-    <view class="message-text">{{message}}</view>
-    <button class="copy-button" bindtap="copyMessage" disabled="{{!contextReady || !message}}">复制整段提醒</button>
-    <button class="checkin-button" bindtap="goCheckin" disabled="{{!contextReady || !message}}">去记录今日行动</button>
+    <text class="message-text" selectable="true" user-select="true">{{message}}</text>
+    <button class="copy-button" bindtap="copyMessage" disabled="{{!contextReady || !message}}">复制提醒的话</button>
+    <button class="checkin-button" bindtap="goCheckin" disabled="{{!contextReady || !message}}">确认和求助</button>
   </view>
   <view wx:else class="state-box" role="status" aria-role="status">提醒内容正在准备，请稍后重试。</view>
 
   <view class="safety-card">
-    <view class="safety-title">使用边界</view>
+    <view class="safety-title">使用说明</view>
     <view class="safety-copy">提醒用于推动喝水、休息、保暖、联系家人等行动，不作医疗诊断。若出现胸痛、呼吸困难、意识异常、持续高热等严重症状，请及时就医或求助。</view>
   </view>
   <button class="back-link" bindtap="back">返回家庭照护</button>

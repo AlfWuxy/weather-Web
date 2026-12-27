@@ -92,7 +92,7 @@ Page({
       if (pageCanRender(this)) this.renderResources(result);
     } catch (error) {
       if (!pageCanRender(this)) return;
-      this.setData({ loading: false, error: '避暑资源暂时无法获取，请稍后再试。' });
+      this.setData({ loading: false, error: '避暑地点暂时无法获取，请稍后再试。' });
     }
   },
 
@@ -176,11 +176,11 @@ Page({
     // 新一轮定位由用户再次主动发起，先废止旧的设置页回调。
     this.invalidateLocationRecovery();
     if (!Array.isArray(this._allResources) || !this._allResources.length) {
-      this.setData({ locationHint: '暂无可排序的真实避暑资源，请联系当地社区确认可用场所。' });
+      this.setData({ locationHint: '还没有可以按距离排列的避暑地点，请联系当地社区确认可用场所。' });
       return;
     }
     if (!this._allResources.some(hasGcj02Coordinates)) {
-      this.activateManualFallback('当前资源尚无已核验坐标，已切换为手动选择社区；不会读取设备位置。');
+      this.activateManualFallback('这些地点的位置还没核实，请手动选择社区。不会读取设备位置。');
       return;
     }
     if (typeof wx.showModal !== 'function') {
@@ -197,7 +197,7 @@ Page({
     });
     wx.showModal({
       title: '本次使用当前位置？',
-      content: '仅在本页按直线距离排列避暑资源。位置不会上传至本项目服务器，不会写入本项目持久存储，也不会后台持续定位，离开页面后清除。',
+      content: '仅在本页按直线距离排列避暑地点。位置不会上传至本项目服务器，不会写入本项目持久存储，也不会后台持续定位，离开页面后清除。',
       confirmText: '仅本次',
       cancelText: '手动选择',
       success: (result) => {
@@ -409,7 +409,15 @@ Page({
   copyAddress(event) {
     const resource = this.findResource(event.currentTarget.dataset.id);
     if (!resource) return;
-    wx.setClipboardData({ data: `${resource.name}\n${resource.address}\n${resource.hours}` });
+    wx.setClipboardData({
+      data: `${resource.name}\n${resource.address}\n${resource.hours}`,
+      success: () => {
+        if (pageCanRender(this)) wx.showToast({ title: '已复制地点、地址和开放时间', icon: 'none' });
+      },
+      fail: () => {
+        if (pageCanRender(this)) wx.showToast({ title: '没能复制地点，请再试一次', icon: 'none' });
+      },
+    });
   },
 
   openResourceLocation(event) {
@@ -445,10 +453,10 @@ Page({
   },
 
   onShareAppMessage() {
-    return createPageShare({ title: '都昌县避暑资源', route: '/pages/cooling/index' });
+    return createPageShare({ title: '都昌县避暑地点', route: '/pages/cooling/index' });
   },
 
   onShareTimeline() {
-    return createTimelineShare({ title: '都昌县避暑资源' });
+    return createTimelineShare({ title: '都昌县避暑地点' });
   },
 });

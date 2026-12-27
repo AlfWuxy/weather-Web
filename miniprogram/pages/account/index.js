@@ -96,7 +96,7 @@ Page({
     if (this.data.busy) return;
     wx.showModal({
       title: '退出登录？',
-      content: '退出后会清理本机登录状态，重新使用照护功能时需要再次登录。',
+      content: '退出后，这台设备仍能看天气。家人资料会保留，下次打开“照护”需要重新登录。',
       confirmText: '退出登录',
       success: async (result) => {
         if (!result.confirm) return;
@@ -123,7 +123,7 @@ Page({
           // 远端注销失败时，本机私人数据仍已立即清除。
           wx.showModal({
             title: '本机已退出',
-            content: '本机私人数据已清除，但服务端会话撤销未确认。会话将在有效期结束后失效；也可在网页修改密码撤销其他会话。',
+            content: '这台设备上的私人数据已清除。暂时无法确认服务器是否已结束这次登录，登录到期后会自动失效。',
             showCancel: false,
           });
         }
@@ -140,14 +140,14 @@ Page({
     if (!this.data.canDeleteAccount) {
       wx.showModal({
         title: '请先使用微信登录',
-        content: '旧版 Web Token 只能退出本机绑定。账号注销需要先退出，再使用微信快捷登录进入。',
+        content: '用旧版绑定码登录时，只能在这台设备上退出。要注销账号，请先退出，再使用微信快捷登录。',
         showCancel: false,
       });
       return;
     }
     wx.showModal({
       title: '申请注销账号',
-      content: '注销会影响老人资料、健康记录和提醒功能。服务端将按隐私规则和保留期限处理相关数据。是否继续查看最终确认？',
+      content: '注销会影响家人档案、健康记录和提醒功能。服务端将按隐私规则和保留期限处理相关数据。是否继续查看最终确认？',
       confirmText: '继续',
       confirmColor: '#b42318',
       success: (first) => {

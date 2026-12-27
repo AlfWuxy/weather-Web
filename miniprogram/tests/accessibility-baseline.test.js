@@ -77,7 +77,7 @@ test('核心适老正文、新鲜度和风险说明使用 16px 大字令牌', ()
   assert.match(homeStyle, /\.risk-summary\s*\{[^}]*font-size:\s*16px/);
   assert.match(privacyStyle, /@media screen and \(max-width: 340px\)[\s\S]*\.privacy-card\s*\{\s*grid-template-columns:\s*1fr/);
   assert.match(homeStyle, /@media screen and \(max-width: 340px\)[\s\S]*\.risk-bubble\s*\{\s*width:\s*100%/);
-  assert.match(settingsView, /生成可手动发送的提醒话术/);
+  assert.match(settingsView, /复制提醒的话，自己发给家人/);
   assert.doesNotMatch(settingsView, /设置提醒/);
 
   const largeTextContracts = [

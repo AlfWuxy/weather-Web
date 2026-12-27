@@ -126,11 +126,22 @@ test('高温提醒包含都昌县和医疗安全提示', () => {
     tmax: 36,
     tmin: 0,
   });
-  assert.match(message, /李奶奶/);
+  assert.doesNotMatch(message, /李奶奶/);
+  assert.match(message, /^您今天打算出门吗？出门前，咱们再看看当地的天气和预警。/);
+  assert.match(message, /要我帮忙就给我打电话。$/);
+  assert.doesNotMatch(message, /点这里|短码|https?:/);
   assert.match(message, /最高约 36°C/);
   assert.match(message, /地点：都昌县/);
   assert.match(message, /不作医疗诊断/);
   assert.match(message, /及时就医或求助/);
+});
+
+test('只按明确的亲属关系称呼爸妈，不在复制的文字里带姓名', () => {
+  for (const [relation, salutation] of [['母亲', '妈'], ['爸爸', '爸']]) {
+    const message = buildReminderMessage({ relation, elderName: '不公开姓名' });
+    assert.ok(message.startsWith(`${salutation}，今天要出门吗？走之前咱们再看看天气。`));
+    assert.doesNotMatch(message, /不公开姓名/);
+  }
 });
 
 test('低温提醒保留 0°C，不会被空值逻辑吞掉', () => {
@@ -161,7 +172,7 @@ test('共享 bootstrap 快照可归一化且不需要逐老人天气', () => {
   assert.equal(normalized.location, '都昌县');
   assert.equal(normalized.freshnessState, 'fresh');
   assert.equal(normalized.stale, false);
-  assert.equal(normalized.updatedText, '07月17日 12:00');
+  assert.equal(normalized.updatedText, '7月17日 12:00');
 });
 
 test('照护快照保留缓存元数据并兼容 data 内的隐私版本', async () => {
@@ -198,14 +209,14 @@ test('照护天气明确区分 fresh、stale 和 unavailable', () => {
 
   assert.equal(fresh.freshnessState, 'fresh');
   assert.equal(fresh.stale, false);
-  assert.equal(fresh.updatedText, '07月17日 12:00');
+  assert.equal(fresh.updatedText, '7月17日 12:00');
   assert.equal(stale.freshnessState, 'stale');
   assert.equal(stale.stale, true);
   assert.equal(stale.temperature, 34);
   assert.equal(unavailable.freshnessState, 'unavailable');
   assert.equal(unavailable.available, false);
   assert.equal(unavailable.stale, false);
-  assert.equal(unavailable.updatedText, '07月17日 12:00');
+  assert.equal(unavailable.updatedText, '7月17日 12:00');
 });
 
 test('刷新失败保留旧天气并降级为 stale，空天气保持 unavailable', () => {
@@ -217,7 +228,7 @@ test('刷新失败保留旧天气并降级为 stale，空天气保持 unavailabl
   const empty = markSnapshotStale(normalizeSnapshot({}));
 
   assert.equal(retained.temperature, 34);
-  assert.equal(retained.updatedText, '07月17日 12:00');
+  assert.equal(retained.updatedText, '7月17日 12:00');
   assert.equal(retained.freshnessState, 'stale');
   assert.equal(retained.stale, true);
   assert.equal(empty.freshnessState, 'unavailable');

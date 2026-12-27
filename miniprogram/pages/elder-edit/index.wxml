@@ -1,6 +1,6 @@
 <view class="page-shell">
-  <view class="page-title">{{mode === 'create' ? '添加家中老人' : '编辑老人资料'}}</view>
-  <view class="page-copy">资料用于生成更合适的天气行动提醒。慢病只需填写类别。</view>
+  <view class="page-title">{{mode === 'create' ? '添加老人' : '编辑家人档案'}}</view>
+  <view class="page-copy">这里填写老人的基本资料。慢病只填类别，请不要写病历号或身份证号。</view>
 
   <view wx:if="{{loading}}" class="loading-box" role="status" aria-role="status" aria-live="polite">正在加载资料…</view>
   <view wx:elif="{{loadError}}" class="loading-box" role="alert" aria-role="alert" aria-live="assertive">

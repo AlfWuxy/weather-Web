@@ -395,7 +395,7 @@ test('健康同意核验网络失败通知页面持久报错且重试后才能�
   assert.equal(await careSession.guardHealthSensitivePage(page, async () => { loads += 1; }), false);
   assert.equal(guardErrors, 1);
   assert.equal(loads, 0);
-  assert.match(toasts.at(-1).title, /核验失败/);
+  assert.match(toasts.at(-1).title, /暂时无法确认是否已授权/);
   assert.deepEqual(navigations, []);
 
   requestImpl = async () => ({
