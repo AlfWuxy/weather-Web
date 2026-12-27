@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const metric = fs.readFileSync(path.join(__dirname, '../static/js/metric-explanations.js'), 'utf8');
 const geometry = fs.readFileSync(path.join(__dirname, '../static/js/heat-grid-geometry.js'), 'utf8');
 const gis = fs.readFileSync(path.join(__dirname, '../static/js/heat-exposure-gis.js'), 'utf8');
+const grid = fs.readFileSync(path.join(__dirname, '../static/js/heat-risk-grid.js'), 'utf8');
 const workbench = fs.readFileSync(path.join(__dirname, '../static/js/heat-risk-workbench.js'), 'utf8');
 
 test('指标目录或按钮输入损坏时，告警只包含对应的解析操作', () => {
@@ -51,6 +52,7 @@ for (const [script, fallbackId, operation] of [
             console: {error: (...args) => errors.push(args)},
         });
         vm.runInContext(geometry, context);
+        if (script === workbench) vm.runInContext(grid, context);
         vm.runInContext(script, context);
         await new Promise(resolve => setImmediate(resolve));
         assert.deepEqual(errors, [[operation]]);

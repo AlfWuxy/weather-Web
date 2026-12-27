@@ -124,6 +124,9 @@ def test_node_entries_reach_real_files():
     for entry in ('templates/heat_exposure_gis.html', 'templates/heat_risk_workbench.html',
                   'tests/test_heat_risk_workbench_frontend.js', 'tests/test_client_diagnostics.js'):
         assert 'static/js/heat-grid-geometry.js' in graph[entry]
+    for entry in ('templates/heat_risk_workbench.html', 'tests/test_heat_risk_workbench_frontend.js',
+                  'tests/test_client_diagnostics.js'):
+        assert 'static/js/heat-risk-grid.js' in graph[entry]
     assert 'static/js/heat-risk-workbench.js' in graph['tests/test_heat_risk_workbench_frontend.js']
     assert {'static/js/metric-explanations.js', 'static/js/heat-exposure-gis.js',
             'static/js/heat-risk-workbench.js'} <= graph['tests/test_client_diagnostics.js']

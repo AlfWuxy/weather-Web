@@ -10,6 +10,7 @@ const test = require('node:test');
 
 const root = path.resolve(__dirname, '..');
 const geometryScript = fs.readFileSync(path.join(root, 'static/js/heat-grid-geometry.js'), 'utf8');
+const gridScript = fs.readFileSync(path.join(root, 'static/js/heat-risk-grid.js'), 'utf8');
 const script = fs.readFileSync(path.join(root, 'static/js/heat-risk-workbench.js'), 'utf8');
 const geometryName = 'duchang_heat_exposure_cells.geojson';
 const geometryUrl = '/static/data/gis/' + geometryName + '?v=123';
@@ -65,7 +66,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 const dailyLevels = [[0, 0, 0, 0, 0], [1, 1, 1, 2, 2], [1, 1, 2, 3, 3], [2, 2, 3, 4, 4], [3, 3, 4, 4, 4]];
 
-async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = geojson, scores = workbench, expectFailure = false} = {}) {
+async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = geojson, scores = workbench, withGrid = true, expectFailure = false} = {}) {
     const digest = grid === geojson ? geometryDigest : createHash('sha256').update(JSON.stringify(grid)).digest();
     if (grid !== geojson) {
         // 合成格网可能刚改过坐标或行序，按送给页面的最终内容生成匹配清单。
@@ -127,6 +128,7 @@ async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = g
     // 仅测试运行时暴露闭包；业务文件不添加测试开关，也不重写风险算法。
     const exposed = script.replace('    const initialParams =', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, renderVillages, fillFor, tooltipFor, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    const initialParams =');
     vm.runInContext(geometryScript, context, {filename: 'heat-grid-geometry.js'});
+    if (withGrid) vm.runInContext(gridScript, context, {filename: 'heat-risk-grid.js'});
     vm.runInContext(exposed, context, {filename: 'heat-risk-workbench.js'});
     await flush();
     if (expectFailure) {
@@ -378,6 +380,28 @@ function twoCellGrid(geometryIds, scoreIds) {
     Object.assign(cells, {cell_id: scoreIds, land: [1, 1], scored: [1, 1], level: [3, 1], score: [70, 30]});
     return {grid: {...geojson, features: [boundary, ...features]}, scores: {...workbench, cells}};
 }
+
+test('网格装配独立于页面，每次返回本批次的索引和按评分顺序排列的网格', () => {
+    const window = {};
+    const context = vm.createContext({window});
+    vm.runInContext(geometryScript, context);
+    vm.runInContext(gridScript, context);
+    const {prepareGrid} = window.heatRiskGrid;
+    const {grid, scores} = twoCellGrid(['A', 'B'], ['B', 'A']);
+    const first = prepareGrid(grid, scores, dailyLevels);
+    const next = prepareGrid(grid, scores, dailyLevels);
+    assert.deepEqual(Array.from(first.cells, cell => [cell.id, cell.i, cell.score]), [['B', 0, 70], ['A', 1, 30]]);
+    assert.equal(first.boundary, grid.features[0]);
+    assert.equal(first.cells[0].p, grid.features[2].properties);
+    assert.deepEqual(Array.from(first.cellByRowCol.values()), [0, 1]);
+    first.cellById.clear();
+    assert.equal(next.cellById.get('B'), 0);
+    assert.equal(next.cellById.get('A'), 1);
+});
+
+test('缺少网格装配脚本时显示固定提示且不请求逐日数据', async () => {
+    await page('', {withGrid: false, expectFailure: true});
+});
 
 test('几何与评分的网格 ID 必须完整唯一且两边一一对应', async () => {
     for (const [geometryIds, scoreIds] of [

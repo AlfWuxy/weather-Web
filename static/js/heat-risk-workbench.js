@@ -198,10 +198,6 @@
         return levels[Math.max(0, Math.min(levels.length - 1, level))];
     }
 
-    function isLevel(value) {
-        return Number.isInteger(value) && value >= 0 && value <= 4;
-    }
-
     // 预报日期属于都昌；跨时区查看时也按当地日历判断“今天”。
     function localDate() {
         const minute = Math.floor(Date.now() / 60000);
@@ -296,82 +292,7 @@
         const integrity = 'sha256-' + btoa(String.fromCharCode(...bytes));
         const geometry = await fetch(url, {integrity, headers: {Accept: 'application/geo+json, application/json'}});
         if (!geometry.ok) throw new Error('底图不可用');
-        prepareData(await geometry.json(), workbench);
-    }
-
-    function prepareData(geojson, workbench) {
-        if (!geojson || geojson.type !== 'FeatureCollection' || !Array.isArray(geojson.features)) {
-            throw new Error('网格 GeoJSON 无效');
-        }
-        if (!workbench || !workbench.metadata || !workbench.cells || !Array.isArray(workbench.cells.cell_id)) {
-            throw new Error('风险分数据无效');
-        }
-        const levels = JSON.parse(app.dataset.dailyLevels);
-        if (!Array.isArray(levels) || levels.length !== 5
-            || !levels.every(row => Array.isArray(row) && row.length === 5 && row.every(isLevel))) {
-            throw new Error('逐日风险矩阵无效');
-        }
-        const features = geojson.features.filter((f) => f.properties.feature_type === 'modis_cell');
-        const fields = workbench.cells;
-        const byId = new Map(features.map((f) => [f.properties.cell_id, f]));
-        if (!features.length || fields.cell_id.length !== features.length) throw new Error('网格为空或与风险分数量不一致');
-        if (byId.size !== features.length) throw new Error('几何网格 ID 重复');
-
-        const spatial = geojson.metadata.spatial_definition;
-        const cells = [];
-        const cellById = new Map();
-        const cellByRowCol = new Map();
-
-        for (const [i, cellId] of fields.cell_id.entries()) {
-            const feature = byId.get(cellId);
-            // 与 Python 的判空规则一致，保留有内容的原始 ID 作为关联键。
-            if (typeof cellId !== 'string' || !/[^\s\u001c-\u001f\u0085]/u.test(cellId) || !feature || cellById.has(cellId)) {
-                throw new Error('评分与几何网格 ID 无法一一对应');
-            }
-            const p = feature.properties;
-            const bounds = geo.rectifiedBounds(spatial, p);
-            if (!bounds) throw new Error('正交网格边界无法绘制');
-            const cell = {
-                i,
-                id: cellId,
-                p,
-                lon: p.center_lon_wgs84,
-                lat: p.center_lat_wgs84,
-                row: p.modis_row_0based,
-                col: p.modis_col_0based,
-                ...bounds,
-                township: fields.township[i],
-                townshipMethod: fields.township_method[i],
-                land: fields.land[i] === 1,
-                scored: fields.scored[i] === 1,
-                facility: fields.facility[i],
-                facility_km: fields.facility_km[i],
-                hazard_pct: fields.hazard_pct[i],
-                exposure_pct: fields.exposure_pct[i],
-                vulnerability_pct: fields.vulnerability_pct[i],
-                shade_deficit_pct: fields.shade_deficit_pct[i],
-                built_pct: fields.built_pct[i],
-                access_pct: fields.access_pct[i],
-                score: fields.score[i],
-                level: fields.level[i],
-                bivariate: fields.bivariate[i],
-                gi_z: fields.gi_z[i],
-                gi_bin: fields.gi_bin[i],
-                top_pct: fields.top_pct[i],
-                top_pct_p05: fields.top_pct_p05[i],
-                top_pct_p95: fields.top_pct_p95[i]
-            };
-            if (cell.scored && !isLevel(cell.level)) throw new Error('已评分网格缺少有效静态等级');
-            cells.push(cell);
-            cellById.set(cellId, i);
-            cellByRowCol.set(`${cell.row}:${cell.col}`, i);
-        }
-        // 全部评分行均成功匹配后，再发布地图、选择器和邻接查询使用的同一批网格。
-        Object.assign(state, {
-            dailyLevels: levels, meta: workbench.metadata, cellMeta: geojson.metadata,
-            boundary: geojson.features.find((f) => f.properties.feature_type === 'study_boundary'),
-            cells, cellById, cellByRowCol, townships: workbench.townships.features, facilities: workbench.facilities,
-        });
+        return prepareGrid(await geometry.json(), workbench, JSON.parse(app.dataset.dailyLevels));
     }
 
     function cellValue(cell, layer) {
@@ -1863,6 +1784,12 @@
     // 启动
     // ------------------------------------------------------------------
     const initialParams = new URLSearchParams(window.location.search);
+    if (!geo || !window.heatRiskGrid) {
+        fail();
+        return;
+    }
+    const {prepareGrid, isLevel} = window.heatRiskGrid;
+
     const params = initialParams;
     const requestedLayer = params.get('layer');
     if (requestedLayer && (requestedLayer in RAW_LAYERS || requestedLayer in LAYER_TITLES)) state.layer = requestedLayer;
@@ -1871,7 +1798,8 @@
     window.addEventListener('beforeprint', preparePrintSheet);
     ui.print.addEventListener('click', () => window.print());
 
-    loadGrid().then(() => {
+    loadGrid().then((grid) => {
+        Object.assign(state, grid);
         const requestedCell = params.get('cell') || app.dataset.defaultCell;
         state.selected = state.cellById.has(requestedCell) ? state.cellById.get(requestedCell) : 0;
         bindEvents();
