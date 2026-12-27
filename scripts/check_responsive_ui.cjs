@@ -12,7 +12,7 @@ const {
     home, largeText, assessment, missingForecast, dashboardDetails, careFeedback,
 } = require('./ui/health-pages.cjs');
 const { riskAPI, communityRisk, alertTrend } = require('./ui/risk-pages.cjs');
-const { legacyHeatExposure, consumeGisRejection } = require('./ui/heat-exposure-gis.cjs');
+const { legacyHeatExposure, heatRiskWorkbench, consumeGisRejection } = require('./ui/heat-exposure-gis.cjs');
 
 assert.ok(process.env.UI_QA_PASSWORD, '缺少本轮合成账号密码');
 const engines = (process.env.UI_QA_ENGINES || 'chromium,firefox,webkit').split(',').map(name => name.trim());
@@ -159,7 +159,10 @@ async function inspect(browser, engine, width, height) {
                     if (role === 'user' && ['/', '/elder-mode'].includes(path)) bodyScales.add(await largeText(page, path, width));
                 });
             }
-            if (role === 'user' && width === 1440) await check('旧版热暴露 GIS', () => legacyHeatExposure(page));
+            if (role === 'user' && width === 1440) {
+                await check('旧版热暴露 GIS', () => legacyHeatExposure(page));
+                await check('热风险工作台矩阵与离线状态', () => heatRiskWorkbench(page));
+            }
             if (role === 'admin') await check('导航 → /cooling', async () => {
                 if (width < 992) await mobileMenu(page, width, height);
                 else await desktopMenu(page, width, height);

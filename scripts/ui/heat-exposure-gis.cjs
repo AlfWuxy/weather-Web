@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { writeFile } = require('node:fs/promises');
 const { join } = require('node:path');
-const { origin, waitForFocus } = require('./page.cjs');
+const { origin, inside, waitForFocus } = require('./page.cjs');
 
 const legacyGis = '/heat-exposure-gis?ui=legacy';
 const invalidGis = legacyGis + '&ui_qa_invalid=1';
@@ -333,4 +333,89 @@ async function legacyHeatExposure(page) {
     }
 }
 
-module.exports = { legacyHeatExposure, consumeGisRejection };
+function workbenchSample(geojson) {
+    const levels = ['#ced', '#fe9', '#fb7', '#d66', '#823'].map((color, level) => ({
+        level, label: '合成等级' + level, color,
+    }));
+    return {
+        metadata: {
+            daily: { hazard_levels: levels }, score_method: { levels }, stability: { stable_span_pct: 20 },
+            generated_at_utc: '2000-06-03', schema_version: 'qa', counts: { scored_cells: 1, water_masked_cells: 0 },
+            sources: [],
+        },
+        cells: {
+            cell_id: geojson.features.filter(f => f.properties.feature_type === 'modis_cell').map(f => f.properties.cell_id),
+            land: [1, 1], scored: [1, 0], score: [67, null], level: [3, null], bivariate: ['b2', null],
+            township: [null, null], township_method: [null, null], facility: [null, null], facility_km: [null, null],
+            hazard_pct: [67, null], exposure_pct: [67, null], vulnerability_pct: [67, null],
+            shade_deficit_pct: [67, null], built_pct: [67, null], access_pct: [67, null],
+            gi_z: [0, null], gi_bin: [0, null], top_pct: [10, null], top_pct_p05: [8, null], top_pct_p95: [12, null],
+        },
+        townships: { type: 'FeatureCollection', features: [] }, facilities: [],
+    };
+}
+
+async function heatRiskWorkbench(page) {
+    const geojson = heatExposureSample();
+    const notice = '本轮合成数据未提供预报';
+    const fixtures = new Map([
+        ['/static/data/gis/duchang_heat_exposure_cells.geojson', { json: geojson }],
+        ['/static/data/gis/duchang_heat_risk_workbench.json', { json: workbenchSample(geojson) }],
+        ['/heat-exposure-gis/daily.json', { json: { forecast_status: 'unavailable', forecast_notice: notice, days: [] } }],
+        // 走真实的地图组件缺席分支，避免初始化默认矢量底图时发起外部瓦片请求。
+        ['/static/vendor/leaflet/dist/leaflet.js', { contentType: 'application/javascript', body: '' }],
+    ]);
+    const localFixture = url => url.origin === origin && fixtures.has(url.pathname);
+    const served = [];
+    await page.route(localFixture, route => {
+        const path = new URL(route.request().url()).pathname;
+        served.push(path);
+        return route.fulfill(fixtures.get(path));
+    });
+    try {
+        const url = origin + '/heat-exposure-gis';
+        const response = await page.goto(url);
+        assert.equal(response?.status(), 200);
+        assert.equal(response.url(), url);
+        const app = page.locator('#heatRiskWorkbench');
+        assert.equal(await app.count(), 1, '未指定 ui 时应打开热风险工作台');
+        await page.locator('#hrwForecastSource').filter({ hasText: notice }).waitFor();
+        assert.deepEqual(served.sort(), [...fixtures.keys()].sort(), '工作台未逐一加载本轮合成资源');
+        const landed = new URL(page.url());
+        assert.equal(landed.origin + landed.pathname, url);
+        assert.equal(landed.searchParams.has('ui'), false);
+        assert.equal(landed.searchParams.get('cell'), 'qa-cell-1');
+
+        const matrix = await app.evaluate(el => JSON.parse(el.dataset.dailyLevels));
+        assert.deepEqual(matrix, [[0, 0, 0, 0, 0], [1, 1, 1, 2, 2], [1, 1, 2, 3, 3], [2, 2, 3, 4, 4], [3, 3, 4, 4, 4]]);
+        const table = page.getByRole('table', { name: '逐日风险矩阵' });
+        assert.deepEqual((await table.locator('thead th').allTextContents()).slice(1), ['0–1 较低/轻度', '2 中度', '3–4 高/极高']);
+        const rows = await table.locator('tbody tr').evaluateAll(items => items.map(row => [
+            row.querySelector('th').innerText, ...[...row.querySelectorAll('td')].map(cell => cell.innerText),
+        ]));
+        assert.deepEqual(rows, matrix.map((row, hazard) => [
+            hazard + ' 合成等级' + hazard, ...row.slice(1, 4).map(level => level + ' 级'),
+        ]), '方法表的 5 行和 3 个代表等级应与页面收到的矩阵一致');
+
+        assert.equal(await page.locator('#hrwScore').innerText(), '67');
+        const fallback = page.locator('#hrwMapFallback');
+        assert.ok(await fallback.getByText('巡访清单与乡镇表仍可使用。', { exact: true }).isVisible());
+        assert.ok(await page.locator('#hrwLayerTabs [data-layer="daily"]').isDisabled());
+        assert.equal(await page.locator('#hrwLayerTabs [data-layer="score"]').getAttribute('aria-pressed'), 'true');
+        const { width, height } = page.viewportSize();
+        for (const selector of ['#hrwTitle', '#hrwDailyChip', '#hrwPriorityList .hrw-empty', '#hrwActionCard .hrw-action-title']) {
+            const message = page.locator(selector + ':visible');
+            await message.scrollIntoViewIfNeeded();
+            assert.ok(inside(await message.boundingBox(), width, height), selector + ' 的未知提示未落入视口');
+            assert.equal(await message.innerText(), '风险暂不可判定', selector);
+        }
+        assert.equal(await page.locator('#hrwPriorityList button').count(), 0);
+    } catch (error) {
+        error.message += '\n已接管的合成路径 ' + (served.join('、') || '无');
+        throw error;
+    } finally {
+        await page.unroute(localFixture);
+    }
+}
+
+module.exports = { legacyHeatExposure, heatRiskWorkbench, consumeGisRejection };
