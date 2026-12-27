@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """首页与避暑页数据动效回归测试。"""
 import json
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -396,6 +397,68 @@ def test_cooling_page_hides_thermometer_for_mock_weather(client, db_session, mon
     body = response.get_data(as_text=True)
     assert 'data-fx="thermometer"' not in body
     assert 'data-temp="36.5"' not in body
+
+
+def _css_rule(css, selector):
+    """限定到具体规则，避免别处同名属性使断言误通过。"""
+    match = re.search(r'(?m)^' + re.escape(selector) + r'\s*\{([^{}]*)\}', css)
+    assert match, selector
+    return match.group(1)
+
+
+def test_dashboard_counter_labels_and_narrow_layout():
+    css = (PROJECT_ROOT / 'static/css/yilao.css').read_text(encoding='utf-8')
+    # 说明标签的字号不能覆盖 strong 里嵌套的动态读数。
+    for card in ('.yl-temperature-readout', '.yl-risk-meter-head'):
+        assert f'{card} > span' in css
+        assert f'{card} span' not in css
+    for selector in ('.yl-temperature-readout strong', '.yl-risk-meter-head', '.yl-section-head-illustrated'):
+        assert 'flex-wrap: wrap' in _css_rule(css, selector)
+    assert 'flex: 1 1 15rem' in _css_rule(css, '.yl-section-head-main')
+    assert 'padding-right: max(3rem, 52px)' in _css_rule(css, '.alert.alert-dismissible')
+    assert 'min-height: 44px' in _css_rule(css, 'details.yl-more > summary')
+
+
+def test_badges_alerts_and_buttons_use_readable_semantic_colors():
+    styles = PROJECT_ROOT / 'static/css'
+    css = (styles / 'yilao.css').read_text(encoding='utf-8')
+    polish = (styles / 'apple-polish.css').read_text(encoding='utf-8')
+    roots = _css_rule(css, ':root') + _css_rule(polish, ':root')
+    colors = dict(re.findall(r'--yl-([\w-]+):\s*(#[\da-fA-F]{6});', roots))
+    for name, key in (('success', 'success'), ('warning', 'warn'), ('danger', 'danger'), ('info', 'info')):
+        ink, tint = colors[key + '-ink'], colors[key + '-50']
+        assert _contrast_ratio(ink, tint) >= 4.5
+        assert _contrast_ratio(ink, colors['surface']) >= 4.5
+        assert _contrast_ratio(ink, colors['bg']) >= 4.5
+        for selector in (f'.badge.bg-{name}-subtle', f'.alert-{name}'):
+            rule = _css_rule(css, selector)
+            assert f'background: var(--yl-{key}-50)' in rule
+            assert f'color: var(--yl-{key}-ink)' in rule
+        assert f'color: var(--yl-{key}-ink)' in _css_rule(css, f'.btn-outline-{name}')
+    for selector in ('.yl-role-card .yl-role-icon', '.auth-panel .auth-panel-head .auth-icon-wrap'):
+        assert 'color: #2A1A0F' in _css_rule(css, selector)
+    for tone in ('orange-action', 'orange-400'):
+        assert _contrast_ratio(colors[tone], '#2A1A0F') >= 4.5
+    for tone in ('warn', 'orange-400'):
+        assert _contrast_ratio(colors[tone], '#3F2B08') >= 4.5
+    assert _contrast_ratio(colors['orange-ink'], colors['orange-50']) >= 4.5
+
+
+def test_risk_colors_require_an_explicit_level():
+    styles = PROJECT_ROOT / 'static/css'
+    css = (styles / 'yilao.css').read_text(encoding='utf-8')
+    assert 'color: var(--yl-ink)' in _css_rule(css, '.yl-risk-meter-head strong')
+    assert 'color: var(--yl-orange-ink)' in _css_rule(css, '.yl-risk-meter-head strong.is-risk-mid')
+    assert '--yl-level-ink' not in _css_rule(css, '.yl-elder-risk-card')
+    levels = (
+        ('low', 'success-ink'), ('medium', 'orange-ink'),
+        ('high', 'danger-ink'), ('extreme', 'risk-peak'),
+    )
+    for level, ink in levels:
+        rule = _css_rule(css, f'.yl-elder-risk-card[data-risk-level="{level}"]')
+        assert f'--yl-level-ink: var(--yl-{ink})' in rule
+    neutral = 'color: var(--yl-level-ink, var(--yl-ink))'
+    assert neutral in _css_rule(css, '.yl-elder-risk-card em')
 
 
 def test_apple_polish_uses_accessible_action_and_muted_colors(client):
