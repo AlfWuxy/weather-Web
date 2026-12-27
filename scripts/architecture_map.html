@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>宜老天气通 · 代码依赖</title>
+<style>
+:root {
+    color-scheme: light dark;
+    --page: light-dark(#f3f6f5,#121a1a);
+    --sheet: light-dark(#fff,#192422);
+    --ink: light-dark(#132e2b,#e0efec);
+    --dim: light-dark(#45635f,#a5beb8);
+    --line: light-dark(#d4e0dc,#38534c);
+    --accent: light-dark(#006854,#6cdec2);
+    --tint: light-dark(#e2f4ed,#193933);
+}
+* { box-sizing: border-box }
+body { margin: auto; max-width: 1250px; padding: clamp(14px,3vw,36px); background: var(--page); color: var(--ink); font: 16px/1.55 system-ui,sans-serif }
+h1,h2,h3,p { margin: 0 }
+h1 { font-size: 1.45rem }
+h2 { font: 600 clamp(17px,2vw,24px)/1.4 ui-monospace,monospace; color: var(--accent); margin-top: 5px }
+h3 { font-size: 1rem; margin: 8px 0 }
+header { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; margin-bottom: 20px }
+main, .neighbors { display: grid; gap: 16px; grid-template-columns: minmax(230px,28%) minmax(0,1fr); align-items: start }
+.neighbors { grid-template-columns: repeat(2,minmax(0,1fr)) }
+aside, article { border: 1px solid var(--line); background: var(--sheet); padding: 18px; border-radius: 14px; min-width: 0; overflow-wrap: anywhere }
+article { display: grid; gap: 20px }
+section, details { border-top: 1px solid var(--line); padding-top: 6px }
+small, p { font-size: .89rem; color: var(--dim) }
+label, summary { font-weight: 600 }
+summary { cursor: pointer; padding-block: 7px }
+input { width: 100%; background: var(--page); color: inherit; border: 1px solid var(--line); font: inherit; margin: 8px 0; border-radius: 7px; padding: 9px }
+a { display: block; border-radius: 6px; font: 14px/1.45 ui-monospace,monospace; padding: 8px; color: inherit; text-decoration: none }
+a[aria-current], a:hover { background: var(--tint); color: var(--accent); text-decoration: underline }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+nav { margin-top: 8px; max-height: 58vh; overflow-y: auto }
+footer { margin-top: 18px }
+@media (max-width: 790px) { main, .neighbors { grid-template-columns: minmax(0,1fr) } nav { max-height: 156px } }
+@media (pointer: coarse) { a, summary { min-height: 44px } }
+</style>
+</head>
+<body>
+<header><h1>宜老天气通 · 代码依赖</h1><p id="total"></p></header>
+<main>
+    <aside>
+        <label for="query">查找文件或模块</label>
+        <input id="query" type="search" placeholder="输入文件名或目录" autocomplete="off">
+        <p id="matches" role="status"></p>
+        <nav id="files" aria-label="匹配的文件和模块"></nav>
+    </aside>
+    <article>
+        <div aria-live="polite">
+            <small>当前文件或包</small><h2 id="selected"></h2><p id="reach"></p>
+        </div>
+        <div class="neighbors">
+            <section><h3 id="in-title"></h3><div id="incoming"></div></section>
+            <section><h3 id="out-title"></h3><div id="outgoing"></div></section>
+        </div>
+        <section><h3 id="test-title"></h3><div id="tests"></div></section>
+        <section><h3>间接引用</h3><div id="layers"></div></section>
+    </article>
+</main>
+<footer><p>本图只追踪源码中的显式引用。动态路径、HTTP 请求和框架注册可能没有对应的边。关联测试来自 tests 目录，含需单独启用的用例，按最短依赖距离排列。</p></footer>
+<script id="graph-data" type="application/json">__GRAPH_DATA__</script>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const graph = JSON.parse(byId('graph-data').textContent);
+const names = Object.keys(graph);
+const count = number => new Intl.NumberFormat('zh-CN').format(number);
+const edges = names.reduce((sum, name) => sum + graph[name].dependencies.length, 0);
+byId('total').textContent = count(names.length) + ' 个节点 · ' + count(edges) + ' 条引用';
+
+function links(container, keys, selected) {
+    const elements = keys.map(key => {
+        const a = document.createElement('a');
+        a.href = '#' + encodeURIComponent(key);
+        a.textContent = graph[key].path;
+        if (key === selected) a.setAttribute('aria-current', 'page');
+        return a;
+    });
+    container.replaceChildren(...elements);
+    if (!keys.length) container.textContent = '没有识别到静态引用';
+}
+
+function search() {
+    const query = byId('query').value.trim().toLowerCase();
+    const matches = names.filter(key => (key + ' ' + graph[key].path).toLowerCase().includes(query));
+    byId('matches').textContent = '匹配 ' + count(matches.length) + ' 项';
+    links(byId('files'), matches, current());
+    if (!matches.length) byId('files').textContent = '没有匹配项';
+}
+
+function current() {
+    const name = names.find(name => '#' + encodeURIComponent(name) === location.hash);
+    return name || (Object.hasOwn(graph, 'services.care_activity') ? 'services.care_activity' : names[0]);
+}
+
+function show() {
+    const key = current();
+    const {path, dependencies, callers} = graph[key];
+    const direct = callers[0] || [];
+    const upstream = callers.flat();
+    const tests = upstream.filter(name => {
+        const file = graph[name].path;
+        return /^tests\/(?:.*\/)?(?:test_[^/]+|[^/]+_test)\.py$/.test(file) || /^tests\/test_[^/]+\.js$/.test(file);
+    });
+    byId('selected').textContent = path;
+    byId('reach').textContent = '向上追踪到 ' + count(upstream.length) + ' 个调用方，最远 ' + callers.length + ' 层';
+    byId('in-title').textContent = '直接引用它 · ' + direct.length;
+    byId('out-title').textContent = '它直接依赖 · ' + dependencies.length;
+    byId('test-title').textContent = '关联测试 · ' + tests.length;
+    links(byId('incoming'), direct);
+    links(byId('outgoing'), dependencies);
+    links(byId('tests'), tests);
+    byId('layers').replaceChildren();
+    callers.slice(1).forEach((layer, i) => {
+        const details = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = '第 ' + (i + 2) + ' 层 · ' + layer.length;
+        const list = document.createElement('div');
+        links(list, layer);
+        details.append(summary, list);
+        byId('layers').append(details);
+    });
+    if (callers.length < 2) byId('layers').textContent = '没有识别到间接引用';
+    search();
+}
+
+byId('query').addEventListener('input', search);
+window.addEventListener('hashchange', () => {
+    show();
+    byId('selected').scrollIntoView({block: 'nearest'});
+});
+show();
+</script>
+</body>
+</html>

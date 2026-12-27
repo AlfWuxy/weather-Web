@@ -354,9 +354,42 @@ def _graph_node(value, graph):
         return name
     if path.suffix == '.py':
         module = '.'.join(path.with_suffix('').parts).removesuffix('.__init__')
-        return module if module in graph and (ROOT / path).is_file() else None
-    module = '.'.join(path.parts)
-    return module if module in graph and (ROOT / path).is_dir() else None
+    else:
+        module = '.'.join(path.parts)
+    if module not in graph:
+        return None
+    source = _source_path(module)
+    if name == source or (path / '__init__.py').as_posix() == source:
+        return module
+    return None
+
+
+def _source_path(name):
+    if '/' in name:
+        return name
+    # 普通包、模块文件的优先级高于同名命名空间目录，忽略建图时排除的链接。
+    module = Path(*name.split('.'))
+    for path in (module / '__init__.py', module.with_suffix('.py')):
+        file = ROOT / path
+        if not file.parent.is_symlink() and not file.is_symlink() and file.is_file():
+            return path.as_posix()
+    return module.as_posix()
+
+
+def render_html(graph):
+    """将静态依赖和命令行同源的最短距离写入可离线浏览的单文件。"""
+    data = {
+        name: {
+            'path': _source_path(name),
+            'dependencies': sorted(graph[name]),
+            'callers': change_impact(graph, {name}),
+        }
+        for name in sorted(graph)
+    }
+    # 模块名与路径仅作数据使用，不能提前闭合承载 JSON 的 script。
+    payload = json.dumps(data, ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c')
+    template = Path(__file__).with_name('architecture_map.html').read_text(encoding='utf-8')
+    return template.replace('__GRAPH_DATA__', payload)
 
 
 def main():
@@ -366,8 +399,10 @@ def main():
     output = parser.add_mutually_exclusive_group()
     output.add_argument('--impact', nargs='+', metavar='文件或模块', help='按距离查询 Python、页面、静态资源、本地 Shell 和 Node 验收脚本的调用方')
     output.add_argument('--dot', action='store_true', help='输出完整 Graphviz DOT 图')
+    output.add_argument('--html', action='store_true', help='生成含运行模块、页面、工具与测试的离线交互地图')
     args = parser.parse_args()
-    graph = dependency_graph(include_tooling=args.all or bool(args.impact), include_ui=args.ui or bool(args.impact))
+    complete = args.html or bool(args.impact)
+    graph = dependency_graph(include_tooling=args.all or complete, include_ui=args.ui or complete)
     if args.impact:
         nodes = set()
         for value in args.impact:
@@ -381,6 +416,8 @@ def main():
             print('图中无显式调用方')
         for distance, callers in enumerate(layers, 1):
             print(f'上游 {distance} 层  ' + '、'.join(callers))
+    elif args.html:
+        print(render_html(graph))
     elif args.dot:
         print('digraph imports {')
         for origin in sorted(graph):
