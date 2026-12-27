@@ -4,8 +4,13 @@
 {% if mail_available %}{% call form('verify_email', '发送邮箱确认邮件') %}<p>将发送至个人设置中填写的邮箱。修改邮箱后须重新确认。</p>{% endcall %}{% endif %}
 <p><a href="{{ url_for('public.privacy') }}">健康信息处理说明</a> · 健康信息处理：{{ '已同意' if health_consent_current else '未同意' }}</p>
 {% call form('grant_consent', '同意处理本人健康信息') %}<label><input type="checkbox" name="health_consent" required>我单独同意处理选填健康信息，用于健康提醒，已阅读处理说明。可随时撤回。</label>{% endcall %}
-{% call form('withdraw_consent', '撤回并删除本人及家庭健康资料') %}<p>撤回后将删除健康资料、日记、用药和评估记录。仍可查询公开天气。</p>{% endcall %}
-{% if members %}{% call form('withdraw_member', '撤回指定成员健康同意') %}<select name="member_id" class="form-select">{% for member in members %}<option value="{{ member.id }}">{{ member.name }}</option>{% endfor %}</select>{% endcall %}{% endif %}
+{% call form('withdraw_consent', '撤回并删除本人及家庭健康资料') %}<p><strong>撤回后，已删除的资料无法通过重新同意找回。</strong></p>
+<p>你和家人的健康画像、筛查、日记、用药、事后记录和相关站内提醒会删除。慢病信息、勾选的事项和求助说明会清空。</p>
+<p>家人基本档案、确认和求助状态仍保留。公开天气仍可查看。</p>{% endcall %}
+{% if members %}{% call form('withdraw_member', '撤回指定成员健康同意') %}
+<p>只删除所选家人的健康画像、筛查、日记、用药、事后记录和相关站内提醒，并清空这位家人的慢病信息、勾选的事项和求助说明。基本档案、确认和求助状态仍保留。删除后无法通过重新同意找回。</p>
+<label for="withdraw-member-id">要撤回哪位家人的授权？</label>
+<select id="withdraw-member-id" name="member_id" class="form-select" required><option value="" selected disabled>请选择家人</option>{% for member in members %}<option value="{{ member.id }}">{{ member.name }}</option>{% endfor %}</select>{% endcall %}{% endif %}
 <p>已授权找回的家属账号：{% for delegate in delegates %}{{ delegate.username }} {% else %}无{% endfor %}</p>
 {% call form('delegate', '授权家属帮助找回') %}<p>授权后，这位家属可以重置你的密码并访问你的账号。请先核对用户名，只授权给你信任的家属。</p><label>家属用户名<input name="delegate_username" class="form-control" required></label>{% endcall %}
 {% call form('revoke_delegate', '撤销家属找回授权') %}<label>家属用户名<input name="delegate_username" class="form-control" required></label>{% endcall %}
