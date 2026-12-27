@@ -265,9 +265,11 @@ test('微信 1.1 未登录家庭行动入口在家庭解析前零读写', () => 
     assert.match(text, /1\.1\.1.*未登录家庭行动安全链接.*只显示停用说明.*不读取或写入家庭资料/s, `${file} 缺少 1.1 停用边界`);
   }
   const webPage = read(FILES.webActionCheckinPage);
-  assert.match(webPage, /微信正式版不会在网页读取短码或家庭安全链接/);
-  assert.match(webPage, /不会读取短码、兑换安全链接或写入家庭记录/);
-  assert.match(webPage, /web_actions_read_only/);
+  const notice = webPage.match(/{% if web_actions_read_only %}([\s\S]*?){% (?:else|elif|endif)/);
+  assert.ok(notice, '网页需在微信正式版只读分支内说明停用范围');
+  assert.match(notice[1], /网页不会读取短码、兑换安全链接或写入家庭记录/);
+  assert.match(notice[1], /微信小程序/);
+  assert.match(webPage, /data-testid="web-actions-read-only".*宜老平安.*宜老天气通.*登录.*照护.*家人/s);
 });
 
 test('首发未登录入口零事件且照护事件等待健康单独同意', () => {
