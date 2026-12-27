@@ -2,16 +2,16 @@
 {% macro heat_adjust(score, levels, prefix, spacing) -%}
 <div class="{{ spacing }}" id="heatRiskAdjust" data-heat-risk-score="{{ score }}">
     <div class="d-flex flex-wrap align-items-center gap-2">
-        <span class="text-muted small">个人阈值 {{ metric_info('personal_threshold') }}</span>
-        <div class="btn-group btn-group-sm" role="group" aria-label="Heat threshold adjust">
+        <span class="text-muted small">风险等级预览 {{ metric_info('personal_threshold') }}</span>
+        <div class="btn-group flex-wrap" role="group" aria-label="选择风险分级门槛">
             {% for adjustment, level in levels.items() %}
             {% set suffix = 'Low' if adjustment < 0 else ('High' if adjustment > 0 else 'Mid') %}
             <input type="radio" class="btn-check" name="{{ prefix }}" id="{{ prefix }}{{ suffix }}" value="{{ adjustment }}" data-heat-adjust data-level="{{ level }}">
-            <label class="btn btn-outline-secondary" for="{{ prefix }}{{ suffix }}">{{ '+' if adjustment > 0 }}{{ adjustment }}</label>
+            <label class="btn btn-outline-secondary" for="{{ prefix }}{{ suffix }}">{{ '较低门槛' if adjustment < 0 else '较高门槛' if adjustment > 0 else '默认' }}</label>
             {% endfor %}
         </div>
-        <span class="badge bg-secondary" id="heatAdjustedBadge">--</span>
-        <span class="text-muted small">仅保存在本机</span>
+        <span class="badge bg-secondary" id="heatAdjustedBadge" role="status">请选择</span>
+        <span class="text-muted small">只改变这里的预览，不会改变提醒时间或推送内容。</span>
     </div>
 </div>
 {%- endmacro %}

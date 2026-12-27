@@ -39,28 +39,30 @@ def personal_heat_levels(heat_result):
 
 
 def action_plan(risk_label):
+    if risk_label not in HEAT_RISK_LABELS.values():
+        return []
     if risk_label == '极高':
         return [
-            {'id': 'stay_cool', 'title': '留在有降温条件的室内', 'detail': '尽量避免外出，保持室内通风降温。'},
-            {'id': 'contact_now', 'title': '立即联系照护人/邻里', 'detail': '提前告知今日风险与行动安排。'},
-            {'id': 'cooling_center', 'title': '条件不足时优先去避暑点', 'detail': '优先选择就近、开放的避暑场所。'}
+            {'id': 'stay_cool', 'title': '优先留在凉爽的室内', 'detail': '核对室温和降温设备，暂缓非必要的户外活动。'},
+            {'id': 'contact_now', 'title': '联系家人或邻里', 'detail': '确认对方能否帮忙，约好下一次联系时间。'},
+            {'id': 'cooling_center', 'title': '提前确认能去哪里避暑', 'detail': '先核实场所是否开放，再安排往返和陪同。'},
         ]
     if risk_label == '高风险':
         return [
-            {'id': 'stay_indoor', 'title': '尽量待在阴凉通风处', 'detail': '避开正午高温时段外出。'},
-            {'id': 'hydrate', 'title': '少量多次补水', 'detail': '身边备好水或淡盐饮品。'},
-            {'id': 'check_in', 'title': '安排每日确认', 'detail': '与家人/邻里保持联系。'}
+            {'id': 'stay_indoor', 'title': '避开最热的时段', 'detail': '出门前核对往返的气温和沿途可休息的地方。'},
+            {'id': 'hydrate', 'title': '提前备好饮用水', 'detail': '如有饮水限制，按医生的安排执行。'},
+            {'id': 'check_in', 'title': '约好今天的联系时间', 'detail': '和家人商量，若临时需要帮助可以联系谁。'},
         ]
     if risk_label == '中风险':
         return [
-            {'id': 'avoid_sun', 'title': '减少连续暴晒', 'detail': '户外活动分段进行。'},
-            {'id': 'cooling', 'title': '准备降温物品', 'detail': '风扇、湿毛巾或遮阳物品。'},
-            {'id': 'watch_signs', 'title': '关注体感变化', 'detail': '感到不适及时休息。'}
+            {'id': 'avoid_sun', 'title': '减少连续暴晒', 'detail': '核对往返时段的气温，安排途中休息。'},
+            {'id': 'cooling', 'title': '准备遮阳降温物品', 'detail': '核对室温和降温条件，天气炎热时不要只靠电风扇。'},
+            {'id': 'watch_signs', 'title': '留意身体感受', 'detail': '不舒服时及时停下休息，必要时寻求帮助。'},
         ]
     return [
-        {'id': 'water', 'title': '规律补水', 'detail': '保持日常饮水习惯。'},
-        {'id': 'ventilate', 'title': '室内通风', 'detail': '早晚开窗换气。'},
-        {'id': 'shade', 'title': '适度遮阳', 'detail': '外出注意遮阳防晒。'}
+        {'id': 'water', 'title': '按需备水和喝水', 'detail': '按平时安排备水，如有饮水限制请遵医嘱。'},
+        {'id': 'ventilate', 'title': '先看天气再通风', 'detail': '结合当地空气质量提示和室内外温度决定是否开窗。'},
+        {'id': 'shade', 'title': '出门留意遮阳', 'detail': '出发前再看看天气和预警，按需带上遮阳用品。'},
     ]
 
 
@@ -140,7 +142,9 @@ def assess_heat_weather(location, weather_data, target_date=None):
         location, target_date=target_date, today_max=weather_data.get('temperature_max')
     )
     result = HeatActionService().calculate_heat_risk(weather_data, consecutive_hot_days=hot_days)
-    return result, HEAT_RISK_LABELS.get(result['risk_level'], '低风险')
+    # 未知等级不能显示成低风险，或用来生成低风险清单。
+    label = HEAT_RISK_LABELS.get(result.get('risk_level')) if isinstance(result, dict) else None
+    return (result, label) if label else (None, None)
 
 
 def load_heat_risk(location, *, tolerate_cache_failure=False):

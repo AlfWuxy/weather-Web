@@ -89,6 +89,13 @@ def test_public_risk_exposes_current_inputs_in_info_button(client, monkeypatch):
     body = response.get_data(as_text=True)
     assert 'data-metric-info="heat_risk_score"' in body
     assert 'data-metric-info="heat_index"' in body
+    assert '今天的天气风险' in body and '数据来源：QWeather' in body
+    assert '这个分数只用来安排照护，官方预警请另外查看。' in body
+    assert '今天最低（预报） 28.0°C' in body
+    assert body.index('今天可以做的事') < body.index('分数主要来自哪里')
+    assert '风险等级预览' in body and '不会改变提醒时间或推送内容' in body
+    assert '较低门槛' in body and '较高门槛' in body
+    assert '早一点' not in body and '晚一点' not in body
     assert 'data-metric-info="personal_threshold"' in body
     assert '连续高温' in body
     assert '3天' in body
@@ -116,10 +123,10 @@ def test_public_risk_fails_closed_for_mock_weather(client, monkeypatch):
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '天气更新中' in body
-    assert '当前风险：低风险' not in body
-    assert '综合评分 0.0' not in body
+    assert '高温风险等级：低风险' not in body
+    assert '综合分 0.0' not in body
     assert '风险等级暂不显示' in body
-    assert '附近避暑资源' in body
+    assert '查看避暑地点' in body
 
 
 def test_public_risk_fails_closed_when_required_weather_field_is_missing(client, monkeypatch):
@@ -141,7 +148,7 @@ def test_public_risk_fails_closed_when_required_weather_field_is_missing(client,
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '天气更新中' in body
-    assert '当前风险：' not in body
+    assert '高温风险等级：' not in body
 
 
 def test_metric_info_script_supports_hover_focus_click_and_escape():

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Tooling and prediction pages."""
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, current_app, render_template, request
 from flask_login import current_user, login_required
@@ -88,9 +88,14 @@ def _format_qweather_update_time(raw_value):
         return ''
     try:
         normalized = str(raw_value).replace('Z', '+00:00')
-        return datetime.fromisoformat(normalized).strftime('%Y-%m-%d %H:%M')
-    except Exception:
-        return str(raw_value)
+        timestamp = datetime.fromisoformat(normalized)
+        # 无偏移的历史字符串无法确认对应何地时间，不直接当作北京时间。
+        if timestamp.tzinfo is None:
+            return ''
+        local = timestamp.astimezone(timezone(timedelta(hours=8)))
+        return f'{local.year}年{local.month}月{local.day}日 {local:%H:%M}'
+    except (TypeError, ValueError, OverflowError):
+        return ''
 
 
 def _build_ml_factor_cards(result, age, weather_info):
@@ -310,7 +315,7 @@ def forecast_7day():
     forecast_meta = {'source': 'QWeather'}
     qweather_days, from_cache, forecast_meta = get_qweather_forecast_with_cache(current_location, days=7)
     forecast_meta = dict(forecast_meta or {})
-    forecast_meta['source_label'] = '和风天气'
+    forecast_meta['source_label'] = 'QWeather（和风天气）'
     forecast_meta['from_cache'] = bool(from_cache)
     forecast_meta['update_time_label'] = _format_qweather_update_time(forecast_meta.get('update_time'))
 

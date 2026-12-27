@@ -582,6 +582,27 @@ def test_sync_action_daily_skips_untrusted_weather_without_writes(
     assert CommunityDaily.query.filter_by(date=target_date).count() == 0
 
 
+def test_unknown_heat_level_cannot_publish_a_low_risk_plan(app, db_session, owner, monkeypatch):
+    """天气可信但等级无法识别时，不应默认按低风险提示或写入。"""
+    from services import care_guidance
+
+    _create_pair(db_session, owner, '91711405')
+    db_session.commit()
+    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
+    monkeypatch.setattr(care_guidance, 'get_consecutive_hot_days', lambda *_a, **_k: 1)
+    monkeypatch.setattr(
+        care_guidance.HeatActionService, 'calculate_heat_risk',
+        lambda *_a, **_k: {'risk_level': 'unknown', 'risk_score': 0},
+    )
+    assert care_guidance.assess_heat_weather('同步测试社区', VALID_QWEATHER) == (None, None)
+    assert care_guidance.action_plan(None) == []
+    result = pipeline.sync_action_daily(target_date=date(2026, 7, 12), app=app)
+    assert result['skipped_communities']['同步测试社区']['reason'] == 'risk_unavailable'
+    assert result['processed_communities'] == 0
+    assert DailyStatus.query.count() == 0
+    assert CommunityDaily.query.count() == 0
+
+
 def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     app,
     db_session,

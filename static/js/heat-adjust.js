@@ -9,13 +9,13 @@
     function show(input) {
         const level = input.dataset.level;
         input.checked = true;
-        badge.textContent = level;
+        badge.textContent = '预览：' + level;
         badge.className = 'badge ' + (colors[level] || 'bg-secondary');
     }
 
     let saved = 0;
     try {
-        saved = parseFloat(localStorage.getItem(storageKey));
+        saved = Number(localStorage.getItem(storageKey));
     } catch {
         // 禁用浏览器存储时仍可调整本页的展示。
     }
