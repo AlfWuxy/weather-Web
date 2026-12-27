@@ -30,6 +30,7 @@ def family_entry(pair, action_link):
     if isinstance(action_link, str) and action_link:
         try:
             url = urlsplit(action_link)
+            # /e/ 必须用原短码定位家庭，令牌单独鉴权。过期短码不再作为独立入口列出。
             path = f'{url.path}?short_code={code}'
             trusted = public_link(path)
             if (trusted and action_link in (trusted, path)

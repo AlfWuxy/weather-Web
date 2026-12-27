@@ -1292,7 +1292,7 @@ def test_render_push_content_falls_back_to_cap_severity():
         location_query="都昌县",
     )
 
-    assert "官方预警：高温Extreme" in content
+    assert "官方预警：高温（严重程度：极端）" in content
     assert "数据来源：和风天气（QWeather）" in content
 
 
