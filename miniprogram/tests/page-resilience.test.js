@@ -565,7 +565,7 @@ test('今日行动未勾选时不会提交，勾选后只保存实际选项', as
   const requests = [];
   authApiImpl = async (options) => {
     requests.push(options);
-    return { ok: true };
+    return { pair_id: 9, confirmed_at: '2026-07-18T08:00:00Z' };
   };
   lastToast = null;
   const definition = loadPage('../pages/action-checkin/index');
@@ -610,7 +610,7 @@ test('今日行动提交期间锁定勾选并以提交快照显示保存结果',
   assert.equal(page.data.busyAction, 'confirm');
   page.onActionsChange.call(page, { detail: { value: ['carry_water'] } });
   assert.deepEqual(page.data.selectedActions, ['check_weather']);
-  gate.resolve({ ok: true });
+  gate.resolve({ pair_id: 9, confirmed_at: '2026-07-18T08:00:00Z' });
   await pending;
 
   assert.equal(requests.length, 1);
@@ -1454,15 +1454,15 @@ test('关键选择控件和公开信息带有可读语义', () => {
   const freshnessView = fs.readFileSync(path.join(miniRoot, 'components/freshness-bar/index.wxml'), 'utf8');
 
   assert.match(actionView, /aria-checked=/);
-  assert.match(actionView, /保存已完成行动/);
+  assert.match(actionView, /记下我做的事/);
   assert.doesNotMatch(actionView, /确认今日平安/);
   assert.doesNotMatch(actionView, /日常留意/);
   assert.match(actionView, /wx:elif="\{\{contextReady\}\}"/);
   assert.match(actionView, /bindtap="loadContext"/);
-  assert.match(actionView, /天气数据待更新，当前显示通用安全行动/);
+  assert.match(actionView, /天气暂时查不到，下面只列出平时可以做的事/);
   assert.match(actionStyles, /\.danger-title\s*\{[^}]*font-size:\s*16px/s);
   assert.match(actionStyles, /\.help-disclaimer\s*\{[^}]*font-size:\s*16px/s);
-  assert.match(actionStyles, /\.help-input\s*\{[^}]*font-size:\s*16px/s);
+  assert.match(actionStyles, /\.picker-field\s*\{[^}]*font-size:\s*16px/s);
   assert.match(actionStyles, /\.help-button,\s*\.emergency-button\s*\{[^}]*font-size:\s*16px/s);
   assert.match(actionStyles, /\.help-button,\s*\.emergency-button\s*\{[^}]*line-height:\s*1\.4/s);
   assert.match(actionStyles, /@media screen and \(max-width:\s*340px\)[\s\S]*\.help-buttons\s*\{[^}]*flex-direction:\s*column/s);

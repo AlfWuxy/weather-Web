@@ -229,8 +229,8 @@ test('用药与求助文案明确为仅记录能力', () => {
   assert.doesNotMatch(`${medicationView}\n${medicationScript}`, /提醒已添加|满足任一条件时加强提醒|删除这条提醒/);
   assert.match(medicationEntries, /用药记录/);
   assert.doesNotMatch(medicationEntries, /用药提醒/);
-  assert.match(helpView, /仅保存求助需求/);
-  assert.match(helpView, /不会自动通知照护人/);
+  assert.match(helpView, /这里只记录求助/);
+  assert.match(helpView, /不会自动通知家人.*直接联系家人/);
 });
 
 test('微信发布交接固定个人主体并隔离敏感材料', () => {

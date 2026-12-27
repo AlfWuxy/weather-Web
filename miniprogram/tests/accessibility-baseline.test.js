@@ -244,7 +244,7 @@ test('紧凑按钮、页签、复选与开关包装区仍保持 88rpx', () => {
     ['pages/action-checkin/index.wxss', '.help-button'],
     ['pages/action-checkin/index.wxss', '.emergency-button'],
     ['pages/action-checkin/index.wxss', '.picker-field'],
-    ['pages/action-checkin/index.wxss', '.text-input'],
+    ['pages/action-checkin/index.wxss', '.action-row'],
     ['pages/action-checkin/index.wxss', '.optin-row'],
     ['pages/bind-token/index.wxss', '.consent-row'],
     ['pages/bind-token/index.wxss', '.privacy-link'],

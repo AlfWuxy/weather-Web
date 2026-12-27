@@ -83,7 +83,9 @@ test('隐私候选文案完整披露健康筛查与日记字段', () => {
       assert.match(text, new RegExp(field), `${file} 缺少 ${field}`);
     }
     assert.match(text, /200 字/);
-    assert.match(text, /300 字/);
+    assert.match(text, /求助说明和事后记录只收固定选项，不收自由文字/);
+    assert.match(text, /完成情况、帮助来源、是否还需要帮忙、遇到的困难和是否允许家属查看/);
+    assert.doesNotMatch(text, /(?:求助|事后记录)[^。]*300 字/);
     assert.match(text, /500 字/);
     assert.match(text, /评估时间.*天气.*快照.*模型.*规则.*结果/s);
     assert.match(text, /用于.*(风险|家庭|回看|行动)/s);
@@ -256,7 +258,7 @@ test('微信 1.1 未登录家庭行动入口在家庭解析前零读写', () => 
   for (const file of [FILES.privacyDoc, FILES.privacyPage]) {
     const text = read(file);
     assert.match(text, /1\.1\.1 不开放未登录家庭行动.*读取或写入/s, `${file} 缺少 1.1 零读写边界`);
-    assert.match(text, /不会读取短码.*兑换链接.*解析家庭资料.*行动确认.*求助.*复盘/s, `${file} 缺少家庭解析前停止说明`);
+    assert.match(text, /不会读取短码.*兑换链接.*解析家庭资料.*行动确认.*求助.*事后记录/s, `${file} 缺少家庭解析前停止说明`);
   }
   for (const file of [FILES.agreementDoc, FILES.agreementPage]) {
     const text = read(file);
@@ -283,7 +285,7 @@ test('行动完成项、软停用和逐条删除范围保持准确', () => {
     assert.match(text, /行动确认.*日期.*完成状态.*实际所选完成项/s, `${file} 缺少实际行动项`);
     assert.match(text, /停止管理家人.*软停用.*不会删除家人档案.*历史记录/s, `${file} 缺少软停用边界`);
     assert.match(text, /只有用药记录.*逐条删除/s, `${file} 缺少唯一逐条删除范围`);
-    assert.match(text, /筛查.*日记.*行动.*求助.*复盘.*(?:不提供逐条删除|保存至账号注销)/s, `${file} 缺少其余记录保存期`);
+    assert.match(text, /筛查.*日记.*行动.*求助.*事后记录.*(?:不提供逐条删除|保存至账号注销)/s, `${file} 缺少其余记录保存期`);
   }
 
   const consent = read(FILES.healthConsentPage);
@@ -328,9 +330,9 @@ test('家庭关系码和结构化请求日志披露与当前运行态一致', ()
   }
 });
 
-test('复盘关闭家人关联后仍由账号持有且社区只展示数量', () => {
+test('事后记录关闭家人关联后仍由账号持有且社区只展示数量', () => {
   const actionCheckin = read(FILES.actionCheckinPage);
-  assert.match(actionCheckin, /关闭后不会显示在这位家人的今日记录中/);
+  assert.match(actionCheckin, /关闭后，今天的回答不会显示在家属的照护详情里/);
 
   for (const file of [
     FILES.actionCheckinPage,
@@ -341,13 +343,19 @@ test('复盘关闭家人关联后仍由账号持有且社区只展示数量', ()
     FILES.agreementPage,
   ]) {
     const text = read(file);
-    assert.match(text, /复盘.*账号.*保存.*账号注销时删除/s, `${file} 缺少账号生命周期说明`);
+    if (file === FILES.webActionCheckinPage) {
+      assert.match(text, /(?:事后记录|复盘).*账号.*保存.*(?:账号注销|注销账号)时删除/s);
+      assert.match(text, /无论是否(?:关联|勾选).*当天.*社区.*提交数量/s);
+      assert.match(text, /社区.*只.*展示.*数量.*不展示(?:复盘原文|你的回答)/s);
+      continue;
+    }
+    assert.match(text, /事后记录.*账号.*保存.*账号注销时删除/s, `${file} 缺少账号生命周期说明`);
     assert.match(text, /无论是否关联.*当天.*社区.*提交数量/s, `${file} 缺少社区计数口径`);
-    assert.match(text, /社区.*只.*展示.*数量.*不展示复盘原文/s, `${file} 缺少社区原文隐私边界`);
+    assert.match(text, /社区.*只.*展示.*数量.*不展示事后记录原文/s, `${file} 缺少社区原文隐私边界`);
   }
 });
 
-test('求助入口明确只记录并要求直接联系照护人', () => {
+test('求助入口明确只记录并要求直接联系家人', () => {
   for (const file of [
     FILES.actionCheckinPage,
     FILES.webActionCheckinPage,
@@ -357,9 +365,13 @@ test('求助入口明确只记录并要求直接联系照护人', () => {
     FILES.agreementPage,
   ]) {
     const text = read(file);
+    if (file === FILES.webActionCheckinPage) {
+      assert.match(text, /(?:只记录|只记下)求助[^。]*不会自动通知(?:照护人|家人).*直接(?:联系照护人|给家人打电话)/s);
+      continue;
+    }
     assert.match(
       text,
-      /(?:求助[^。]*(?:只记录|仅保存)|(?:只记录|仅保存)[^。]*求助)[^。]*不会自动通知照护人.*直接联系(?:家人|照护人)/s,
+      /(?:求助[^。]*(?:只记录|仅保存)|(?:只记录|仅保存)[^。]*求助)[^。]*不会自动通知家人.*直接联系家人/s,
       `${file} 缺少求助通知边界`,
     );
   }
@@ -409,18 +421,18 @@ test('上架文案使用高温行动并完整披露候选包功能', () => {
   assert.doesNotMatch(listing, /搜索关键词：[^\n]*`高温提醒`/);
   for (const feature of [
     '社区脆弱性',
-    '避暑资源',
+    '避暑地点',
     '热暴露 GIS',
     '本机公共行动清单',
     '家人档案',
     '五项健康筛查',
     '200 字症状',
-    '300 字求助',
+    '只用固定选项的求助说明和事后记录',
     '500 字备注',
     '用药记录',
     '家人行动确认',
     '求助',
-    '复盘',
+    '事后记录',
   ]) {
     assert.match(listing, new RegExp(feature), `类目材料缺少 ${feature}`);
   }
@@ -491,7 +503,7 @@ test('隐私、协议与上架材料统一披露按次定位边界', () => {
 
   for (const file of [FILES.privacyDoc, FILES.privacyPage]) {
     const text = read(file);
-    assert.match(text, /天气范围固定为都昌县.*可选位置只在避暑资源页/s, `${file} 混淆天气位置和用户位置`);
+    assert.match(text, /天气范围固定为都昌县.*可选位置只在避暑地点页/s, `${file} 混淆天气位置和用户位置`);
   }
 });
 

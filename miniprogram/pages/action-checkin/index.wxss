@@ -11,7 +11,7 @@
 .page-copy {
   margin-top: 10rpx;
   color: #66736c;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 1.65;
 }
 
@@ -92,7 +92,7 @@
 .weather-detail {
   margin-top: 8rpx;
   color: #5d6f65;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .section-title {
@@ -122,20 +122,20 @@
 
 .action-title {
   color: #2a4034;
-  font-size: 14.5px;
+  font-size: 16px;
   font-weight: 600;
 }
 
 .action-detail {
   margin-top: 6rpx;
   color: #6a776f;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .selection-hint {
   margin-top: 18rpx;
   color: #72514d;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .confirm-button,
@@ -161,9 +161,6 @@
   line-height: 1.65;
 }
 
-.help-input,
-.debrief-input,
-.text-input,
 .picker-field {
   box-sizing: border-box;
   width: 100%;
@@ -172,11 +169,8 @@
   border: 2rpx solid #ced9d2;
   border-radius: 16rpx;
   background: #ffffff;
-  color: #24362c;
-  font-size: 14px;
-}
-
-.picker-field {
+  color: #2a2620;
+  font-size: 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -188,16 +182,6 @@
   width: 36rpx;
   height: 36rpx;
   opacity: 0.62;
-}
-
-.help-input,
-.debrief-input {
-  min-height: 120rpx;
-}
-
-.help-input {
-  font-size: 16px;
-  line-height: 1.55;
 }
 
 .help-buttons {
@@ -231,17 +215,8 @@
 .field-label {
   margin-top: 22rpx;
   color: #354a3e;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
-}
-
-.field-label.spaced {
-  margin-top: 24rpx;
-}
-
-.picker-field,
-.text-input {
-  min-height: 88rpx;
 }
 
 .optin-row {
@@ -251,7 +226,7 @@
   min-height: 88rpx;
   margin-top: 24rpx;
   color: #52645a;
-  font-size: 14px;
+  font-size: 16px;
 }
 
 .medical-note {
