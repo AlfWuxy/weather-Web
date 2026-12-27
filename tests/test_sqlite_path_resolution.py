@@ -3,6 +3,7 @@ import importlib.util
 import os
 import shutil
 import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 from pathlib import Path
@@ -147,7 +148,7 @@ def test_backup_selects_live_database_without_uri(tmp_path, sources, override, e
     for source in sources:
         directory = tmp_path / source
         directory.mkdir()
-        with sqlite3.connect(directory / "health_weather.db") as connection:
+        with closing(sqlite3.connect(directory / "health_weather.db")) as connection, connection:
             connection.execute("CREATE TABLE marker (name TEXT)")
             connection.execute("INSERT INTO marker VALUES (?)", (source,))
     env = _backup_env(PROJECT_DIR=tmp_path)
@@ -161,7 +162,7 @@ def test_backup_selects_live_database_without_uri(tmp_path, sources, override, e
     archive, = (tmp_path / "backups").glob("*.gz")
     restored = tmp_path / "restored.db"
     restored.write_bytes(gzip.decompress(archive.read_bytes()))
-    with sqlite3.connect(restored) as db:
+    with closing(sqlite3.connect(restored)) as db:
         assert db.execute("SELECT name FROM marker").fetchone() == (expected,)
 
 

@@ -3,15 +3,13 @@ import pytest
 
 
 @pytest.mark.parametrize('pepper', ['', '  synthetic-deployment-pepper  '])
-def test_legacy_pair_hashes_match_the_running_app_and_keep_existing_values(monkeypatch, tmp_path, pepper):
-    from core.app import create_app
+def test_legacy_pair_hashes_match_the_running_app_and_keep_existing_values(monkeypatch, tmp_path, pepper, make_test_app):
     from core.db_models import Pair, PairLink, User
     from core.extensions import db
     from core.security import hash_short_code
 
     monkeypatch.setenv('PAIR_TOKEN_PEPPER', pepper)
-    monkeypatch.setenv('DATABASE_URI', f"sqlite:///{tmp_path / 'legacy-codes.db'}")
-    app = create_app()
+    app = make_test_app(tmp_path / 'legacy-codes.db')
     with app.app_context():
         db.create_all()
         owner = User(username='legacy-owner', password_hash='unused')

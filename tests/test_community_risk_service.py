@@ -256,7 +256,7 @@ def test_no_records_keep_historical_metrics_null_and_renormalize_weights(monkeyp
     ) <= 0.02
 
 
-def test_nested_app_contexts_only_read_their_database():
+def test_nested_app_contexts_only_read_their_database(request):
     from flask import Flask
     from core.db_models import Community
     from core.extensions import db
@@ -267,6 +267,7 @@ def test_nested_app_contexts_only_read_their_database():
         app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite://'
         db.init_app(app)
         with app.app_context():
+            request.addfinalizer(db.engine.dispose)
             db.create_all()
             db.session.add(Community(name=name))
             db.session.commit()
