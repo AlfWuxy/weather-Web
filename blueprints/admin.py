@@ -714,7 +714,7 @@ def admin_edit_user(user_id):
             request.form.get('authorized_community'),
         )
         if not valid_authorized:
-            flash('社区人员或照护人必须选择有效的运营授权社区', 'error')
+            flash('请为社区人员或家属选择已授权的社区。', 'error')
             return redirect(url_for('admin.admin_edit_user', user_id=user_id))
 
         new_password = request.form.get('password')
@@ -824,7 +824,7 @@ def admin_add_user():
             request.form.get('authorized_community'),
         )
         if not valid_authorized:
-            flash('社区人员或照护人必须选择有效的运营授权社区', 'error')
+            flash('请为社区人员或家属选择已授权的社区。', 'error')
             return redirect(url_for('admin.admin_add_user'))
 
         if User.query.filter(
