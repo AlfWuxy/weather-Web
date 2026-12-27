@@ -3,14 +3,14 @@
 }
 
 .page-title {
-  color: #14251c;
+  color: #2a2620;
   font-size: 42rpx;
   font-weight: 700;
 }
 
 .page-copy {
   margin-top: 10rpx;
-  color: #66736c;
+  color: #57504a;
   font-size: 16px;
   line-height: 1.65;
 }
@@ -24,11 +24,11 @@
   padding: 28rpx;
   border-radius: 24rpx;
   background: #ffffff;
-  box-shadow: 0 12rpx 32rpx rgba(25, 58, 39, 0.07);
+  box-shadow: 0 12rpx 32rpx rgba(61, 39, 20, 0.07);
 }
 
 .state-box {
-  color: #68766e;
+  color: #57504a;
   font-size: 16px;
   line-height: 1.65;
   text-align: center;
@@ -54,7 +54,7 @@
   min-height: 88rpx;
   margin-top: 22rpx;
   border-radius: 16rpx;
-  background: #167a43;
+  background: #a74407;
   color: #ffffff;
   font-size: 16px;
   font-weight: 700;
@@ -62,7 +62,7 @@
 }
 
 .weather-card {
-  background: #edf7f1;
+  background: #fff1df;
   box-shadow: none;
 }
 
@@ -84,20 +84,20 @@
 }
 
 .weather-title {
-  color: #26513a;
+  color: #2a2620;
   font-size: 16px;
   font-weight: 700;
 }
 
 .weather-detail {
   margin-top: 8rpx;
-  color: #5d6f65;
+  color: #57504a;
   font-size: 16px;
 }
 
 .section-title {
   margin: 0;
-  color: #243c2f;
+  color: #2a2620;
   font-size: 16px;
   font-weight: 700;
 }
@@ -112,7 +112,7 @@
   align-items: flex-start;
   min-height: 92rpx;
   padding: 22rpx 0;
-  border-bottom: 1rpx solid #e3eae6;
+  border-bottom: 1rpx solid #f1e3d6;
 }
 
 .action-copy {
@@ -121,14 +121,14 @@
 }
 
 .action-title {
-  color: #2a4034;
+  color: #2a2620;
   font-size: 16px;
   font-weight: 600;
 }
 
 .action-detail {
   margin-top: 6rpx;
-  color: #6a776f;
+  color: #57504a;
   font-size: 16px;
 }
 
@@ -143,8 +143,8 @@
   min-height: 90rpx;
   margin-top: 24rpx;
   border-radius: 18rpx;
-  background: #167a43;
-  color: #ffffff;
+  background: #f68b33;
+  color: #2a1a0f;
   font-size: 16px;
   font-weight: 700;
   line-height: 90rpx;
@@ -166,7 +166,7 @@
   width: 100%;
   margin-top: 16rpx;
   padding: 20rpx 22rpx;
-  border: 2rpx solid #ced9d2;
+  border: 2rpx solid #a68c79;
   border-radius: 16rpx;
   background: #ffffff;
   color: #2a2620;
@@ -214,7 +214,7 @@
 
 .field-label {
   margin-top: 22rpx;
-  color: #354a3e;
+  color: #2a2620;
   font-size: 16px;
   font-weight: 600;
 }
@@ -225,7 +225,7 @@
   gap: 14rpx;
   min-height: 88rpx;
   margin-top: 24rpx;
-  color: #52645a;
+  color: #2a2620;
   font-size: 16px;
 }
 

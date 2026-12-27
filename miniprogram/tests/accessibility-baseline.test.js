@@ -154,9 +154,9 @@ test('深色和浅色 hero 副标题令牌均达到 4.5:1', () => {
   const globalStyle = fs.readFileSync(path.join(miniRoot, 'app.wxss'), 'utf8');
   const agreementStyle = fs.readFileSync(path.join(miniRoot, 'pages/agreement/index.wxss'), 'utf8');
   assert.match(globalStyle, /\.hero-subtitle\s*\{[\s\S]*color:\s*#fff;[\s\S]*background:\s*#6f290d;/);
-  assert.match(agreementStyle, /\.agreement-hero \.hero-subtitle\s*\{[\s\S]*color:\s*#34483c;[\s\S]*background:\s*#e3eee7;/);
+  assert.match(agreementStyle, /\.agreement-hero \.hero-subtitle\s*\{[\s\S]*color:\s*#2a1a0f;[\s\S]*background:\s*#ffe8ce;/);
   assert.ok(contrastRatio('#ffffff', '#6f290d') >= 4.5);
-  assert.ok(contrastRatio('#34483c', '#e3eee7') >= 4.5);
+  assert.ok(contrastRatio('#2a1a0f', '#ffe8ce') >= 4.5);
 });
 
 test('橙色 hero 渐变的所有端点与白色标题均达到 4.5:1', () => {
@@ -206,11 +206,11 @@ test('继承父卡片背景的小字颜色也达到 4.5:1', () => {
   const coolingStyle = fs.readFileSync(path.join(miniRoot, 'pages/cooling/index.wxss'), 'utf8');
   const elderStyle = fs.readFileSync(path.join(miniRoot, 'pages/elder-edit/index.wxss'), 'utf8');
   assert.match(coolingStyle, /\.line-label\s*\{\s*color:\s*#66594f/);
-  assert.match(elderStyle, /\.fixed-field-status\s*\{[^}]*color:\s*#586d63/);
-  assert.match(elderStyle, /\.field-hint\s*\{[^}]*color:\s*#5f6f67/);
+  assert.match(elderStyle, /\.fixed-field-status\s*\{[^}]*color:\s*#57504a/);
+  assert.match(elderStyle, /\.field-hint\s*\{[^}]*color:\s*#57504a/);
   assert.ok(contrastRatio('#66594f', '#fffdf9') >= 4.5);
-  assert.ok(contrastRatio('#586d63', '#f2f8f4') >= 4.5);
-  assert.ok(contrastRatio('#5f6f67', '#ffffff') >= 4.5);
+  assert.ok(contrastRatio('#57504a', '#fef8ee') >= 4.5);
+  assert.ok(contrastRatio('#57504a', '#ffffff') >= 4.5);
 });
 
 test('老人资料年龄与性别双栏共享同一顶部基线', () => {
@@ -346,4 +346,28 @@ test('可见操作图标使用真实图片资源而非文本符号', () => {
   assert.deepEqual(violations, []);
   assert.equal(fs.existsSync(path.join(miniRoot, 'assets/icons/add.png')), true);
   assert.equal(fs.existsSync(path.join(miniRoot, 'assets/icons/add-white.png')), true);
+});
+
+test('天气、照护和登录的主要操作使用深字配橙底，导航和求助按钮保持对比度', () => {
+  const contracts = [
+    ['app.wxss', '.primary-button'],
+    ['pages/home/index.wxss', '.today-action-button'],
+    ['pages/template/index.wxss', '.copy-button'],
+    ['pages/action-checkin/index.wxss', '.confirm-button'],
+    ['pages/bind-token/index.wxss', '.wechat-button'],
+  ];
+  for (const [file, selector] of contracts) {
+    const style = fs.readFileSync(path.join(miniRoot, file), 'utf8');
+    const rule = parseRules(style).find(({selectors, body}) => selectors.includes(selector) && /background:/.test(body));
+    assert.ok(rule, selector);
+    assert.match(rule.body, /color:\s*#2a1a0f/);
+    assert.match(rule.body, /background:\s*#f68b33/);
+  }
+  assert.ok(contrastRatio('#2a1a0f', '#f68b33') >= 4.5);
+  const { tabBar } = JSON.parse(fs.readFileSync(path.join(miniRoot, 'app.json'), 'utf8'));
+  assert.ok(contrastRatio(tabBar.color, tabBar.backgroundColor) >= 4.5);
+  assert.ok(contrastRatio(tabBar.selectedColor, tabBar.backgroundColor) >= 4.5);
+  const checkin = fs.readFileSync(path.join(miniRoot, 'pages/action-checkin/index.wxss'), 'utf8');
+  assert.match(checkin, /\.help-button\s*\{[^}]*background:\s*#b42318;[^}]*color:\s*#ffffff;/);
+  assert.ok(contrastRatio('#ffffff', '#b42318') >= 4.5);
 });

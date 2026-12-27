@@ -3,14 +3,14 @@
 }
 
 .page-title {
-  color: #14251c;
+  color: #2a2620;
   font-size: 42rpx;
   font-weight: 700;
 }
 
 .page-copy {
   margin-top: 10rpx;
-  color: #66736c;
+  color: #57504a;
   font-size: 14px;
   line-height: 1.65;
 }
@@ -23,11 +23,11 @@
   padding: 30rpx;
   border-radius: 24rpx;
   background: #ffffff;
-  box-shadow: 0 12rpx 32rpx rgba(25, 58, 39, 0.07);
+  box-shadow: 0 12rpx 32rpx rgba(61, 39, 20, 0.07);
 }
 
 .state-box {
-  color: #66736c;
+  color: #57504a;
   text-align: center;
 }
 
@@ -62,15 +62,15 @@
 
 .retry-button {
   margin-top: 24rpx;
-  background: #167a43;
+  background: #a74407;
   color: #ffffff;
 }
 
 .return-button {
   margin-top: 14rpx;
-  border: 1rpx solid #cbd8d0;
+  border: 1rpx solid #e8c5a7;
   background: #ffffff;
-  color: #315340;
+  color: #a74407;
 }
 
 .weather-row {
@@ -78,17 +78,17 @@
   align-items: center;
   justify-content: space-between;
   padding-bottom: 22rpx;
-  border-bottom: 1rpx solid #e3ebe6;
+  border-bottom: 1rpx solid #f1e3d6;
 }
 
 .location {
-  color: #176d40;
+  color: #a74407;
   font-size: 14.5px;
   font-weight: 700;
 }
 
 .weather-summary {
-  color: #637168;
+  color: #57504a;
   font-size: 14px;
 }
 
@@ -100,8 +100,8 @@
   margin-top: 20rpx;
   padding: 18rpx 20rpx;
   border-radius: 16rpx;
-  background: #f1f4f2;
-  color: #4f5f56;
+  background: #fbf7ee;
+  color: #57504a;
   font-size: 14px;
   line-height: 1.6;
 }
@@ -112,9 +112,10 @@
 }
 
 .message-text {
+  display: block;
   margin-top: 24rpx;
-  color: #21372b;
-  font-size: 15px;
+  color: #2a2620;
+  font-size: 16px;
   line-height: 1.85;
   white-space: pre-wrap;
 }
@@ -130,15 +131,15 @@
 
 .copy-button {
   margin-top: 28rpx;
-  background: #167a43;
-  color: #ffffff;
+  background: #f68b33;
+  color: #2a1a0f;
 }
 
 .checkin-button {
   margin-top: 14rpx;
-  border: 1rpx solid #cbd8d0;
+  border: 1rpx solid #e8c5a7;
   background: #ffffff;
-  color: #315340;
+  color: #a74407;
 }
 
 .safety-card {
@@ -162,7 +163,7 @@
 .back-link {
   margin-top: 22rpx;
   background: transparent;
-  color: #52645a;
+  color: #a74407;
   font-size: 14px;
 }
 

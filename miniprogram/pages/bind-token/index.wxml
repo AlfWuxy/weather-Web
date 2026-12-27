@@ -31,7 +31,7 @@
     <view class="consent-row" role="group" aria-role="group" aria-label="登录协议确认区">
       <label class="consent-check" for="privacyAgreementCheckbox" aria-label="勾选表示已阅读并同意隐私说明和用户协议">
         <checkbox-group class="consent-check-group" bindchange="onConsentChange" role="group" aria-role="group" aria-label="隐私说明和用户协议确认">
-          <checkbox id="privacyAgreementCheckbox" value="agreed" checked="{{privacyAgreed}}" color="#b64815" aria-label="勾选表示已阅读并同意隐私说明和用户协议" />
+          <checkbox id="privacyAgreementCheckbox" value="agreed" checked="{{privacyAgreed}}" color="#a74407" aria-label="勾选表示已阅读并同意隐私说明和用户协议" />
         </checkbox-group>
         <view class="consent-copy">我已阅读并同意</view>
       </label>

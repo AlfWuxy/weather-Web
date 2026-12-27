@@ -19,7 +19,7 @@
         </view>
         <view class="progress-percent" aria-label="已完成百分之 {{progressPercent}}">{{progressPercent}}%</view>
       </view>
-      <progress class="action-progress" percent="{{progressPercent}}" stroke-width="10" activeColor="#b64815" backgroundColor="#f4dfd2" active="{{!reduceMotion}}" active-mode="forwards" duration="{{reduceMotion ? 0 : 320}}" aria-label="今日行动完成进度 {{progressPercent}}%" />
+      <progress class="action-progress" percent="{{progressPercent}}" stroke-width="10" activeColor="#a74407" backgroundColor="#f4dfd2" active="{{!reduceMotion}}" active-mode="forwards" duration="{{reduceMotion ? 0 : 320}}" aria-label="今日行动完成进度 {{progressPercent}}%" />
     </view>
 
     <view class="section-title">行动清单</view>

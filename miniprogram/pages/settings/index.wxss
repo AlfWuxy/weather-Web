@@ -3,14 +3,14 @@
 }
 
 .page-title {
-  color: #2f2925;
+  color: #2a2620;
   font-size: 42rpx;
   font-weight: 700;
 }
 
 .page-copy {
   margin-top: 10rpx;
-  color: #66736c;
+  color: #57504a;
   font-size: 16px;
   line-height: 1.65;
 }
@@ -22,7 +22,7 @@
   padding: 28rpx;
   border-radius: 24rpx;
   background: #ffffff;
-  box-shadow: 0 12rpx 32rpx rgba(25, 58, 39, 0.07);
+  box-shadow: 0 12rpx 32rpx rgba(61, 39, 20, 0.07);
 }
 
 .guest-card {
@@ -30,14 +30,14 @@
 }
 
 .guest-title {
-  color: #2f2925;
+  color: #2a2620;
   font-size: 16px;
   font-weight: 700;
 }
 
 .guest-copy {
   margin-top: 10rpx;
-  color: #786d65;
+  color: #57504a;
   font-size: 16px;
   line-height: 1.65;
 }
@@ -48,8 +48,8 @@
   min-height: 90rpx;
   margin-top: 24rpx;
   border-radius: 18rpx;
-  background: #b64815;
-  color: #ffffff;
+  background: #f68b33;
+  color: #2a1a0f;
   font-size: 16px;
   font-weight: 700;
   line-height: 90rpx;
@@ -57,7 +57,7 @@
 
 .fallback-note {
   margin-top: 14rpx;
-  color: #786d65;
+  color: #57504a;
   font-size: 16px;
   line-height: 1.55;
   text-align: center;
@@ -66,7 +66,7 @@
 .policy-card {
   display: flex;
   align-items: center;
-  background: #edf7f1;
+  background: #fff1df;
   box-shadow: none;
 }
 
@@ -74,7 +74,7 @@
   width: 86rpx;
   height: 86rpx;
   border-radius: 26rpx;
-  background: #167a43;
+  background: #a74407;
   color: #ffffff;
   font-size: 38rpx;
   font-weight: 700;
@@ -95,7 +95,7 @@
 
 .policy-title {
   margin: 0;
-  color: #25402f;
+  color: #2a2620;
   font-size: 16px;
   font-weight: 700;
 }
@@ -103,13 +103,13 @@
 .policy-copy,
 .menu-copy {
   margin-top: 8rpx;
-  color: #627168;
+  color: #57504a;
   font-size: 16px;
   line-height: 1.6;
 }
 
 .menu-title {
-  color: #30473a;
+  color: #2a2620;
   font-size: 16px;
   font-weight: 600;
 }
@@ -136,7 +136,7 @@
 }
 
 .border-top {
-  border-top: 1rpx solid #e2e9e5;
+  border-top: 1rpx solid #f1e3d6;
   border-radius: 0;
 }
 

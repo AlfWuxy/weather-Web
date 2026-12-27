@@ -47,7 +47,7 @@
     <view wx:else class="card agreement-card">
       <checkbox-group bindchange="onAgreementChange" role="group" aria-role="group" aria-label="健康敏感个人信息单独同意">
         <label class="agreement-row" for="healthConsentCheckbox">
-          <checkbox id="healthConsentCheckbox" value="health-consent" checked="{{agreed}}" color="#b64815" aria-label="单独同意处理健康敏感个人信息" />
+          <checkbox id="healthConsentCheckbox" value="health-consent" checked="{{agreed}}" color="#a74407" aria-label="单独同意处理健康敏感个人信息" />
           <view class="agreement-copy">我已阅读并单独同意处理上述健康敏感个人信息，并确认我有权为这位年满 18 岁的家人管理这些资料。</view>
         </label>
       </checkbox-group>
