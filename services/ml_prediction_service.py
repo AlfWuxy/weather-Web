@@ -3,8 +3,10 @@
 机器学习预测服务 - 支持多分类疾病预测
 包含多种天气因素：温度、湿度、体感温度、风速、降水量、日照等
 """
+import json
 import joblib
 import logging
+import math
 import numpy as np
 import os
 import threading
@@ -39,6 +41,29 @@ def _major_minor_version(version):
 
 def _is_sklearn_compatible(runtime_version, expected_version):
     return _major_minor_version(runtime_version) == _major_minor_version(expected_version)
+
+
+def _validate_model_info(info):
+    """旧训练配置允许缺项。已提供的公开字段必须符合训练脚本写出的形状。"""
+    if not isinstance(info, dict):
+        raise ValueError('模型配置必须为对象')
+    for field in ('model_name', 'model_type', 'description'):
+        if not isinstance(info.get(field, ''), str):
+            raise ValueError('模型描述无效')
+    for field in ('classes', 'feature_cols', 'weather_features'):
+        labels = info.get(field, [])
+        if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+            raise ValueError('模型配置列表无效')
+    for field in ('accuracy', 'f1_score'):
+        metric = info.get(field, 0)
+        if type(metric) not in (int, float) or not 0 <= metric <= 1:
+            raise ValueError('模型指标无效')
+    weights = info.get('feature_importance', {})
+    if not isinstance(weights, dict) or not all(
+        type(value) in (int, float) and math.isfinite(value) for value in weights.values()
+    ):
+        raise ValueError('特征权重无效')
+
 
 class MLPredictionService:
     """基于机器学习模型的多分类预测服务"""
@@ -79,12 +104,16 @@ class MLPredictionService:
     
     def _load_model(self):
         """加载训练好的模型"""
+        versions = {}
         try:
             import sklearn
             runtime_sklearn_version = sklearn.__version__
-            self.model_info['runtime_sklearn_version'] = runtime_sklearn_version
-            self.model_info['expected_sklearn_version'] = EXPECTED_SKLEARN_VERSION
+            versions = {
+                'runtime_sklearn_version': runtime_sklearn_version,
+                'expected_sklearn_version': EXPECTED_SKLEARN_VERSION,
+            }
             if not _is_sklearn_compatible(runtime_sklearn_version, EXPECTED_SKLEARN_VERSION):
+                self.model_info = versions
                 self.model_info['error'] = (
                     f"scikit-learn 版本不兼容: runtime={runtime_sklearn_version}, "
                     f"expected={EXPECTED_SKLEARN_VERSION}"
@@ -96,32 +125,27 @@ class MLPredictionService:
             base_path = os.path.dirname(os.path.dirname(__file__))
             models_path = os.path.join(base_path, 'models')
             
-            self.model = joblib.load(os.path.join(models_path, 'disease_predictor.pkl'))
-            self.scaler = joblib.load(os.path.join(models_path, 'scaler.pkl'))
-            self.label_encoder = joblib.load(os.path.join(models_path, 'label_encoder.pkl'))
-            
-            # 加载配置
-            import json
+            # 在局部读完并验证后一起发布，不让半份配置或异常内容进入公开状态。
+            model = joblib.load(os.path.join(models_path, 'disease_predictor.pkl'))
+            scaler = joblib.load(os.path.join(models_path, 'scaler.pkl'))
+            encoder = joblib.load(os.path.join(models_path, 'label_encoder.pkl'))
             with open(os.path.join(models_path, 'feature_config.json'), 'r', encoding='utf-8') as f:
-                self.model_info = json.load(f)
-            self.model_info['runtime_sklearn_version'] = runtime_sklearn_version
-            self.model_info['expected_sklearn_version'] = EXPECTED_SKLEARN_VERSION
-            self.model_info['sklearn_compatible'] = True
-            
+                info = json.load(f)
+            _validate_model_info(info)
+            info.pop('error', None)
+            info.update(versions, sklearn_compatible=True)
+            self.model, self.scaler, self.label_encoder = model, scaler, encoder
+            self.model_info = info
             self.model_loaded = True
             logger.info(
-                "ML模型加载成功: type=%s, mode=%s, accuracy=%.2f%%, classes=%s",
-                self.model_info.get('model_name', 'Unknown'),
-                self.model_info.get('model_type', 'unknown'),
-                self.model_info.get('accuracy', 0) * 100,
-                len(self.model_info.get('classes', []))
+                "ML模型加载成功: accuracy=%.2f%%, classes=%s",
+                info.get('accuracy', 0) * 100, len(info.get('classes', [])),
             )
-            
-        except Exception as e:
-            logger.warning("ML模型加载失败: %s", e)
-            self.model_info['error'] = str(e)
+        except Exception as exc:
+            logger.warning("ML模型加载失败: %s", type(exc).__name__)
+            self.model_info = {**versions, 'error': '模型加载失败'}
             self.model_loaded = False
-    
+
     def _calculate_feels_like(self, temp, humidity, wind_speed):
         """计算体感温度"""
         # 简化的体感温度计算
@@ -352,7 +376,7 @@ class MLPredictionService:
             }
             
         except Exception as exc:
-            logger.exception("ML疾病风险预测失败")
+            logger.error("ML疾病风险预测失败: %s", type(exc).__name__)
             return {
                 'success': False,
                 'error': GENERIC_ERROR_MESSAGE,
@@ -828,7 +852,7 @@ class MLPredictionService:
             }
             
         except Exception as exc:
-            logger.exception("ML社区风险预测失败")
+            logger.error("ML社区风险预测失败: %s", type(exc).__name__)
             return {
                 'success': False,
                 'error': GENERIC_ERROR_MESSAGE
