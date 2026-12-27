@@ -33,3 +33,12 @@ def test_literal_icon_classes_have_glyphs():
             if names - provided:
                 missing[str(path.relative_to(ROOT))] = sorted(names - provided)
     assert not missing
+
+
+def test_navigation_and_role_choices_do_not_depend_on_external_icons(client):
+    body = client.get('/entry').get_data(as_text=True)
+    assert 'aria-label="打开菜单"' in body
+    assert '<span class="yl-menu-label">菜单</span>' in body
+    assert 'cdn.jsdelivr.net/npm/bootstrap-icons' not in body
+    assert 'btn btn-primary w-100" data-entry-key="care"' in body
+    assert 'btn btn-outline-primary w-100" data-entry-key="community"' in body

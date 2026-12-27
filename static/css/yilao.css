@@ -155,6 +155,16 @@ a:hover { color: var(--yl-orange-500); }
     padding: 6px 10px;
 }
 .navbar-toggler:focus { box-shadow: none; }
+.navbar .navbar-toggler {
+    padding-inline: 7px;
+    color: var(--yl-ink);
+}
+.navbar .yl-menu-label {
+    font-size: max(14px, .875rem);
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+}
 .app-desktop-nav {
     flex: 1 1 auto;
     justify-content: center;

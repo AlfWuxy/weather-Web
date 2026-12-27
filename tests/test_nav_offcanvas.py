@@ -270,7 +270,7 @@ def test_more_menu_uses_shared_navigation_script(client, db_session):
 
     assert 'aria-controls="appMegaMenu"' in body
     assert 'id="appMegaMenu"' in body
-    assert 'class="navbar-toggler-icon"' in body
+    assert 'class="yl-menu-label">菜单</span>' in body
     assert body.count('/static/js/navigation.js') == 1
     with client.get('/static/js/navigation.js') as response:
         assert response.status_code == 200
