@@ -108,12 +108,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 labels,
                 datasets: [
                     {
-                        label: '已确认',
+                        label: '已提交确认',
                         data: confirmedValues,
-                        backgroundColor: 'rgba(14, 159, 110, 0.7)'
+                        backgroundColor: 'rgba(167, 68, 7, 0.88)'
                     },
                     {
-                        label: '未确认',
+                        label: '未提交确认',
                         data: totals.map((total, index) => Math.max(total - confirmedValues[index], 0)),
                         backgroundColor: 'rgba(107, 114, 128, 0.4)'
                     }

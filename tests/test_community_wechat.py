@@ -1,4 +1,5 @@
 """社区微信页面的授权、可复制文本和避暑点查询回归。"""
+from datetime import datetime, timezone
 from html import escape
 from unittest.mock import Mock
 from urllib.parse import urlsplit
@@ -26,8 +27,10 @@ def _login(client, db_session, role, scope):
 
 
 @pytest.fixture
-def weather(monkeypatch):
-    observed = {'temperature': 37, 'temperature_max': 39, 'temperature_min': 29,
+def weather(app, monkeypatch):
+    monkeypatch.setitem(app.config, 'WEATHER_OBSERVATION_MAX_AGE_MINUTES', 120)
+    monkeypatch.setattr('services.family_reminders.utcnow', lambda: datetime(2026, 7, 2, 0, 5, tzinfo=timezone.utc))
+    observed = {'observed_at': '2026-07-02T08:00:00+08:00', 'temperature': 37, 'temperature_max': 39, 'temperature_min': 29,
                 'humidity': 70, 'data_source': 'QWeather', 'is_mock': False}
     fetch = Mock(return_value=(observed, False))
     monkeypatch.setattr(care_guidance, 'get_weather_with_cache', fetch)
@@ -100,7 +103,8 @@ def test_wechat_waits_for_weather(client, db_session, weather, resource_queries)
     ('community', True, False), ('community', True, True), ('admin', False, False),
 ], ids=['existing-index', 'covering-index', 'empty'])
 def test_wechat_copies_the_existing_message_and_first_three_points(client, db_session, weather, resource_queries,
-                                                                 role, has_resources, covering_index):
+                                                                 role, has_resources, covering_index, monkeypatch):
+    monkeypatch.setattr('services.user._helpers.now_local', lambda: datetime(2026, 7, 2, 8, 5))
     db_session.add(Community(name=COMMUNITY))
     # 倒序插入主键，名称升序也与原索引下主键从小到大的前三项相反。
     for resource_id, community, active, name, address in [
@@ -121,17 +125,18 @@ def test_wechat_copies_the_existing_message_and_first_three_points(client, db_se
 
     report, html = _render(client)
     lines = [
-        '【社区高温行动提醒】', f'社区：{COMMUNITY}', '今日热风险：极高', '行动建议（非医疗诊断/治疗）：',
-        '- 留在有降温条件的室内：尽量避免外出，保持室内通风降温。',
-        '- 立即联系照护人/邻里：提前告知今日风险与行动安排。',
-        '- 条件不足时优先去避暑点：优先选择就近、开放的避暑场所。',
+        '【社区高温提醒】', f'社区：{COMMUNITY}', '生成于 7月2日 08:05',
+        '今天的风险等级：极高', '这份天气有效到北京时间 7月2日 10:00。', '数据来源：QWeather', '今天可以做的事（不是医疗诊断或治疗建议）：',
+        '- 优先留在凉爽的室内：核对室温和降温设备，暂缓非必要的户外活动。',
+        '- 联系家人或邻里：确认对方能否帮忙，约好下一次联系时间。',
+        '- 提前确认能去哪里避暑：先核实场所是否开放，再安排往返和陪同。',
     ]
     if has_resources:
-        lines.extend(['附近避暑点可参考：', '- Z站（北门 & 东侧）', '- Y站', '- X站'])
+        lines.extend(['已登记的避暑地点（出发前先问清开没开门）：', '- Z站（北门 & 东侧）', '- Y站', '- X站'])
     lines.append('如需帮助请联系社区服务人员。')
     expected = '\n'.join(lines)
     assert report['weather_available'] is True and report['message'] == expected
-    assert f'>{escape(expected)}</textarea>' in html and 'id="copyMessage"' in html
+    assert f'data-weather-text="{escape(expected)}"' in html and 'id="copyMessage"' in html
     weather.assert_called_once_with(COMMUNITY)
     assert len(resource_queries) == 1
     fields, sql, parameters = resource_queries[0]

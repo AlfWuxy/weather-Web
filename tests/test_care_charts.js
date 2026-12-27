@@ -92,7 +92,7 @@ test('社区逐卡绘制，风险顺序固定，未确认数量最低为零', ()
     assert.equal(type, 'bar');
     assert.deepEqual([...data.labels], ['低风险', '中风险', '高风险', '极高']);
     const [confirmed, outstanding] = data.datasets;
-    assert.deepEqual([confirmed.label, outstanding.label], ['已确认', '未确认']);
+    assert.deepEqual([confirmed.label, outstanding.label], ['已提交确认', '未提交确认']);
     assert.deepEqual([...confirmed.data], [1, 0, 2, 0]);
     assert.deepEqual([...outstanding.data], [3, 0, 0, 2]);
     assert.deepEqual([...configs.get(second).data.datasets[1].data], [0, 7, 0, 0]);

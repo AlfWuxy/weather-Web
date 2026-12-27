@@ -10,7 +10,6 @@ from services.care_guidance import HEAT_RISK_LABELS, action_plan
 
 from ._common import (
     ANNOUNCE_DISCLAIMER_LINES,
-    ANNOUNCE_SOURCE_LINES,
     _normalize_code,
 )
 
@@ -29,25 +28,23 @@ def _build_risk_counts(statuses):
 
 
 def _build_outreach_suggestions(total_people, confirmed_count, help_count, escalation_count, risk_distribution):
+    # 求助和跟进单列在前，避免被风险提示挤出前三条。今天有求助记录不代表求助仍未处理。
     suggestions = []
-    extreme_count = risk_distribution.get('极高', 0)
-    high_count = risk_distribution.get('高风险', 0) + extreme_count
+    if help_count > 0:
+        suggestions.append('今天有求助记录，请先联系家人，核实还有谁需要帮忙。')
+    if escalation_count > 0:
+        suggestions.append('有家庭需要跟进。请直接联系对方，确认谁能帮忙。')
     if total_people <= 0:
-        suggestions.append('优先完成短码绑定，建立行动名单。')
+        suggestions.append('目前没有有效的照护关系，请先核对社区名单。')
         return suggestions
+    high_count = risk_distribution.get('高风险', 0) + risk_distribution.get('极高', 0)
+    if high_count > 0:
+        suggestions.append(f'风险汇总里有 {high_count} 组记录为高风险或极高风险，请优先联系。')
     pending = max(total_people - confirmed_count, 0)
     if pending > 0:
-        suggestions.append(f'仍有{pending}户未确认，优先联系高风险家庭。')
-    if extreme_count > 0:
-        suggestions.append(f'极高风险{extreme_count}户，建议当天优先确认。')
-    if high_count > 0:
-        suggestions.append(f'高风险{high_count}户，建议当天上门或电话提醒。')
-    if escalation_count > 0:
-        suggestions.append('升级链已触发，安排社区人员跟进并记录进展。')
-    if help_count > 0:
-        suggestions.append('已有家庭求助，请优先处理并回访。')
+        suggestions.append(f'还有 {pending} 组没有提交确认，建议分批联系。')
     if not suggestions:
-        suggestions.append('确认率良好，继续关注天气变化与行动完成度。')
+        suggestions.append('今天都已提交确认。请继续留意天气变化。')
     return suggestions[:3]
 
 
@@ -81,47 +78,58 @@ def _build_caregiver_message(pair, alert_kind=None, weather_data=None, member=No
     return '\n'.join(lines)
 
 
-def _build_community_message(community_code, risk_label, resources):
-    action_link = url_for('public.action_check', _external=True)
-    lines = [
-        '【社区高温行动提醒】',
-        f'社区：{community_code}',
-        f'今日热风险：{risk_label}',
-        '行动建议（非医疗诊断/治疗）：'
-    ]
-    for item in action_plan(risk_label):
-        lines.append(f'- {item["title"]}：{item["detail"]}')
-    if resources:
-        lines.append('附近避暑点可参考：')
-        for item in resources[:3]:
-            name_line = f'- {item.name}'
-            if item.address_hint:
-                name_line += f'（{item.address_hint}）'
-            lines.append(name_line)
-    lines.append(f'行动入口：{action_link}')
+def _build_community_message(community_code, risk_label, resources, *, window=None, include_entry=True):
+    from services.reminder_links import public_link
+
+    lines = []
+    if window:
+        generated_at = now_local()
+        lines = [
+            '【社区高温提醒】',
+            f'社区：{community_code}',
+            f'生成于 {generated_at.month}月{generated_at.day}日 {generated_at:%H:%M}',
+            f'今天的风险等级：{risk_label}',
+        ]
+        lines.append(f"这份天气有效到北京时间 {window['label']}。")
+        lines.append(f"数据来源：{window['source']}")
+        lines.append('今天可以做的事（不是医疗诊断或治疗建议）：')
+        for item in action_plan(risk_label):
+            lines.append(f'- {item["title"]}：{item["detail"]}')
+        if resources:
+            lines.append('已登记的避暑地点（出发前先问清开没开门）：')
+            for item in resources[:3]:
+                name_line = f'- {item.name}'
+                if item.address_hint:
+                    name_line += f'（{item.address_hint}）'
+                lines.append(name_line)
+    if include_entry:
+        action_link = public_link(url_for('public.action_check', _external=False))
+        lines.append(f'确认和求助：{action_link}' if action_link else '在宜老天气通里打开“确认和求助”。')
     lines.append('如需帮助请联系社区服务人员。')
     return '\n'.join(lines)
 
 
-def _build_announce_message(title, location, risk_label, actions, extra_lines=None, updated_at=None):
+def _build_announce_message(title, location, risk_label, actions, extra_lines=None, updated_at=None,
+                            *, source_lines, window):
     if updated_at is None:
         updated_at = now_local()
     lines = [
         f'【{title}】',
         f'地点：{location}',
-        f'今日热风险：{risk_label}'
+        f'今天的风险等级：{risk_label}',
+        f"这份天气有效到北京时间 {window['label']}。",
     ]
     if extra_lines:
         lines.extend(extra_lines)
     if actions:
-        lines.append('行动建议：')
+        lines.append('今天可以做的事：')
         for item in actions[:3]:
             lines.append(f'- {item["title"]}：{item["detail"]}')
-    lines.append('免责声明：')
+    lines.append('使用说明：')
     lines.extend([f'- {item}' for item in ANNOUNCE_DISCLAIMER_LINES])
     lines.append('数据来源：')
-    lines.extend([f'- {item}' for item in ANNOUNCE_SOURCE_LINES])
-    lines.append(f'更新时间：{updated_at.strftime("%Y-%m-%d %H:%M")}')
+    lines.extend([f'- {item}' for item in source_lines])
+    lines.append(f'生成于 {updated_at.month}月{updated_at.day}日 {updated_at:%H:%M}')
     return '\n'.join(lines)
 
 

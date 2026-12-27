@@ -1,5 +1,6 @@
 {% extends "base.html" %}
-{% from "partials/metric_info.html" import action_rate_info with context %}
+{% from "partials/community_message.html" import community_message %}
+{% from "partials/community_rates.html" import daily_rates with context %}
 {% set needs_chartjs = true %}
 
 {% block title %}社区详情 · 宜老天气通{% endblock %}
@@ -10,14 +11,14 @@
         <div class="col-12 d-flex flex-wrap justify-content-between align-items-center">
             <div>
                 <h2><i class="bi bi-building"></i> {{ community.name }} 社区详情</h2>
-                <p class="text-muted mb-0">仅展示社区层面行动状态，不含个人身份信息。</p>
+                <p class="text-muted mb-0">这里汇总今天的确认、求助和跟进情况。请直接联系相关人员，确认谁能帮忙。</p>
             </div>
             <div class="d-flex flex-wrap gap-2">
                 <a class="btn btn-outline-secondary" href="{{ url_for('user.community_dashboard') }}">
                     <i class="bi bi-arrow-left"></i> 返回列表
                 </a>
                 <a class="btn btn-outline-success" href="{{ url_for('user.community_wechat', community_code=community.name) }}">
-                    <i class="bi bi-wechat"></i> 微信模板
+                    <i class="bi bi-wechat"></i> 微信提醒
                 </a>
             </div>
         </div>
@@ -25,7 +26,7 @@
 
     {% if not weather_available %}
     <div class="alert alert-warning" role="status">
-        <strong>天气更新中</strong>：风险等级和转发内容暂缓更新。仍可查看今日确认、求助和外展情况。
+        <strong>天气更新中</strong>：风险等级和转发内容暂缓更新。仍可查看今天的确认、求助和跟进记录。
     </div>
     {% endif %}
 
@@ -33,29 +34,26 @@
         <div class="col-lg-5">
             <div class="card shadow-sm mb-3">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0">今日概览（{{ status_date.strftime('%Y-%m-%d') }}）</h5>
+                    <h5 class="mb-0">今日概览（{{ status_date.month }}月{{ status_date.day }}日）</h5>
                 </div>
                 <div class="card-body">
-                    <div class="mb-2"><span class="text-muted">覆盖：</span>{{ snapshot.total_people }}</div>
-                    <div class="mb-2"><span class="text-muted">确认率 {{ action_rate_info('confirmation', snapshot) }}：</span>{% if snapshot.total_people %}{{ (snapshot.confirm_rate * 100)|round(1) }}%{% else %}--{% endif %}</div>
-                    <div class="mb-2"><span class="text-muted">升级触发率 {{ action_rate_info('escalation', snapshot) }}：</span>{% if snapshot.total_people %}{{ (snapshot.escalation_rate * 100)|round(1) }}%{% else %}--{% endif %}</div>
-                    <div class="mb-2"><span class="text-muted">求助率 {{ action_rate_info('help', snapshot) }}：</span>{% if snapshot.total_people %}{{ (snapshot.help_rate * 100)|round(1) }}%{% else %}--{% endif %}</div>
+                    {{ daily_rates(snapshot) }}
                     <div class="mb-2">
-                        <span class="badge bg-success">低 {{ snapshot.risk_distribution['低风险'] }}</span>
-                        <span class="badge bg-warning text-dark">中 {{ snapshot.risk_distribution['中风险'] }}</span>
-                        <span class="badge bg-danger">高 {{ snapshot.risk_distribution['高风险'] }}</span>
-                        <span class="badge bg-dark">极 {{ snapshot.risk_distribution['极高'] }}</span>
+                        <span class="badge bg-success">低风险 {{ snapshot.risk_distribution['低风险'] }}</span>
+                        <span class="badge bg-warning text-dark">中风险 {{ snapshot.risk_distribution['中风险'] }}</span>
+                        <span class="badge bg-danger">高风险 {{ snapshot.risk_distribution['高风险'] }}</span>
+                        <span class="badge bg-dark">极高风险 {{ snapshot.risk_distribution['极高'] }}</span>
                     </div>
-                    <div class="text-muted small">{{ snapshot.outreach_summary }}</div>
+                    <div class="text-muted small mt-2">上面是社区当日的风险等级汇总。下面的图表按今天登记在本社区且有风险等级的记录统计，含今天转出后仍有效的记录。</div>
                 </div>
             </div>
 
             <div class="card shadow-sm mb-3">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0">今日风险分布与确认覆盖</h5>
+                    <h5 class="mb-0">今天各风险等级的确认情况</h5>
                 </div>
                 <div class="card-body">
-                    <div id="communityDetailChartEmpty" class="text-muted small mb-2">暂无今日数据。</div>
+                    <div id="communityDetailChartEmpty" class="text-muted small mb-2">今天还没有记录风险等级。</div>
                     <canvas id="communityDetailChart"
                             data-care-chart="coverage" data-empty-state="communityDetailChartEmpty"
                             data-risk='{{ risk_counts | tojson }}'
@@ -66,11 +64,11 @@
 
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0">复盘统计</h5>
+                    <h5 class="mb-0">事后记录统计</h5>
                 </div>
                 <div class="card-body">
-                    <div class="mb-2"><span class="text-muted">提交数量：</span>{{ debrief_total }}</div>
-                    <div class="mb-0"><span class="text-muted">关联数量：</span>{{ debrief_optin }}</div>
+                    <div class="mb-2"><span class="text-muted">今天提交的记录：</span>{{ debrief_total }}</div>
+                    <div class="mb-0"><span class="text-muted">其中关联了照护关系的记录：</span>{{ debrief_optin }}</div>
                 </div>
             </div>
         </div>
@@ -79,39 +77,42 @@
             {% if current_user.role == 'admin' %}
                 <div class="card shadow-sm mb-3">
                     <div class="card-header bg-light">
-                        <h5 class="mb-0">今日行动列表</h5>
+                        <h5 class="mb-0">今天的照护记录</h5>
                     </div>
                     <div class="card-body">
                         {% if statuses %}
+                            {% set stage_names = {none: '未记录', 'none': '未记录', 'caregiver': '家属',
+                                'backup': '备选联系人', 'community': '社区', 'emergency': '紧急跟进'} %}
+                            <p class="text-muted small">每组照护关系单列一行。这里只显示短码末两位，不能据此认人。</p>
                             <div class="table-responsive">
                                 <table class="table table-sm align-middle">
                                     <thead>
                                         <tr>
-                                            <th>短码</th>
+                                            <th>短码末两位</th>
                                             <th>风险</th>
-                                            <th>确认</th>
-                                            <th>求助</th>
-                                            <th>完成</th>
-                                            <th>升级链</th>
+                                            <th>已提交确认</th>
+                                            <th>有求助记录</th>
+                                            <th>记录的完成项数</th>
+                                            <th>下一步联系谁</th>
                                         </tr>
                                     </thead>
                                     <tbody>
                                         {% for item in statuses %}
                                             {% set pair = pair_map.get(item.pair_id) %}
                                             <tr>
-                                                <td>{{ pair.short_code if pair else '-' }}</td>
+                                                <td>{{ pair.short_code[-2:] if pair and pair.short_code and pair.short_code|length > 2 else '—' }}</td>
                                                 <td>{{ item.risk_level or '-' }}</td>
                                                 <td>{{ '是' if item.confirmed_at else '否' }}</td>
                                                 <td>{{ '是' if item.help_flag else '否' }}</td>
                                                 <td>{{ item.actions_done_count or 0 }}</td>
-                                                <td>{{ item.relay_stage or 'none' }}</td>
+                                                <td>{{ stage_names.get(item.relay_stage, '待核实') }}</td>
                                             </tr>
                                         {% endfor %}
                                     </tbody>
                                 </table>
                             </div>
                         {% else %}
-                            <div class="text-muted">今日暂无行动记录。</div>
+                            <div class="text-muted">今天还没有照护记录。</div>
                         {% endif %}
                     </div>
                 </div>
@@ -119,10 +120,10 @@
 
             <div class="card shadow-sm mb-3">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0">外展建议与群发模板</h5>
+                    <h5 class="mb-0">跟进建议和群发提醒</h5>
                 </div>
                 <div class="card-body">
-                    <h6 class="mb-2">外展建议清单</h6>
+                    <h6 class="mb-2">可以先做这些事</h6>
                     {% if outreach_suggestions %}
                         <ul class="text-muted small">
                             {% for suggestion in outreach_suggestions %}
@@ -132,24 +133,23 @@
                     {% else %}
                         <div class="text-muted small">暂无建议。</div>
                     {% endif %}
-                    <h6 class="mt-3 mb-2">群发模板复制</h6>
+                    <h6 class="mt-3 mb-2">发到社区群里的提醒</h6>
                     {% if weather_available %}
-                    <textarea class="form-control mb-2" rows="5" id="detailGroupMessage" readonly>{{ group_message }}</textarea>
-                    <button class="btn btn-outline-primary btn-sm" id="copyDetailMessage" aria-live="polite" data-copy-target="detailGroupMessage">
-                        <i class="bi bi-clipboard"></i> 复制群发模板
-                    </button>
+                    {{ community_message(group_message, share_window, 'detailGroupMessage', 'copyDetailMessage',
+                                         '发给' ~ community.name ~ '的社区提醒', 'btn btn-outline-primary btn-sm mt-2', 5) }}
                     {% else %}
-                    <div class="text-muted small">真实天气恢复后才会生成可复制的风险文案。</div>
+                    <div class="text-muted small">查到可靠的天气后，就能复制社区提醒。</div>
                     {% endif %}
                 </div>
             </div>
 
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
-                    <h5 class="mb-0">避暑资源</h5>
+                    <h5 class="mb-0">避暑地点</h5>
                 </div>
                 <div class="card-body">
                     {% if resources %}
+                        <p class="text-muted small">下面是已登记的地点，去之前先问问今天开不开门。</p>
                         <ul class="list-group list-group-flush">
                             {% for item in resources %}
                                 <li class="list-group-item px-0">
@@ -158,13 +158,13 @@
                                         <div class="text-muted small">{{ item.address_hint }}</div>
                                     {% endif %}
                                     {% if item.open_hours %}
-                                        <div class="text-muted small">开放时间：{{ item.open_hours }}</div>
+                                        <div class="text-muted small">登记的开放时间：{{ item.open_hours }}</div>
                                     {% endif %}
                                 </li>
                             {% endfor %}
                         </ul>
                     {% else %}
-                        <div class="text-muted">暂无避暑点数据。</div>
+                        <div class="text-muted">还没有登记的避暑地点。</div>
                     {% endif %}
                 </div>
             </div>

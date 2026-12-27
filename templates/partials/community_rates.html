@@ -1,0 +1,43 @@
+{% from "partials/metric_info.html" import metric_info with context %}
+
+{% macro daily_rates(summary, dashboard=false) -%}
+    {% set total = summary.total_people %}
+    {% set counts = summary.rate_counts %}
+    <p class="mb-2">有效照护关系 <strong>{{ total }}</strong> 组</p>
+    {% if counts.help %}
+    <p class="mb-2"><strong>今天有求助记录的照护关系：{{ counts.help }} 组。</strong>请先确认有没有人跟进。</p>
+    {% endif %}
+    {% if dashboard and summary.flag_count is defined %}
+    <p class="mb-2">今天登记需跟进（含转出） <strong>{{ summary.flag_count }}</strong> 组</p>
+    {% endif %}
+    {% for key, rate, tone in [
+        ('confirmation', summary.confirm_rate, 'primary'),
+        ('escalation', summary.escalation_rate, 'warning'),
+        ('help', summary.help_rate, 'danger')
+    ] %}
+    {% set metric = 'action_' ~ key ~ '_rate' %}
+    <div class="mb-2">
+        <div class="d-flex flex-wrap gap-1 justify-content-between small">
+            <span>{{ metric_explanations[metric].title }} {{ metric_info(metric, {
+                '当前有效绑定数': total, '本项计入记录数': counts[key]
+            }) }}</span>
+            <span>{% if total %}{{ counts[key] }} / {{ total }} 组 · {{ (rate * 100)|round(1) }}%{% else %}--{% endif %}</span>
+        </div>
+        {% if dashboard and total and rate <= 1 %}
+        <div class="progress" style="height: 6px;" aria-hidden="true">
+            <div class="progress-bar bg-{{ tone }}" style="width: {{ (rate * 100)|round(1) }}%"></div>
+        </div>
+        {% endif %}
+    </div>
+    {% endfor %}
+    <div class="small text-muted mb-2">
+        一位家属和一位老人算一组。没有勾选项目也可能已提交确认。
+        {% if dashboard %}
+        求助比例按登记社区统计，含今天转出后仍有效的记录，可能超过 100%。其他两项比例只看目前仍在本社区的照护关系。
+        {% else %}
+        这里的比例只算目前仍在本社区的照护关系。今天转出的求助在工作台列表里仍会计入。
+        {% endif %}
+        {% if not total %}目前没有有效照护关系，比例显示为 --。{% endif %}
+    </div>
+    <div class="small text-muted">求助按今天的记录统计，处理进度请另行核实。跟进阶段只表示下一步要联系谁。</div>
+{%- endmacro %}
