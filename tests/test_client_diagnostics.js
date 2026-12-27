@@ -7,6 +7,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const metric = fs.readFileSync(path.join(__dirname, '../static/js/metric-explanations.js'), 'utf8');
+const geometry = fs.readFileSync(path.join(__dirname, '../static/js/heat-grid-geometry.js'), 'utf8');
 const gis = fs.readFileSync(path.join(__dirname, '../static/js/heat-exposure-gis.js'), 'utf8');
 const workbench = fs.readFileSync(path.join(__dirname, '../static/js/heat-risk-workbench.js'), 'utf8');
 
@@ -43,12 +44,14 @@ for (const [script, fallbackId, operation] of [
             dataset: {geojsonUrl: '/synthetic/cells', workbenchUrl: '/synthetic/workbench'},
             addEventListener() {}, replaceChildren() {}, removeAttribute() {},
         };
-        vm.runInNewContext(script, {
+        const context = vm.createContext({
             document: {getElementById: id => id === fallbackId ? fallback : element, querySelectorAll: () => []},
             window: {addEventListener() {}, location: {search: ''}}, URLSearchParams,
             fetch: async () => { throw new Error('GeoJSON 原生网格几何无效：合成请求内部标记'); },
             console: {error: (...args) => errors.push(args)},
         });
+        vm.runInContext(geometry, context);
+        vm.runInContext(script, context);
         await new Promise(resolve => setImmediate(resolve));
         assert.deepEqual(errors, [[operation]]);
         assert.equal(fallback.hidden, false);

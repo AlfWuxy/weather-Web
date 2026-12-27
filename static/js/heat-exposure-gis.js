@@ -162,23 +162,15 @@
     }
 
     function rectifiedFeature(feature) {
-        const spatial = state.metadata.spatial_definition;
-        const properties = feature.properties;
-        const radius = spatial.native_sphere_radius_m;
-        const resolution = spatial.native_nominal_resolution_m;
-        const centerLon = properties.center_lon_wgs84;
-        const centerLat = properties.center_lat_wgs84;
-        if (![radius, resolution, centerLon, centerLat].every(isFiniteNumber) || radius <= 0 || resolution <= 0) {
-            throw new Error(`正交显示参数无效：${properties.cell_id || '未知网格'}`);
-        }
+        const bounds = window.heatGridGeometry.rectifiedBounds(state.metadata.spatial_definition, feature.properties);
+        if (!bounds) throw new InvalidGeoJSON('GeoJSON 正交网格边界无效');
 
-        // 只替换浏览器制图几何，原生 GeoJSON、网格 ID、中心点和指标值保持不变。
-        const halfLatitude = resolution / (2 * radius) * 180 / Math.PI;
-        const halfLongitude = halfLatitude / Math.cos(centerLat * Math.PI / 180);
-        const west = Number((centerLon - halfLongitude).toFixed(9));
-        const east = Number((centerLon + halfLongitude).toFixed(9));
-        const north = Number((centerLat + halfLatitude).toFixed(9));
-        const south = Number((centerLat - halfLatitude).toFixed(9));
+        // 科研版 GeoJSON 保留九位小数，舍入后的环也必须有面积。
+        const west = Number(bounds.west.toFixed(9));
+        const east = Number(bounds.east.toFixed(9));
+        const north = Number(bounds.north.toFixed(9));
+        const south = Number(bounds.south.toFixed(9));
+        if (west >= east || south >= north) throw new InvalidGeoJSON('GeoJSON 正交网格边界无效');
         return {
             ...feature,
             geometry: {
@@ -778,11 +770,7 @@
             throw new InvalidGeoJSON('GeoJSON 统计摘要无效');
         }
         if (
-            !isFiniteNumber(spatial.native_sphere_radius_m)
-            || !isFiniteNumber(spatial.native_nominal_resolution_m)
-            || spatial.native_sphere_radius_m <= 0
-            || spatial.native_nominal_resolution_m <= 0
-            || !displayGeometry
+            !displayGeometry
             || !geometryModes.has(displayGeometry.default_mode)
             || !Array.isArray(displayGeometry.available_modes)
             || [...geometryModes].some((mode) => !displayGeometry.available_modes.includes(mode))

@@ -3,6 +3,8 @@
 
 import json
 import math
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -251,8 +253,11 @@ def test_zero_population_is_recorded_without_an_elderly_estimate():
 # 坐标换算
 # ---------------------------------------------------------------------------
 
+_DUCHANG_POINTS = ((116.2, 29.33), (116.55, 29.2), (116.05, 29.6))
+
+
 def test_gcj_round_trip_is_sub_meter():
-    for lon, lat in [(116.2, 29.33), (116.55, 29.2), (116.05, 29.6)]:
+    for lon, lat in _DUCHANG_POINTS:
         g_lon, g_lat = wgs84_to_gcj02(lon, lat)
         offset_m = haversine_km(lon, lat, g_lon, g_lat) * 1000
         assert 100 < offset_m < 800
@@ -260,12 +265,37 @@ def test_gcj_round_trip_is_sub_meter():
         assert haversine_km(lon, lat, w_lon, w_lat) * 1000 < 0.5
 
 
-def test_js_gcj_formula_matches_python_constants():
-    script = (PROJECT_ROOT / "static/js/heat-risk-workbench.js").read_text(encoding="utf-8")
-    assert "const GCJ_A = 6378245.0;" in script
-    assert "const GCJ_EE = 0.00669342162296594323;" in script
-    assert "320.0 * Math.sin(y * PI / 30.0)" in script
-    assert "300.0 * Math.sin(x / 30.0 * PI)" in script
+def test_js_coordinate_conversions_and_distances_match_python():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("前端行为回归需要 Node.js")
+
+    cases = []
+    for wgs in _DUCHANG_POINTS:
+        gcj = wgs84_to_gcj02(*wgs)
+        cases.append(("wgsToGcj", wgs, gcj))
+        cases.append(("gcjToWgs", gcj, gcj02_to_wgs84(*gcj)))
+    # 县内距离、重合点、跨日期变更线和对跖点分别覆盖不同的角距边界。
+    for coords in ((*_DUCHANG_POINTS[0], *_DUCHANG_POINTS[1]), (0, 0, 0, 0),
+                   (179.9, 0, -179.9, 0), (0, 0, 180, 0)):
+        cases.append(("haversineKm", coords, haversine_km(*coords)))
+
+    runner = """
+        const fs = require('node:fs');
+        const window = {};
+        const file = process.argv[1];
+        require('node:vm').runInNewContext(fs.readFileSync(file, 'utf8'), {window}, {filename: file});
+        const calls = JSON.parse(fs.readFileSync(0, 'utf8'));
+        console.log(JSON.stringify(calls.map(([name, args]) => window.heatGridGeometry[name](...args))));
+    """
+    result = subprocess.run(
+        [node, "-e", runner, str(PROJECT_ROOT / "static/js/heat-grid-geometry.js")],
+        input=json.dumps([(name, args) for name, args, _ in cases]),
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    for (name, args, expected), actual in zip(cases, json.loads(result.stdout), strict=True):
+        assert actual == pytest.approx(expected, abs=1e-9, rel=0), (name, args)
 
 
 # ---------------------------------------------------------------------------

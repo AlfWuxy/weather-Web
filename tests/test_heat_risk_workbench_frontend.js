@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 
 const root = path.resolve(__dirname, '..');
+const geometryScript = fs.readFileSync(path.join(root, 'static/js/heat-grid-geometry.js'), 'utf8');
 const script = fs.readFileSync(path.join(root, 'static/js/heat-risk-workbench.js'), 'utf8');
 const geometryName = 'duchang_heat_exposure_cells.geojson';
 const geometryUrl = '/static/data/gis/' + geometryName + '?v=123';
@@ -125,6 +126,7 @@ async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = g
     });
     // 仅测试运行时暴露闭包；业务文件不添加测试开关，也不重写风险算法。
     const exposed = script.replace('    const initialParams =', '    globalThis.hrw = {state, ui, applyDaily, currentHazard, setDay, setLayer, renderVillages, fillFor, tooltipFor, combineDailyLevel, selectPoi, runSearch, setTownFilter, priorityForDay, renderPoiLabels, safeSourceUrl, referenceName, selectCell};\n    const initialParams =');
+    vm.runInContext(geometryScript, context, {filename: 'heat-grid-geometry.js'});
     vm.runInContext(exposed, context, {filename: 'heat-risk-workbench.js'});
     await flush();
     if (expectFailure) {

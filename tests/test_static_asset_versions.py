@@ -150,6 +150,7 @@ def test_gis_pages_version_the_files_that_flask_serves(app, authenticated_client
     files = {
         f"css/{stem}.css": b".map {}",
         f"js/{stem}.js": b"void 0;",
+        "js/heat-grid-geometry.js": b"/* geometry */",
         CELLS_GEOJSON_FILENAME: b'{"type":"FeatureCollection","features":[]}',
     }
     if mode == "workbench":
@@ -167,6 +168,8 @@ def test_gis_pages_version_the_files_that_flask_serves(app, authenticated_client
     response = authenticated_client.get(route)
     assert response.status_code == 200
     html = response.get_data(as_text=True)
+    # 两个页面都必须先加载共同的换算规则，再执行各自的地图入口。
+    assert html.index('/static/js/heat-grid-geometry.js?v=') < html.index(f'/static/js/{stem}.js?v=')
     for name, content in files.items():
         version = _digest(content) if name.endswith((".css", ".js")) else str(timestamp)
         target = f"/static/{name}?v={version}"

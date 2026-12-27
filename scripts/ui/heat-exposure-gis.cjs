@@ -165,7 +165,17 @@ async function invalidHeatExposure(page, sample, readings) {
     const empty = { type: 'Polygon', coordinates: [] };
     const badCell = coordinates => ({ type: 'Polygon', coordinates: [coordinates] });
     const cellError = 'GeoJSON 原生网格几何无效';
+    // 原生几何有效时，仍须拒绝跨越极点或舍入后没有面积的正交显示。
+    const first = sample.features[1].properties;
+    const boundsError = 'GeoJSON 正交网格边界无效';
+    try {
+        sample.features[1].properties = { ...first, center_lat_wgs84: 90 };
+        await unavailableHeatData(page, readings, boundsError);
+    } finally {
+        sample.features[1].properties = first;
+    }
     for (const [reason, change, boundary = nativeBoundary, cell = nativeCell] of [
+        [boundsError, { spatial_definition: { ...original.spatial_definition, native_nominal_resolution_m: 0.000001 } }],
         ['GeoJSON 网格数与元数据不一致', { spatial_definition: { ...original.spatial_definition, county_center_cells: 3 } }],
         [reportError, report({ independent_validation: 'fail' })], [reportError, report({ hard_failures: 1 })],
         [reportError, report({ independent_validation: undefined })],
