@@ -135,7 +135,7 @@ def test_empty_community_table_uses_free_text_location_with_suggestions(
 
     assert 'name="community" list="locationSuggestions"' in body
     assert '例如：都昌县 / 牛家垄周村' in body
-    assert '这里的年龄和性别属于照护者账号' in body
+    assert '这里的年龄和性别是你自己的' in body
     assert '老人的年龄、慢病和称呼' in body
     for location in app.config['COMMUNITY_COORDS_GCJ']:
         assert f'value="{location}"' in body

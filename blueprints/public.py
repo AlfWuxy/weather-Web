@@ -311,12 +311,12 @@ def llms_txt():
     base_url = _trusted_seo_base_url()
     public_pages = (
         ('主页', '/'),
-        ('公开天气风险与行动建议', '/risk'),
+        ('今天的天气风险', '/risk'),
         ('避暑地点', '/cooling'),
         ('都昌县历史结构脆弱性地图',
          '/duchang-heat-vulnerability-map'),
-        ('指标透明度', '/transparency'),
-        ('信任网络说明', '/about/trust-network'),
+        ('怎么算的', '/transparency'),
+        ('为什么要家人参与', '/about/trust-network'),
     )
     page_rows = '\n'.join(
         f'- [{label}]({base_url}{path})'
@@ -339,7 +339,7 @@ def llms_txt():
         '候选地点必须完成人工核验后才会进入正式资源页。\n'
         '- 网格展示历史结构脆弱性（人口与地表底数为 2020 年，地表温度为 2020–2024 年）；'
         '实时天气风险仅在县级展示，不据此生成实时村庄或网格风险。\n'
-        '- 透明度页区分回顾性探索回测与前瞻验证；现有回顾性样本仅覆盖一个夏季，'
+        '- “怎么算的”页面区分回顾性探索回测与前瞻验证；现有回顾性样本仅覆盖一个夏季，'
         '不代表生产 DLNM 或个人健康预测已获验证。\n\n'
         'English note: The map contains de-identified, modeled ~1 km '
         'research grids within Duchang County, not county-level totals '
@@ -422,6 +422,12 @@ def index():
         response.headers['Cache-Control'] = 'private, no-store'
         response.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
     return response
+
+
+@bp.route('/status', endpoint='status')
+def status():
+    """只说明入口与使用边界，不查询个人记录或实时统计。"""
+    return render_template('status.html')
 
 
 @bp.route('/entry', endpoint='role_entry')
@@ -821,12 +827,12 @@ def wxoa_landing():
         )
     except Exception:
         logger.debug("wxoa_land 埋点写入失败", exc_info=True)
-    return render_template('wxoa_landing.html', source=source, article=article)
+    return render_template('wxoa_landing.html')
 
 
 @bp.route('/about/trust-network', endpoint='about_trust_network')
 def about_trust_network():
-    """Explain the 'trust network' design logic (thesis loop)."""
+    """说明家人转告的使用方法和记录边界。"""
     return render_template('about_trust_network.html')
 
 

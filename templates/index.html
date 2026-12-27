@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
 {% block title %}宜老天气通｜都昌老人高温健康提示与家庭照护提醒{% endblock %}
-{% block meta_description %}查看都昌县高温健康风险，把预警转成老人防护、家人提醒、今日行动和避暑资源。{% endblock %}
+{% block meta_description %}查看都昌县高温健康风险，把预警转成老人防护、家人提醒、今日行动和避暑地点。{% endblock %}
 {% block body_class %}home-page{% endblock %}
 {% block structured_data %}
 {% set website_schema = {
@@ -20,7 +20,7 @@
     'applicationCategory': 'HealthApplication',
     'operatingSystem': 'Web',
     'inLanguage': 'zh-CN',
-    'description': '把都昌县高温健康风险转成家庭照护行动和避暑资源。'
+    'description': '把都昌县高温健康风险转成家庭照护行动和避暑地点。'
 } %}
 <script type="application/ld+json">{{ website_schema|tojson }}</script>
 <script type="application/ld+json">{{ application_schema|tojson }}</script>
@@ -42,7 +42,7 @@
     {% set workspace_label = '进入社区工作台' %}
 {% else %}
     {% set workspace_url = url_for('user.pair_management') %}
-    {% set workspace_label = '进入照护工作台' %}
+    {% set workspace_label = '进入家庭照护' %}
 {% endif %}
 {% if current_user.is_authenticated and current_user.role == 'community' %}
     {% set today_url = url_for('user.community_risk') %}
@@ -56,19 +56,19 @@
     {% set community_cta = '进入社区工作台' %}
 {% elif current_user.is_authenticated and current_user.role != 'guest' %}
     {% set community_url = url_for('public.public_risk') %}
-    {% set community_cta = '查看公开风险' %}
+    {% set community_cta = '看今天的天气风险' %}
 {% elif current_user.is_authenticated %}
     {% set community_url = url_for('public.public_risk') %}
-    {% set community_cta = '查看公开风险' %}
+    {% set community_cta = '看今天的天气风险' %}
 {% else %}
     {% set community_url = url_for('public.public_risk') %}
-    {% set community_cta = '查看公开风险' %}
+    {% set community_cta = '看今天的天气风险' %}
 {% endif %}
 {% if not current_user.is_authenticated or current_user.role == 'guest' %}
     {% set family_role_url = workspace_url %}
     {% set family_role_title = '家属 / 子女' %}
-    {% set family_role_description = '管理家人所在地、查看今日风险、复制提醒话术。' %}
-    {% set family_role_cta = '进入照护路径' %}
+    {% set family_role_description = '设好家人所在地，看今天的风险，复制提醒的话。' %}
+    {% set family_role_cta = '体验家庭照护' %}
 {% elif current_user.role == 'community' %}
     {% set family_role_url = url_for('public.role_entry') %}
     {% set family_role_title = '家庭照护账号' %}
@@ -77,8 +77,8 @@
 {% else %}
     {% set family_role_url = url_for('user.pair_management') %}
     {% set family_role_title = '家属 / 子女' %}
-    {% set family_role_description = '管理家人所在地、查看今日风险、复制提醒话术。' %}
-    {% set family_role_cta = '进入照护路径' %}
+    {% set family_role_description = '设好家人所在地，看今天的风险，复制提醒的话。' %}
+    {% set family_role_cta = '进入家庭照护' %}
 {% endif %}
 
 <div class="yl-home-shell">
@@ -88,8 +88,7 @@
         <div class="yl-lifestyle-copy">
             <h1 data-words>把天气预警变成今天能做的事。</h1>
             <p class="hero-lead">
-                高温会影响老人的日常生活。宜老天气通把高温健康提示翻译成清楚行动，
-                让家属、老人和社区知道今天可以做什么。寒冷健康评估仍在研究中。
+                看都昌县今天有多热，想想家人出门和在家时要注意什么。寒冷健康评估仍在研究中。
             </p>
 
             {% if not current_user.is_authenticated %}
@@ -105,8 +104,8 @@
             {% endif %}
 
             <div class="yl-home-proof">
-                <div><strong>少操作</strong><span>老人不用学复杂 App</span></div>
-                <div><strong>看得懂</strong><span>家属收到可转述的话</span></div>
+                <div><strong>少操作</strong><span>大字版看天气</span></div>
+                <div><strong>看得懂</strong><span>家属可以复制提醒的话</span></div>
                 <div><strong>有依据</strong><span>天气、风险、行动分开呈现</span></div>
             </div>
         </div>
@@ -122,6 +121,11 @@
         </figure>
     </section>
 
+    <p class="yl-home-boundary text-muted small mb-4">
+        {% include 'partials/prototype_notice.html' %}
+        <a href="{{ url_for('public.status') }}">查看使用说明</a>
+    </p>
+
     {# ============== 行动叙事 ============== #}
     <section class="yl-home-section-head yl-fade-up yl-fade-up-d1">
         <h2>今天的风险、提醒和行动，一眼看清。</h2>
@@ -131,9 +135,9 @@
     <section class="yl-home-story">
         {% for item in [
             ('01', '识别风险', '结合官方预警和最新可用天气，判断今天是否需要加强防护。', 'weather-action-water-phone'),
-            ('02', '发出提醒', '生成可以直接转发的话，清楚告诉家人现在该做什么。', 'family-care-video-call'),
+            ('02', '发出提醒', '复制提醒的话，再用微信单独发给家人。', 'family-care-video-call'),
             ('03', '记录行动', '记录是否已提醒、是否已做到，方便家人继续跟进。', 'weather-action-water-phone'),
-            ('04', '查找避暑资源', '家里降温条件不足时，按所在地查询已录入的避暑资源。', 'community-cooling-room')
+            ('04', '找避暑地点', '家里太热、降不了温时，按所在地查已登记的避暑地点。', 'community-cooling-room')
         ] %}
         <article class="yl-story-row yl-fade-up {% if loop.index is odd %}is-reversed{% endif %}" data-step="{{ item[0] }}">
             <div class="yl-story-copy">
@@ -166,6 +170,12 @@
     {# ============== 角色入口 ============== #}
     <section class="yl-home-section-head yl-fade-up">
         <h2>选择适合你的入口。</h2>
+        <p class="yl-purpose">想看大字，选“大字版”。帮家人看天气，请用家庭账号。</p>
+        {% if config.get('WECHAT_FORMAL_RUNTIME') %}
+            <a class="btn btn-outline-primary" href="{{ url_for('public.action_check') }}">查看怎么在微信里确认和求助</a>
+        {% else %}
+            <a class="btn btn-outline-primary" href="{{ url_for('public.elder_entry') }}">家人给了短码？输入短码</a>
+        {% endif %}
     </section>
 
     <div class="yl-role-strip">
@@ -177,14 +187,14 @@
         </a>
         <a href="{{ url_for('user.elder_dashboard') }}" class="yl-role-card variant-elder">
             <div class="yl-role-icon"><i class="bi bi-eyeglasses"></i></div>
-            <h3>老人自用</h3>
-            <p>免登录查看县级今日天气和通用行动；确认行动完成需要登录。</p>
-            <span class="role-cta">打开极简模式 <i class="bi bi-arrow-right"></i></span>
+            <h3>老人自用 · 大字版</h3>
+            <p>不用登录，就能用大字看都昌县今天的天气和提醒。</p>
+            <span class="role-cta">打开大字版 <i class="bi bi-arrow-right"></i></span>
         </a>
         <a href="{{ community_url }}" class="yl-role-card variant-doctor" data-role-card="community">
             <div class="yl-role-icon"><i class="bi bi-building"></i></div>
             <h3>社区人员</h3>
-            <p>查看社区风险，安排提醒、走访和避暑资源。</p>
+            <p>查看社区风险，安排提醒、走访和避暑地点。</p>
             <span class="role-cta">{{ community_cta }} <i class="bi bi-arrow-right"></i></span>
         </a>
     </div>

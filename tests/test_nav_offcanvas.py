@@ -141,8 +141,8 @@ def test_mobile_navigation_keeps_community_risk_available(client, db_session, ro
 @pytest.mark.parametrize(
     ('role', 'family_target', 'community_target', 'community_label'),
     [
-        ('user', '/pairs', '/risk', '查看公开风险'),
-        ('caregiver', '/pairs', '/risk', '查看公开风险'),
+        ('user', '/pairs', '/risk', '看今天的天气风险'),
+        ('caregiver', '/pairs', '/risk', '看今天的天气风险'),
         ('community', '/entry', '/community', '进入社区工作台'),
         ('admin', '/pairs', '/community', '进入社区工作台'),
     ],
@@ -212,10 +212,11 @@ def test_admin_more_trigger_is_active_without_claiming_current_page(client, db_s
 def test_role_entry_uses_consistent_community_role_name(client):
     body = client.get('/entry').get_data(as_text=True)
     assert '<h5 class="mb-0">社区人员</h5>' in body
-    assert '<h5 class="mb-0">老人行动短码</h5>' in body
+    assert '<h5 class="mb-0">老人</h5>' in body
     assert '<h5 class="mb-0">家属 / 子女</h5>' in body
     assert '选择适合你的入口' in body
-    assert '完成今日确认或记录求助' in body
+    assert '要确认做过的事，请先登录正式账号' in body
+    assert '打开大字版' in body
     assert '试点核心闭环' not in body
 
 
@@ -237,10 +238,10 @@ def test_care_destination_is_role_aware(client, db_session, role, destination):
 @pytest.mark.parametrize(
     ('role', 'expected_target', 'expected_label'),
     [
-        ('user', '/risk', '查看公开风险'),
-        ('caregiver', '/risk', '查看公开风险'),
-        ('community', '/community', '进入社区看板'),
-        ('admin', '/community', '进入社区看板'),
+        ('user', '/risk', '看今天的天气风险'),
+        ('caregiver', '/risk', '看今天的天气风险'),
+        ('community', '/community', '进入社区工作台'),
+        ('admin', '/community', '进入社区工作台'),
     ],
 )
 def test_role_entry_uses_authorized_community_destination(

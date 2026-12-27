@@ -166,7 +166,7 @@ def test_footer_links_to_trust_network_and_public_copy_avoids_internal_notes(cli
     trust = client.get("/about/trust-network").get_data(as_text=True)
 
     assert 'href="/about/trust-network"' in home
-    assert "家庭信任网络" in home
+    assert "为什么要家人参与" in home
     assert "你的论文" not in trust
     assert "登录后管理家庭照护" in trust
     assert "受限的账号级产品事件" in trust

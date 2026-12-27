@@ -134,6 +134,6 @@ def test_registration_copy_separates_caregiver_and_elder_profiles(
     body = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert '照护者资料' in body
-    assert '这里的年龄和性别属于照护者账号' in body
+    assert '基本情况' in body
+    assert '这里的年龄和性别是你自己的' in body
     assert '老人的年龄、慢病和称呼' in body
