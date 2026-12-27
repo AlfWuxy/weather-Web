@@ -35,6 +35,7 @@ from core.weather import (
 from services.miniprogram_auth import current_privacy_version
 from services.miniprogram_service import canonical_location, get_bootstrap_payload
 from services.push.locks import push_owner_lock
+from services.reminder_links import public_link
 from services.push.wxpusher import send as wxpusher_send
 
 logger = logging.getLogger(__name__)
@@ -97,10 +98,7 @@ def _generate_delivery_token() -> str:
 
 
 def _build_tracking_url(delivery_token: str) -> str:
-    base = (_cfg("PUBLIC_BASE_URL") or "").strip()
-    if not base:
-        return ""
-    return f"{base.rstrip('/')}/t/{delivery_token}"
+    return public_link(f"/t/{delivery_token}")
 
 
 def _load_delivery_fresh(delivery_id: int) -> Optional[AlertDelivery]:

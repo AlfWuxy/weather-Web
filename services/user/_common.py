@@ -2,7 +2,6 @@
 """User-facing shared constants and helpers."""
 import secrets
 from datetime import timedelta
-from urllib.parse import urlsplit
 
 from flask import current_app, flash, has_app_context, url_for
 from flask_login import current_user
@@ -12,6 +11,7 @@ from core.db_models import FamilyMember, Pair, PairActionToken, PairLink, User
 from core.resource_budget import ResourceLimitError, setting
 from core.security import hash_identifier, hash_pair_token, hash_short_code
 from core.time_utils import utcnow
+from services.reminder_links import public_link
 from utils.validators import sanitize_input
 
 
@@ -248,24 +248,7 @@ def _build_pair_action_link(pair, external=True):
 def _trusted_public_url(endpoint, *, external=True, **values):
     """敏感链接只使用配置过的可信公开 origin，绝不采信请求 Host。"""
     path = url_for(endpoint, _external=False, **values)
-    if not external:
-        return path
-    base = str(current_app.config.get('PUBLIC_BASE_URL') or '').strip()
-    try:
-        parsed = urlsplit(base)
-    except ValueError:
-        return path
-    if (
-        parsed.scheme != 'https'
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
-        or parsed.path not in ('', '/')
-    ):
-        return path
-    return f"{base.rstrip('/')}{path}"
+    return (public_link(path) or path) if external else path
 
 
 def _create_pair_link_record(caregiver_id, community_code, expires_after=None, flush=False):
