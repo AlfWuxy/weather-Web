@@ -337,14 +337,20 @@
         if (byId.size !== features.length) throw new Error('几何网格 ID 重复');
 
         const spatial = geojson.metadata.spatial_definition;
-        const halfLat = spatial.native_nominal_resolution_m / (2 * spatial.native_sphere_radius_m) * 180 / Math.PI;
+        const resolution = spatial.native_nominal_resolution_m;
+        const radius = spatial.native_sphere_radius_m;
+        if (!isNum(resolution) || resolution <= 0 || !isNum(radius) || radius <= 0) {
+            throw new Error('网格分辨率或球半径无效');
+        }
+        const halfLat = resolution / (2 * radius) * 180 / Math.PI;
         const cells = [];
         const cellById = new Map();
         const cellByRowCol = new Map();
 
         for (const [i, cellId] of fields.cell_id.entries()) {
             const feature = byId.get(cellId);
-            if (typeof cellId !== 'string' || !cellId.trim() || !feature || cellById.has(cellId)) {
+            // 与 Python 的判空规则一致，保留有内容的原始 ID 作为关联键。
+            if (typeof cellId !== 'string' || !/[^\s\u001c-\u001f\u0085]/u.test(cellId) || !feature || cellById.has(cellId)) {
                 throw new Error('评分与几何网格 ID 无法一一对应');
             }
             const p = feature.properties;
@@ -354,6 +360,11 @@
                 throw new Error('网格中心经纬度无效');
             }
             const halfLon = halfLat / Math.cos(lat * Math.PI / 180);
+            const west = lon - halfLon, east = lon + halfLon;
+            const south = lat - halfLat, north = lat + halfLat;
+            if (halfLon > 180 || !(west < east && south < north) || south < -90 || north > 90) {
+                throw new Error('正交网格边界无法绘制');
+            }
             const cell = {
                 i,
                 id: cellId,
@@ -362,10 +373,7 @@
                 lat,
                 row: p.modis_row_0based,
                 col: p.modis_col_0based,
-                west: lon - halfLon,
-                east: lon + halfLon,
-                south: lat - halfLat,
-                north: lat + halfLat,
+                west, east, south, north,
                 township: fields.township[i],
                 townshipMethod: fields.township_method[i],
                 land: fields.land[i] === 1,

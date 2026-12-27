@@ -352,7 +352,8 @@ test('几何与评分的网格 ID 必须完整唯一且两边一一对应', asyn
     for (const [geometryIds, scoreIds] of [
         [['A', 'B'], ['A', 'A']], [['A', 'A'], ['A', 'B']], [['A', 'A'], ['A', 'A']],
         [['A', 'B'], ['A', 'C']], [['A', 'B'], ['A']], [['A'], ['A', 'B']], [[], []],
-        ...[undefined, null, '', '   ', 5].map(id => [['A', id], ['A', id]]),
+        ...[undefined, null, '', '   ', 5, '\u0085', '\u001c', '\u001d', '\u001e', '\u001f', ' \ufeff\u0085']
+            .map(id => [['A', id], ['A', id]]),
     ]) {
         await page('', {...twoCellGrid(geometryIds, scoreIds), expectFailure: true});
     }
@@ -393,6 +394,26 @@ test('网格中心的零度经纬可作为数字用于详情和制图', async ()
     assert.equal(cell.lat, 0);
     assert.ok(cell.west < 0 && cell.east > 0 && cell.south < 0 && cell.north > 0);
     assert.match(h.ui.coords.textContent, /0\.00000°E · 0\.00000°N/);
+});
+
+test('正交网格的球半径与分辨率必须能生成可绘制的非零面积', async () => {
+    const fixture = twoCellGrid(['A', 'B'], ['A', 'B']);
+    const {metadata} = fixture.grid;
+    for (const field of ['native_nominal_resolution_m', 'native_sphere_radius_m']) {
+        for (const value of [null, '1', false, 0, -1, NaN, Infinity, Number.MIN_VALUE, Number.MAX_VALUE]) {
+            const spatial_definition = {...metadata.spatial_definition, [field]: value};
+            const grid = {...fixture.grid, metadata: {...metadata, spatial_definition}};
+            await page('', {grid, scores: fixture.scores, expectFailure: true});
+        }
+    }
+});
+
+test('正交网格在极点及跨极点时停止初始化', async () => {
+    for (const lat of [-90, 90, -89.999, 89.999]) {
+        const fixture = twoCellGrid(['A', 'B'], ['A', 'B']);
+        fixture.grid.features[2].properties.center_lat_wgs84 = lat;
+        await page('?cell=B', {...fixture, expectFailure: true});
+    }
 });
 
 function poiPayload() {
