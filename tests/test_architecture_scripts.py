@@ -1,7 +1,9 @@
-"""只从仓内 Shell 命令的静态引用追踪运维依赖。"""
+"""从仓内静态引用追踪运维和界面验收入口。"""
 import shlex
 import subprocess
 import sys
+
+import pytest
 
 from scripts.architecture_graph import ROOT, change_impact, dependency_graph
 
@@ -96,3 +98,79 @@ def test_impact_cli_finds_backup_through_the_database_resolver():
     levels = result.stdout.splitlines()
     assert 'scripts.sqlite_path' in levels[1]
     assert 'scripts/backup.sh' in levels[2]
+
+
+def test_node_entries_reach_real_files():
+    graph = dependency_graph(include_tooling=True, include_ui=True)
+    entries = {path.relative_to(ROOT).as_posix()
+               for directory, pattern in (('tests', 'test_*.js'), ('tests/helpers', '*.cjs'), ('scripts/ui', '*.cjs'))
+               for path in (ROOT / directory).glob(pattern) if not path.is_symlink()}
+    assert entries <= graph.keys()
+    assert 'scripts/check_responsive_ui.cjs' in graph
+    binding_callers = change_impact(graph, {'miniprogram/utils/binding.js'})
+    assert 'tests/helpers/miniprogram.cjs' in binding_callers[0]
+    assert {
+        'tests/test_miniprogram_weather.js', 'tests/test_miniprogram_elders_paging.js',
+        'tests/test_miniprogram_token_lifecycle.js',
+    } <= set(binding_callers[1])
+    assert 'tests/test_heat_adjust.js' in change_impact(graph, {'static/js/heat-adjust.js'})[0]
+    assert 'static/js/clipboard.js' in graph['tests/test_clipboard.js']
+    assert {'templates/pair_management.html', 'templates/action_checkin.html'} <= graph['tests/test_pair_feedback.js']
+    assert 'static/js/heat-risk-workbench.js' in graph['tests/test_heat_risk_workbench_frontend.js']
+
+
+def test_node_graph_ignores_dynamic_paths_and_unselected_directories(tmp_path):
+    files = {
+        'scripts/check_responsive_ui.cjs': """'use strict';
+            /* const fake = require('./ui/noise.cjs'); */
+            const { check } = require('./ui/view.cjs');
+            const linked = require('./ui/linked.cjs');
+            const other = require('./node_modules/noise.cjs');
+            const escaped = require('../../noise.cjs');
+            const variable = './ui/noise.cjs';
+            require(variable);
+        """,
+        'scripts/ui/view.cjs': "throw Error('架构扫描不应执行此文件');",
+        'scripts/ui/noise.cjs': '',
+        'scripts/node_modules/noise.cjs': '',
+        'scripts/node_modules/third_party/tool.py': 'not valid Python!',
+        'untracked/external.txt': 'not valid Python!',
+        'tests/helpers/support.cjs': '',
+        'tests/test_view.js': """const fs = require('node:fs');
+            const path = require('node:path');
+            const helper = require('./helpers/support.cjs');
+            const root = path.resolve(__dirname, '..');
+            const page = fs.readFileSync(path.join(root, 'templates', 'page.html'), 'utf8');
+            const script = fs.readFileSync(path.join(__dirname, '../static/js/page.js'), 'utf8');
+            const linked = fs.readFileSync(path.join(root, 'static/js/linked.js'), 'utf8');
+            const dynamic = fs.readFileSync(path.join(root, 'static/js', name), 'utf8');
+        """,
+        'tests/test_noise.js': """const imitation = "require('./helpers/support.cjs')";
+            // require('./helpers/support.cjs');
+        """,
+        'templates/page.html': '',
+        'static/js/page.js': '',
+    }
+    for name, source in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(source)
+    (tmp_path / 'scripts/dependency.py').symlink_to(tmp_path / 'untracked/external.txt')
+    (tmp_path / 'scripts/ui/linked.cjs').symlink_to(tmp_path / 'scripts/ui/noise.cjs')
+    (tmp_path / 'static/js/linked.js').symlink_to(tmp_path / 'static/js/page.js')
+    graph = dependency_graph(tmp_path, include_ui=True, include_tooling=True)
+    assert graph['scripts/check_responsive_ui.cjs'] == {'scripts/ui/view.cjs'}
+    assert graph['tests/test_view.js'] == {'tests/helpers/support.cjs', 'templates/page.html', 'static/js/page.js'}
+    assert graph['tests/test_noise.js'] == set()
+    assert {'scripts/ui/linked.cjs', 'scripts/node_modules/noise.cjs', 'scripts.dependency'}.isdisjoint(graph)
+    assert 'tests/test_view.js' not in dependency_graph(tmp_path, include_ui=True)
+    assert 'tests/test_view.js' not in dependency_graph(tmp_path, include_tooling=True)
+
+
+def test_miniprogram_require_outside_checkout_is_rejected(tmp_path):
+    app = tmp_path / 'miniprogram'
+    app.mkdir()
+    (app / 'app.json').write_text('{"pages": []}')
+    (app / 'app.js').write_text("const external = require('../../outside');")
+    with pytest.raises(ValueError, match='miniprogram/app.js'):
+        dependency_graph(tmp_path, include_ui=True)

@@ -2,6 +2,7 @@
 import argparse
 import ast
 import json
+import os
 import re
 import shlex
 from importlib.util import resolve_name
@@ -90,6 +91,77 @@ def _shell_dependencies(root, modules):
     return graph
 
 
+# 只识别 CommonJS 字面量，不解释构建器或动态路径。
+_JS_REQUIRE = r"""(?:(?:const|let|var)\s+(?P<binding>[\w$]+|\{[\w$,\s:]*\})\s*=\s*)?
+    require\(\s*(?P<quote>['"])(?P<specifier>[^'"\\\r\n]+)(?P=quote)\s*\)"""
+_MINIPROGRAM_REQUIRE = re.compile(r'^[ \t]*' + _JS_REQUIRE, re.M | re.X)
+_JS_PART = r"""(?:'[\w./-]+'|"[\w./-]+")"""
+_NODE_HEADER = re.compile(rf"""
+    (?:\s+ | //[^\n]* | /\*[\s\S]*?\*/ | (?:'use[ ]strict'|"use[ ]strict")\s*;)*+
+    (?: {_JS_REQUIRE}
+      | (?P<root>const\s+root\s*=\s*path\.(?:join|resolve)\(\s*__dirname\s*,\s*(?:'\.\.'|"\.\.")\s*\))
+      | const\s+[\w$]+\s*=\s*(?P<json>JSON\.parse\(\s*)?(?P<reader>fs\.readFileSync|readFileSync)
+        \(\s*path\.join\(\s*(?P<base>__dirname|root)(?P<parts>(?:\s*,\s*{_JS_PART})+)\s*\)
+        \s*,\s*(?:'utf8'|"utf8")\s*\)(?(json)\s*\))
+    )[ \t]*(?:;|(?=\r?\n|\Z))
+""", re.X)
+
+
+def _js_file(base, parts, *, require=False):
+    if any(Path(part).is_absolute() for part in parts):
+        return None
+    target = Path(os.path.normpath(base.joinpath(*parts)))
+    if not target.parts or target.parts[0] == '..' or 'node_modules' in target.parts:
+        return None
+    if require and not target.suffix:
+        target = target.with_suffix('.js')
+    return target.as_posix()
+
+
+def _node_dependencies(root, ui_files):
+    sources = {}
+    for directory, pattern in (('tests', 'test_*.js'), ('tests/helpers', '*.cjs'),
+                               ('scripts', 'check_responsive_ui.cjs'), ('scripts/ui', '*.cjs')):
+        folder = root / directory
+        if folder.parent.is_symlink() or folder.is_symlink():
+            continue
+        for path in folder.glob(pattern):
+            if not path.is_symlink() and path.is_file():
+                sources[path.relative_to(root).as_posix()] = path
+    known = set(sources) | set(ui_files)
+    graph = {}
+    for name, path in sources.items():
+        base = Path(name).parent
+        bases = {'__dirname': base}
+        readers = set()
+        has_path = False
+        targets = graph[name] = set()
+        source = path.read_text(encoding='utf-8')
+        offset = 0
+        # 仅收录连续的文件头声明，遇到其他 JS 语法即停止，不进入函数、示例字符串或注释。
+        while match := _NODE_HEADER.match(source, offset):
+            offset = match.end()
+            target = None
+            if specifier := match['specifier']:
+                binding = (match['binding'] or '').strip()
+                if specifier in ('path', 'node:path') and binding == 'path':
+                    has_path = True
+                elif specifier in ('fs', 'node:fs') and binding == 'fs':
+                    readers.add('fs.readFileSync')
+                elif specifier in ('fs', 'node:fs') and re.fullmatch(r'\{\s*readFileSync\s*\}', binding):
+                    readers.add('readFileSync')
+                elif specifier.startswith(('./', '../')):
+                    target = _js_file(base, [specifier], require=True)
+            elif match['root'] and has_path:
+                bases['root'] = base.parent
+            elif has_path and match['reader'] in readers and match['base'] in bases:
+                parts = [part[1:-1] for part in re.findall(_JS_PART, match['parts'])]
+                target = _js_file(bases[match['base']], parts)
+            if target in known and (root / target).resolve() == (root / target).absolute():
+                targets.add(target)
+    return graph
+
+
 def _ui_file_dependencies(root):
     from jinja2 import Environment, meta, nodes
 
@@ -115,7 +187,7 @@ def _ui_file_dependencies(root):
 
     app_root = root / 'miniprogram'
     manifest = app_root / 'app.json'
-    if manifest.is_file():
+    if not app_root.is_symlink() and not manifest.is_symlink() and manifest.is_file():
         entry = graph['miniprogram/app.json'] = {'miniprogram/app.js'}
         if (app_root / 'app.wxss').is_file():
             entry.add('miniprogram/app.wxss')
@@ -124,16 +196,19 @@ def _ui_file_dependencies(root):
                 item = f'miniprogram/{page}{extension}'
                 if extension in ('.js', '.wxml') or (root / item).is_file():
                     entry.add(item)
-        # 当前小程序使用 CommonJS 字面量引用，无构建器或别名映射。
-        require = re.compile(r"""^\s*(?:(?:const|let|var)\s+[^\n=]+?\s*=\s*)?require\(\s*['"](\.[^'"]+)['"]\s*\)""", re.M)
         for path in app_root.rglob('*.js'):
+            if path.is_symlink() or 'node_modules' in path.relative_to(app_root).parts:
+                continue
+            relative = path.relative_to(root)
             dependencies = set()
-            for specifier in require.findall(path.read_text(encoding='utf-8')):
-                target = (path.parent / specifier).resolve()
-                if not target.suffix:
-                    target = target.with_suffix('.js')
-                dependencies.add(target.relative_to(root).as_posix())
-            graph[path.relative_to(root).as_posix()] = dependencies
+            for match in _MINIPROGRAM_REQUIRE.finditer(path.read_text(encoding='utf-8')):
+                specifier = match['specifier']
+                if specifier.startswith(('./', '../')):
+                    target = _js_file(relative.parent, [specifier], require=True)
+                    if not target or (root / target).resolve() != (root / target).absolute():
+                        raise ValueError(f'小程序包含仓外路径或不支持的本地引用：{relative.as_posix()}')
+                    dependencies.add(target)
+            graph[relative.as_posix()] = dependencies
     return graph
 
 
@@ -170,7 +245,15 @@ def _literal_runpy_targets(tree, modules):
 def dependency_graph(root=ROOT, *, include_tooling=False, include_ui=False):
     files = list(root.glob('*.py'))
     for directory in RUNTIME + (TOOLING if include_tooling else ()):
-        files.extend((root / directory).rglob('*.py'))
+        base = root / directory
+        if base.is_symlink():
+            continue
+        # 安装前端工具不会把第三方 Python 文件带入图；os.walk 默认不跟随子目录链接。
+        for folder, directories, names in os.walk(base):
+            if 'node_modules' in directories:
+                directories.remove('node_modules')
+            files.extend(Path(folder) / name for name in names if name.endswith('.py'))
+    files = [path for path in files if not path.is_symlink() and path.is_file()]
     modules = {}
     for path in files:
         name = '.'.join(path.relative_to(root).with_suffix('').parts)
@@ -215,7 +298,10 @@ def dependency_graph(root=ROOT, *, include_tooling=False, include_ui=False):
     if include_tooling and include_ui:
         graph.update(_shell_dependencies(root, modules))
     if include_ui:
-        graph.update(_ui_file_dependencies(root))
+        ui_files = _ui_file_dependencies(root)
+        graph.update(ui_files)
+        if include_tooling:
+            graph.update(_node_dependencies(root, ui_files))
         for target in set().union(*graph.values()):
             graph.setdefault(target, set())
     return graph
@@ -276,9 +362,9 @@ def _graph_node(value, graph):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--all', action='store_true', help='包含脚本、迁移和测试')
-    parser.add_argument('--ui', action='store_true', help='加入视图、静态资源与小程序引用，配合 --all 加入本地 Shell 入口')
+    parser.add_argument('--ui', action='store_true', help='加入视图、静态资源与小程序引用，配合 --all 加入本地 Shell 和 Node 验收入口')
     output = parser.add_mutually_exclusive_group()
-    output.add_argument('--impact', nargs='+', metavar='文件或模块', help='按距离查询 Python、页面、静态资源和本地 Shell 命令的调用方')
+    output.add_argument('--impact', nargs='+', metavar='文件或模块', help='按距离查询 Python、页面、静态资源、本地 Shell 和 Node 验收脚本的调用方')
     output.add_argument('--dot', action='store_true', help='输出完整 Graphviz DOT 图')
     args = parser.parse_args()
     graph = dependency_graph(include_tooling=args.all or bool(args.impact), include_ui=args.ui or bool(args.impact))
