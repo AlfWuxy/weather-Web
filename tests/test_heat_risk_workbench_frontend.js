@@ -227,6 +227,24 @@ test('真实 0 级保持无高温与常规随访，旧版有效 payload 仍兼�
     assert.equal(h.state.layer, 'daily');
 });
 
+test('无高温日仅对静态分有效的首位村点标示最高分，保留零分', async () => {
+    const h = await page();
+    function showScore(score) {
+        const data = payload();
+        data.villages[0].static_score = score;
+        if (score === 0) data.villages[0].static_level = 0;
+        h.applyDaily(data);
+        return h.ui.lede.textContent;
+    }
+    for (const [score, displayed] of [[65, 65], [0, 0], [100, 100], [64.6, 65]]) {
+        assert.ok(showScore(score).includes(`静态风险最高的已收录聚落点：测试村（综合分 ${displayed}）。`));
+    }
+    for (const score of [null, undefined, '0', false, NaN, Infinity, -1, 100.1]) {
+        assert.match(showScore(score), /都昌无高温.*按常规随访。$/);
+        assert.match(h.ui.priorityList.textContent, /测试村/);
+    }
+});
+
 test('备用预报和演示数据在页面与打印中明确标记', async () => {
     const h = await page();
     h.applyDaily(payload({payload: {forecast_status: 'fallback', forecast_source: 'Open-Meteo（备用预报）', forecast_notice: '主预报暂不可用，已启用真实备用预报。'}}));

@@ -1524,7 +1524,10 @@
         ui.title.textContent = `${demoPrefix()}${when}先去哪几个村`;
         const reasons = dayReasons(day).length ? `（${dayReasons(day).join('，')}）` : '';
         if (!day.level) {
-            ui.lede.textContent = `${demoPrefix()}${when}都昌无高温（最高 ${fmt(day.temperature_max, 0)} °C），按常规随访。${top ? `静态风险最高的已收录聚落点：${top.name}（综合分 ${fmt(top.static_score, 0)}）。` : ''}`;
+            const score = top?.static_score;
+            const summary = isNum(score) && score >= 0 && score <= 100
+                ? `静态风险最高的已收录聚落点：${top.name}（综合分 ${fmt(score, 0)}）。` : '';
+            ui.lede.textContent = `${demoPrefix()}${when}都昌无高温（最高 ${fmt(day.temperature_max, 0)} °C），按常规随访。${summary}`;
             return;
         }
         ui.lede.textContent = `${demoPrefix()}${when}都昌热危险 ${day.level} 级 · ${day.label}${reasons}。${top ? `优先：${top.name}（当日 ${top.daily_level} 级）。` : ''}`;
