@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 from functools import lru_cache
@@ -11,6 +12,8 @@ from typing import Any, NamedTuple
 
 from utils.file_digest import HAS_STAT_CHANGE_TIME, file_revision, stream_sha256
 from utils.parsers import parse_finite_number
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CELLS_GEOJSON_FILENAME = "data/gis/duchang_heat_exposure_cells.geojson"
@@ -203,6 +206,18 @@ def geometry_covers(lon, lat, geometry):
     return False
 
 
+def index_cell_ids(values: object) -> dict[str, int]:
+    """只接受可一一对应的标识列。整列作废能避免同一格静默采用首行或末行。"""
+    if not isinstance(values, list):
+        return {}
+    rows: dict[str, int] = {}
+    for i, value in enumerate(values):
+        if not isinstance(value, str) or not value.replace("\ufeff", "").strip() or value in rows:
+            return {}
+        rows[value] = i
+    return rows
+
+
 @lru_cache(maxsize=4)
 def cell_geometries(source: FileStamp) -> tuple[dict[str, Any] | None, list[CellPolygon]]:
     """县界与落格多边形来自同一次 GeoJSON 解析。"""
@@ -217,7 +232,10 @@ def cell_geometries(source: FileStamp) -> tuple[dict[str, Any] | None, list[Cell
             continue
         geometry = feature["geometry"]
         bounds = geometry_bounds(geometry)
-        cells.append((feature["properties"]["cell_id"], bounds, geometry))
+        cells.append((feature["properties"].get("cell_id"), bounds, geometry))
+    if not index_cell_ids([cell[0] for cell in cells]):
+        logger.warning("几何网格 ID 无效，暂不匹配村点")
+        return boundary, []
     return boundary, sorted(cells, key=lambda cell: cell[0])
 
 
@@ -228,6 +246,28 @@ def locate_cell(lon: float, lat: float, source: FileStamp | None = None) -> str 
         if west - 1e-10 <= lon <= east + 1e-10 and south - 1e-10 <= lat <= north + 1e-10 and geometry_covers(lon, lat, geometry):
             return cell_id
     return None
+
+
+@lru_cache(maxsize=4)
+def _score_rows(files: GridFiles) -> tuple[dict[str, Any], dict[str, int]]:
+    _, polygons = cell_geometries(files.geometry)
+    fields = load_workbench(files.workbench).get("cells")
+    if not isinstance(fields, dict):
+        logger.warning("网格评分表缺失，暂不生成村点评分")
+        return {}, {}
+    rows = index_cell_ids(fields.get("cell_id"))
+    if not rows or rows.keys() != {cell[0] for cell in polygons}:
+        logger.warning("评分与几何网格 ID 无法一一对应，暂不生成村点评分")
+        return {}, {}
+    return fields, rows
+
+
+def match_grid_cell(lon: float, lat: float, files: GridFiles) -> dict[str, Any]:
+    """站内村点和外部目录按同一格定位，再按 ID 查询该发布版本的评分行。"""
+    cell_id = locate_cell(lon, lat, files.geometry)
+    fields, rows = _score_rows(files)
+    index = rows.get(cell_id) if cell_id is not None else None
+    return {"cell_id": cell_id, **point_grid_risk(fields, index)}
 
 
 def locate_township(lon, lat, townships):

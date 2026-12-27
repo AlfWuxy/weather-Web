@@ -30,8 +30,8 @@ if __name__ == "__main__" and not __package__:
 
 from services.heat_risk_grid import (
     CELLS_GEOJSON_FILENAME, PROJECT_ROOT, WORKBENCH_FILENAME, GridFiles, current_grid_files, file_sha256,
-    gcj02_to_wgs84, haversine_km, load_workbench, locate_cell, locate_township,
-    point_grid_risk, point_measurements, risk_level, static_asset_path, wgs84_to_gcj02 as wgs84_to_gcj02,
+    gcj02_to_wgs84, haversine_km, index_cell_ids, load_workbench, locate_township,
+    match_grid_cell, point_measurements, risk_level, static_asset_path, wgs84_to_gcj02 as wgs84_to_gcj02,
 )
 
 TOWNSHIPS_SOURCE_PATH = PROJECT_ROOT / "data/gis/duchang_townships_osm.geojson"
@@ -295,6 +295,9 @@ def build_workbench_data(
     townships = township_collection["features"]
     cells = [f for f in collection["features"] if f["properties"]["feature_type"] == "modis_cell"]
     props = [f["properties"] for f in cells]
+    cell_ids = [p.get("cell_id") for p in props]
+    if not index_cell_ids(cell_ids):
+        raise ValueError("网格 ID 缺失、重复或无效")
     n = len(cells)
 
     def column(key):
@@ -376,7 +379,7 @@ def build_workbench_data(
         return [fill] * n
 
     fields = {
-        "cell_id": [p["cell_id"] for p in props],
+        "cell_id": cell_ids,
         "township": township_index.tolist(),
         "township_method": township_method.tolist(),
         "land": land.astype(int).tolist(),
@@ -622,8 +625,6 @@ def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (
 
     files = files or current_grid_files()
     workbench = load_workbench(files.workbench)
-    fields = workbench["cells"]
-    index = {cell_id: i for i, cell_id in enumerate(fields["cell_id"])}
     townships = workbench["townships"]["features"]
     profiles = {getattr(row, "name", None): row for row in community_rows}
     villages = []
@@ -631,8 +632,6 @@ def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (
         if not coords or len(coords) != 2:
             continue
         lon, lat = gcj02_to_wgs84(float(coords[0]), float(coords[1]))
-        cell_id = locate_cell(lon, lat, files.geometry)
-        i = index.get(cell_id) if cell_id else None
         profile = profiles.get(name)
         villages.append({
             "id": stable_legacy_id(name),
@@ -646,9 +645,8 @@ def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (
             "source_label": "站内原有村点",
             "verification_status": "pending",
             "settlement_level": "unknown",
-            "cell_id": cell_id,
+            **match_grid_cell(lon, lat, files),
             "township": locate_township(lon, lat, townships),
-            **point_grid_risk(fields, i),
             "population": getattr(profile, "population", None) if profile else None,
             "elderly_ratio": getattr(profile, "elderly_ratio", None) if profile else None,
         })

@@ -253,16 +253,16 @@ def test_legacy_and_catalog_keep_points_with_invalid_grid_levels(catalogs, monke
     boundary = {"type": "Polygon", "coordinates": [[[0, 0], [9, 0], [9, 2], [0, 2], [0, 0]]]}
     towns = [{"properties": {"name_zh": "合成乡"}, "geometry": boundary}]
     data = {"cells": fields, "townships": {"features": towns}, "facilities": []}
-    monkeypatch.setattr(workbench, "load_workbench", lambda source: data)
-    fake = grid.FileStamp(tmp_path, "synthetic")
-    monkeypatch.setattr(grid, "current_grid_files", lambda: grid.GridFiles(fake, fake))
-    monkeypatch.setattr(poi, "_spatial_context", lambda _: (boundary, [("合成乡", (0, 0, 9, 2), boundary)], data))
-
-    def locate(lon, lat, source):
-        return ids[int(lon)]
-
-    monkeypatch.setattr(grid, "locate_cell", locate)
-    monkeypatch.setattr(workbench, "locate_cell", locate)
+    monkeypatch.setattr(grid, "PROJECT_ROOT", tmp_path)
+    features = [{"properties": {"feature_type": "study_boundary"}, "geometry": boundary}]
+    for i, cell_id in enumerate(ids):
+        ring = [[i, 0], [i + 1, 0], [i + 1, 2], [i, 2], [i, 0]]
+        features.append({"properties": {"feature_type": "modis_cell", "cell_id": cell_id},
+                         "geometry": {"type": "Polygon", "coordinates": [ring]}})
+    geometry = grid.static_asset_path(grid.CELLS_GEOJSON_FILENAME)
+    geometry.parent.mkdir(parents=True)
+    geometry.write_text(json.dumps({"features": features}), encoding="utf-8")
+    grid.static_asset_path(grid.WORKBENCH_FILENAME).write_text(json.dumps(data), encoding="utf-8")
     points = [{"lon_wgs84": i + 0.5, "lat_wgs84": 1} for i in range(len(ids))]
     originals = workbench.village_points({
         f"站内{i}": workbench.wgs84_to_gcj02(point["lon_wgs84"], point["lat_wgs84"])

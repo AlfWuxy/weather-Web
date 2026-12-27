@@ -80,7 +80,7 @@ def _spatial_context(signature):
 
 @lru_cache(maxsize=16000)
 def _match_point(lon, lat, signature):
-    boundary, townships, payload = _spatial_context(signature)
+    boundary, townships, _ = _spatial_context(signature)
     if not grid.geometry_covers(lon, lat, boundary):
         return None
     township = None
@@ -88,16 +88,7 @@ def _match_point(lon, lat, signature):
         if west <= lon <= east and south <= lat <= north and grid.geometry_covers(lon, lat, geometry):
             township = name
             break
-    cell_id = grid.locate_cell(lon, lat, signature.geometry)
-    fields = payload["cells"]
-    try:
-        index = fields["cell_id"].index(cell_id)
-    except ValueError:
-        index = None
-    return {
-        "township": township, "cell_id": cell_id,
-        **grid.point_grid_risk(fields, index),
-    }
+    return {"township": township, **grid.match_grid_cell(lon, lat, signature)}
 
 
 def _read_collection(stamp):

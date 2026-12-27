@@ -139,3 +139,80 @@ def test_one_daily_response_uses_one_version_across_the_publishing_boundary(app,
     for result, expected in ((first, 2), (second, 4)):
         assert [point["static_level"] for point in result["villages"]] == [expected, expected]
         assert result["hot_night_tmin_c"] == 20 + expected
+
+
+def _publish_pair(root, geometry_ids, score_ids):
+    _publish(root, "A", 1)
+    geometry = grid.static_asset_path(grid.CELLS_GEOJSON_FILENAME)
+    payload = json.loads(geometry.read_text(encoding="utf-8"))
+    boundary = payload["features"][0]
+    cells = []
+    for i, name in enumerate(geometry_ids):
+        west, east = i * 0.4, (i + 1) * 0.4
+        ring = [[west, 0], [east, 0], [east, 1], [west, 1], [west, 0]]
+        cells.append({"properties": {"feature_type": "modis_cell", "cell_id": name},
+                      "geometry": {"type": "Polygon", "coordinates": [ring]}})
+    payload["features"] = [boundary, *cells]
+    geometry.write_text(json.dumps(payload), encoding="utf-8")
+    scores = grid.static_asset_path(grid.WORKBENCH_FILENAME)
+    payload = json.loads(scores.read_text(encoding="utf-8"))
+    payload["cells"] = {"cell_id": score_ids, "level": [4, 1]}
+    scores.write_text(json.dumps(payload), encoding="utf-8")
+
+
+@pytest.mark.parametrize(("geometries", "scores"), [
+    (["A", "B"], ["A", "A"]), (["A", "A"], ["A", "B"]), (["A", "B"], ["A", "C"]),
+    (["A", "B"], ["A"]), (["A", "B"], [None, "A"]), ([" ", "B"], [" ", "B"]),
+    (["\ufeff", "B"], ["\ufeff", "B"]), ([1, "B"], [1, "B"]), (["A", "B"], "AB"), (["A", "B"], [["A"], "B"]),
+])
+def test_ambiguous_grid_ids_never_enter_either_village_ranking(tmp_path, monkeypatch, geometries, scores):
+    monkeypatch.setattr(grid, "PROJECT_ROOT", tmp_path)
+    _publish_pair(tmp_path, geometries, scores)
+    files = grid.current_grid_files()
+    for x in (0.2, 0.9):
+        original, = workbench.village_points({"旧村": grid.wgs84_to_gcj02(x, 0.5)}, files=files)
+        catalog = poi._match_point(x, 0.5, files)
+        for point in (original, catalog):
+            assert point["risk_data_status"] == "no_grid_data"
+            assert point["static_level"] is None
+            assert point["static_score"] is None
+        assert workbench.rank_villages([original, dict(catalog, name="新村")], {"level": 2}) == []
+
+
+@pytest.mark.parametrize("cells", [None, [], "missing"])
+def test_absent_cell_table_keeps_positions_but_no_rating(tmp_path, monkeypatch, cells):
+    monkeypatch.setattr(grid, "PROJECT_ROOT", tmp_path)
+    _publish(tmp_path, "A", 2)
+    path = grid.static_asset_path(grid.WORKBENCH_FILENAME)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if cells == "missing":
+        del data["cells"]
+    else:
+        data["cells"] = cells
+    path.write_text(json.dumps(data), encoding="utf-8")
+    village, = workbench.village_points({"旧村": grid.wgs84_to_gcj02(0.2, 0.2)})
+    for point in (village, _point()):
+        assert (point["cell_id"], point["static_level"], point["risk_data_status"]) == ("A", None, "no_grid_data")
+
+
+def test_two_village_sources_join_by_id_and_keep_the_shared_border_rule(tmp_path, monkeypatch):
+    monkeypatch.setattr(grid, "PROJECT_ROOT", tmp_path)
+    _publish_pair(tmp_path, ["B", "A"], ["A", "B"])
+    files = grid.current_grid_files()
+    for x, cell, level in ((0.2, "B", 1), (0.4, "A", 4), (0.6, "A", 4), (0.9, None, None)):
+        original, = workbench.village_points({"站内村": grid.wgs84_to_gcj02(x, 0.5)}, files=files)
+        catalog = poi._match_point(x, 0.5, files)
+        for point in (original, catalog):
+            assert (point["cell_id"], point["static_level"]) == (cell, level)
+
+
+def test_builder_rejects_repeated_cell_ids_before_computing_scores(tmp_path, monkeypatch):
+    monkeypatch.setattr(grid, "PROJECT_ROOT", tmp_path)
+    _publish_pair(tmp_path, ["A", "A"], ["A", "B"])
+    geometry = grid.static_asset_path(grid.CELLS_GEOJSON_FILENAME)
+    towns = tmp_path / "townships.json"
+    towns.write_text('{"features":[]}', encoding="utf-8")
+    output = tmp_path / "output.json"
+    with pytest.raises(ValueError, match="网格 ID"):
+        workbench.build_workbench_data(geometry, towns, tmp_path / "unused.csv", output)
+    assert not output.exists()
