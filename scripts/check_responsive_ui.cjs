@@ -17,7 +17,7 @@ const publicPages = ['/', '/entry', '/login', '/register', '/risk', '/cooling', 
 const dashboardSample = '/dashboard?ui_qa_forecast=1';
 // 首项是各角色走真实登录表单后的默认落点，后续项覆盖不同类型的正文和控件。
 const rolePages = {
-    user: ['/dashboard', dashboardSample, '/', '/elder-mode', '/family-members', '/profile', '/pairs', '/ai-qa'],
+    user: ['/dashboard', dashboardSample, '/', '/elder-mode', '/health-assessment', '/family-members', '/profile', '/pairs', '/ai-qa'],
     caregiver: ['/caregiver', '/caregiver/pair/1'],
     community: ['/community', '/community-risk'],
     admin: ['/admin', '/admin/users', '/alerts/history', '/alerts/accuracy'],
@@ -187,6 +187,65 @@ async function largeText(page, path, width) {
     } finally {
         await setLargeText(page, width < 992, false);
     }
+}
+
+async function assessment(page) {
+    const form = page.locator('#assessForm');
+    const first = form.locator('[name="outdoor_exposure"][value="low"]');
+    const progress = async count => {
+        await page.waitForFunction(count => {
+            const bar = document.getElementById('progressBar');
+            if (!bar || bar.getAttribute('aria-valuenow') !== String(count)) return false;
+            const track = bar.parentElement.getBoundingClientRect().width;
+            return track > 0 && Math.abs(bar.getBoundingClientRect().width - track * count / 5) <= 1;
+        }, count);
+        assert.equal(await page.locator('#progressTxt').innerText(), count + ' / 5');
+        assert.equal(await form.locator('.assess-opt:checked').count(), count);
+    };
+    await progress(0);
+    const prior = form.locator('[data-metric-info="screening_score"]');
+    await prior.focus();
+    await page.keyboard.press('Tab');
+    // macOS WebKit 按系统键盘偏好，可能仅在 Option+Tab 时遍历所有表单控件。
+    if (!await first.evaluate(el => el.matches(':focus')) && process.platform === 'darwin' &&
+        page.context().browser().browserType().name() === 'webkit') {
+        await prior.focus();
+        await page.keyboard.press('Alt+Tab');
+    }
+    assert.ok(await first.evaluate(el => el.matches(':focus-visible')), '键盘无法进入自评选项');
+    assert.ok(await first.evaluate(el => {
+        const ring = getComputedStyle(el.labels[0]);
+        return ring.outlineStyle !== 'none' && parseFloat(ring.outlineWidth) > 0;
+    }), '当前选项没有可见的焦点环');
+    await page.keyboard.press('Space');
+    assert.ok(await first.isChecked());
+    await progress(1);
+    await page.keyboard.press('ArrowRight');
+    assert.ok(await form.locator('[name="outdoor_exposure"][value="medium"]').isChecked());
+    await progress(1);
+    await form.locator('label[for="assess-hydration-good"]').click();
+    await progress(2);
+    const answers = await form.evaluate(el => {
+        const fields = new FormData(el);
+        fields.delete('csrf_token');
+        return Array.from(fields);
+    });
+    assert.deepEqual(answers, [['outdoor_exposure', 'medium'], ['hydration', 'good']]);
+
+    // 浏览器可在历史导航时恢复选项而不触发 change。仅核对恢复后的实际选中情况。
+    await visit(page, '/profile');
+    await page.goBack();
+    await form.waitFor();
+    await progress(await form.locator('.assess-opt:checked').count());
+    await form.evaluate(el => el.reset());
+    await progress(0);
+    await form.evaluate(el => {
+        window.dispatchEvent(new Event('pageshow'));
+        el.querySelector('[name="symptom_level"]').checked = true;
+    });
+    await progress(1);
+    await form.evaluate(el => el.reset());
+    await progress(0);
 }
 
 async function missingForecast(page) {
@@ -779,6 +838,7 @@ async function inspect(browser, engine, width, height) {
                     if (path === '/alerts/history' || path === '/alerts/accuracy') await alertTrend(page, path, width);
                     await layout(page, width);
                     if (role === 'user' && path === '/dashboard') await missingForecast(page);
+                    if (path === '/health-assessment') await assessment(page);
                     if (path === dashboardSample) await dashboardDetails(page, width);
                     if (path === '/ai-qa') await questionDialog(page, width);
                     if (path === '/ai-qa' && width === 1440) await chatPosition(page);
