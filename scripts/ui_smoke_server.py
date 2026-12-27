@@ -43,10 +43,10 @@ def isolate(state, database, violations, node):
     os.environ.update(
         DATABASE_URI=f'sqlite:///{database}', SECRET_KEY=secrets.token_hex(32),
         PAIR_TOKEN_PEPPER=secrets.token_hex(32), DEBUG='true', DEMO_MODE='0',
-        FEATURE_ELDER_MODE='1', QWEATHER_AUTH_MODE='disabled', RATE_LIMIT_STORAGE_URI='memory://',
-        RATE_LIMIT_LOGIN='120 per minute',
+        FEATURE_ELDER_MODE='1', FEATURE_HEAT_EXPOSURE_GIS='1', QWEATHER_AUTH_MODE='disabled',
+        RATE_LIMIT_STORAGE_URI='memory://', RATE_LIMIT_LOGIN='120 per minute',
     )
-    protected = tuple((ROOT / name).resolve() for name in ('data', 'storage', 'instance', 'backups'))
+    protected = tuple((ROOT / name).resolve() for name in ('data', 'static/data/gis', 'storage', 'instance', 'backups'))
 
     def deny(reason):
         # 即使业务逻辑捕获异常并回退，本轮检查也必须报告触及边界的原因。
@@ -126,13 +126,21 @@ def fixture_app(database, password):
         from core.app import create_app
         app = create_app()
 
-    from flask import before_render_template
+    from flask import before_render_template, request, send_from_directory
     from blueprints import public
     from core.db_models import Community, CoolingResource, FamilyMember, MedicalRecord, Pair, User
     from core.extensions import db
     from core.time_utils import utcnow
     from core.weather import register_weather_fetcher
     from services import cooling_candidate_catalog
+    from services.heat_risk_grid import CELLS_GEOJSON_FILENAME
+
+    @app.before_request
+    def synthetic_gis_download():
+        # 原生下载可能绕开页面拦截。回环站点只提供浏览器检查写进临时目录的合成文件。
+        if request.endpoint == 'static' and request.view_args.get('filename') == CELLS_GEOJSON_FILENAME:
+            return send_from_directory(database.parent, 'qa-gis-cells.geojson', mimetype='application/geo+json',
+                                       download_name=Path(CELLS_GEOJSON_FILENAME).name)
 
     # 公开资源页沿用真实加载器，三个外部目录在本轮均为空。
     empty_catalog = database.parent / 'empty-catalog.json'

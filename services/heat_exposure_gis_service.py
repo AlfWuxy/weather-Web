@@ -24,6 +24,10 @@ MODIS_Y_ORIGIN_M = 3_335_851.5593
 MODIS_PIXEL_WIDTH_M = 926.6254331391661
 MODIS_PIXEL_HEIGHT_M = -926.6254331391666
 DEFAULT_CELL_ID = "h28v06-r0081-c0156"
+FINGERPRINT_INPUT_NAMES = (
+    "cell_universe.csv", "cell_observation_summary.csv",
+    "duchang_boundary.geojson", "independent_validation_report.json",
+)
 
 
 LAYER_DEFINITIONS = {
@@ -401,10 +405,10 @@ def build_public_geojson(
             {"dataset": "geoBoundaries", "version": "ADM3 research boundary", "doi": "10.1371/journal.pone.0231866"},
         ],
         "input_fingerprints": [
-            {"logical_name": "cell_universe.csv", "sha256": file_sha256(universe_path)},
-            {"logical_name": "cell_observation_summary.csv", "sha256": file_sha256(observation_path)},
-            {"logical_name": "duchang_boundary.geojson", "sha256": file_sha256(boundary_path)},
-            {"logical_name": "independent_validation_report.json", "sha256": file_sha256(validation_path)},
+            {"logical_name": name, "sha256": file_sha256(path)}
+            for name, path in zip(
+                FINGERPRINT_INPUT_NAMES, (universe_path, observation_path, boundary_path, validation_path), strict=True,
+            )
         ],
         "layers": layer_statistics,
     }
@@ -432,6 +436,7 @@ def render_heat_exposure_gis():
         "heat_exposure_gis.html",
         gis_data_url=url_for("static", filename=PUBLIC_GEOJSON_FILENAME),
         default_cell_id=DEFAULT_CELL_ID,
+        fingerprint_input_names=FINGERPRINT_INPUT_NAMES,
     )
 
 

@@ -45,6 +45,7 @@
         mapLoading: document.getElementById('gisMapLoading'),
         mapFallback: document.getElementById('gisMapFallback'),
         mapLayerTitle: document.getElementById('gisMapLayerTitle'),
+        mapPeriod: document.getElementById('gisMapPeriod'),
         coordinateReadout: document.getElementById('gisCoordinateReadout'),
         geometryButtons: Array.from(document.querySelectorAll('[data-geometry-mode]')),
         geometryLive: document.getElementById('gisGeometryLive'),
@@ -72,6 +73,7 @@
         previousCell: document.getElementById('gisPreviousCell'),
         nextCell: document.getElementById('gisNextCell'),
         zoomCell: document.getElementById('gisZoomCell'),
+        download: document.getElementById('gisDownload'),
         fingerprintToggle: document.getElementById('gisFingerprintToggle'),
         fingerprints: document.getElementById('gisFingerprints'),
         tableToggle: document.getElementById('gisTableToggle'),
@@ -133,6 +135,27 @@
     function formatWithUnit(value, digits, unit) {
         if (!isFiniteNumber(value)) return '无数据';
         return `${formatNumber(value, digits)}${unit}`;
+    }
+
+    function isLinearRing(ring, nativeCell) {
+        if (!Array.isArray(ring) || ring.length < 4 || (nativeCell && ring.length !== 5)) return false;
+        const corners = new Set();
+        for (const point of ring) {
+            if (!Array.isArray(point) || point.length < 2 || !point.every(isFiniteNumber)
+                || Math.abs(point[0]) > 180 || Math.abs(point[1]) > 90) return false;
+            corners.add(point[0] + ',' + point[1]);
+        }
+        const first = ring[0], last = ring[ring.length - 1];
+        const enoughCorners = nativeCell ? corners.size === 4 : corners.size >= 3;
+        return enoughCorners && first.length === last.length && first.every((axis, i) => axis === last[i]);
+    }
+
+    function hasPolygonGeometry(geometry, nativeCell = false) {
+        if (geometry?.type !== 'Polygon' && geometry?.type !== 'MultiPolygon') return false;
+        if (nativeCell && (geometry.type !== 'Polygon' || geometry.coordinates?.length !== 1)) return false;
+        const polygons = geometry.type === 'Polygon' ? [geometry.coordinates] : geometry.coordinates;
+        return Array.isArray(polygons) && polygons.length > 0 && polygons.every(polygon =>
+            Array.isArray(polygon) && polygon.length > 0 && polygon.every(ring => isLinearRing(ring, nativeCell)));
     }
 
     function rectifiedFeature(feature) {
@@ -571,13 +594,20 @@
         ui.mapLoading.hidden = true;
 
         window.setTimeout(function () {
-            state.map.invalidateSize();
+            state.map?.invalidateSize();
         }, 80);
     }
 
     function renderFingerprints() {
+        const inputs = state.metadata.input_fingerprints;
+        const remaining = new Set(JSON.parse(app.dataset.fingerprintInputs));
+        const error = 'GeoJSON 生成输入指纹不完整或无效';
+        if (!Array.isArray(inputs) || !remaining.size || inputs.length !== remaining.size) throw new Error(error);
         const fragment = document.createDocumentFragment();
-        state.metadata.input_fingerprints.forEach((item) => {
+        for (const item of inputs) {
+            if (!remaining.delete(item?.logical_name) || typeof item.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(item.sha256)) {
+                throw new Error(error);
+            }
             const row = document.createElement('div');
             const name = document.createElement('strong');
             const hash = document.createElement('code');
@@ -586,7 +616,7 @@
             hash.textContent = item.sha256;
             row.append(name, hash);
             fragment.appendChild(row);
-        });
+        }
         ui.fingerprints.replaceChildren(fragment);
     }
 
@@ -696,6 +726,30 @@
         });
     }
 
+    function setControlsReady(ready) {
+        const mapReady = ready && Boolean(state.map);
+        for (const control of [ui.layerSelect, ui.fingerprintToggle, ui.tableToggle, ui.tableSearch]) {
+            control.disabled = !ready;
+        }
+        for (const control of [ui.resetView, ui.zoomCell, ...ui.geometryButtons]) {
+            control.disabled = !mapReady;
+        }
+        ui.map.inert = !mapReady;
+        ui.map.tabIndex = mapReady ? 0 : -1;
+        ui.coordinateReadout.hidden = !mapReady;
+        ui.geometryLive.hidden = !mapReady;
+        if (!ready) {
+            ui.previousCell.disabled = true;
+            ui.nextCell.disabled = true;
+        }
+    }
+
+    function isStudyDate(value) {
+        if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+        const day = new Date(value);
+        return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value;
+    }
+
     function initializeData(collection) {
         if (!collection || collection.type !== 'FeatureCollection' || !Array.isArray(collection.features)) {
             throw new Error('GeoJSON 不是有效的 FeatureCollection');
@@ -706,6 +760,20 @@
         state.metadata = collection.metadata;
         const spatial = state.metadata.spatial_definition;
         const displayGeometry = spatial.display_geometry;
+        const report = state.metadata.quality_summary;
+        if (report?.independent_validation !== 'pass' || report.hard_failures !== 0) {
+            throw new Error('GeoJSON 缺少通过的独立复核结果');
+        }
+        const period = state.metadata.study_period;
+        if (!isStudyDate(period?.start) || !isStudyDate(period.end) || period.start > period.end) {
+            throw new Error('GeoJSON 研究期无效');
+        }
+        const counts = [spatial.county_center_cells, spatial.positive_population_support_cells,
+            report.q3_valid_cell_days, period.local_frozen_scenes];
+        if (!counts.every(count => Number.isSafeInteger(count) && count >= 0)
+            || spatial.positive_population_support_cells > spatial.county_center_cells) {
+            throw new Error('GeoJSON 统计摘要无效');
+        }
         if (
             !isFiniteNumber(spatial.native_sphere_radius_m)
             || !isFiniteNumber(spatial.native_nominal_resolution_m)
@@ -720,10 +788,18 @@
         ) {
             throw new Error('GeoJSON 显示几何元数据不完整');
         }
-        state.boundary = collection.features.find((feature) => feature.properties.feature_type === 'study_boundary');
+        const boundaries = collection.features.filter((feature) => feature.properties.feature_type === 'study_boundary');
+        state.boundary = boundaries[0];
         state.cells = collection.features.filter((feature) => feature.properties.feature_type === 'modis_cell');
         if (!state.boundary || !state.cells.length) {
             throw new Error('GeoJSON 缺少研究边界或网格要素');
+        }
+        // 原生几何用于下载和追溯，正交显示与无地图的数据表共用同一预检。
+        if (boundaries.length !== 1 || !hasPolygonGeometry(state.boundary.geometry)) {
+            throw new Error('GeoJSON 研究边界几何无效');
+        }
+        if (state.cells.some(feature => !hasPolygonGeometry(feature.geometry, true))) {
+            throw new Error('GeoJSON 原生网格几何无效');
         }
         if (state.cells.length !== state.metadata.spatial_definition.county_center_cells) {
             throw new Error('GeoJSON 网格数与元数据不一致');
@@ -755,21 +831,26 @@
             ? requestedGeometry
             : displayGeometry.default_mode;
 
+        renderFingerprints();
+        initializeMap();
         buildLayerControls();
         renderLegend();
-        renderFingerprints();
-        bindInterfaceEvents();
         updateInspector();
         syncGeometryControls();
         ui.mapLayerTitle.textContent = state.metadata.layers[state.activeLayer].label;
         ui.statCellCount.textContent = state.metadata.spatial_definition.county_center_cells.toLocaleString('zh-CN');
         ui.statPopulationCells.textContent = state.metadata.spatial_definition.positive_population_support_cells.toLocaleString('zh-CN');
         ui.statQ3Days.textContent = state.metadata.quality_summary.q3_valid_cell_days.toLocaleString('zh-CN');
-        ui.statPeriod.textContent = `${state.metadata.study_period.start.slice(0, 4)}–${state.metadata.study_period.end.slice(0, 4)}`;
-        ui.statScenes.textContent = state.metadata.study_period.local_frozen_scenes.toLocaleString('zh-CN');
+        ui.statPeriod.textContent = `${period.start.slice(0, 4)}–${period.end.slice(0, 4)}`;
+        ui.mapPeriod.textContent = ui.statPeriod.textContent + ' JJA';
+        ui.statScenes.textContent = period.local_frozen_scenes.toLocaleString('zh-CN');
         ui.buildTimestamp.textContent = `GeoJSON 构建：${state.metadata.generated_at_utc} · schema ${state.metadata.schema_version}`;
-        initializeMap();
         updateUrl();
+        bindInterfaceEvents();
+        setControlsReady(true);
+        ui.download.href = app.dataset.geojsonUrl;
+        // 摘要、格网详情及通过徽标在整份数据完成初始化后一起显示。
+        app.querySelectorAll('[data-gis-result]').forEach((element) => { element.hidden = false; });
     }
 
     fetch(app.dataset.geojsonUrl, {headers: {'Accept': 'application/geo+json, application/json'}})
@@ -779,18 +860,20 @@
         })
         .then(initializeData)
         .catch(function (error) {
+            if (state.map) {
+                state.map.remove();
+                state.map = null;
+            }
+            ui.layerButtons.replaceChildren();
+            ui.layerSelect.replaceChildren();
             ui.mapLoading.hidden = true;
             ui.mapFallback.hidden = false;
             ui.mapFallback.querySelector('strong').textContent = 'GIS 数据载入失败';
             ui.mapFallback.querySelector('p').textContent = '地图和网格数据表已停止使用，请稍后重试。';
-            ui.layerSelect.disabled = true;
-            ui.geometryButtons.forEach((button) => { button.disabled = true; });
-            ui.resetView.disabled = true;
-            ui.previousCell.disabled = true;
-            ui.nextCell.disabled = true;
-            ui.zoomCell.disabled = true;
-            ui.fingerprintToggle.disabled = true;
-            ui.tableToggle.disabled = true;
+            ui.fingerprints.replaceChildren();
+            ui.mapLayerTitle.replaceChildren();
+            ui.download.removeAttribute('href');
+            setControlsReady(false);
             ui.tableToggle.textContent = '数据表不可用';
             console.error('热暴露 GIS 初始化失败', error);
         });
