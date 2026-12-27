@@ -95,11 +95,13 @@ OSM 精确点优先（目前只有蔡岭中心卫生院）。其余按“一乡�
 
 ### 5.2 逐日矩阵
 
-危险等级为 0 时当日风险为 0。否则按网格静态等级调整：静态 0–1 级 −1，2 级不变，3–4 级 +1，结果限定在 1–4 级。Python（`combine_daily_level`）与 JS（`combineDailyLevel`）使用同一规则，由测试守护。
+页面使用服务端 `combine_daily_level` 生成的 5×5 矩阵。危险等级为行，静态等级为列。对已评分网格，危险等级为 0 时当日风险为 0。其余情况下，静态 0–1 级下调一级，2 级保持不变，3–4 级上调一级，结果限制在 1–4 级。页面只查表，矩阵不完整时停止初始化。县级预报未知时不显示当日风险。缺少有效格网等级的村点仍可看位置，不作为巡访候选。
 
 ### 5.3 优先清单
 
-按当日风险、静态综合分、估计老人数（村档案人口 × 老年比例）降序排列，取前 5。行动卡取清单首位村的当日等级。无高温日时地图默认显示静态综合风险。
+服务端按当日风险、静态综合分和估计老人数降序排列。合法零分与缺分在排序时沿用原有并列口径，展示时分别保留。浏览器按返回顺序取当前乡镇中前 5 个合格点，行动卡取首位村的当日等级。空榜时使用县级当日危险等级，县级等级也未知时显示无法判定。无高温日时地图默认显示静态综合风险。
+
+目录与榜单按村点标识关联。同一村提供的格号、等级和双方有效的原始分数应与本地评分一致。显式未落格、指向水面或未评分格，以及同级不同分时，撤下该村的网格风险和旧榜理由。旧版精简记录仍可省略格号。次日若只返回修正榜单，用最近一次收到的原始目录重新核对。断网或只返回空榜时保留上次展示目录的缺测状态。
 
 行动卡补水建议遵循个人医嘱，心衰、肾病或已有饮水限制者先与医生确认饮水量，不统一给定每日升数。疑似热射病立即求助与降温，不把停止出汗作为必要条件。依据：[CDC 心血管疾病与高温临床指导](https://www.cdc.gov/heat-health/hcp/clinical-overview/heat-and-people-with-cardiovascular-disease.html)、[CDC 热相关疾病说明](https://www.cdc.gov/niosh/heat-stress/about/illnesses.html)。
 
@@ -123,7 +125,9 @@ python -m services.heat_risk_workbench_service build
 - `data/gis/duchang_townships_osm.geojson`
 - `data/raw/逐日数据.csv`
 
-默认输出 `static/data/gis/duchang_heat_risk_workbench.json`。构建结果完全确定（固定随机种子），`tests/test_heat_risk_workbench.py::test_committed_workbench_matches_builder` 会重建并与仓库版本逐字段比对。上游 GeoJSON 更新后（例如加入夜间地表温度或 65+ 人数），重新运行构建并提交输出即可。
+默认输出 `static/data/gis/duchang_heat_risk_workbench.json`。任一输入变化后重新构建，运行 `python -m pytest -q tests/test_heat_risk_workbench.py::test_committed_workbench_matches_builder`。测试用固定种子重建，核对网格、设施、乡镇和关键元数据，包括实际读取字节的来源指纹。生成时刻不参与比较。
+
+将输入与评分作为同一批次发布或回退。浏览器先读取评分清单，再用 Fetch 的 `integrity` 选项核对实际收到的底图，缺乏支持或校验失败时停止初始化。服务端的逐日接口使用一次请求内捕获的文件版本，底图和评分的来源或标识不一致时保留村点位置，停用对应评分。静态文件和逐日接口由浏览器分别请求，版本切换时可能暂时缺测。
 
 ## 8. 配置
 
@@ -135,28 +139,26 @@ python -m services.heat_risk_workbench_service build
 
 ## 9. 回滚
 
-按影响从小到大：
+先区分单次查看、默认视图、功能开关和代码回退。
 
-1. **单次查看旧版**：访问 `/heat-exposure-gis?ui=legacy`。
-2. **全站切回旧版（不改代码）**：在服务器 `.env` 设置 `HEAT_EXPOSURE_GIS_UI=legacy`，重启应用。旧版模板、脚本、样式和 GeoJSON 在本次改造中均未修改。
-3. **整页下线**：设置 `FEATURE_HEAT_EXPOSURE_GIS=0` 并重启。
-4. **撤销代码**：本次改动以单个 PR squash 合并。在 GitHub 该 PR 页面点击 “Revert”，或在本地执行 `git revert <squash 提交 SHA>` 后走正常 PR 流程。
-5. **回到改造前快照**：改造前 main 的提交为 `60ef21f`。如需长期保留标签，可在本地执行：
-
-   ```bash
-   git tag -a backup/heat-gis-v1.2-before-workbench 60ef21f -m "热暴露 GIS 工作台改造前"
-   git push origin backup/heat-gis-v1.2-before-workbench
-   ```
+1. **单次查看旧版**时访问 `/heat-exposure-gis?ui=legacy`。
+2. **默认打开旧版**时在服务器 `.env` 设置 `HEAT_EXPOSURE_GIS_UI=legacy`，重启应用。`?ui=workbench` 仍可打开工作台，逐日接口也继续可用。科研页和工作台都依赖 `heat-grid-geometry.js`。切换视图不会回退共用的几何模块或原始数据。
+3. **停用页面和逐日接口**时设置 `FEATURE_HEAT_EXPOSURE_GIS=0` 并重启。
+4. **撤销代码**时核对当前发布记录和实际合并方式，经正常 PR 流程恢复配套的脚本、模板和已核对的文件。如需对照原工作台引入前的历史提交 `60ef21f`，请使用包含该提交的完整历史。
 
 ## 10. 文件清单
 
 | 文件 | 说明 |
 | --- | --- |
-| `services/heat_risk_workbench_service.py` | 构建器、逐日分级、村点换算、页面渲染 |
+| `services/heat_risk_workbench_service.py` | 构建器、逐日分级、巡访排序、页面渲染 |
+| `services/heat_risk_grid.py` | 发布文件、几何索引与村点落格 |
+| `services/heat_risk_poi_service.py` | 聚落目录、资源关联与巡访资格 |
 | `services/heat_risk_workbench_forecast.py` | 工作台真实预报校验、备用源及独立缓存 |
 | `templates/heat_risk_workbench.html` | 工作台模板 |
-| `static/js/heat-risk-workbench.js` | 地图与交互 |
+| `static/js/heat-grid-geometry.js` | 两个页面的正交外框、工作台坐标换算和测距 |
+| `static/js/heat-risk-grid.js` | 按评分行序装配网格及 ID 和邻接索引 |
+| `static/js/heat-risk-workbench.js` | 请求、村点核对、地图与交互 |
 | `static/css/heat-risk-workbench.css` | 样式（含打印版） |
 | `static/data/gis/duchang_heat_risk_workbench.json` | 构建产物 |
 | `data/gis/duchang_townships_osm.geojson` | OSM 乡镇边界源数据 |
-| `tests/test_heat_risk_workbench.py` | 回归测试 |
+| `tests/test_heat_risk_workbench.py`、`tests/test_heat_risk_workbench_frontend.js` | 构建、数值与页面行为回归 |

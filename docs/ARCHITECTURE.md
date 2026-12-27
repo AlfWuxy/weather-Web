@@ -58,7 +58,7 @@ flowchart LR
 | 日志与错误 | `core/hooks.py` 管请求标识和输入边界。`core/audit.py:write_audit_entry` 在调用方事务内写保存点，`utils/audit_log.py` 负责结构化安全日志。`core/usage.py`、`analytics_privacy.py` 管埋点。`utils/error_handlers.py` 管通用 API 异常 | 数据库审计、结构化安全日志、允许字段受限的产品埋点有不同消费者。两个审计入口都以警告级别记录写库异常类型。端点的状态码、错误字段、页面重定向由契约测试覆盖 |
 | 页面与设计 | `templates/base.html` 管全局资源顺序、导航。`templates/partials/` 管共享片段。`static/css/yilao.css` 等主题层和页面专属样式按加载顺序生效 | 浏览器临时交互归具体组件。旧 GIS 与工作台可配置切换。涉及主题或脚本的改动验证对应页面、数据缺失及浏览器状态 |
 | 小程序 | `miniprogram/app.json` 定义入口。`miniprogram/utils/request.js` 对应 `blueprints/mp_api.py`，`miniprogram/utils/binding.js` 管绑定、替换与撤销 | 返回体、分页元数据、401、设备绑定和服务端撤销有 Node 与 Flask 双侧测试 |
-| 测试与工具链 | `pytest.ini`、`tests/conftest.py`、`.github/workflows/ci.yml` | Conda Python 3.12，pytest 默认集和手工契约，Node 原生测试。Shell 包装器、数据库初始化和仓库边界均有独立检查 |
+| 测试与工具链 | `pytest.ini`、`tests/conftest.py`、`.github/workflows/ci.yml` | 3.12 源码检出运行默认集、离线手工契约及前端检查。3.10 按真实传输过滤规则复制到临时目录并运行发布测试。Windows 另验启动器 |
 
 ## 按业务改动定位代码
 
@@ -235,6 +235,19 @@ flowchart LR
 | `services/personal_risk_levels.py` | `personal_risk_levels` 从个人融合分、三条路径原分和筛查分生成等级、概率、区间、CAP 语义和行动矩阵 | 慢病分参与融合，不参与三条路径的离散度。使用原分分档，显示时才舍入。先确定紧急度，调整确定性后再算矩阵。个人和社区矩阵阈值保持独立 |
 | `services/ml_personal_risk.py` | `interpret_personal_risk` 解读按天气调整后的分类排序。`ml_prediction_service` 负责特征、模型加载、排序、慢病解释适配和社区加权 | 个人分档 40/70，社区分档 40/60。个人建议只读前三个类别，社区仍按年龄分层。不能用这个分数替换自评结果 |
 | `services/dlnm_priors.py` | 文献参数和分段 RR 计算。`dlnm_risk_service` 管训练、校准状态和选择曲线所需的上下文 | 已训练模型在温度分箱稀疏或局部曲线需要回退时使用实例先验。有效校准档走独立插值。整模型未训练时保留标记为 `untrained_fallback` 的简化公式。保留分位点等号和冷、热两端不同的分段方式 |
+
+### 工作台发布与请求边界
+
+| 决策 | 改动位置及原因 | 回归入口 |
+| --- | --- | --- |
+| 一次请求只使用一对网格文件 | `heat_risk_grid.current_grid_files` 在请求开始组装时捕获底图和评分版本，传给站内村点、目录和当日阈值。`utils/file_digest.py` 提供流式摘要和文件标识。仅用修改时间无法发现保留时间的替换，读取版本不符时不得填充旧缓存。缺乏可靠变更时间的平台按内容区分 | `test_heat_risk_grid_cache.py` 覆盖原位改写、目录切换、发布与回滚。`test_static_asset_versions.py` 核对 CSS、JS 链接与其他静态文件的不同缓存契约 |
+| 先核对来源和标识，再读取评分 | `heat_risk_workbench_service.build_workbench_data` 从实际参与计算的字节生成来源指纹。`heat_risk_grid.match_grid_cell` 让两类村点共用按版本建立的行号索引。底图指纹、ID 唯一性或集合不符时整批停用村点评分。有效 ID 可乱序，共边仍取字典序首格 | `test_heat_risk_poi.py`、`test_heat_risk_grid_cache.py`、`test_heat_risk_workbench_frontend.js` |
+| 浏览器校验收到的底图 | `static/js/heat-risk-workbench.js` 先读取评分文件，再由 `fetch` 的 `integrity` 校验底图。两次读取串行，避免同名同 ID 的旧几何被套上新评分。浏览器不支持校验、摘要不符或网格中心无效时停止初始化。逐日接口仍是独立请求 | `test_heat_risk_workbench_frontend.js` 检查成功和拒绝路径，`scripts/ui/heat-exposure-gis.cjs` 用合成底图验证浏览器加载 |
+| 计算与制图分离 | `heat-grid-geometry.js` 给两页返回未舍入的正交外框。科研页自行保留九位小数并检查环面积，工作台保留全精度。社区圈距和工作台测距使用的半径与单位不同，保留各自口径 | `test_heat_risk_workbench.py` 实跑 JS 与 Python 的正反换算和距离，浏览器巡检核对科研页的原生与正交几何 |
+| 仅发布完整的网格索引 | `heat-risk-grid.js` 的 `prepareGrid` 按评分顺序一次建 ID 索引，直接填入乱序几何，检查完整性后返回本次调用的结果。页面负责请求与装配结果的采用。原始村目录保留给后续榜单重验，显示目录在断网时维持上次降级 | `test_heat_risk_workbench_frontend.js` 在无页面环境验证装配，用 Node 模拟 DOM 和请求验证目录互补、冲突、断网和恢复 |
+| 区分缺测范围 | 水面、未评分或静态等级损坏的村保留位置，退出自动巡访。合法等级的可选分数、热点和距离各自判断。分数缺失时无高温日摘要不称其为最高分。人口为零不推算老人数，正人口且老年比例为零时仍能得到零 | `test_heat_risk_workbench.py`、`test_heat_risk_workbench_frontend.js` |
+
+`services/dlnm_risk_service.py` 在包内与按文件加载时仅复用同一目录的 `services` 包。外部宿主已有同名包时按模型所在目录解析 `dlnm_priors.py`，避免改变宿主的模块搜索路径。发布独立分析副本时需同时保留这两个文件。别名和同名包场景见 `test_dlnm_priors.py`。
 
 ### 重建工程地图
 
