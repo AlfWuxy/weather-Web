@@ -1194,7 +1194,8 @@ def _handle_action_debrief(token=None, confirm_action=None, debrief_action=None,
         event_logger=logger,
     )
     message = ('回答已保存。这里不会发出求助。需要帮忙，请点“我需要帮忙”，并直接给家人打电话。'
-               if answers['question_3'] == '需要' else '事后记录已提交，谢谢。')
+               if answers['question_3'] == '需要' else '事后记录已保存。')
+    message += ('已允许这位家人查看今天的回答。' if optin else '这位家人在照护详情里看不到你今天的回答。')
     flash(message, 'success')
     action_routes = _resolve_action_routes(token=token, confirm_action=confirm_action, debrief_action=debrief_action)
     return _render_action_page(
