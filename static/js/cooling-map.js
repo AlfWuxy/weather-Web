@@ -53,7 +53,7 @@
         locateButton.setAttribute('aria-busy', nextValue ? 'true' : 'false');
         locateButton.innerHTML = nextValue
             ? '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>正在读取一次位置'
-            : '<i class="bi bi-crosshair me-1" aria-hidden="true"></i>按当前位置找附近';
+            : '<i class="bi bi-bullseye me-1" aria-hidden="true"></i>按当前位置找附近';
     }
 
     function textRow(value) {
