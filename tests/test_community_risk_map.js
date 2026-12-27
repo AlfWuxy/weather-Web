@@ -44,14 +44,30 @@ class Element {
     fire(key) { this.events.get(key)?.call(this, { preventDefault() {} }); }
 }
 
-function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata) {
+function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata, scope = {}) {
     const nodes = new Map();
     function element(id) {
-        if (!nodes.has(id)) nodes.set(id, new Element());
+        if (!nodes.has(id)) {
+            const node = new Element();
+            node.id = id;
+            node.replaceWith = replacement => nodes.set(id, replacement);
+            nodes.set(id, node);
+        }
         return nodes.get(id);
     }
     element('layerSelect').value = 'risk_index';
     element('weatherUnavailableAlert').classList.add('d-none');
+    const filter = element('diseaseFilter');
+    filter.value = scope.selected || '';
+    filter.disabled = false;
+    for (const value of ['', ...(scope.diseases || [])]) {
+        const option = new Element();
+        option.value = value;
+        option.textContent = value || '全部疾病';
+        filter.appendChild(option);
+    }
+    element('scopeReloadNotice').hidden = true;
+    const payloads = [];
     const warnings = [];
     const layers = new Set();
     const centers = [];
@@ -85,14 +101,16 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata) {
         close() { this.closed = true; }
     }
     const sandbox = {
+        URL, location: new URL('https://ui.invalid/community-risk'),
         document: {
             createElement: () => new Element(),
             getElementById(id) { return id === 'community-map-sdk' && sdkState === 'missing' ? null : element(id); },
             querySelectorAll() { return [...nodes].filter(([id]) => id.startsWith('kpi')).map(([, node]) => node); }
         },
         console: { warn(...parts) { warnings.push(parts.map(String).join(' ')); } },
-        fetch(url) {
+        fetch(url, options) {
             assert.equal(url, '/api/community/risk-map-v2');
+            payloads.push(JSON.parse(options.body));
             return new Promise(resolve => requests.push(resolve));
         }
     };
@@ -104,7 +122,15 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata) {
     if (sdkState === 'placeholder') sandbox.AMap = {};
     else if (sdkState !== 'missing' && sdkState !== 'downloading') sandbox.AMap = sdk;
     if (withCharts) sandbox.Chart = class {
-        constructor(_canvas, config) { this.config = config; charts.add(this); }
+        constructor(canvas, config) {
+            if (scope.failChart === canvas.id) {
+                canvas.textContent = '旧图内容';
+                throw new Error('内部图表标记');
+            }
+            this.canvas = canvas;
+            this.config = config;
+            charts.add(this);
+        }
         destroy() { charts.delete(this); }
     };
     const context = vm.createContext(sandbox);
@@ -114,25 +140,29 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata) {
             const local = attrs.match(/url_for\('static', filename='([^']+)'\)/);
             if (local) vm.runInContext(fs.readFileSync(path.join(root, 'static', local[1]), 'utf8'), context);
         } else {
-            const script = body.replace('{{ communities|tojson|safe }}', '[]')
-                .replace('{{ community_coords|tojson|safe }}', '{}')
+            const script = body.replace('{{ communities|tojson|safe }}', JSON.stringify(scope.communities || []))
+                .replace('{{ community_coords|tojson|safe }}', JSON.stringify(scope.coords || {}))
                 .replace('{{ community_risk_levels|tojson }}', JSON.stringify(grades))
+                .replace("{{ url_for('public.login')|tojson }}", '"/login"')
                 .replace('{{ amap_security_js_code|tojson }}', '""');
             vm.runInContext(script, context);
         }
     }
     if (sdkState === 'ready' || sdkState === 'draw-failure') complete();
-    async function reply(data, index = 0, ok = !data.error) {
+    async function respond(response, index = 0) {
         const [resolve] = requests.splice(index, 1);
         assert.ok(resolve, '应当有一次社区风险请求待返回');
-        resolve({ ok, json: async () => data });
+        resolve(response);
         await new Promise(finish => setImmediate(finish));
+    }
+    function reply(data, index = 0, ok = !data.error) {
+        return respond({ ok, status: ok ? 200 : 500, json: async () => data }, index);
     }
     function sdkLoaded() {
         sandbox.AMap = sdk;
         element('community-map-sdk').fire('load');
     }
-    return { element, layers, centers, opened, requests, charts, warnings, reply, sdkLoaded, mapReady: () => complete() };
+    return { element, layers, centers, opened, requests, payloads, charts, warnings, respond, reply, sdkLoaded, mapReady: () => complete() };
 }
 
 function layerBadges(view) {
@@ -582,10 +612,310 @@ test('HTTP 错误正文不能发布新排名，接口诊断不回显到页面或
     }
 });
 
+function httpResult(status, body, { path = '/api/community/risk-map-v2', redirected = false, html = false } = {}) {
+    const response = new Response(html ? body : JSON.stringify(body), {
+        status, headers: { 'Content-Type': html ? 'text/html; charset=utf-8' : 'application/json' }
+    });
+    Object.defineProperties(response, {
+        url: { value: new URL(path, 'https://ui.invalid').href }, redirected: { value: redirected }
+    });
+    return response;
+}
+
+const deniedBody = { success: false, error: 'forbidden', message: '内部诊断样本' };
+const loginRedirect = { redirected: true, html: true, path: '/login?next=%2Fapi%2Fcommunity%2Frisk-map-v2' };
+for (const [name, status, body, options, label] of [
+    ['401 HTML', 401, '内部诊断样本', { html: true }, '请重新登录'],
+    ['403 JSON', 403, deniedBody, {}, '暂无查看权限'],
+    ['403 非 JSON', 403, '内部诊断样本', { html: true }, '暂无查看权限'],
+    ['同源登录页重定向', 200, '内部诊断样本', loginRedirect, '请重新登录'],
+    ['会话校验失败', 400, { success: false, error: 'CSRF token missing or invalid' }, {}, '请刷新页面']
+]) {
+    test(name + ' 撤下旧分析，验证恢复后显示新范围和真实零值', async () => {
+        const view = page('ready', true);
+        const previous = { ...rows[1], community: '先前授权社区' };
+        await view.reply({ success: true, rankings: [previous], summary: { total_communities: 1 },
+            methodology: ['先前授权社区'], management_suggestions: [{category: '先前授权社区'}] });
+        const listItem = view.element('community-list').firstChild;
+        const detail = view.element('detailTableBody').firstChild;
+        listItem.fire('click');
+        const popup = view.opened.at(-1);
+        const originalLegend = layerLegend(view);
+        view.element('riskFilterForm').fire('submit');
+        await view.respond(httpResult(status, body, options));
+        assert.equal(view.element('analysisMeta').textContent, label);
+        assert.equal(view.layers.size, 0);
+        assert.equal(view.charts.size, 0);
+        assert.equal(popup.closed, true);
+        assert.equal(view.element('weatherUnavailableAlert').classList.contains('d-none'), false);
+        assert.deepEqual(layerLegend(view), originalLegend);
+        for (const id of ['Communities', 'HighRisk', 'EquityPriority', 'Hotspot', 'Coverage', 'Uncertainty', 'Excess']) {
+            assert.equal(view.element('kpi' + id).textContent, '--');
+        }
+        for (const id of ['weatherUnavailableAlert', 'community-list', 'detailTableBody', 'impactLikelihoodBody',
+            'equityQuartileBody', 'equityPriorityList', 'managementSuggestions', 'methodologyList']) {
+            assert.doesNotMatch(view.element(id).textContent, /先前授权社区|内部诊断|CSRF|forbidden/);
+            assert.ok(view.element(id).textContent.trim());
+        }
+        assert.doesNotMatch(view.warnings.join(' '), /先前授权社区|内部诊断|CSRF|forbidden/);
+        view.element('layerSelect').fire('change');
+        detail.fire('click');
+        listItem.fire('click');
+        assert.equal(view.opened.length, 1);
+
+        view.element('riskFilterForm').fire('submit');
+        await view.reply({ success: true, rankings: [{ ...rows[2], community: '本次社区', risk_index: 0, heatrisk_level: 0 }],
+            summary: { data_available: true, total_communities: 1, total_expected_excess: 0 } });
+        assert.equal(view.element('weatherUnavailableAlert').classList.contains('d-none'), true);
+        assert.equal(view.element('detailTableBody').firstChild.children[1].textContent, '本次社区');
+        assert.equal(view.element('detailTableBody').firstChild.children[3].textContent, '0.0');
+        assert.equal(view.element('kpiExcess').textContent, '0.0');
+        assert.equal(view.charts.size, 2);
+        assert.equal(view.layers.size, 2);
+    });
+}
+
+test('其他错误和非登录页 HTML 沿用临时失败处理', async () => {
+    const view = page('ready', true);
+    await view.reply({success: true, rankings: rows});
+    const detail = view.element('detailTableBody').children[1];
+    for (const response of [
+        httpResult(500, '内部诊断样本', {html: true}),
+        httpResult(500, {success: false, error: 'CSRF token missing or invalid'}),
+        httpResult(400, {success: false, error: 'invalid_request'}),
+        httpResult(200, '内部诊断样本', {...loginRedirect, path: '/unavailable'}),
+        httpResult(200, '内部诊断样本', {...loginRedirect, path: '/login-extra'}),
+        httpResult(200, '内部诊断样本', {...loginRedirect, path: 'https://other.invalid/login'}),
+        httpResult(200, '内部诊断样本', {...loginRedirect, redirected: false}),
+        httpResult(503, '内部诊断样本', loginRedirect)
+    ]) {
+        view.element('riskFilterForm').fire('submit');
+        await view.respond(response);
+        assert.match(view.element('community-list').textContent, /暂时无法加载/);
+        assert.equal(view.element('detailTableBody').children[1], detail);
+        assert.equal(view.element('weatherUnavailableAlert').classList.contains('d-none'), true);
+        assert.equal(view.charts.size, 2);
+        assert.equal(view.layers.size, 4);
+    }
+});
+
+test('迟到的拒绝或成功都不能覆盖较新请求的授权状态', async () => {
+    const view = page('ready', true);
+    const form = view.element('riskFilterForm');
+    form.fire('submit');
+    await view.respond(httpResult(403, deniedBody), 1);
+    await view.reply({success: true, rankings: rows});
+    assert.equal(view.element('analysisMeta').textContent, '暂无查看权限');
+    assert.equal(view.layers.size, 0);
+
+    form.fire('submit');
+    form.fire('submit');
+    await view.reply({ success: true, rankings: rows, summary: { total_communities: 3 } }, 1);
+    await view.respond(httpResult(200, '内部诊断样本', loginRedirect));
+    assert.equal(view.element('kpiCommunities').textContent, '3');
+    assert.equal(view.layers.size, 4);
+
+    let finishBody;
+    form.fire('submit');
+    await view.respond({status: 400, ok: false, json: () => new Promise(resolve => { finishBody = resolve; })});
+    form.fire('submit');
+    await view.reply({success: true, rankings: rows, summary: {total_communities: 3}});
+    finishBody({success: false, error: 'CSRF token missing or invalid'});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(view.element('kpiCommunities').textContent, '3');
+    assert.equal(view.element('weatherUnavailableAlert').classList.contains('d-none'), true);
+});
+
+for (const [name, response, beforeFailure] of [
+    ['403 先于网络错误', () => httpResult(403, deniedBody), true],
+    ['登录跳转晚于 500', () => httpResult(200, '登录页', loginRedirect), false],
+    ['CSRF 先于 500', () => httpResult(400, {success: false, error: 'CSRF token missing or invalid'}), true]
+]) {
+    test(name + ' 时旧分析立即撤回，后续临时失败不能保留它', async () => {
+        const view = page('ready', true);
+        await view.reply({success: true, rankings: rows, summary: {total_communities: 3}});
+        const prior = view.element('detailTableBody').children[1];
+        prior.fire('click');
+        const popup = view.opened.at(-1);
+        const form = view.element('riskFilterForm');
+        form.fire('submit');
+        form.fire('submit');
+        if (beforeFailure) {
+            await view.respond(response());
+            assert.equal(view.layers.size, 0);
+            assert.equal(popup.closed, true);
+            if (name.includes('网络')) await view.respond(Promise.reject(new TypeError('网络中断')));
+            else await view.respond(httpResult(500, '服务中断', {html: true}));
+        } else {
+            await view.respond(httpResult(500, '服务中断', {html: true}), 1);
+            assert.equal(view.layers.size, 4);
+            await view.respond(response());
+        }
+        assert.equal(view.charts.size, 0);
+        assert.equal(view.layers.size, 0);
+        assert.equal(view.element('kpiCommunities').textContent, '--');
+        assert.equal(view.element('weatherUnavailableAlert').classList.contains('d-none'), false);
+        assert.doesNotMatch(view.element('community-list').textContent, /暂时无法加载/);
+        prior.fire('click');
+        assert.equal(view.opened.length, 1);
+        assert.equal(view.requests.length, 0);
+    });
+}
+
+const scopedStart = {
+    diseases: ['旧范围病种'], selected: '旧范围病种',
+    coords: { [rows[1].community]: [120, 31] },
+    communities: [{name: rows[2].community, longitude: 119, latitude: 31}]
+};
+
+test('权限变化清除首屏筛选和坐标，旧条件在途成功只补发一次全类别请求', async () => {
+    const view = page('ready', true, gradeMetadata, scopedStart);
+    const form = view.element('riskFilterForm');
+    const filter = view.element('diseaseFilter');
+    const notice = view.element('scopeReloadNotice');
+    await view.reply({ success: true, rankings: rows });
+    assert.deepEqual(view.payloads.map(p => p.disease), ['旧范围病种']);
+    assert.deepEqual([...view.layers].filter(s => s.options.content).map(s => [...s.options.position]), [[120, 31], [119, 31]]);
+    form.fire('submit');
+    form.fire('submit');
+    await view.respond(httpResult(403, deniedBody));
+    assert.equal(filter.value, '');
+    assert.equal(filter.disabled, true);
+    assert.deepEqual(filter.children.map(option => option.textContent), ['全部疾病']);
+    assert.equal(notice.hidden, false);
+    assert.equal(view.requests.length, 1);
+    await view.reply({ success: true, rankings: rows, summary: {total_communities: 3} });
+    assert.equal(view.requests.length, 1);
+    assert.deepEqual(view.payloads.map(p => p.disease), ['旧范围病种', '旧范围病种', '旧范围病种', '']);
+    assert.equal(view.layers.size, 0);
+    assert.equal(view.element('kpiCommunities').textContent, '--');
+    await view.reply({success: true, rankings: rows.slice(1), summary: {total_communities: 2}});
+    assert.equal(view.requests.length, 0);
+    assert.equal(view.charts.size, 2);
+    assert.equal(view.element('kpiCommunities').textContent, '2');
+    assert.equal(filter.disabled, true);
+    assert.equal(notice.hidden, false);
+    assert.deepEqual([...view.layers].filter(s => s.options.content).map(s => [...s.options.position]), [[116.1, 29.1], [116.2, 29.2]]);
+    assert.match(template, /id="scopeReloadNotice"[\s\S]*?href="{{ url_for\('user\.community_risk'\) }}"/);
+});
+
+test('被撤回时在途请求未带病种可直接恢复，天气和社区资料缺失均保留原筛选', async () => {
+    const view = page('ready', true, gradeMetadata, {...scopedStart, selected: ''});
+    const form = view.element('riskFilterForm');
+    const filter = view.element('diseaseFilter');
+    await view.reply(noCommunityResult(true));
+    assert.ok(filter.children.some(option => option.textContent === '旧范围病种'));
+    assert.equal(filter.disabled, false);
+    form.fire('submit');
+    await view.reply({error: 'weather_unavailable'});
+    assert.equal(filter.disabled, false);
+    assert.equal(view.element('scopeReloadNotice').hidden, true);
+
+    form.fire('submit');
+    form.fire('submit');
+    await view.respond(httpResult(403, deniedBody));
+    await view.reply({success: true, rankings: [rows[1]], summary: {total_communities: 1}});
+    assert.equal(view.requests.length, 0);
+    assert.equal(view.element('kpiCommunities').textContent, '1');
+    assert.deepEqual([...view.layers].filter(s => s.options.content).map(s => [...s.options.position]), [[116.1, 29.1]]);
+    assert.equal(filter.disabled, true);
+});
+
 test('绘制中断仍显示本次排名和指标', async () => {
     const view = page('draw-failure');
     await view.reply({ success: true, rankings: rows, summary: {total_communities: 3} });
     assert.equal(view.layers.size, 0);
     assert.equal(view.element('community-list').children.length, 3);
     assert.equal(view.element('kpiCommunities').textContent, '3');
+});
+
+
+test('撤权先清除表格与旧地图位置，单个图表清理报错也能撤下并恢复', async () => {
+    const view = page('ready', true);
+    const form = view.element('riskFilterForm');
+    await view.reply({success: true, rankings: rows, summary: {total_communities: 3}});
+    view.element('detailTableBody').children[1].fire('click');
+    const [broken, other] = view.charts;
+    broken.destroy = () => { throw new Error('内部清理标记'); };
+    form.fire('submit');
+    await view.respond(httpResult(403, deniedBody));
+    assert.equal(view.element('kpiCommunities').textContent, '--');
+    assert.equal(view.element('detailTableBody').textContent, '暂无查看权限');
+    assert.equal(view.element('analysisMeta').textContent, '暂无查看权限');
+    assert.equal(view.layers.size, 0);
+    assert.deepEqual(view.centers.at(-1), [12, 116.2, 29.27]);
+    assert.equal(view.charts.has(other), false);
+    assert.notEqual(view.element('riskLevelChart'), broken.canvas);
+    assert.doesNotMatch(view.warnings.join(' '), /内部清理标记/);
+    form.fire('submit');
+    await view.reply({success: true, rankings: rows, summary: {total_communities: 3}});
+    assert.equal(view.element('kpiCommunities').textContent, '3');
+    assert.ok([...view.charts].some(chart => chart.canvas === view.element('riskLevelChart')));
+});
+
+for (const selected of ['', '旧范围病种']) {
+    test('较早拒绝晚于已授权新响应，清除首屏坐标与选项，补查次数取决于实际病种 ' + selected, async () => {
+        const view = page('ready', true, gradeMetadata, {...scopedStart, selected});
+        view.element('riskFilterForm').fire('submit');
+        const result = {success: true, rankings: [rows[1]], summary: {total_communities: 1}};
+        await view.reply(result, 1);
+        await view.respond(httpResult(403, deniedBody));
+        assert.equal(view.element('diseaseFilter').disabled, true);
+        assert.equal(view.element('diseaseFilter').children.length, 1);
+        assert.equal(view.requests.length, selected ? 1 : 0);
+        if (selected) {
+            assert.equal(view.element('kpiCommunities').textContent, '--');
+            assert.equal(view.payloads.at(-1).disease, '');
+            await view.reply(result);
+        }
+        assert.equal(view.element('kpiCommunities').textContent, '1');
+        assert.equal(view.requests.length, 0);
+        assert.deepEqual([...view.layers].filter(shape => shape.options.content).map(
+            shape => [...shape.options.position]
+        ), [[116.1, 29.1]]);
+    });
+}
+
+
+test('撤权后只有布尔成功标记可以恢复查看', async () => {
+    const view = page('ready', true);
+    await view.respond(httpResult(403, deniedBody));
+    for (const success of ['false', 1, {}]) {
+        view.element('riskFilterForm').fire('submit');
+        await view.reply({success, rankings: rows, summary: {total_communities: 3}});
+        assert.equal(view.element('analysisMeta').textContent, '暂无查看权限');
+        assert.equal(view.layers.size, 0);
+    }
+});
+
+test('图表构造中断不能遗留旧内容或覆盖新授权，同页其他结果仍可读', async () => {
+    const view = page('ready', true, gradeMetadata, {failChart: 'riskLevelChart'});
+    const form = view.element('riskFilterForm');
+    form.fire('submit');
+    await view.reply({success: true, rankings: [rows[1]], summary: {total_communities: 1}}, 1);
+    await view.respond(httpResult(403, deniedBody));
+    assert.equal(view.element('kpiCommunities').textContent, '1');
+    assert.equal(view.charts.size, 1);
+    assert.equal(view.element('riskLevelChart').textContent, '');
+    form.fire('submit');
+    await view.respond(httpResult(403, deniedBody));
+    assert.equal(view.element('riskLevelChart').textContent, '');
+    assert.equal(view.charts.size, 0);
+    assert.doesNotMatch(view.warnings.join(' '), /内部图表标记/);
+});
+
+test('较早的拒绝到达时不覆盖后续天气提示或留下没有请求的等待文字', async () => {
+    for (const weather of [true, false]) {
+        const view = page('ready', true, gradeMetadata, scopedStart);
+        const form = view.element('riskFilterForm');
+        form.fire('submit');
+        await view.reply({success: true, rankings: rows}, 1);
+        form.fire('submit');
+        await view.reply({error: weather ? 'weather_unavailable' : 'server_error'}, 1);
+        await view.respond(httpResult(403, deniedBody));
+        assert.equal(view.requests.length, 0);
+        assert.equal(view.layers.size, 0);
+        assert.doesNotMatch(view.element('community-list').textContent, /等待更新排名/);
+        if (weather) assert.equal(view.element('analysisMeta').textContent, '天气更新中');
+    }
 });

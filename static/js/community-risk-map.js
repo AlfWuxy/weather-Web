@@ -1,5 +1,6 @@
 // 地图覆盖物的创建、定位和移除共用社区名，排名中的无坐标行不会占用地图位置。
 window.createCommunityRiskMap = function createCommunityRiskMap(getPoints) {
+    const initialView = { zoom: 12, center: [116.2, 29.27] };
     const overlays = new Map();
     let map = null;
     let initialized = false;
@@ -74,6 +75,7 @@ window.createCommunityRiskMap = function createCommunityRiskMap(getPoints) {
     function render() {
         if (!map) return;
         try {
+            const hadPoints = overlays.size > 0;
             for (const {circle, marker, infoWindow, open} of overlays.values()) {
                 circle.off('click', open);
                 marker.off('click', open);
@@ -108,6 +110,7 @@ window.createCommunityRiskMap = function createCommunityRiskMap(getPoints) {
                 overlays.set(point.community, {coords: point.coords, circle, marker, infoWindow, open});
             });
             if (overlays.size) map.setFitView();
+            else if (hadPoints) map.setZoomAndCenter(initialView.zoom, initialView.center);
         } catch (error) {
             discardMap(map, error);
         }
@@ -145,7 +148,7 @@ window.createCommunityRiskMap = function createCommunityRiskMap(getPoints) {
         try {
             document.getElementById('map').textContent = '';
             instance = new AMap.Map('map', {
-                zoom: 12, center: [116.2, 29.27], mapStyle: 'amap://styles/normal', viewMode: '2D'
+                ...initialView, mapStyle: 'amap://styles/normal', viewMode: '2D'
             });
             instance.on('complete', () => {
                 if (ready) return;

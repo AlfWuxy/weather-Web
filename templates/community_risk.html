@@ -234,6 +234,7 @@
                             <option value="{{ disease }}">{{ disease }}</option>
                         {% endfor %}
                     </select>
+                    <small id="scopeReloadNotice" hidden><a href="{{ url_for('user.community_risk') }}">重新加载页面</a>可更新健康类别。</small>
                 </div>
                 <div class="col-xl-3 col-md-6">
                     <label class="form-label">地图显示</label>
@@ -493,16 +494,17 @@
 {% endif %}
 <script src="{{ url_for('static', filename='js/community-risk-map.js') }}"></script>
 <script>
-const communities = {{ communities|tojson|safe }};
-const communityCoords = {{ community_coords|tojson|safe }};
+let communities = {{ communities|tojson|safe }};
+let communityCoords = {{ community_coords|tojson|safe }};
 
 const riskNotice = document.getElementById('weatherUnavailableAlert');
+const diseaseFilter = document.getElementById('diseaseFilter');
 
 let riskMap = null;
 let riskRows = [];
 let latestRiskRequest = 0;
-let riskLevelChart = null;
-let vulnScatterChart = null;
+let lastAccess = null;
+const charts = [];
 
 const impactLevelLabels = {
     low: '低',
@@ -1036,23 +1038,38 @@ function renderMethodology(lines) {
     });
 }
 
+function resetCanvas(canvas) {
+    const blank = document.createElement('canvas');
+    blank.id = canvas.id;
+    canvas.replaceWith(blank);
+}
+
 function destroyCharts() {
-    if (riskLevelChart) {
-        riskLevelChart.destroy();
-        riskLevelChart = null;
+    for (const chart of charts.splice(0)) {
+        const canvas = chart.canvas;
+        try {
+            chart.destroy();
+        } catch {
+            // 图表库清理失败也不能留下旧像素或阻断第二张图的撤回。
+            if (canvas) resetCanvas(canvas);
+            console.warn('社区图表释放失败');
+        }
     }
-    if (vulnScatterChart) {
-        vulnScatterChart.destroy();
-        vulnScatterChart = null;
+}
+
+function drawChart(canvas, config) {
+    try {
+        charts.push(new Chart(canvas.getContext('2d'), config));
+    } catch {
+        // 插件在构造期间抛错时，画布可能已有内容，表格和另一张图仍须可用。
+        resetCanvas(canvas);
+        console.warn('社区图表绘制失败');
     }
 }
 
 function renderCharts(rankings, summary) {
-    if (!window.Chart) {
-        return;
-    }
-
     destroyCharts();
+    if (!window.Chart) return;
 
     const riskCanvas = document.getElementById('riskLevelChart');
     const scatterCanvas = document.getElementById('vulnScatterChart');
@@ -1061,7 +1078,7 @@ function renderCharts(rankings, summary) {
     }
 
     const heatCounts = summary.heatrisk_counts || {};
-    riskLevelChart = new Chart(riskCanvas.getContext('2d'), {
+    drawChart(riskCanvas, {
         type: 'bar',
         data: {
             labels: heatLevels.map(grade => String(grade.level)),
@@ -1099,7 +1116,7 @@ function renderCharts(rankings, summary) {
         });
     }
 
-    vulnScatterChart = new Chart(scatterCanvas.getContext('2d'), {
+    drawChart(scatterCanvas, {
         type: 'bubble',
         data: {
             datasets: [{
@@ -1147,8 +1164,7 @@ function renderCharts(rankings, summary) {
 
 function showUnavailableRisk(statusText, alertText, rankingText) {
     riskRows = [];
-    riskMap?.render();
-    destroyCharts();
+    if (lastAccess) lastAccess.filters = null;
 
     riskNotice.textContent = alertText;
     riskNotice.classList.remove('d-none');
@@ -1169,18 +1185,52 @@ function showUnavailableRisk(statusText, alertText, rankingText) {
     document.getElementById('equityPriorityList').textContent = statusText;
     document.getElementById('managementSuggestions').textContent = statusText;
     renderMethodology([statusText]);
+    riskMap?.render();
+    destroyCharts();
 }
 
-async function loadRiskMap() {
-    const requestId = ++latestRiskRequest;
-    const analysisDate = document.getElementById('analysisDate').value;
-    const windowDays = document.getElementById('windowDays').value;
-    const disease = document.getElementById('diseaseFilter').value;
+function withdrawAccess(requestId, statusText, alertText, rankingText) {
+    // 首屏病种和坐标属于最初的权限范围。即便更新的请求已经成功，也不能复用它们。
+    const hadInitialScope = !diseaseFilter.disabled;
+    if (hadInitialScope) {
+        communities = [];
+        communityCoords = {};
+        diseaseFilter.replaceChildren(diseaseFilter.children[0]);
+        diseaseFilter.value = '';
+        diseaseFilter.disabled = true;
+        document.getElementById('scopeReloadNotice').hidden = false;
+    }
 
-    const payload = {
-        analysis_date: analysisDate,
-        window_days: Number(windowDays || 30),
-        disease: disease || ''
+    if (lastAccess && requestId <= lastAccess.id) {
+        const filters = lastAccess.filters;
+        if (!hadInitialScope || !filters) return;
+        if (!filters.disease) {
+            riskMap?.render();
+            return;
+        }
+        const retry = lastAccess.id === latestRiskRequest;
+        showUnavailableRisk('健康类别已清除', '请按当前权限重新加载分析。', retry ? '等待更新排名。' : '请重新加载排名。');
+        if (retry) loadRiskMap({...filters, disease: ''});
+        return;
+    }
+    lastAccess = {id: requestId, denied: true};
+    showUnavailableRisk(statusText, alertText, rankingText);
+}
+
+function redirectedToLogin(response) {
+    if (!response.ok || !response.redirected) return false;
+    const contentType = response.headers.get('Content-Type') || '';
+    if (contentType.split(';')[0].trim().toLowerCase() !== 'text/html') return false;
+    const destination = new URL(response.url);
+    return destination.origin === window.location.origin && destination.pathname === {{ url_for('public.login')|tojson }};
+}
+
+async function loadRiskMap(retryFilters) {
+    const requestId = ++latestRiskRequest;
+    const payload = retryFilters || {
+        analysis_date: document.getElementById('analysisDate').value,
+        window_days: Number(document.getElementById('windowDays').value || 30),
+        disease: diseaseFilter.disabled ? '' : diseaseFilter.value || ''
     };
 
     try {
@@ -1189,9 +1239,25 @@ async function loadRiskMap() {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify(payload)
         });
+        if (response.status === 403) {
+            withdrawAccess(requestId, '暂无查看权限', '当前账号无权查看社区风险分析。', '取得查看权限后可重新加载排名。');
+            return;
+        }
+        if (response.status === 401 || redirectedToLogin(response)) {
+            withdrawAccess(requestId, '请重新登录', '登录后可重新加载社区风险分析。', '请登录后查看社区排名。');
+            return;
+        }
+
+        if (requestId !== latestRiskRequest && response.status !== 400) return;
         const data = await response.json();
+        // 会话过期和令牌不匹配共用此响应，解析正文期间也可能收到新的授权结果。
+        if (response.status === 400 && data?.success === false && data.error === 'CSRF token missing or invalid') {
+            withdrawAccess(requestId, '请刷新页面', '页面验证已失效，请刷新后重新查看社区风险分析。', '请刷新页面后查看社区排名。');
+            return;
+        }
         if (requestId !== latestRiskRequest) return;
-        if (!response.ok || !data?.success) {
+        if (!response.ok || data?.success !== true) {
+            if (lastAccess?.denied) return;
             if (data?.error === 'weather_unavailable') {
                 showUnavailableRisk('天气更新中', '天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。',
                     '社区排序将在天气更新后显示。');
@@ -1199,30 +1265,34 @@ async function loadRiskMap() {
             }
             throw new Error('社区风险请求失败');
         }
+        // 请求发出后若撤回了首屏筛选，只以相同日期和时段补查一次全部疾病。
+        if (payload.disease && diseaseFilter.disabled) {
+            return loadRiskMap({...payload, disease: ''});
+        }
+        lastAccess = {id: requestId, filters: payload};
         // 旧版正常结果没有可用性标记。社区数、覆盖率和超额就诊数均可能合法为零。
         if (data.summary?.data_available === false) {
             showUnavailableRisk('社区数据暂不可用', '当前范围内暂无可用于分析的社区数据，请稍后再试。',
                 '社区数据可用后将显示排名。');
-            return;
+        } else {
+            riskNotice.classList.add('d-none');
+            riskNotice.textContent = '';
+
+            const layerKey = document.getElementById('layerSelect').value;
+            riskRows = Array.isArray(data.rankings) ? data.rankings : [];
+            renderLayerLegend(layerKey);
+            riskMap?.render();
+            renderRanking(riskRows, layerKey);
+            renderSummary(data.summary || {});
+            renderImpactLikelihoodMatrix(data.impact_likelihood_matrix || {});
+            renderEquityStratification(data.equity_stratification || {});
+            renderDetailTable(riskRows);
+            renderCharts(riskRows, data.summary || {});
+            renderMethodology(data.methodology || []);
+            renderSuggestions(data.management_suggestions || []);
         }
-
-        riskNotice.classList.add('d-none');
-        riskNotice.textContent = '';
-
-        const layerKey = document.getElementById('layerSelect').value;
-        riskRows = Array.isArray(data.rankings) ? data.rankings : [];
-        renderLayerLegend(layerKey);
-        riskMap?.render();
-        renderRanking(riskRows, layerKey);
-        renderSummary(data.summary || {});
-        renderImpactLikelihoodMatrix(data.impact_likelihood_matrix || {});
-        renderEquityStratification(data.equity_stratification || {});
-        renderDetailTable(riskRows);
-        renderCharts(riskRows, data.summary || {});
-        renderMethodology(data.methodology || []);
-        renderSuggestions(data.management_suggestions || []);
     } catch {
-        if (requestId !== latestRiskRequest) return;
+        if (requestId !== latestRiskRequest || lastAccess?.denied) return;
         console.warn('社区风险地图加载失败');
         showRankingNotice('暂时无法加载社区风险，请稍后再试。', 'text-danger');
     }
