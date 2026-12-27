@@ -6,6 +6,8 @@ from unittest.mock import Mock
 import pytest
 
 from core.db_models import Community, CommunityDaily, DailyStatus, Pair, User
+from core.security import hash_short_code
+from services import public_actions
 from services.user import caregiver_service
 
 
@@ -17,8 +19,9 @@ def pair(client, db_session, monkeypatch):
     caregiver = User(username='daily-caregiver', role='caregiver', password_hash='unused')
     db_session.add(caregiver)
     db_session.flush()
-    pair = Pair(caregiver_id=caregiver.id, elder_code='daily-elder', short_code='61000001',
-                community_code='登记社区', location_query=' 101240215 ')
+    code = '61000001'
+    pair = Pair(caregiver_id=caregiver.id, elder_code='daily-elder', short_code=code,
+                short_code_hash=hash_short_code(code), community_code='登记社区', location_query=' 101240215 ')
     db_session.add(pair)
     db_session.commit()
     with client.session_transaction() as session:
@@ -89,6 +92,44 @@ def test_failed_action_does_not_commit_an_empty_daily_record(client, db_session,
         _log_action(client, pair.id)
     db_session.rollback()
     assert DailyStatus.query.filter_by(pair_id=pair.id, status_date=STATUS_DATE).count() == 0
+
+
+@pytest.mark.parametrize('post', [_log_action, _escalate])
+def test_failed_first_weather_lookup_leaves_no_pending_status(client, pair, monkeypatch, post):
+    monkeypatch.setattr(caregiver_service, 'load_heat_risk', Mock(side_effect=RuntimeError('合成天气读取失败')))
+    with pytest.raises(RuntimeError, match='合成天气读取失败'):
+        post(client, pair.id)
+    assert DailyStatus.query.count() == 0
+
+
+@pytest.mark.parametrize('paths', [('confirm', 'help'), ('help', 'confirm')])
+def test_public_actions_fill_the_caregiver_snapshot_once(client, db_session, pair, monkeypatch, paths):
+    monkeypatch.setattr(caregiver_service, 'load_heat_risk', lambda _: (None, None, None))
+    monkeypatch.setattr(public_actions, 'today_local', lambda: STATUS_DATE)
+    weather = {'data_source': 'QWeather', 'temperature': 29, 'temperature_max': 32,
+               'temperature_min': 25, 'humidity': 65}
+    monkeypatch.setattr(public_actions, 'get_weather_with_cache', lambda _: (weather, True))
+    monkeypatch.setattr(public_actions, 'assess_heat_weather', Mock(side_effect=[
+        ({'risk_score': 60}, '高风险'), ({'risk_score': 15}, '低风险'),
+    ]))
+
+    assert client.get(f'/caregiver/pair/{pair.id}').status_code == 200
+    assert DailyStatus.query.count() == 0
+    assert _log_action(client, pair.id).status_code == 302
+    first = DailyStatus.query.one()
+    first_id = first.id
+    assert first.risk_level is None
+    pair.community_code = '迁入社区'
+    db_session.commit()
+
+    form = {'csrf_token': 'daily-csrf', 'short_code': pair.short_code}
+    for path in paths:
+        assert client.post(f'/action/{path}', data=form).status_code == 200
+        db_session.rollback()
+        snapshot = DailyStatus.query.one()
+        assert (snapshot.id, snapshot.community_code, snapshot.risk_level) == (first_id, '登记社区', '高风险')
+    assert snapshot.confirmed_at is not None and snapshot.help_flag
+    assert snapshot.caregiver_note == '完成提醒'
 
 
 @pytest.mark.parametrize('role,paths', [

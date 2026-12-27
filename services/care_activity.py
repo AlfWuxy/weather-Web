@@ -1,6 +1,7 @@
-"""照护行动的升级顺序、每日统计与按配对读取的历史序列。"""
+"""照护行动的每日状态、升级顺序、社区统计与配对历史。"""
 import json
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import date, timedelta
 
 from core.db_models import CommunityDaily, DailyStatus, Pair
 from core.extensions import db
@@ -20,6 +21,34 @@ RELAY_STAGE_LABELS = {
 AUTO_ESCALATE_AFTER = timedelta(hours=2)
 
 AUTO_ESCALATE_STAGE = 'backup'
+
+
+def find_daily_status(pair_id: int, status_date: date) -> DailyStatus | None:
+    return DailyStatus.query.filter_by(pair_id=pair_id, status_date=status_date).first()
+
+
+def get_or_create_daily_status(
+    pair: Pair,
+    status_date: date,
+    *,
+    available_risk: str | None = None,
+    load_initial_risk: Callable[[Pair], str | None] | None = None,
+) -> tuple[DailyStatus, bool]:
+    """已知风险可补空，延迟取风险仅用于首次登记。提交或回滚由调用入口负责。"""
+    status = find_daily_status(pair.id, status_date)
+    if status is not None:
+        if available_risk and not status.risk_level:
+            status.risk_level = available_risk
+        return status, False
+
+    if available_risk is None and load_initial_risk is not None:
+        available_risk = load_initial_risk(pair)
+    status = DailyStatus(
+        pair_id=pair.id, status_date=status_date, community_code=pair.community_code,
+        risk_level=available_risk,
+    )
+    db.session.add(status)
+    return status, True
 
 
 def relay_stage_rank(stage):

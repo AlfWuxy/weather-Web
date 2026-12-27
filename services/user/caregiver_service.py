@@ -22,6 +22,8 @@ from services.care_activity import (
     RELAY_STAGE_ORDER,
     auto_escalate_overdue_statuses,
     community_snapshot,
+    find_daily_status,
+    get_or_create_daily_status,
     recent_pair_series,
     refresh_community_daily,
     relay_stage_rank,
@@ -367,7 +369,7 @@ def caregiver_pair_detail(pair_id):
     pair = query.first_or_404()
 
     status_date = today_local()
-    status_today = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
+    status_today = find_daily_status(pair.id, status_date)
     recent_statuses = DailyStatus.query.filter_by(pair_id=pair.id).order_by(
         DailyStatus.status_date.desc()
     ).limit(7).all()
@@ -403,22 +405,10 @@ def caregiver_pair_detail(pair_id):
     )
 
 
-def _get_or_create_daily_status(pair, status_date):
-    """首次登记时保存归属社区及可用风险，随本次照护操作一起提交。"""
-    status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
-    if status is not None:
-        return status, False
-
+def _initial_pair_risk(pair):
     location = normalize_location_name(pair.location_query or pair.community_code)
     _, _, risk_label = load_heat_risk(location)
-    status = DailyStatus(
-        pair_id=pair.id,
-        status_date=status_date,
-        community_code=pair.community_code,
-        risk_level=risk_label,
-    )
-    db.session.add(status)
-    return status, True
+    return risk_label
 
 
 def caregiver_action_log(pair_id):
@@ -434,7 +424,7 @@ def caregiver_action_log(pair_id):
         query = query.filter_by(caregiver_id=current_user.id)
     pair = query.first_or_404()
 
-    status, created = _get_or_create_daily_status(pair, today_local())
+    status, created = get_or_create_daily_status(pair, today_local(), load_initial_risk=_initial_pair_risk)
     weather_waiting = created and status.risk_level is None
 
     allowed_actions = {item['id'] for item in CARE_ACTION_OPTIONS}
@@ -544,7 +534,7 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
     pair = query.first_or_404()
 
     status_date = today_local()
-    status, _ = _get_or_create_daily_status(pair, status_date)
+    status, _ = get_or_create_daily_status(pair, status_date, load_initial_risk=_initial_pair_risk)
 
     stages = RELAY_STAGE_ORDER
     current_stage = status.relay_stage or 'none'

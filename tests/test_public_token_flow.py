@@ -194,6 +194,31 @@ def test_action_context_does_not_persist_mock_weather_risk(app, monkeypatch):
         assert reasons == []
 
 
+def test_debrief_commits_feedback_before_loading_display_weather(debrief_form, client, db_session, monkeypatch):
+    pair, path, base = debrief_form
+    weather = {'data_source': 'QWeather', 'temperature': 29, 'temperature_max': 32,
+               'temperature_min': 25, 'humidity': 65}
+    monkeypatch.setattr('services.public_actions.get_weather_with_cache', lambda _: (weather, True))
+    monkeypatch.setattr('services.public_actions.assess_heat_weather', lambda *_: ({'risk_score': 60}, '高风险'))
+
+    from flask import template_rendered
+
+    displayed = []
+
+    def capture(sender, template, context, **extra):
+        displayed.append(context['risk_label'])
+
+    with template_rendered.connected_to(capture, client.application):
+        response = client.post(path, data={**base, 'debrief_optin': '1', 'question_1': '完成'})
+    assert response.status_code == 200
+    assert displayed == ['高风险']
+    # 验证页面展示与已持久化的反馈，避免依赖测试期间尚未清理的会话。
+    db_session.rollback()
+    status = DailyStatus.query.one()
+    assert status.risk_level is None and status.debrief_optin
+    assert Debrief.query.filter_by(pair_id=pair.id).one().question_1 == '完成'
+
+
 def test_pair_management_can_create_pair(app, client):
     """Web 端创建绑定不应因 _generate_elder_code 缺失而失败。"""
     with app.app_context():

@@ -18,7 +18,6 @@ from core.usage import log_usage_event, pair_event_references
 from core.weather import get_weather_with_cache, normalize_location_name
 from core.db_models import (
     CoolingResource,
-    DailyStatus,
     Debrief,
     Pair,
     PairActionToken,
@@ -26,7 +25,7 @@ from core.db_models import (
     ShortCodeAttempt,
 )
 from services.pairing import create_pair_record
-from services.care_activity import recent_pair_series, refresh_community_daily
+from services.care_activity import get_or_create_daily_status, recent_pair_series, refresh_community_daily
 from services.care_guidance import (
     action_plan,
     assess_heat_weather,
@@ -220,21 +219,6 @@ def _validate_pair_action_token(pair, short_code, token):
     return True
 
 
-def _get_or_create_daily_status(pair, status_date, risk_label):
-    status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
-    if not status:
-        status = DailyStatus(
-            pair_id=pair.id,
-            status_date=status_date,
-            community_code=pair.community_code,
-            risk_level=risk_label
-        )
-        db.session.add(status)
-    elif risk_label and not status.risk_level:
-        status.risk_level = risk_label
-    return status
-
-
 def _build_action_context(pair, status_date):
     location = normalize_location_name(pair.location_query or pair.community_code)
     weather_data, _ = get_weather_with_cache(location)
@@ -243,12 +227,12 @@ def _build_action_context(pair, status_date):
         is_active=True
     ).all()
     if not heat_weather_available(weather_data):
-        status = _get_or_create_daily_status(pair, status_date, None)
+        status, _ = get_or_create_daily_status(pair, status_date)
         return status, [], resources, None, None, None, []
 
     heat_result, risk_label = assess_heat_weather(location, weather_data)
     risk_reasons = HeatActionService().build_risk_reasons(heat_result)
-    status = _get_or_create_daily_status(pair, status_date, risk_label)
+    status, _ = get_or_create_daily_status(pair, status_date, available_risk=risk_label)
     actions = action_plan(risk_label)
     return status, actions, resources, weather_data, heat_result, risk_label, risk_reasons
 
@@ -569,7 +553,7 @@ def handle_action_debrief(token=None, focus_debrief=False):
         setattr(debrief, name, value)
     debrief.difficulty = difficulty
 
-    status = _get_or_create_daily_status(pair, status_date, None)
+    status, _ = get_or_create_daily_status(pair, status_date)
     status.debrief_optin = optin
     event_refs = pair_event_references(pair, user_id=pair.caregiver_id)
     db.session.commit()
