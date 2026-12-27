@@ -302,7 +302,7 @@
                 </div>
             </form>
             <div class="alert alert-warning mt-3 mb-0 d-none" id="weatherUnavailableAlert" role="alert">
-                天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。
+                天气正在更新，社区风险暂不显示。你仍可查看避暑地点和居民反馈。
             </div>
             <div class="alert alert-info mt-3 mb-0" id="profileDataAlert" role="status" aria-live="polite">
                 正在确认当前可用的社区数据和分析轨道...
@@ -917,7 +917,7 @@ function applyRankingMode(mode) {
         setIconHeading('communityRankingHeading', 'bi bi-list-ol', '社区风险排名');
         setIconHeading('methodologySummary', 'bi bi-journal-text', '查看计算说明');
         if (subtitle) {
-            subtitle.textContent = '查看哪些社区需要优先提醒、走访和安排避暑资源。';
+            subtitle.textContent = '查看哪些社区需要优先提醒、走访和安排避暑地点。';
         }
         if (refreshLabel) refreshLabel.textContent = '查看社区风险';
     }
@@ -2263,7 +2263,7 @@ function loadRiskMap() {
     }
     if (weatherAlert) {
         weatherAlert.classList.add('d-none');
-        weatherAlert.textContent = '天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。';
+        weatherAlert.textContent = '天气正在更新，社区风险暂不显示。你仍可查看避暑地点和居民反馈。';
     }
 
     const payload = {
@@ -2358,7 +2358,7 @@ function loadRiskMap() {
             console.warn('社区风险地图当前不可用:', error);
         }
         if (weatherAlert && error.code === 'weather_unavailable') {
-            weatherAlert.textContent = '天气正在更新，社区风险暂不显示。你仍可查看避暑资源和居民反馈。';
+            weatherAlert.textContent = '天气正在更新，社区风险暂不显示。你仍可查看避暑地点和居民反馈。';
             weatherAlert.classList.remove('d-none');
         }
         clearRiskResults(error.code);

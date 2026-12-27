@@ -2,7 +2,7 @@
   <view class="hero community-hero">
     <view class="hero-kicker">都昌县 · 社区公开视图</view>
     <view class="hero-title">先提醒哪里，先支持哪里。</view>
-    <view class="hero-subtitle">用于安排宣传、走访和避暑资源。社区分数不代表个人健康诊断。</view>
+    <view class="hero-subtitle">社区可以参考这些分数安排走访，了解哪里需要避暑地点。分数不能用来判断个人健康状况。</view>
   </view>
 
   <status-card wx:if="{{loading}}" state="loading" title="正在读取社区数据" detail="公共社区结果同样遵守 30 分钟缓存。" />
@@ -99,8 +99,8 @@
     <status-card wx:if="{{!communities.length}}" state="empty" title="该筛选下暂无社区" detail="可切换到“全部”继续查看。" />
 
     <view class="community-links grid-two">
-      <navigator class="secondary-button" url="/pages/cooling/index">避暑资源</navigator>
-      <navigator class="secondary-button" url="/pages/gis/index">热暴露 GIS</navigator>
+      <navigator class="secondary-button" url="/pages/cooling/index">避暑地点</navigator>
+      <navigator class="secondary-button" url="/pages/gis/index">热暴露地图</navigator>
     </view>
     <view class="safe-note">脆弱性指数是相对稳定的社区背景指标，不代表当前天气风险。排序只用于公共行动优先级；数据缺失或样本不足时会停止显示或标记不确定性。</view>
   </block>

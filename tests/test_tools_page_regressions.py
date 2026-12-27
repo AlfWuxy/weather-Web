@@ -51,16 +51,21 @@ def _trusted_qweather_current(
     }
 
 
-def test_forecast_page_loads_chartjs(client, db_session):
+def test_forecast_page_omits_empty_chart_and_default_health_tips(client, db_session, monkeypatch):
     user = _create_user(db_session, username='forecast_user')
     _login_as(client, user.id)
+
+    monkeypatch.setattr('blueprints.tools.get_qweather_forecast_with_cache', lambda *_a, **_k: ([], False, {}))
+    monkeypatch.setattr('blueprints.tools.get_openmeteo_forecast_with_cache', lambda *_a, **_k: ([], False, {}))
 
     response = client.get('/forecast-7day')
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert 'id="forecastChart"' in body
-    assert '/static/vendor/chartjs/chart.umd.min.js' in body
+    assert 'id="forecastChart"' not in body
+    assert '补水 1.5L+' not in body
+    assert body.count('7 天天气正在更新') == 1
+    assert '没有达到 70 分的日期' not in body
 
 
 def test_forecast_page_uses_qweather_only_data(client, db_session, monkeypatch):
@@ -137,9 +142,13 @@ def test_forecast_page_uses_qweather_only_data(client, db_session, monkeypatch):
     assert captured['context'] == {}
     assert captured['forecast_temps'] == qweather_days
     assert all('pm25' not in day and 'aqi' not in day for day in captured['forecast_temps'])
+    assert 'id="forecastChart"' in body
+    assert '/static/vendor/chartjs/chart.umd.min.js' in body
+    assert '这周哪天要调整安排？' in body
+    assert f'{start.month}月{start.day}日' in body
     assert '26° / 18°' in body
-    assert '来源：和风天气' in body
-    assert '2026-04-26 19:43' in body
+    assert '数据来源：QWeather（和风天气）' in body
+    assert '2026年4月26日 19:43 更新（北京时间）' in body
     assert '34° / 26°' not in body
     assert 'value="都昌"' in body
 
@@ -222,9 +231,10 @@ def test_forecast_page_reads_openmeteo_cache_without_health_model(
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '来源：Open-Meteo' in body
+    assert '数据来源：Open-Meteo' in body
+    assert '只显示天气，不计算健康关注分' in body
     assert '31° / 22°' in body
-    assert '健康关注分待计算' in body
+    assert '健康关注分暂不可用' in body
     assert '7 天天气正在更新' not in body
 
 
@@ -271,9 +281,11 @@ def test_forecast_page_stale_qweather_only_renders_weather_cards(
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '来源：和风天气' in body
+    assert '数据来源：QWeather（和风天气）' in body
     assert '30° / 20°' in body
-    assert '健康关注分待计算' in body
+    assert '这份预报已过期' in body
+    assert '最近一次有效数据' not in body
+    assert '健康关注分暂不可用' in body
 
 
 def test_forecast_api_default_uses_qweather_only_data(client, db_session, monkeypatch):
@@ -781,13 +793,13 @@ def test_cooling_page_empty_database_renders_safe_candidate_preview(
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert CoolingResource.query.count() == 0
-    assert '暂无已发布且完成核验的避暑资源' in body
-    assert '场所地点与纳凉资料' in body
+    assert '按这些条件没查到近期已核实的避暑地点' in body
+    assert '其他待核实的地点' in body
     assert '都昌县图书馆' in body
     assert '都昌志愿服务联合会' in body
     assert '待人工核验' in body
     assert '地点已核验' in body
-    assert '旧的待核验场所仍需联系确认' in body
+    assert '今天是否开放、有没有空调，仍要联系场所确认' in body
     assert '都昌县人民医院' not in body
     assert '左里中心卫生院' not in body
     assert '万达广场' not in body
@@ -803,7 +815,7 @@ def test_cooling_page_empty_database_renders_safe_candidate_preview(
     verified_count = sum(item.get('location_verification_status') == 'verified' for item in candidates)
     assert body.count('data-cooling-candidate="location-verified"') == verified_count
     assert body.count('data-cooling-candidate="pending"') == len(candidates) - verified_count
-    assert '筛选将在正式资源发布后开放，候选资料不参与正式资源筛选' in body
+    assert '还没有可筛选的登记地点。下方待核实的公开资料不参加筛选' in body
     assert re.search(r'id="coolingCommunity"[^>]*\sdisabled(?:\s|>)', body)
     assert re.search(r'id="coolingResourceType"[^>]*\sdisabled(?:\s|>)', body)
     assert re.search(r'id="coolingFilterSubmit"[^>]*\sdisabled(?:\s|>)', body)
@@ -858,8 +870,8 @@ def test_cooling_page_keeps_formal_resources_separate_from_candidates(client, db
     assert '距你' not in body
     assert '都昌县图书馆' in body
     assert '万达广场' not in body
-    assert '场所地点与纳凉资料' in body
-    assert '筛选将在正式资源发布后开放，候选资料不参与正式资源筛选' not in body
+    assert '其他待核实的地点' in body
+    assert '还没有可筛选的登记地点。下方待核实的公开资料不参加筛选' not in body
     assert not re.search(r'id="coolingCommunity"[^>]*\sdisabled(?:\s|>)', body)
     assert not re.search(r'id="coolingResourceType"[^>]*\sdisabled(?:\s|>)', body)
     assert not re.search(r'id="coolingFilterSubmit"[^>]*\sdisabled(?:\s|>)', body)
@@ -1073,7 +1085,7 @@ def test_cooling_page_explains_local_only_location_boundary(
     body = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert '地图只接收服务核验未超过 30 天且坐标核验仍有效的公开资源点' in body
+    assert '地图上的地点都在近 30 天内核实过服务，位置也在核实有效期内' in body
     assert '精确位置仅在本页内存计算距离' in body
     assert '不上传至本项目服务器或保存' in body
     assert '也不会用于地图打点' in body
@@ -1194,3 +1206,12 @@ def test_cooling_community_filter_supports_new_and_legacy_query_names(client, db
     assert '甲村纳凉点' not in legacy_body
     assert 'name="community"' in legacy_body
     assert 'value="乙村"' in legacy_body
+
+
+def test_forecast_display_time_is_beijing_and_rejects_unknown_timezone():
+    from blueprints.tools import _format_qweather_update_time
+
+    assert _format_qweather_update_time('2026-12-31T16:05:00Z') == '2027年1月1日 00:05'
+    assert _format_qweather_update_time('2026-07-03T08:05:00+08:00') == '2026年7月3日 08:05'
+    assert _format_qweather_update_time('2026-07-03T08:05:00') == ''
+    assert _format_qweather_update_time('invalid') == ''

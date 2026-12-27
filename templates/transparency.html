@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}计算方法与透明度 - 宜老天气通{% endblock %}
+{% block title %}怎么算的 · 宜老天气通{% endblock %}
 {% block meta_description %}了解宜老天气通如何计算都昌天气健康风险，包括数据来源、变量、权重、阈值、缺失值处理和已知局限。{% endblock %}
 
 {% block content %}
@@ -8,11 +8,11 @@
     <section class="yl-transparency-hero mb-4">
         <div class="row g-4 align-items-center">
             <div class="col-lg-8">
-                <span class="section-kicker"><i class="bi bi-calculator"></i> 计算方法与透明度</span>
+                <span class="section-kicker"><i class="bi bi-calculator"></i> 怎么算的</span>
                 <h1 class="h2 mt-2">每一个风险数字都应该能被解释</h1>
                 <p class="text-muted mb-3">
-                    本页公开网站当前实际执行的公式、变量、权重、阈值、时间窗口、缺失值处理和局限。
-                    页面数字旁的 <i class="bi bi-info-circle" aria-hidden="true"></i> 可以先看短解释，再回到这里核对完整方法。
+                    想知道分数是怎么算的、数据缺了怎么办，可以在这里查公式、变量、权重、阈值、时间窗口、缺失值处理和局限。
+                    先点数字旁的说明按钮 <i class="bi bi-info-circle" aria-hidden="true"></i> 看简短解释，需要时再来这里核对。
                 </p>
                 <div class="yl-transparency-nav" aria-label="计算方法目录">
                     {% for group in metric_explanation_groups %}
@@ -20,6 +20,7 @@
                     {% endfor %}
                     <a href="#data-provenance">数据与版本</a>
                     <a href="#known-limits">已知局限</a>
+                    <a href="#privacy">隐私说明</a>
                 </div>
             </div>
             <div class="col-lg-4">
@@ -202,8 +203,11 @@
             <div class="card-body p-4">
                 <ul class="mb-0 text-muted">
                     <li>注册与照护功能会在账号权限范围内保存用户名、家庭成员档案、健康字段、评估记录和行动记录。</li>
-                    <li>短码和行动令牌使用哈希与有效期保护；公开页面不应暴露原始健康档案。</li>
-                    <li>个人阈值拨片只保存在当前浏览器，不上传服务器。</li>
+                    <li>网页支持短码时，请只把短码和专属链接发给本人，不要发到群里。微信正式模式下，网页不会读取短码。</li>
+                    <li>“风险等级预览”只保存在当前浏览器，不会更改提醒时间和推送内容。档案里另填的天气阈值会随档案保存。</li>
+                    <li>求助和事后记录只能选择页面提供的选项。填写事后记录不会发出求助。急需帮忙时，请直接联系家人。</li>
+                    <li>即使不勾选分享，事后记录仍按账号、老人和日期保存。勾选后家属才可以在照护详情里看到回答。取消分享不等于删除历史记录。</li>
+                    <li>查看<a href="{{ url_for('public.privacy') }}">健康信息处理说明</a>，了解如何更正资料、撤回同意或注销账号。</li>
                     <li>历史建模输出应使用去标识或聚合数据；原始病历字段不进入公开页面和公开报告。</li>
                     <li>微信小程序不使用第三方生成式 AI，也不会把老人档案、健康记录或自由文本发送给 AI 服务。</li>
                     <li>Web 正式入口的 AI 问答当前关闭；如未来启用，会在发送前单独说明处理方、数据用途、保存期限并取得明确同意。</li>
@@ -214,7 +218,7 @@
     </section>
 
     <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center border-top pt-4">
-        <p class="text-muted small mb-0">发现公式、数值或页面解释不一致时，请附上页面、指标名、时间和截图。</p>
+        <p class="text-muted small mb-0">发现公式、数值或页面解释不一致时，请说明页面名称、指标名和时间。请不要发送姓名、联系电话、短码、专属链接或个人健康资料。</p>
         <a class="btn btn-outline-primary btn-sm" href="mailto:wuxy.alf2024@gdhfi.com">
             <i class="bi bi-envelope me-1"></i>反馈数据问题
         </a>

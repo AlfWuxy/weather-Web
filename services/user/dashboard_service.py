@@ -10,6 +10,7 @@ from flask import current_app, has_app_context, render_template, request
 from flask_login import current_user
 from sqlalchemy import and_, or_
 
+from services.public_weather_presenter import alert_validity_label
 from core.extensions import db
 from core.guest import get_guest_assessment, is_guest_user
 from core.health_profiles import reminder_triggered
@@ -41,6 +42,7 @@ from core.db_models import (
     WeatherData
 )
 from services.heat_action_service import HeatActionService
+from services.heat_risk_labels import heat_risk_label as resolve_heat_risk_label
 from services.forecast_cards import (
     build_forecast_cards,
     build_weather_only_forecast_cards,
@@ -48,7 +50,7 @@ from services.forecast_cards import (
 from services.forecast_service import get_forecast_service
 from utils.parsers import safe_json_loads
 
-from ._common import HEAT_RISK_LABELS, _action_plan
+from ._common import _action_plan
 
 logger = logging.getLogger(__name__)
 
@@ -159,8 +161,7 @@ def _dashboard_alert_card(alert, now=None):
             else '来源未标明'
         ),
         'validity_label': (
-            f"有效期 {utc_to_local_date(starts_at).isoformat()} 至 "
-            f"{utc_to_local_date(ends_at).isoformat()}"
+            alert_validity_label(starts_at, ends_at)
             if is_verified_official
             else f"生成于 {local_date.isoformat()}"
             if local_date
@@ -487,23 +488,22 @@ def user_dashboard(force_elder=False):
             else None
         )
 
-    heat_service = HeatActionService()
-    if not heat_action_weather_ready:
-        heat_result = None
-        heat_risk_label = '暂不可用'
-        heat_actions = []
-    else:
+    heat_result = None
+    heat_risk_label = None
+    if heat_action_weather_ready:
         consecutive_hot_days = get_consecutive_hot_days(
             user_location,
             today_max=weather_data.get('temperature_max'),
             weather_data=weather_data,
         )
-        heat_result = heat_service.calculate_heat_risk(
+        heat_result = HeatActionService().calculate_heat_risk(
             weather_data,
             consecutive_hot_days=consecutive_hot_days
         )
-        heat_risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
-        heat_actions = _action_plan(heat_risk_label)
+        heat_risk_label = resolve_heat_risk_label(heat_result)
+        if heat_risk_label is None:
+            heat_result = None
+    heat_actions = _action_plan(heat_risk_label)
     dashboard_hero_theme = _dashboard_hero_theme(
         getattr(weather, 'temperature', None) if display_weather_available else None
     )

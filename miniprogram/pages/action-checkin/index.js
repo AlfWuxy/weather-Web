@@ -29,7 +29,62 @@ const ACTION_PLANS = {
   ],
 };
 
-const COMPLETION_OPTIONS = ['全部完成', '完成一部分', '暂时没完成'];
+// 首项仅代表未选择，既不默认填写完成情况，也不默认允许家属查看。
+const CHOICES = {
+  helpNote: ['不加说明', '请给我回电话', '请来看看我', '请帮我联系家人'],
+  question1: ['不选', '完成', '部分完成', '未完成'],
+  question2: ['不选', '家人', '邻里', '社区服务', '无'],
+  question3: ['不选', '需要', '不需要', '不确定'],
+  difficulty: ['不选', '天气不便', '往返不便', '用品不足', '时间冲突', '没有人手', '看不懂提示', '暂无困难'],
+};
+const DEBRIEF_FIELDS = ['question1', 'question2', 'question3', 'difficulty'];
+
+function emptyDebrief() {
+  return {
+    question1: '', question2: '', question3: '', difficulty: '',
+    question1Index: 0, question2Index: 0, question3Index: 0, difficultyIndex: 0,
+    debriefOptin: false,
+    debriefReceipt: '',
+  };
+}
+
+// 只显示已经过家人编号和记录编号核对的回执，不把表单初值当成授权状态。
+function savedDebrief(receipt) {
+  return {
+    ...emptyDebrief(),
+    debriefReceipt: receipt.pair_id === null
+      ? '本次已保存，未允许家属在照护详情查看这份回答。'
+      : '本次已保存，已允许家属在照护详情查看这份回答。',
+  };
+}
+
+function validChoice(name, value) {
+  return value === '' || CHOICES[name].indexOf(value) > 0;
+}
+
+// 请求成功还要核对本次提交的家人和结果。页面切回前台时沿用同一份核对结果。
+async function saveAction(kind, pairId, data) {
+  // 三种写入分开列出，未知操作不得发送请求。
+  let request;
+  if (kind === 'confirm') {
+    request = { method: 'POST', path: `/mp/api/v1/actions/${pairId}/confirm`, data };
+  } else if (kind === 'help') {
+    request = { method: 'POST', path: `/mp/api/v1/actions/${pairId}/help`, data };
+  } else if (kind === 'debrief') {
+    request = { method: 'POST', path: `/mp/api/v1/actions/${pairId}/debrief`, data };
+  } else {
+    throw new Error('unknown_action');
+  }
+  const result = await authApi(request);
+  const expectedPair = kind === 'debrief' && !data.debrief_optin ? null : pairId;
+  if (!result || result.pair_id !== expectedPair ||
+      (kind === 'confirm' && !(typeof result.confirmed_at === 'string' && Number.isFinite(Date.parse(result.confirmed_at)))) ||
+      (kind === 'help' && result.help_flag !== true) ||
+      (kind === 'debrief' && !(Number.isSafeInteger(result.debrief_id) && result.debrief_id > 0))) {
+    throw new Error('unconfirmed_action');
+  }
+  return result;
+}
 const CONTEXT_LOAD_ERROR = '未能核对这位家人的信息，请检查网络后重试。';
 const UNSUPPORTED_PAIR_ERROR = '该家人的地点不在小程序当前都昌县服务范围，请在网页版管理。';
 
@@ -82,7 +137,7 @@ function restoreTodayActions(actions, today) {
     confirmedElsewhereCount: confirmed
       ? Math.max(0, actionsDoneCount - selectedActions.length)
       : 0,
-    helpRecorded: Boolean(status.help_flag),
+    helpRecorded: status.help_flag === true,
   };
 }
 
@@ -116,14 +171,9 @@ Page({
     confirmed: false,
     confirmedElsewhereCount: 0,
     helpRecorded: false,
-    helpNote: '',
-    completionOptions: COMPLETION_OPTIONS,
-    completionIndex: 0,
-    question1: '全部完成',
-    question2: '',
-    question3: '',
-    difficulty: '',
-    debriefOptin: true,
+    choices: CHOICES,
+    helpNote: '', helpNoteIndex: 0,
+    ...emptyDebrief(),
     busyAction: '',
     loading: true,
   },
@@ -158,18 +208,20 @@ Page({
     const resumedDebrief = resumed.resumed && resumed.kind === 'action-debrief';
     if (resumed.resumed) {
       const nextData = { busyAction: '', loading: true };
-      if (resumedDebrief && resumed.ok) {
-        Object.assign(nextData, { question2: '', question3: '', difficulty: '' });
+      if (resumedDebrief && resumed.ok && this.data.pairId && resumed.meta &&
+          resumed.meta.pairId === this.data.pairId) {
+        Object.assign(nextData, savedDebrief(resumed.value));
       }
       this.setData(nextData);
     }
     if (resumed.resumed && !requireToken()) return;
     if (!this.data.pairId && this._routePairId) this.setData({ pairId: this._routePairId, loading: true });
     await guardHealthSensitivePage(this, () => this.loadContext());
-    if (this._unloaded || this._hidden || !resumedDebrief) return;
+    if (this._unloaded || this._hidden || !resumedDebrief || !this.hasVerifiedContext() ||
+        !resumed.meta || resumed.meta.pairId !== this.data.pairId) return;
     wx.showToast({
-      title: resumed.ok ? '复盘已保存并重新核对' : '复盘未保存，请重试',
-      icon: resumed.ok ? 'success' : 'none',
+      title: resumed.ok ? this.data.debriefReceipt : '还不能确认是否保存，请核对后重试',
+      icon: 'none',
     });
   },
 
@@ -205,13 +257,8 @@ Page({
       confirmed: false,
       confirmedElsewhereCount: 0,
       helpRecorded: false,
-      helpNote: '',
-      completionIndex: 0,
-      question1: '全部完成',
-      question2: '',
-      question3: '',
-      difficulty: '',
-      debriefOptin: true,
+      helpNote: '', helpNoteIndex: 0,
+      ...emptyDebrief(),
       busyAction: '',
       loading: false,
     });
@@ -234,13 +281,8 @@ Page({
       confirmed: false,
       confirmedElsewhereCount: 0,
       helpRecorded: false,
-      helpNote: '',
-      completionIndex: 0,
-      question1: '全部完成',
-      question2: '',
-      question3: '',
-      difficulty: '',
-      debriefOptin: true,
+      helpNote: '', helpNoteIndex: 0,
+      ...emptyDebrief(),
       busyAction: '',
       loading: true,
     });
@@ -325,7 +367,7 @@ Page({
   },
 
   hasVerifiedContext() {
-    return this._unloaded !== true && this.data.contextReady === true && Number(this.data.pairId || 0) > 0;
+    return !this._unloaded && !this._hidden && this.data.contextReady === true && Number(this.data.pairId || 0) > 0;
   },
 
   ensureContextReady() {
@@ -349,15 +391,20 @@ Page({
     });
   },
 
-  onHelpNote(event) { this.setData({ helpNote: event.detail.value || '' }); },
-  onQuestion2(event) { this.setData({ question2: event.detail.value || '' }); },
-  onQuestion3(event) { this.setData({ question3: event.detail.value || '' }); },
-  onDifficulty(event) { this.setData({ difficulty: event.detail.value || '' }); },
-  onDebriefOptin(event) { this.setData({ debriefOptin: !!event.detail.value }); },
+  onChoice(event) {
+    if (!this.hasVerifiedContext() || this.data.busyAction) return;
+    const field = event.currentTarget.dataset.field;
+    if (!Object.prototype.hasOwnProperty.call(CHOICES, field)) return;
+    const raw = event.detail.value;
+    if (typeof raw !== 'number' && !(typeof raw === 'string' && /^\d+$/.test(raw))) return;
+    const index = Number(raw);
+    if (!Number.isInteger(index) || index < 0 || index >= CHOICES[field].length) return;
+    this.setData({ [field]: index ? CHOICES[field][index] : '', [field + 'Index']: index });
+  },
 
-  onCompletionChange(event) {
-    const completionIndex = Number(event.detail.value || 0);
-    this.setData({ completionIndex, question1: COMPLETION_OPTIONS[completionIndex] });
+  onDebriefOptin(event) {
+    if (!this.hasVerifiedContext() || this.data.busyAction) return;
+    this.setData({ debriefOptin: event.detail.value === true });
   },
 
   async confirmActions() {
@@ -376,11 +423,7 @@ Page({
     try {
       mutation = trackHealthMutation(
         this,
-        authApi({
-          method: 'POST',
-          path: `/mp/api/v1/actions/${pairId}/confirm`,
-          data: { actions_done: selectedActions },
-        }),
+        saveAction('confirm', pairId, { actions_done: selectedActions }),
         'action-confirm',
         { selectedActions: selectedActions.slice() }
       );
@@ -395,7 +438,7 @@ Page({
       });
       wx.showToast({ title: '今日行动已记录', icon: 'success' });
     } catch (error) {
-      if (lifecycleIsActive(this, lifecycle)) wx.showToast({ title: '确认失败，请稍后再试', icon: 'none' });
+      if (lifecycleIsActive(this, lifecycle)) wx.showToast({ title: '还不能确认是否记下，请刷新查看', icon: 'none' });
     } finally {
       finishHealthMutation(this, mutation);
       if (lifecycleIsActive(this, lifecycle)) this.setData({ busyAction: '' });
@@ -407,35 +450,36 @@ Page({
     if (this.data.busyAction) return;
     const lifecycle = Number(this._lifecycleGeneration || 0);
     const updating = this.data.helpRecorded === true;
+    const note = this.data.helpNote;
+    if (!validChoice('helpNote', note) || (updating && !note)) {
+      wx.showToast({ title: '请重新选择求助说明', icon: 'none' });
+      return;
+    }
+    const pairId = Number(this.data.pairId);
     wx.showModal({
-      title: updating ? '更新求助说明？' : '记录一条求助需求？',
-      content: `${updating ? '本操作会更新已保存的求助说明' : '本操作只保存求助记录'}，不会通过微信、短信或电话自动通知家人。请同时直接联系家人，紧急情况请拨打 120。`,
+      title: updating ? '更新求助说明？' : '记下这次求助？',
+      content: `${note ? note + '。' : ''}这里只保存求助记录，不会自动通知家人。请直接联系家人，紧急时拨打 120。`,
       confirmText: updating ? '更新说明' : '保存记录',
       confirmColor: '#b42318',
       success: async (result) => {
         if (!lifecycleIsActive(this, lifecycle)) return;
         if (!result.confirm) return;
         // 弹窗停留期间上下文可能失效，真正写入前必须再次核验。
-        if (!this.ensureContextReady() || this.data.busyAction) return;
+        if (!this.ensureContextReady() || this.data.busyAction || Number(this.data.pairId) !== pairId) return;
         this.setData({ busyAction: 'help' });
-        const pairId = Number(this.data.pairId);
         let mutation = null;
         try {
           mutation = trackHealthMutation(
             this,
-            authApi({
-              method: 'POST',
-              path: `/mp/api/v1/actions/${pairId}/help`,
-              data: { note: String(this.data.helpNote || '').trim().slice(0, 300) },
-            }),
+            saveAction('help', pairId, { note }),
             'action-help'
           );
           await mutation;
           if (!lifecycleIsActive(this, lifecycle)) return;
-          this.setData({ helpRecorded: true });
-          wx.showToast({ title: updating ? '求助说明已更新' : '求助需求已记录', icon: 'success' });
+          this.setData({ helpRecorded: true, helpNote: '', helpNoteIndex: 0 });
+          wx.showToast({ title: updating ? '求助说明已更新' : '求助已记下', icon: 'success' });
         } catch (error) {
-          if (lifecycleIsActive(this, lifecycle)) wx.showToast({ title: '记录失败，请直接联系家人', icon: 'none' });
+          if (lifecycleIsActive(this, lifecycle)) wx.showToast({ title: '还不能确认求助是否记下，请直接联系家人', icon: 'none' });
         } finally {
           finishHealthMutation(this, mutation);
           if (lifecycleIsActive(this, lifecycle)) this.setData({ busyAction: '' });
@@ -460,36 +504,39 @@ Page({
   async submitDebrief() {
     if (!this.ensureContextReady()) return;
     if (this.data.busyAction) return;
-    if (!this.data.question2 && !this.data.question3 && !this.data.difficulty) {
-      wx.showToast({ title: '请至少填写一项复盘内容', icon: 'none' });
+    if (!DEBRIEF_FIELDS.every((key) => validChoice(key, this.data[key])) ||
+        typeof this.data.debriefOptin !== 'boolean') {
+      wx.showToast({ title: '选项有误，请重新选择', icon: 'none' });
+      return;
+    }
+    if (!DEBRIEF_FIELDS.some((key) => this.data[key])) {
+      wx.showToast({ title: '请至少选一项', icon: 'none' });
       return;
     }
     const lifecycle = Number(this._lifecycleGeneration || 0);
     const pairId = Number(this.data.pairId);
-    this.setData({ busyAction: 'debrief' });
+    this.setData({ busyAction: 'debrief', debriefReceipt: '' });
     let mutation = null;
     try {
       mutation = trackHealthMutation(
         this,
-        authApi({
-          method: 'POST',
-          path: `/mp/api/v1/actions/${pairId}/debrief`,
-          data: {
-            question_1: this.data.question1,
-            question_2: String(this.data.question2 || '').trim().slice(0, 200),
-            question_3: String(this.data.question3 || '').trim().slice(0, 200),
-            difficulty: String(this.data.difficulty || '').trim().slice(0, 500),
-            debrief_optin: this.data.debriefOptin,
-          },
+        saveAction('debrief', pairId, {
+          question_1: this.data.question1,
+          question_2: this.data.question2,
+          question_3: this.data.question3,
+          difficulty: this.data.difficulty,
+          debrief_optin: this.data.debriefOptin,
         }),
-        'action-debrief'
+        'action-debrief',
+        { pairId }
       );
-      await mutation;
-      if (!lifecycleIsActive(this, lifecycle)) return;
-      this.setData({ question2: '', question3: '', difficulty: '' });
-      wx.showToast({ title: '复盘已保存', icon: 'success' });
+      const receipt = await mutation;
+      if (!lifecycleIsActive(this, lifecycle) || pairId !== this.data.pairId) return;
+      const saved = savedDebrief(receipt);
+      this.setData(saved);
+      wx.showToast({ title: saved.debriefReceipt, icon: 'none' });
     } catch (error) {
-      if (lifecycleIsActive(this, lifecycle)) wx.showToast({ title: '复盘提交失败', icon: 'none' });
+      if (lifecycleIsActive(this, lifecycle)) wx.showToast({ title: '还不能确认是否保存，请核对后重试', icon: 'none' });
     } finally {
       finishHealthMutation(this, mutation);
       if (lifecycleIsActive(this, lifecycle)) this.setData({ busyAction: '' });

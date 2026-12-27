@@ -12,6 +12,7 @@ from flask import (
     g,
     jsonify,
     redirect,
+    render_template,
     request,
     session,
     url_for as flask_url_for,
@@ -169,6 +170,26 @@ def _trusted_seo_base_url(config):
 
 def register_hooks(app):
     """Register app hooks, filters, and context processors."""
+    @app.errorhandler(404)
+    def page_not_found(error):
+        # 仅为浏览器找不到的网页提供指引，保留接口、文件和已匹配业务路由的响应。
+        path = request.path.lower()
+        accepts = request.accept_mimetypes
+        if (
+            request.method not in ('GET', 'HEAD')
+            or request.url_rule is not None
+            or path.split('/', 2)[1] in ('api', 'mp', 'static', 'data')
+            or path.startswith('/_')
+            or path.endswith(('.json', '.geojson', '.csv', '.txt', '.xml'))
+            or not any(mime.lower() == 'text/html' and quality > 0 for mime, quality in accepts)
+            or accepts.best_match(('text/html', 'application/json')) != 'text/html'
+        ):
+            return error
+        return render_template('errors/404.html'), 404, {
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
+        }
+
     @app.errorhandler(413)
     def request_too_large(_error):
         return jsonify({'success': False, 'error': 'request_too_large'}), 413

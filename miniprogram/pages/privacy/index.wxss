@@ -5,7 +5,7 @@
 .privacy-text { margin-top: 10rpx; color: #66594f; font-size: 16px; line-height: 1.7; }
 .list-card view { color: #66594f; font-size: 16px; line-height: 1.72; }
 .list-card view + view { margin-top: 14rpx; }
-.privacy-version { margin: 24rpx 4rpx 0; color: #786d65; font-size: 16px; line-height: 1.65; }
+.privacy-version { margin: 24rpx 4rpx 0; color: #57504a; font-size: 16px; line-height: 1.65; }
 .operator-card { margin-top: 24rpx; }
 .privacy-link { margin-top: 22rpx; }
 

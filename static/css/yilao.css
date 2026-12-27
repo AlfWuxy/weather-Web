@@ -32,6 +32,11 @@
     --yl-danger-50:  #F9E1DA;
     --yl-info:       #2F6FED;
     --yl-info-50:    #DDE8FC;
+    /* 浅色底上的小字用深色，保留地图和风险色带的原色。 */
+    --yl-success-ink: #3B6D37;
+    --yl-warn-ink:    #8A5314;
+    --yl-danger-ink:  #8A2418;
+    --yl-info-ink:    #1D4CAD;
 
     /* 风险等级配色(客户端专用,比语义色更"晒过太阳的橘") */
     --yl-risk-low:   #4E8B49;
@@ -73,6 +78,8 @@ html, body {
     overflow-x: hidden;
 }
 body { font-size: 15px; line-height: 1.6; }
+/* 小屏基础字号应排在大字设置之前，避免手机上覆盖用户选择。 */
+body:is([data-viewport-tier="compact"], [data-viewport-tier="tight"]) { font-size: 14px; }
 main.page-shell {
     width: 100%;
     max-width: 100%;
@@ -159,6 +166,16 @@ a:hover { color: var(--yl-orange-500); }
     padding: 6px 10px;
 }
 .navbar-toggler:focus { box-shadow: none; }
+.navbar .navbar-toggler {
+    padding-inline: 7px;
+    color: var(--yl-ink);
+}
+.navbar .yl-menu-label {
+    font-size: max(14px, .875rem);
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+}
 .app-desktop-nav {
     flex: 1 1 auto;
     justify-content: center;
@@ -271,7 +288,8 @@ a:hover { color: var(--yl-orange-500); }
     color: var(--yl-orange-600);
 }
 
-.btn-secondary { background: var(--yl-ink); border-color: var(--yl-ink); }
+.btn-outline-primary:focus { background: var(--yl-orange-50); color: var(--yl-orange-ink); }
+.btn-secondary { background: var(--yl-ink); border-color: var(--yl-ink); color: #fff; }
 .btn-outline-secondary {
     background: #fff; border-color: var(--yl-line);
     color: var(--yl-ink-soft);
@@ -279,16 +297,20 @@ a:hover { color: var(--yl-orange-500); }
 .btn-outline-secondary:hover { background: #fff; border-color: var(--yl-orange-400); color: var(--yl-ink); }
 
 .btn-success { background: var(--yl-success); border-color: var(--yl-success); }
-.btn-outline-success { color: var(--yl-success); border-color: var(--yl-success); }
-.btn-outline-success:hover { background: var(--yl-success-50); color: var(--yl-success); }
+.btn-outline-success { color: var(--yl-success-ink); border-color: var(--yl-success); }
+.btn-outline-success:is(:hover, :focus-visible) { background: var(--yl-success-50); color: var(--yl-success-ink); }
 
-.btn-warning { background: var(--yl-warn); border-color: var(--yl-warn); color: #fff; }
-.btn-outline-warning { color: var(--yl-warn); border-color: var(--yl-warn); }
+.btn-warning { background: var(--yl-warn); border-color: var(--yl-warn-ink); color: #3F2B08; }
+.btn-warning:is(:hover, :focus-visible) { background: var(--yl-orange-400); border-color: var(--yl-warn-ink); }
+.btn-outline-warning { color: var(--yl-warn-ink); border-color: var(--yl-warn-ink); }
+.btn-outline-warning:is(:hover, :focus-visible) { background: var(--yl-warn-50); color: var(--yl-warn-ink); }
 
 .btn-danger { background: var(--yl-danger); border-color: var(--yl-danger); }
-.btn-outline-danger { color: var(--yl-danger); border-color: var(--yl-danger); }
+.btn-outline-danger { color: var(--yl-danger-ink); border-color: var(--yl-danger); }
 
 .btn-info { background: var(--yl-info); border-color: var(--yl-info); color: #fff; }
+.btn-outline-info { color: var(--yl-info-ink); border-color: var(--yl-info); }
+.btn-outline-info:is(:hover, :focus-visible) { background: var(--yl-info-50); color: var(--yl-info-ink); }
 
 .btn-light { background: #fff; border-color: var(--yl-line); color: var(--yl-ink); }
 .btn-light:hover { background: var(--yl-orange-50); color: var(--yl-orange-600); }
@@ -326,9 +348,9 @@ a:hover { color: var(--yl-orange-500); }
     background: transparent !important;
     color: var(--yl-ink) !important;
 }
-.card .card-header.bg-primary .bi { color: var(--yl-orange-500); }
+.card .card-header.bg-primary .bi { color: var(--yl-orange-ink); }
 .card .card-header.bg-success .bi { color: var(--yl-success); }
-.card .card-header.bg-warning .bi { color: var(--yl-warn); }
+.card .card-header.bg-warning .bi { color: var(--yl-warn-ink); }
 .card .card-header.bg-danger .bi  { color: var(--yl-danger); }
 .card .card-header.bg-info .bi    { color: var(--yl-info); }
 
@@ -363,6 +385,10 @@ a:hover { color: var(--yl-orange-500); }
 
 /* ----- 徽章 ----- */
 .badge {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
     font-weight: 500;
     padding: 5px 10px;
     border-radius: 999px;
@@ -370,17 +396,17 @@ a:hover { color: var(--yl-orange-500); }
 }
 .badge.bg-primary   { background: var(--yl-orange-500) !important; }
 .badge.bg-success   { background: var(--yl-success) !important; }
-.badge.bg-warning   { background: var(--yl-warn) !important; color: #fff !important; }
+.badge.bg-warning   { background: var(--yl-warn) !important; color: #3F2B08 !important; }
 .badge.bg-danger    { background: var(--yl-danger) !important; }
 .badge.bg-info      { background: var(--yl-info) !important; }
 .badge.bg-secondary { background: var(--yl-ink-soft) !important; }
 .badge.bg-light     { background: var(--yl-orange-50) !important; color: var(--yl-ink) !important; }
 .badge.bg-dark      { background: var(--yl-ink) !important; }
 
-.badge.bg-success-subtle { background: var(--yl-success-50) !important; color: var(--yl-success) !important; }
-.badge.bg-warning-subtle { background: var(--yl-warn-50) !important; color: var(--yl-warn) !important; }
-.badge.bg-danger-subtle  { background: var(--yl-danger-50) !important; color: var(--yl-danger) !important; }
-.badge.bg-info-subtle    { background: var(--yl-info-50) !important; color: var(--yl-info) !important; }
+.badge.bg-success-subtle { background: var(--yl-success-50) !important; color: var(--yl-success-ink) !important; }
+.badge.bg-warning-subtle { background: var(--yl-warn-50) !important; color: var(--yl-warn-ink) !important; }
+.badge.bg-danger-subtle  { background: var(--yl-danger-50) !important; color: var(--yl-danger-ink) !important; }
+.badge.bg-info-subtle    { background: var(--yl-info-50) !important; color: var(--yl-info-ink) !important; }
 .badge.bg-secondary-subtle { background: var(--yl-line-soft) !important; color: var(--yl-ink-soft) !important; }
 
 /* 进度条 */
@@ -401,11 +427,27 @@ a:hover { color: var(--yl-orange-500); }
     border: 1px solid transparent;
     padding: 12px 16px;
 }
+/* 给关闭按钮留出独立触控区，避免盖住换行后的长提示。 */
+.alert.alert-dismissible {
+    padding-right: max(3rem, 52px);
+    min-height: 48px;
+    overflow-wrap: anywhere;
+}
+.alert.alert-dismissible > .btn-close {
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    top: 1px;
+    right: 1px;
+}
 .alert-primary { background: var(--yl-orange-50); border-color: var(--yl-orange-200); color: var(--yl-orange-600); }
-.alert-success { background: var(--yl-success-50); border-color: #cfe6ca; color: var(--yl-success); }
-.alert-warning { background: var(--yl-warn-50); border-color: #f2dca2; color: #8A5A12; }
-.alert-danger  { background: var(--yl-danger-50); border-color: #f0c4b9; color: var(--yl-danger); }
-.alert-info    { background: var(--yl-info-50); border-color: #c2d5f7; color: #1D4CAD; }
+.alert-success { background: var(--yl-success-50); border-color: #cfe6ca; color: var(--yl-success-ink); }
+.alert-warning { background: var(--yl-warn-50); border-color: #f2dca2; color: var(--yl-warn-ink); }
+.alert-danger  { background: var(--yl-danger-50); border-color: #f0c4b9; color: var(--yl-danger-ink); }
+.alert-info    { background: var(--yl-info-50); border-color: #c2d5f7; color: var(--yl-info-ink); }
+
+.alert .text-muted { color: var(--yl-ink-soft) !important; }
 
 /* ----- 表格 ----- */
 .table {
@@ -463,6 +505,53 @@ a:hover { color: var(--yl-orange-500); }
 /* ============================================================
    组件 · 宜老专用 (yl-*)
    ============================================================ */
+
+/* 开头先交代用途，步骤用有序列表，可任选的操作用普通列表。 */
+.yl-purpose {
+    max-width: 46em;
+    margin: .4rem 0 .2rem;
+    color: var(--yl-ink);
+    font-size: max(1.06rem, 1em);
+    line-height: 1.65;
+}
+.yl-howto-card {
+    padding: 1rem 1.1rem;
+    border: 1px solid var(--yl-orange-200);
+    border-radius: var(--yl-radius);
+    background: var(--yl-orange-50);
+}
+.yl-howto-card > h2 {
+    margin: 0;
+    font-size: 1.1rem;
+    font-weight: 700;
+}
+.yl-howto {
+    padding-inline-start: 1.6em;
+    margin: .75rem 0 0;
+    color: var(--yl-ink);
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+}
+.yl-howto > li + li { margin-top: .65em; }
+.yl-howto > li::marker { color: var(--yl-orange-ink); font-weight: 700; }
+.yl-howto-elder { font-size: max(1.12rem, 1em); margin: 0 0 1.1rem; }
+.yl-howto-elder > .is-red::marker { color: var(--yl-danger); }
+details.yl-more {
+    border-top: 1px dashed var(--yl-line);
+    padding-top: .4rem;
+}
+details.yl-more > summary {
+    cursor: pointer;
+    color: var(--yl-orange-ink);
+    font-weight: 600;
+    min-height: 44px;
+    padding-block: .65rem;
+}
+details.yl-more > summary:focus-visible {
+    outline: 3px solid var(--yl-focus-ring);
+    outline-offset: 2px;
+    border-radius: 6px;
+}
 
 /* 章节标题 */
 .yl-section {
@@ -610,10 +699,10 @@ a:hover { color: var(--yl-orange-500); }
 }
 .yl-hero-today .risk-dial .score {
     font-size: 3rem; font-weight: 600; line-height: 1;
-    color: var(--yl-hero-score, var(--yl-risk-mid)); font-variant-numeric: tabular-nums;
+    color: var(--yl-hero-score, var(--yl-ink)); font-variant-numeric: tabular-nums;
 }
 .yl-hero-today .risk-dial .score.is-risk-low { color: var(--yl-hero-score-low, var(--yl-success)); }
-.yl-hero-today .risk-dial .score.is-risk-mid { color: var(--yl-hero-score-mid, var(--yl-risk-mid)); }
+.yl-hero-today .risk-dial .score.is-risk-mid { color: var(--yl-hero-score-mid, var(--yl-orange-ink)); }
 .yl-hero-today .risk-dial .score.is-risk-high { color: var(--yl-hero-score-high, var(--yl-risk-high)); }
 .yl-hero-today .risk-dial .label { font-size: .9rem; color: var(--yl-hero-muted, var(--yl-ink-soft)); margin-top: 6px; }
 
@@ -645,7 +734,7 @@ a:hover { color: var(--yl-orange-500); }
     height: 44px;
     border-radius: 12px;
     background: var(--yl-orange-50);
-    color: var(--yl-orange-500);
+    color: var(--yl-orange-ink);
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
@@ -701,13 +790,10 @@ a:hover { color: var(--yl-orange-500); }
 .yl-role-card .yl-role-icon {
     width: 56px; height: 56px; border-radius: 16px;
     background: linear-gradient(135deg, var(--yl-orange-400), var(--yl-orange-500));
-    color: #fff;
+    color: #2A1A0F;
     display: inline-flex; align-items: center; justify-content: center;
     font-size: 1.7rem; margin-bottom: 18px;
 }
-.yl-role-card.variant-family .yl-role-icon { background: linear-gradient(135deg, #F5A25C, #EE7E2D); }
-.yl-role-card.variant-elder  .yl-role-icon { background: linear-gradient(135deg, #FFB46A, #E8732A); }
-.yl-role-card.variant-doctor .yl-role-icon { background: linear-gradient(135deg, #4E8B49, #356A31); }
 .yl-role-card h3 { margin: 0 0 6px; font-size: 1.2rem; }
 .yl-role-card p  { margin: 0 0 12px; color: var(--yl-muted); font-size: .95rem; }
 .yl-role-card .role-cta {
@@ -720,7 +806,7 @@ a:hover { color: var(--yl-orange-500); }
 .auth-panel .auth-panel-head .auth-icon-wrap {
     width: 56px; height: 56px; border-radius: 16px;
     background: linear-gradient(135deg, var(--yl-orange-400), var(--yl-orange-500));
-    color: #fff; display: inline-flex; align-items: center; justify-content: center;
+    color: #2A1A0F; display: inline-flex; align-items: center; justify-content: center;
     font-size: 1.7rem;
     box-shadow: 0 8px 20px rgba(238, 126, 45, .25);
     margin-bottom: 12px;
@@ -735,7 +821,7 @@ a:hover { color: var(--yl-orange-500); }
     color: var(--yl-ink-soft);
     font-size: .85rem; display: flex; align-items: center; gap: 8px;
 }
-.auth-note i { color: var(--yl-orange-500); }
+.auth-note i { color: var(--yl-orange-ink); }
 .auth-title { font-size: 2.1rem; letter-spacing: -0.025em; text-wrap: balance; }
 .auth-subtitle { color: var(--yl-ink-soft); font-size: 1rem; max-width: 520px; }
 .auth-highlight-grid {
@@ -747,7 +833,7 @@ a:hover { color: var(--yl-orange-500); }
     border-radius: 14px; padding: 14px 16px; display: flex; gap: 12px;
 }
 .auth-highlight-card i {
-    color: var(--yl-orange-500); font-size: 1.2rem;
+    color: var(--yl-orange-ink); font-size: 1.2rem;
     flex-shrink: 0; margin-top: 2px;
 }
 .auth-highlight-card strong { display: block; font-size: .95rem; }
@@ -943,7 +1029,7 @@ a:hover { color: var(--yl-orange-500); }
     color: var(--yl-ink-soft);
 }
 .yl-empty-micro i {
-    color: var(--yl-orange-500);
+    color: var(--yl-orange-ink);
     font-size: 1.4rem;
 }
 .yl-empty-micro p {
@@ -964,12 +1050,13 @@ a:hover { color: var(--yl-orange-500); }
     font-size: .82rem;
     font-weight: 700;
 }
-.yl-temp-status.is-danger { background: rgba(199,71,46,.14); color: #C7472E; }
-.yl-temp-status.is-hot { background: rgba(243,155,90,.18); color: #C9651E; }
-.yl-temp-status.is-comfort { background: rgba(78,139,73,.14); color: #4E8B49; }
+.yl-temp-status.is-danger { background: var(--yl-danger-50); color: var(--yl-danger-ink); }
+.yl-temp-status.is-hot { background: var(--yl-warn-50); color: var(--yl-warn-ink); }
+.yl-temp-status.is-comfort { background: var(--yl-success-50); color: var(--yl-success-ink); }
 
 .yl-section-head-illustrated {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
@@ -980,8 +1067,15 @@ a:hover { color: var(--yl-orange-500); }
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    flex: 1 1 auto;
+    /* 标题需要完整一行时，把右侧的操作按钮排到下一行。 */
+    flex: 1 1 15rem;
     min-width: 0;
+}
+.yl-section-head-illustrated .btn {
+    max-width: 100%;
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 .yl-section-head-copy {
     min-width: 0;
@@ -1110,10 +1204,10 @@ a:hover { color: var(--yl-orange-500); }
 .yl-forecast-row .day .dow { font-size: .78rem; color: var(--yl-muted); }
 .yl-forecast-row .day .t  { font-size: 1.1rem; font-weight: 600; color: var(--yl-ink); font-variant-numeric: tabular-nums; }
 .yl-forecast-row .day .rk { font-size: .72rem; padding: 2px 8px; border-radius: 999px; display: inline-block; margin-top: 4px; }
-.yl-forecast-row .day .rk.low  { background: var(--yl-success-50); color: var(--yl-success); }
-.yl-forecast-row .day .rk.mid  { background: var(--yl-warn-50); color: #8A5A12; }
-.yl-forecast-row .day .rk.high { background: var(--yl-danger-50); color: var(--yl-danger); }
-.yl-forecast-row .day .rk.unknown { background: #F0F1F3; color: var(--yl-muted); }
+.yl-forecast-row .day .rk.low  { background: var(--yl-success-50); color: var(--yl-success-ink); }
+.yl-forecast-row .day .rk.mid  { background: var(--yl-warn-50); color: var(--yl-warn-ink); }
+.yl-forecast-row .day .rk.high { background: var(--yl-danger-50); color: var(--yl-danger-ink); }
+.yl-forecast-row .day .rk.unknown { background: #F0F1F3; color: var(--yl-ink-soft); }
 
 /* ============================================================
    pair_management 专用
@@ -1189,10 +1283,10 @@ a:hover { color: var(--yl-orange-500); }
 .member-card.risk-medium, .member-card.risk-mid { border-left-color: var(--yl-risk-mid); }
 .member-card.risk-high { border-left-color: var(--yl-risk-high); }
 
-.risk-badge { font-weight: 600; }
-.risk-badge.risk-low    { background: var(--yl-success-50); color: var(--yl-success); }
-.risk-badge.risk-medium, .risk-badge.risk-mid { background: var(--yl-warn-50); color: #8A5A12; }
-.risk-badge.risk-high   { background: var(--yl-danger-50); color: var(--yl-danger); }
+.risk-badge { background: var(--yl-line-soft); color: var(--yl-ink-soft); font-weight: 600; }
+.risk-badge.risk-low    { background: var(--yl-success-50); color: var(--yl-success-ink); }
+.risk-badge.risk-medium, .risk-badge.risk-mid { background: var(--yl-warn-50); color: var(--yl-warn-ink); }
+.risk-badge.risk-high, .risk-badge.risk-extreme { background: var(--yl-danger-50); color: var(--yl-danger-ink); }
 
 .profile-progress { height: 6px; }
 
@@ -1266,9 +1360,6 @@ body.elder-mode .card .card-body { padding: 1.5rem 1.75rem; }
     }
 }
 
-body[data-viewport-tier="compact"] {
-    font-size: 14px;
-}
 body[data-viewport-tier="compact"] .navbar .container-fluid,
 body[data-viewport-tier="compact"] main.page-shell {
     padding-left: 14px !important;
@@ -1366,9 +1457,6 @@ body[data-viewport-tier="compact"] .yl-forecast-row .day {
     min-width: 0;
 }
 
-body[data-viewport-tier="tight"] {
-    font-size: 14px;
-}
 body[data-viewport-tier="tight"] .navbar .container-fluid,
 body[data-viewport-tier="tight"] main.page-shell {
     padding-left: 12px !important;
@@ -1537,6 +1625,18 @@ body.home-page main.page-shell {
     padding-top: 24px;
     border-top: 1px solid #E7EAEE;
 }
+.yl-home-proof a {
+    min-height: 44px;
+    text-decoration: none;
+}
+.yl-home-proof a strong {
+    color: var(--yl-orange-600);
+    text-decoration: underline;
+    text-underline-offset: .22em;
+}
+.yl-home-proof a span { color: var(--yl-ink-soft); }
+.yl-home-boundary a { display: inline-block; }
+#care-entry, #officialTitle { scroll-margin-top: 6rem; }
 .yl-home-proof strong {
     display: block;
     color: #1E252D;
@@ -1715,15 +1815,18 @@ body.home-page main.page-shell {
 .yl-risk-meter {
     padding: 20px;
 }
-.yl-temperature-readout span,
-.yl-risk-meter-head span,
-.yl-academic-table span {
-    color: #687583;
-    font-size: .82rem;
+/* 小字号只给说明标签，strong 里的动态读数继承大字和风险色。 */
+.yl-temperature-readout > span,
+.yl-risk-meter-head > span,
+.yl-academic-table > div > span {
+    color: var(--yl-ink-soft);
+    font-size: max(.9rem, .95em);
 }
 .yl-temperature-readout strong {
-    display: block;
-    color: #1F2A34;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    color: var(--yl-ink);
     font-size: clamp(3.3rem, 6vw, 5.4rem);
     font-weight: 360;
     line-height: .95;
@@ -1731,7 +1834,7 @@ body.home-page main.page-shell {
     font-variant-numeric: tabular-nums;
 }
 .yl-temperature-readout small {
-    color: #7D8892;
+    color: var(--yl-ink-soft);
     font-size: 1.6rem;
     margin-left: 4px;
 }
@@ -1743,18 +1846,20 @@ body.home-page main.page-shell {
 }
 .yl-risk-meter-head {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: baseline;
     gap: 16px;
 }
 .yl-risk-meter-head strong {
-    color: var(--yl-risk-mid);
+    color: var(--yl-ink);
     font-size: 2.4rem;
     line-height: 1;
     font-variant-numeric: tabular-nums;
 }
-.yl-risk-meter-head strong.is-risk-low { color: var(--yl-success); }
-.yl-risk-meter-head strong.is-risk-high { color: var(--yl-risk-high); }
+.yl-risk-meter-head strong.is-risk-low { color: var(--yl-success-ink); }
+.yl-risk-meter-head strong.is-risk-mid { color: var(--yl-orange-ink); }
+.yl-risk-meter-head strong.is-risk-high { color: var(--yl-danger-ink); }
 .yl-risk-track {
     height: 10px;
     margin-top: 16px;
@@ -1772,8 +1877,8 @@ body.home-page main.page-shell {
 .yl-risk-scale {
     display: flex;
     justify-content: space-between;
-    color: #7D8892;
-    font-size: .74rem;
+    color: var(--yl-ink-soft);
+    font-size: max(.85rem, .9em);
     margin-top: 8px;
 }
 .yl-risk-label {
@@ -1786,6 +1891,7 @@ body.home-page main.page-shell {
 }
 .yl-academic-table div {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     gap: 14px;
     padding: 12px 16px;
@@ -1847,14 +1953,14 @@ body.elder-focus-page main.page-shell {
     align-items: stretch;
     padding: clamp(28px, 5vw, 56px);
     border-radius: 24px;
-    background: #F6FAF4;
-    border: 1px solid #DDEAD8;
+    background: var(--yl-orange-50);
+    border: 1px solid var(--yl-orange-200);
 }
 .yl-elder-status span,
 .yl-elder-risk-card span,
 .yl-elder-actions p,
 .yl-elder-disclaimer {
-    color: #53605A;
+    color: var(--yl-ink-soft);
 }
 .yl-elder-status span,
 .yl-elder-risk-card span {
@@ -1870,7 +1976,7 @@ body.elder-focus-page main.page-shell {
 }
 .yl-elder-status p {
     max-width: 640px;
-    color: #2E3933;
+    color: var(--yl-ink);
     font-size: clamp(1.24rem, 2.2vw, 1.65rem);
     line-height: 1.55;
 }
@@ -1882,18 +1988,23 @@ body.elder-focus-page main.page-shell {
     padding: 24px;
     border-radius: 20px;
     background: #FFFFFF;
-    border: 1px solid #DDEAD8;
+    border: 1px solid var(--yl-line);
 }
+/* 缺少等级时保持中性，不能给未知状态涂上低风险或高风险颜色。 */
+.yl-elder-risk-card[data-risk-level="low"] { --yl-level-ink: var(--yl-success-ink); }
+.yl-elder-risk-card[data-risk-level="medium"] { --yl-level-ink: var(--yl-orange-ink); }
+.yl-elder-risk-card[data-risk-level="high"] { --yl-level-ink: var(--yl-danger-ink); }
+.yl-elder-risk-card[data-risk-level="extreme"] { --yl-level-ink: var(--yl-risk-peak); }
 .yl-elder-risk-card strong {
     display: block;
     margin: 14px 0 8px;
-    color: #1F2A34;
+    color: var(--yl-ink);
     font-size: clamp(3.6rem, 7vw, 5.8rem);
     line-height: .95;
     font-variant-numeric: tabular-nums;
 }
 .yl-elder-risk-card em {
-    color: #4E8B49;
+    color: var(--yl-level-ink, var(--yl-ink));
     font-style: normal;
     font-size: 1.2rem;
     font-weight: 700;
@@ -1904,7 +2015,7 @@ body.elder-focus-page main.page-shell {
 }
 .yl-elder-actions {
     padding: clamp(24px, 4vw, 38px);
-    border: 1px solid #E2E7EC;
+    border: 1px solid var(--yl-line);
     border-radius: 22px;
     background: #FFFFFF;
 }
@@ -1926,9 +2037,10 @@ body.elder-focus-page main.page-shell {
     align-items: flex-start;
     padding: 18px;
     border-radius: 18px;
-    background: #F8FAFC;
-    border: 1px solid #E5EAF0;
+    background: var(--yl-orange-50);
+    border: 1px solid var(--yl-line);
 }
+.yl-elder-action > div { min-width: 0; overflow-wrap: anywhere; }
 .yl-elder-action i {
     width: 42px;
     height: 42px;
@@ -1937,13 +2049,13 @@ body.elder-focus-page main.page-shell {
     justify-content: center;
     flex-shrink: 0;
     border-radius: 999px;
-    background: #E7F1E4;
-    color: #4E8B49;
+    background: var(--yl-orange-100);
+    color: var(--yl-orange-ink);
     font-size: 1.35rem;
 }
 .yl-elder-action strong {
     display: block;
-    color: #1F2A34;
+    color: var(--yl-ink);
     font-size: clamp(1.25rem, 2vw, 1.55rem);
     line-height: 1.25;
 }
@@ -1960,7 +2072,7 @@ body.elder-focus-page main.page-shell {
 .yl-elder-call-card {
     padding: clamp(22px, 4vw, 34px);
     border-radius: 22px;
-    border: 1px solid #E2E7EC;
+    border: 1px solid var(--yl-line);
     background: #FFFFFF;
 }
 .yl-elder-help-card p,
@@ -2038,8 +2150,14 @@ body.elder-focus-page main.page-shell {
         grid-template-columns: minmax(0, 1fr);
     }
     .yl-temperature-readout strong {
-        font-size: 3.4rem;
+        font-size: clamp(2rem, 14vw, 3.4rem);
     }
+    .yl-elder-action {
+        flex-wrap: wrap;
+        gap: 10px;
+        padding: 14px;
+    }
+    .yl-elder-action > div { flex: 1 1 9em; }
     .yl-elder-hero,
     .yl-elder-actions,
     .yl-elder-help-card,

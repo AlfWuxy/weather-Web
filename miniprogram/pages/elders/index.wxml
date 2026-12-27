@@ -2,7 +2,7 @@
   <view class="page-header">
     <view class="weather-main">
       <view class="page-title">家庭照护</view>
-      <view class="page-subtitle">{{fixedLocation}} · 一份天气，多位家人共用</view>
+      <view class="page-subtitle">{{fixedLocation}} · 家人共用这份县里的天气预报</view>
     </view>
     <button class="header-button" bindtap="goSettings">设置</button>
   </view>
@@ -29,13 +29,13 @@
 
   <button class="add-button" bindtap="goCreate">
     <image class="add-button-icon" src="/assets/icons/add-white.png" mode="aspectFit" aria-hidden="true" />
-    <text>添加家中老人</text>
+    <text>添加老人</text>
   </button>
 
   <view wx:if="{{loading && elders.length}}" class="inline-refresh" role="status" aria-role="status" aria-live="polite">正在刷新照护资料…</view>
   <view wx:if="{{loadError && elders.length}}" class="inline-warning" role="status" aria-role="status" aria-live="polite">
     <view>{{loadError}}</view>
-    <button class="retry-button inline-retry" bindtap="retryLoad">重新刷新</button>
+    <button class="retry-button inline-retry" bindtap="retryLoad">再试一次</button>
   </view>
 
   <view wx:if="{{loading && !elders.length}}" class="state-box">正在加载照护资料…</view>
@@ -45,7 +45,7 @@
   </view>
   <view wx:elif="{{elders.length === 0}}" class="empty-card">
     <view class="empty-title">还没有添加家人</view>
-    <view class="empty-copy">添加后可以一起查看预警、提醒话术、健康记录和今日行动。</view>
+    <view class="empty-copy">添加后，点“提醒的话”可以复制提醒，点“确认和求助”可以记录今天做了什么、是否需要帮忙。</view>
     <button class="primary-button empty-button" bindtap="goCreate">现在添加</button>
   </view>
 
@@ -64,8 +64,8 @@
 
       <view wx:if="{{item.miniprogramSupported}}" class="primary-actions">
         <button class="primary-action warning-action" bindtap="goAlerts">查看预警</button>
-        <button class="primary-action" data-pair-id="{{item.pair_id}}" bindtap="goCheckin">今日行动</button>
-        <button class="primary-action" data-pair-id="{{item.pair_id}}" bindtap="goTemplate">提醒话术</button>
+        <button class="primary-action" data-pair-id="{{item.pair_id}}" bindtap="goCheckin">确认和求助</button>
+        <button class="primary-action" data-pair-id="{{item.pair_id}}" bindtap="goTemplate">提醒的话</button>
       </view>
 
       <view wx:if="{{item.miniprogramSupported}}" class="care-tools">

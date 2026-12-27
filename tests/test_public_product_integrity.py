@@ -67,6 +67,10 @@ def test_home_claims_only_heat_and_keeps_guest_care_path(client, db_session):
     body=client.get('/').get_data(as_text=True)
     assert '寒潮、气压变化' not in body
     assert '寒冷健康评估仍在研究中' in body
+    assert 'href="/risk#officialTitle"' in body
+    risk = client.get('/risk').get_data(as_text=True)
+    assert 'id="officialTitle"' in risk and '出门前先看官方预警' in risk
+    assert '高温风险低，' not in risk
     assert '免登录查看今日天气' in body
     assert '/guest' in body
 
@@ -97,8 +101,8 @@ def test_cooling_map_excludes_expired_unknown_and_closed_service(client, db_sess
     pending=body.split('data-resource-status="pending"',1)[1]
     for name in ['过期场所','仅坐标核验','关闭反馈']:
         assert name in pending
-    assert '核验已超过 30 天' in pending
-    assert '有用户反馈已关闭，待复核' in pending
+    assert '上次核实已超过 30 天' in pending
+    assert '有人反馈去时没开门，还需要核实。' in pending
 
 
 def test_production_agriculture_nav_and_inline_nonce_survive_port(app, db_session):

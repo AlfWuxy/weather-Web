@@ -72,7 +72,7 @@ function formatDateTime(value) {
   const date = parseDate(value);
   if (!date) return '更新时间未知';
   const parts = duchangDateParts(date);
-  return `${pad2(parts.month)}月${pad2(parts.date)}日 ${pad2(parts.hours)}:${pad2(parts.minutes)}`;
+  return `${parts.month}月${parts.date}日 ${pad2(parts.hours)}:${pad2(parts.minutes)}`;
 }
 
 function formatDay(value, index, now) {
@@ -86,7 +86,7 @@ function formatDay(value, index, now) {
   }
   const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
   const parts = duchangDateParts(date);
-  return `${parts.month}/${parts.date} ${week[parts.day]}`;
+  return `${parts.month}月${parts.date}日 ${week[parts.day]}`;
 }
 
 function riskTone(level, score) {
@@ -109,14 +109,42 @@ function riskLabel(level, score, available) {
   return { high: '高风险', mid: '需留意', low: '低风险', unknown: '风险待更新' }[tone];
 }
 
+// 天气等级由服务端给出。官方预警颜色、社区指数和分值都不能代替这个等级。
+function weatherRisk(row, rawScore, enabled) {
+  const unavailable = {
+    available: false, score: null, scoreText: '待计算', level: '', label: '风险待更新', tone: 'unknown',
+  };
+  const definitions = [
+    { names: ['low', '低风险'], label: '低风险', tone: 'low' },
+    { names: ['medium', '中风险'], label: '中风险', tone: 'mid' },
+    { names: ['high', '高风险'], label: '高风险', tone: 'high' },
+    { names: ['extreme', '极高', '极高风险'], label: '极高', tone: 'high' },
+  ];
+  if (!enabled || typeof rawScore !== 'number' || !Number.isFinite(rawScore) || rawScore < 0 || rawScore > 100) return unavailable;
+  let match;
+  for (const value of [row.level, row.risk_level, row.risk_label, row.label]) {
+    if (value === undefined || value === null || value === '') continue;
+    if (typeof value !== 'string') return unavailable;
+    const found = definitions.find(item => item.names.includes(value.trim().toLowerCase()));
+    if (!found || (match && found !== match)) return unavailable;
+    match = found;
+  }
+  if (!match) return unavailable;
+  return {
+    available: true, score: rawScore, scoreText: String(Math.round(rawScore)),
+    level: match.label, label: match.label, tone: match.tone,
+  };
+}
+
 function normalizeForecastItem(item, index) {
   const source = item && typeof item === 'object' ? item : {};
   const date = firstDefined(source, ['date', 'fxDate', 'forecast_date'], '');
   const high = finiteNumber(firstDefined(source, ['temp_high', 'temp_max', 'temperature_max', 'tempMax', 'high'], null));
   const low = finiteNumber(firstDefined(source, ['temp_low', 'temp_min', 'temperature_min', 'tempMin', 'low'], null));
-  const score = finiteNumber(firstDefined(source, ['risk_score', 'score', 'composite_final_score'], null));
-  const available = source.risk_available !== false && source.available !== false && score !== null;
-  const level = firstDefined(source, ['risk_level', 'level', 'risk_label'], '');
+  const risk = weatherRisk(
+    source, firstDefined(source, ['risk_score', 'score', 'composite_final_score'], null),
+    source.risk_available !== false && source.available !== false,
+  );
   return {
     id: String(date || index),
     date,
@@ -127,11 +155,11 @@ function normalizeForecastItem(item, index) {
     highText: formatTemperature(high),
     lowText: formatTemperature(low),
     humidity: finiteNumber(firstDefined(source, ['humidity', 'humidity_used'], null)),
-    score,
-    scoreText: score === null ? '待计算' : String(Math.round(score)),
-    available,
-    tone: riskTone(level, score),
-    riskLabel: riskLabel(level, score, available),
+    score: risk.score,
+    scoreText: risk.scoreText,
+    available: risk.available,
+    tone: risk.tone,
+    riskLabel: risk.label,
   };
 }
 
@@ -142,7 +170,7 @@ function warningValue(source, raw, keys, fallback) {
 }
 
 function formatOptionalDateTime(value) {
-  return value ? formatDateTime(value) : '未提供';
+  return parseDate(value) ? formatDateTime(value) : '未提供';
 }
 
 function warningIssuer(source, raw) {
@@ -171,11 +199,12 @@ function normalizeWarning(item, index) {
   const explicitEffectiveAt = warningValue(
     source,
     raw,
-    ['effective_at', 'effective_time', 'onset_time', 'onsetTime', 'effectiveTime', 'startTime', 'effective', 'start'],
+    ['effective_at', 'effective_time', 'effectiveTime', 'startTime', 'effective', 'start'],
     ''
   );
-  const hasRaw = Object.keys(raw).length > 0;
-  const effectiveAt = String(explicitEffectiveAt || ((!hasRaw || !issuedAt)
+  const onsetAt = String(warningValue(source, raw, ['onset_time', 'onsetTime', 'onset'], ''));
+  // 旧接口的 start_time 也可能取自预计发生时间或发布时间，不能据此补齐有效期。
+  const effectiveAt = String(explicitEffectiveAt || ((!onsetAt && !issuedAt)
     ? firstDefined(source, ['start_time'], '')
     : ''));
   const expiresAt = String(warningValue(
@@ -184,6 +213,8 @@ function normalizeWarning(item, index) {
     ['expires_at', 'expire_time', 'end_time', 'expireTime', 'endTime', 'expires', 'end'],
     ''
   ));
+  const effectiveDate = parseDate(effectiveAt);
+  const expiresDate = parseDate(expiresAt);
   return {
     id: String(firstDefined(source, ['id', 'warning_id', 'title'], index)),
     title: String(firstDefined(source, ['title', 'headline', 'typeName'], '天气预警')),
@@ -194,6 +225,9 @@ function normalizeWarning(item, index) {
     issuer: warningIssuer(source, raw),
     issuedAt,
     issuedText: formatOptionalDateTime(issuedAt),
+    onsetAt,
+    onsetText: parseDate(onsetAt) ? formatDateTime(onsetAt) : '',
+    hasPeriod: Boolean(effectiveDate && expiresDate && expiresDate > effectiveDate),
     effectiveAt,
     effectiveText: formatOptionalDateTime(effectiveAt),
     expiresAt,
@@ -266,7 +300,7 @@ function warningSourceAvailable(sourceStatus) {
 function warningStatusText(warnings, sourceAvailable) {
   if (sourceAvailable !== true) return '来源暂不可用';
   const count = Array.isArray(warnings) ? warnings.length : 0;
-  return count ? `${count} 条有效信息` : '当前暂无预警';
+  return count ? `${count} 条预警` : '这次未查到预警';
 }
 
 function normalizeBootstrap(payload) {
@@ -276,9 +310,12 @@ function normalizeBootstrap(payload) {
   const temperature = finiteNumber(firstDefined(currentSource, ['temperature', 'temp', 'temp_now', 'temperature_current'], null));
   const high = finiteNumber(firstDefined(currentSource, ['temperature_max', 'temp_max', 'tempMax', 'high'], null));
   const low = finiteNumber(firstDefined(currentSource, ['temperature_min', 'temp_min', 'tempMin', 'low'], null));
-  const riskScore = finiteNumber(firstDefined(riskSource, ['score', 'risk_score', 'value', 'index'], null));
-  const riskAvailable = data.available !== false && riskSource.available !== false && (riskScore !== null || Boolean(riskSource.level || riskSource.label));
-  const riskLevelValue = firstDefined(riskSource, ['label', 'level', 'risk_level'], '');
+  const risk = weatherRisk(
+    riskSource, firstDefined(riskSource, ['score', 'risk_score', 'value', 'index'], null),
+    data.available !== false && riskSource.available !== false && riskSource.risk_available !== false,
+  );
+  const reminder = data.family_reminder;
+  const neutral = reminder && reminder.template_id === 'dc-risk-unavailable' && reminder.risk_level === 'unknown';
   const forecastRaw = Array.isArray(data.forecast)
     ? data.forecast
     : (Array.isArray(data.forecast && data.forecast.days) ? data.forecast.days : []);
@@ -319,16 +356,13 @@ function normalizeBootstrap(payload) {
     warningsSourceAvailable,
     warningsStatusText: warningStatusText(warnings, warningsSourceAvailable),
     risk: {
-      available: riskAvailable,
-      score: riskScore,
-      scoreText: riskScore === null ? '待计算' : String(Math.round(riskScore)),
-      level: String(riskLevelValue),
-      label: riskLabel(riskLevelValue, riskScore, riskAvailable),
-      tone: riskTone(riskLevelValue, riskScore),
-      summary: String(firstDefined(riskSource, ['summary', 'message', 'reason'], Array.isArray(riskSource.reasons) ? riskSource.reasons.join('；') : '')),
+      ...risk,
+      summary: risk.available
+        ? String(firstDefined(riskSource, ['summary', 'message', 'reason'], Array.isArray(riskSource.reasons) ? riskSource.reasons.join('；') : ''))
+        : '暂时查不到可靠的风险等级，请另查当地天气和官方预警。',
     },
-    actions: actionsRaw.map(normalizeAction),
-    familyReminder: normalizeFamilyReminder(data.family_reminder),
+    actions: risk.available ? actionsRaw.map(normalizeAction) : [],
+    familyReminder: normalizeFamilyReminder(risk.available || neutral ? reminder : null),
     sources: normalizeSources(data.source_status),
   };
 }
@@ -385,8 +419,8 @@ function normalizeCoolingItem(item, index) {
   const source = item && typeof item === 'object' ? item : {};
   return {
     id: String(firstDefined(source, ['id', 'code'], index)),
-    name: String(firstDefined(source, ['name', 'title'], '避暑资源')),
-    type: String(firstDefined(source, ['resource_type', 'type'], '避暑点')),
+    name: String(firstDefined(source, ['name', 'title'], '避暑地点')),
+    type: String(firstDefined(source, ['resource_type', 'type'], '避暑地点')),
     community: String(firstDefined(source, ['community_name', 'community', 'community_code'], '都昌县')),
     address: String(firstDefined(source, ['address', 'address_hint', 'location'], '地址待维护')),
     hours: String(firstDefined(source, ['open_hours', 'hours'], '开放时间待确认')),

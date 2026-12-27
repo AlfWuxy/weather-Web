@@ -25,15 +25,15 @@
   ],
   "window": {
     "navigationBarTitleText": "宜老天气通",
-    "navigationBarBackgroundColor": "#fff8f0",
+    "navigationBarBackgroundColor": "#fbf7ee",
     "navigationBarTextStyle": "black",
-    "backgroundColor": "#fff8f0",
+    "backgroundColor": "#fbf7ee",
     "backgroundTextStyle": "dark",
     "enablePullDownRefresh": false
   },
   "tabBar": {
-    "color": "#6f6259",
-    "selectedColor": "#b64815",
+    "color": "#57504a",
+    "selectedColor": "#a74407",
     "backgroundColor": "#fffdf9",
     "borderStyle": "black",
     "list": [
@@ -71,7 +71,7 @@
   },
   "permission": {
     "scope.userLocation": {
-      "desc": "仅在你每次主动确认后，用于本次按直线距离排列附近避暑资源"
+      "desc": "仅在你每次主动确认后，用于本次按直线距离排列附近避暑地点"
     }
   },
   "requiredPrivateInfos": [

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
-{% block title %}都昌避暑资源与纳凉点｜宜老天气通{% endblock %}
-{% block meta_description %}查看都昌县避暑点、纳凉场所和无障碍信息，按所在地、空调和资源类型筛选老人高温天可用去处。{% endblock %}
+{% block title %}都昌避暑地点｜宜老天气通{% endblock %}
+{% block meta_description %}按所在地和类型查找都昌县登记的避暑地点，了解开放时间、空调和无障碍信息。去之前，请先确认今天是否开放。{% endblock %}
 {% block extra_css %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/cooling-map.css') }}">
 {% endblock %}
@@ -8,9 +8,10 @@
 {% block content %}
 <div class="container" style="max-width:1160px;">
     <section class="section-heading yl-fade-up">
-        <span class="section-kicker"><i class="bi bi-snow2"></i> 避暑资源</span>
-        <h1>都昌县避暑资源与纳凉点</h1>
-        <p>高温天，可以带老人查看这些避暑资源。开放时间、无障碍条件和现场安排请在出发前再次确认。</p>
+        <span class="section-kicker"><i class="bi bi-snow2" aria-hidden="true"></i> 避暑地点</span>
+        <h1 class="h2">都昌县登记的避暑地点</h1>
+        <p class="yl-purpose">家里太热时，可以在这里找个凉快的地方。</p>
+        <p>去之前，先打电话问问今天开不开门、怎么进去、要不要收费。需要无障碍设施，也请一起问清楚。</p>
     </section>
 
     {% if outdoor_temp is not none %}
@@ -25,15 +26,14 @@
                     </div>
                     <div class="fx-thermometer-info">
                         <div class="v"><span class="num">{{ outdoor_temp|round(1) }}</span><span class="unit">°C</span></div>
-                        <div class="k">{{ cooling_weather_location or current_location or '当前位置' }} · 当前室外</div>
+                        <div class="k">{{ cooling_weather_location or current_location or '当前位置' }} · 室外气温</div>
                         {% if cooling_weather_source %}<div class="text-muted small mt-1">数据来源：{{ cooling_weather_source }}</div>{% endif %}
                     </div>
                 </div>
             </div>
             <div class="col-md">
-                <span class="yl-temp-status">当前温度观测</span>
-                <h4 class="mt-2 mb-1" style="font-size:1.15rem;">温度仅供查看，不单独判断外出是否安全</h4>
-                <p class="text-muted mb-0" style="font-size:.9rem;">安排外出前还需查看湿度、空气质量、天气预警和个人身体状态。下方资源信息以现场或资源方最新说明为准。</p>
+                <h2 class="h5 mb-1">只看温度，判断不了出门安不安全</h2>
+                <p class="text-muted mb-0">出门前还要看湿度、空气质量、天气预警和身体情况。</p>
             </div>
         </div>
     </section>
@@ -78,7 +78,7 @@
         </div>
         {% if not cooling_filters_enabled %}
         <p class="text-muted small mt-3 mb-0" id="coolingFilterAvailability" role="status">
-            筛选将在正式资源发布后开放，候选资料不参与正式资源筛选。
+            还没有可筛选的登记地点。下方待核实的公开资料不参加筛选。
         </p>
         {% endif %}
     </form>
@@ -88,26 +88,26 @@
              data-has-map-key="{{ '1' if amap_key else '0' }}">
         <div class="cooling-map-toolbar">
             <div>
-                <h2 class="cooling-map-title">地图查看避暑资源</h2>
-                <p class="cooling-map-copy mb-0">地图只接收服务核验未超过 30 天且坐标核验仍有效的公开资源点。只有你点击按钮后，浏览器才会申请一次位置权限；精确位置仅在本页内存计算距离，不上传至本项目服务器或保存，也不会用于地图打点。</p>
+                <h2 class="cooling-map-title">在地图上找避暑地点</h2>
+                <p class="cooling-map-copy mb-0">地图上的地点都在近 30 天内核实过服务，位置也在核实有效期内。点“按当前位置找附近”才会申请定位。精确位置仅在本页内存计算距离，不上传至本项目服务器或保存，也不会用于地图打点。</p>
             </div>
             <button type="button"
                     class="btn btn-outline-primary cooling-locate-button"
                     id="coolingLocateButton"
                     {% if not map_points or not amap_key %}disabled{% endif %}>
-                <i class="bi bi-crosshair me-1" aria-hidden="true"></i>
+                <i class="bi bi-bullseye me-1" aria-hidden="true"></i>
                 按当前位置找附近
             </button>
         </div>
-        <div class="cooling-map-canvas" id="coolingMap" role="region" aria-label="都昌县避暑资源地图">
+        <div class="cooling-map-canvas" id="coolingMap" role="region" aria-label="都昌县避暑地点地图">
             <div class="cooling-map-fallback">
                 <i class="bi bi-map" aria-hidden="true"></i>
                 {% if not map_points %}
-                <span>当前筛选下没有仍在核验有效期内的地图点位，下面的文字清单仍可使用。</span>
+                <span>这些地点还没有可用的地图位置，请看下面的文字清单。</span>
                 {% elif not amap_key %}
                 <span>地图服务暂未配置，下面的地址与开放信息仍可使用。</span>
                 {% else %}
-                <span>地图正在加载，下面的资源清单可继续使用。</span>
+                <span>地图正在加载，可以先看下面的地点清单。</span>
                 {% endif %}
             </div>
         </div>
@@ -115,16 +115,24 @@
            id="coolingMapStatus"
            role="status"
            aria-live="polite">
-            {% if map_points %}
-            已载入 {{ map_points|length }} 个仍在人工核验有效期内的 GCJ-02 点位。未点击定位时不会读取你的位置；定位后也不会上传至本项目服务器或保存。
+            {% if map_points and amap_key %}
+            有 {{ map_points|length }} 个地点可以在地图上查看。今天开不开门，还要再问。
+            {% elif map_points %}
+            地图暂时不可用，不能按距离查找。
             {% else %}
-            当前没有可进入地图的已核验点位，资源文字信息仍会保留。
+            没有可定位的地点，暂时不能按距离查找。
             {% endif %}
         </p>
         <noscript>
             <p class="cooling-map-noscript mb-0">浏览器未启用 JavaScript，请使用下面的地址清单并在出发前再次确认。</p>
         </noscript>
     </section>
+
+    {% if feedback_needs_choice %}
+    <p class="alert alert-info">
+        你照护了多位家人。要反馈地点情况，请先到<a href="{{ url_for('public.action_check') }}">确认和求助</a>输入对应短码，再回到这里。
+    </p>
+    {% endif %}
 
     <div class="row g-3 yl-fade-up yl-fade-up-d2">
         {% if total and total > 0 %}
@@ -135,16 +143,17 @@
                 <div class="card-body">
                     <div class="d-flex justify-content-between align-items-start mb-2">
                         <h5 class="mb-0" style="font-size:1.05rem;">{{ r.name }}</h5>
-                        <span class="badge {% if r.has_ac %}bg-success-subtle{% else %}bg-secondary-subtle{% endif %}">{{ '有空调' if r.has_ac else '未标注空调' }}</span>
+                        <span class="badge {% if r.has_ac %}bg-success-subtle{% else %}bg-secondary-subtle{% endif %}">{{ '有空调' if r.has_ac else '空调情况未标注' }}</span>
                     </div>
-                    <div class="small text-success mb-2">{{ r.status_label }} · {{ r.last_verified_label }}</div>
-                    <div class="text-muted" style="font-size:.85rem;">{{ r.resource_type or '避暑资源' }} · {{ community }}</div>
+                    <div class="small text-success mb-2">{{ r.last_verified_label }}</div>
+                    {% if r.alert_open_label %}<div class="small mb-2">{{ r.alert_open_label }}</div>{% endif %}
+                    <div class="text-muted" style="font-size:.85rem;">{{ r.resource_type or '避暑地点' }} · {{ community }}</div>
 
                     <div class="mt-3" style="font-size:.88rem; color:var(--yl-ink-soft);">
                         <div class="mb-1"><i class="bi bi-clock me-1 text-muted"></i>{{ r.open_hours or '开放时间未标注' }}</div>
                         <div><i class="bi bi-geo-alt me-1 text-muted"></i>{{ r.address_hint or '地址未标注' }}</div>
                         {% if r.is_accessible %}
-                        <div class="mt-1"><i class="bi bi-universal-access me-1 text-muted"></i>适合行动不便老人</div>
+                        <div class="mt-1"><i class="bi bi-universal-access me-1 text-muted"></i>登记有无障碍设施，出发前请再确认</div>
                         {% endif %}
                         {% if r.contact_hint %}
                         <div class="mt-1"><i class="bi bi-telephone me-1 text-muted"></i>{{ r.contact_hint }}</div>
@@ -155,16 +164,33 @@
                     </div>
 
                     <div class="d-flex gap-2 mt-3">
-                        {% if r.id in map_point_ids %}
+                        {% if r.id in map_point_ids and amap_key %}
                         <button type="button"
                                 class="btn btn-sm btn-outline-primary flex-grow-1"
                                 data-cooling-map-focus="{{ r.id }}">
                             <i class="bi bi-geo-alt me-1" aria-hidden="true"></i>在地图中查看
                         </button>
                         {% else %}
-                        <span class="btn btn-sm btn-outline-primary flex-grow-1 disabled"><i class="bi bi-geo-alt me-1"></i>以实际地址为准</span>
+                        <span class="small text-muted">还没有可用的地图位置，请先问清地址。</span>
                         {% endif %}
                     </div>
+                    {% if feedback_contexts and r.id in feedback_contexts %}
+                    <form method="post" action="{{ url_for('public.cooling_feedback', resource_id=r.id) }}" class="mt-3">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="context" value="{{ feedback_contexts[r.id] }}">
+                        <fieldset aria-describedby="cooling-feedback-note-{{ r.id }}">
+                            <legend class="h6">这里情况怎么样？<span class="visually-hidden">{{ r.name }}</span></legend>
+                            <p class="small text-muted" id="cooling-feedback-note-{{ r.id }}">
+                                点击后，反馈会关联到当前家庭。我们会记下你的反馈，但不提供接送。这里不会发出求助。
+                            </p>
+                            <div class="d-flex flex-wrap gap-2">
+                                {% for code, label in feedback_labels.items() %}
+                                <button class="btn btn-outline-primary" type="submit" name="code" value="{{ code }}">{{ label }}</button>
+                                {% endfor %}
+                            </div>
+                        </fieldset>
+                    </form>
+                    {% endif %}
                 </div>
             </div>
         </div>
@@ -174,11 +200,11 @@
         <div class="col-12">
             <section class="yl-section text-center mb-0">
                 <div style="font-size:2rem; color:var(--yl-orange-500);"><i class="bi bi-geo-alt"></i></div>
-                <h4 class="mt-2" style="font-size:1.05rem;">暂无已发布且完成核验的避暑资源</h4>
+                <h2 class="h5 mt-2">按这些条件没查到近期已核实的避暑地点</h2>
                 {% if cooling_filters_enabled %}
-                <p class="text-muted mb-0" style="font-size:.9rem;">当前筛选条件下没有可展示的正式资源。请调整地区或类型，或等待管理员完成现场核验。</p>
+                <p class="text-muted mb-0" style="font-size:.9rem;">可以换个地区或类型再查。没列出来不代表附近没有。</p>
                 {% else %}
-                <p class="text-muted mb-0" style="font-size:.9rem;">运营人员完成现场核验并发布后，正式资源、地图点位和筛选功能才会开放。</p>
+                <p class="text-muted mb-0" style="font-size:.9rem;">地点登记并核实后会列在这里，地图还需要核实位置。</p>
                 {% endif %}
             </section>
         </div>
@@ -188,7 +214,7 @@
     {% if pending_cards %}
     <section class="yl-section mt-4" data-resource-status="pending" aria-labelledby="pendingCoolingTitle">
         <h2 class="h4" id="pendingCoolingTitle">待核实线索</h2>
-        <p>以下资源未完成有效核验或已有关闭反馈，不在地图推荐为可用去处。请先联系确认。</p>
+        <p>这些地点还需要核实，不在地图上显示。去之前请直接联系场所确认。</p>
         <div class="row g-3">{% for card in pending_cards %}<div class="col-md-6"><article class="card h-100"><div class="card-body">
             <h3 class="h5">{{ card.name }}</h3><p>{{ card.status_label }}</p>
             <p class="mb-1">{{ card.address_hint or '地址待确认' }} · {{ card.open_hours or '开放时间待确认' }}</p>
@@ -205,13 +231,13 @@
         <div class="d-flex flex-column flex-lg-row justify-content-between gap-3 mb-3">
             <div>
                 <span class="section-kicker">预览资料</span>
-                <h2 class="h4 mb-1" id="coolingCandidateTitle">待核实线索 · 场所地点与纳凉资料</h2>
-                <p class="text-muted mb-0">这些信息来自官方公开资料与公开 POI，地点核验、开放时间与纳凉设施分别标注。</p>
+                <h2 class="h4 mb-1" id="coolingCandidateTitle">其他待核实的地点</h2>
+                <p class="text-muted mb-0">以下地点来自官方公开资料和地图。这里单独列出，不参加上面的筛选。</p>
             </div>
             <a class="btn btn-outline-primary align-self-start" href="{{ url_for('user.heat_exposure_gis') }}">{{ '在县域地图查看这些地点' if current_user.is_authenticated else '登录后在县域地图查看' }}</a>
         </div>
         <div class="alert alert-warning" role="note">
-            “地点已核验”表示名称与坐标已核对；是否已确认可前往、开放时间和纳凉设施请查看各条记录。旧的待核验场所仍需联系确认。
+            “地点已核验”只表示核对过名称和位置。今天是否开放、有没有空调，仍要联系场所确认。
         </div>
         <div class="row g-3">
             {% for candidate in cooling_candidates %}
@@ -236,7 +262,7 @@
                         {% endif %}
                         {% if not location_verified or (candidate.audience_hint and candidate.audience_hint != '项目负责人确认地点真实、可前往；具体接待人群及无障碍条件未提供') %}<p class="small mb-2"><strong>接待对象：</strong>{{ candidate.audience_hint or '待确认' }}</p>{% endif %}
                         {% if not location_verified or (candidate.facilities_hint and candidate.facilities_hint != '空调、饮水及无障碍设施信息未提供；不根据名称推定设备或纳凉能力') %}<p class="small mb-2"><strong>设施资料：</strong>{{ candidate.facilities_hint or '待核验' }}</p>{% endif %}
-                        <p class="small mb-2"><strong>当前开放：</strong>未知，前往前须联系确认</p>
+                        <p class="small mb-2"><strong>当前开放：</strong>未知，去之前请先联系确认</p>
                         {% if candidate.verification_note and (not location_verified or candidate.verification_note != candidate.location_verification_note) %}<p class="small text-muted mb-2">{{ candidate.verification_note }}</p>{% endif %}
                         <p class="small mb-0">
                             <strong>资料来源：</strong>
@@ -253,18 +279,18 @@
 
     <section class="yl-section mt-4 yl-fade-up d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-3">
         <div>
-            <h2 class="h5 mb-1">共建避暑资源</h2>
-            <p class="text-muted small mb-0">知道新的纳凉点、开放时间或无障碍信息？请附场所名称、地址、核验日期和现场照片，运营人员会人工核验后再发布。</p>
+            <h2 class="h5 mb-1">补充避暑地点信息</h2>
+            <p class="text-muted small mb-0">知道新的避暑地点或开放时间有变化？可以通过邮件告诉我们公开的场所名称、地址和核实日期。请勿附上个人资料或他人照片。</p>
         </div>
         <a class="btn btn-outline-primary flex-shrink-0"
-           href="mailto:wuxy.alf2024@gdhfi.com?subject=宜老天气通避暑资源共建">
-            <i class="bi bi-envelope me-1"></i>提交资源线索
+           href="mailto:wuxy.alf2024@gdhfi.com?subject=宜老天气通避暑地点信息">
+            <i class="bi bi-envelope me-1"></i>发邮件补充地点信息
         </a>
     </section>
 
     <section class="alert alert-primary mt-4 yl-fade-up">
         <i class="bi bi-info-circle me-1"></i>
-        高温天气下可优先考虑较凉时段，并随身带水和遮阳用品；具体安排请结合天气预警、空气质量和老人身体状态。
+        天热时尽量挑凉快的时段出门，带上水和遮阳用品。具体怎么安排，再看天气预警、空气质量和老人身体情况。
     </section>
 </div>
 {% endblock %}

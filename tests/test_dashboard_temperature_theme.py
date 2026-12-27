@@ -47,7 +47,7 @@ def test_dashboard_renders_temperature_theme(authenticated_client):
     assert 'data-temp-theme="dynamic"' in html
     assert 'data-temp-intensity="' in html
     assert "--yl-hero-primary:" in html
-    assert "家庭照护今日页" in html
+    assert "今日主页" in html
 
 
 def test_dashboard_renders_weather_alert_real_fields_with_local_date(

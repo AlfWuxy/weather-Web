@@ -1,14 +1,19 @@
-{% extends "base.html" %}{% block title %}账号安全与隐私{% endblock %}{% block content %}<div class="container py-4" style="max-width:800px"><h1>账号找回、健康同意与注销</h1><p>每次修改均需输入您当前账号密码。重置密码将使该账号原登录会话和 API 令牌失效。</p>
-{% macro form(action, label) %}<form method="post" class="card p-3 my-3"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ action }}"><h2 class="h5">{{ label }}</h2>{{ caller() }}<label>您的当前密码<input class="form-control" type="password" name="current_password" autocomplete="current-password" required></label><button class="btn btn-primary mt-2">{{ label }}</button></form>{% endmacro %}
-<p>邮件找回通道：{{ '已配置' if mail_available else '尚未启用' }}；当前邮箱：{{ '已验证' if current_user.email_verified_at else '未验证' }}。历史邮箱必须先确认后才能找回。</p>
+{% extends "base.html" %}{% block title %}账号安全与隐私{% endblock %}{% block content %}<div class="container py-4" style="max-width:800px"><h1>账号找回、健康同意与注销</h1><p>每次修改都需要输入你自己的当前密码。重置密码后，该账号原来的登录会话和接口凭证都会失效。</p>
+{% macro form(action, label) %}<form method="post" class="card p-3 my-3"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ action }}"><h2 class="h5">{{ label }}</h2>{{ caller() }}<label>你的当前密码<input class="form-control" type="password" name="current_password" autocomplete="current-password" required></label><button class="btn btn-primary mt-2">{{ label }}</button></form>{% endmacro %}
+<p>邮件找回通道：{{ '已配置' if mail_available else '尚未启用' }}。当前邮箱：{{ '已验证' if current_user.email_verified_at else '未验证' }}。历史邮箱必须先确认后才能找回。</p>
 {% if mail_available %}{% call form('verify_email', '发送邮箱确认邮件') %}<p>将发送至个人设置中填写的邮箱。修改邮箱后须重新确认。</p>{% endcall %}{% endif %}
-<p><a href="{{ url_for('public.privacy') }}">健康信息处理说明</a> · 当前健康同意：{{ '已同意' if health_consent_current else '未同意' }}</p>
-{% call form('grant_consent', '同意处理本人健康信息') %}<label><input type="checkbox" name="health_consent" required>我单独同意处理选填健康信息，用于健康提醒，已阅读处理说明；可随时撤回。</label>{% endcall %}
-{% call form('withdraw_consent', '撤回并删除本人及家庭健康资料') %}<p>删除健康画像、日记、用药和评估；不会影响公开天气查询。</p>{% endcall %}
-{% if members %}{% call form('withdraw_member', '撤回指定成员健康同意') %}<select name="member_id" class="form-select">{% for member in members %}<option value="{{ member.id }}">{{ member.name }}</option>{% endfor %}</select>{% endcall %}{% endif %}
+<p><a href="{{ url_for('public.privacy') }}">健康信息处理说明</a> · 健康信息处理：{{ '已同意' if health_consent_current else '未同意' }}</p>
+{% call form('grant_consent', '同意处理本人健康信息') %}<label><input type="checkbox" name="health_consent" required>我单独同意处理选填健康信息，用于健康提醒，已阅读处理说明。可随时撤回。</label>{% endcall %}
+{% call form('withdraw_consent', '撤回并删除本人及家庭健康资料') %}<p><strong>撤回后，已删除的资料无法通过重新同意找回。</strong></p>
+<p>你和家人的健康画像、筛查、日记、用药、事后记录和相关站内提醒会删除。慢病信息、勾选的事项和求助说明会清空。</p>
+<p>家人基本档案、确认和求助状态仍保留。公开天气仍可查看。</p>{% endcall %}
+{% if members %}{% call form('withdraw_member', '撤回指定成员健康同意') %}
+<p>只删除所选家人的健康画像、筛查、日记、用药、事后记录和相关站内提醒，并清空这位家人的慢病信息、勾选的事项和求助说明。基本档案、确认和求助状态仍保留。删除后无法通过重新同意找回。</p>
+<label for="withdraw-member-id">要撤回哪位家人的授权？</label>
+<select id="withdraw-member-id" name="member_id" class="form-select" required><option value="" selected disabled>请选择家人</option>{% for member in members %}<option value="{{ member.id }}">{{ member.name }}</option>{% endfor %}</select>{% endcall %}{% endif %}
 <p>已授权找回的家属账号：{% for delegate in delegates %}{{ delegate.username }} {% else %}无{% endfor %}</p>
-{% call form('delegate', '授权家属帮助找回') %}<p>授权后该家属可更换您的密码并访问您的账号。仅填写您信任且确认过的账号。</p><label>家属用户名<input name="delegate_username" class="form-control" required></label>{% endcall %}
+{% call form('delegate', '授权家属帮助找回') %}<p>授权后，这位家属可以重置你的密码并访问你的账号。请先核对用户名，只授权给你信任的家属。</p><label>家属用户名<input name="delegate_username" class="form-control" required></label>{% endcall %}
 {% call form('revoke_delegate', '撤销家属找回授权') %}<label>家属用户名<input name="delegate_username" class="form-control" required></label>{% endcall %}
-{% call form('reset', '重置已授权账号密码') %}<label>目标用户名<input name="target_username" class="form-control" required></label><label>新密码<input name="new_password" type="password" class="form-control" autocomplete="new-password" required></label><label>再次输入新密码<input name="confirm_password" type="password" class="form-control" autocomplete="new-password" required></label>{% endcall %}
+{% call form('reset', '帮已授权的家人重置密码') %}<label>要帮谁重置密码？填写对方的用户名<input name="target_username" class="form-control" required></label><label>新密码（12 至 100 位）<input minlength="12" maxlength="100" name="new_password" type="password" class="form-control" autocomplete="new-password" required></label><label>再次输入新密码<input minlength="12" maxlength="100" name="confirm_password" type="password" class="form-control" autocomplete="new-password" required></label>{% endcall %}
 {% call form('close', '注销账号') %}<p>账号将无法登录，个人资料会被清理，此操作不可恢复。安全审计记录按管理要求保留。</p><label>输入“注销”确认<input name="confirm_close" class="form-control" required></label>{% endcall %}
 </div>{% endblock %}

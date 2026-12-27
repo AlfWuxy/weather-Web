@@ -2,6 +2,7 @@
 """Public and auth routes."""
 import json
 import logging
+import secrets
 from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -33,8 +34,6 @@ from config import (
     PUSH_TRACKING_LINK_TTL_DAYS_MIN,
 )
 
-logger = logging.getLogger(__name__)
-
 from core.extensions import limiter
 from core.extensions import db
 from core.audit import log_audit
@@ -45,8 +44,13 @@ from core.security import (
 )
 from core.time_utils import ensure_utc_aware, utcnow
 from core.usage import log_usage_event
-from core.db_models import AlertDelivery, WeatherAlert
+from core.db_models import AlertDelivery, CoolingResource, WeatherAlert
 from core.time_utils import today_local
+from services.cooling_service import (
+    FEEDBACK_CODES, FEEDBACK_LABELS, compute_verify_status, feedback_context,
+    record_feedback, resolve_feedback_actor,
+)
+from services.user.owner_write_guard import OwnerInactiveError, owner_write_guard
 from services.public_service import (
     render_role_entry,
     handle_login,
@@ -77,6 +81,7 @@ from services.heat_exposure_gis_service import (
 )
 from utils.validators import sanitize_input
 
+logger = logging.getLogger(__name__)
 bp = Blueprint('public', __name__)
 SEO_FALLBACK_BASE_URL = 'https://yilaoweather.org'
 PUBLIC_CONTENT_SIGNAL = 'ai-train=no, search=yes, ai-input=yes'
@@ -311,12 +316,12 @@ def llms_txt():
     base_url = _trusted_seo_base_url()
     public_pages = (
         ('主页', '/'),
-        ('公开天气风险与行动建议', '/risk'),
-        ('已核验避暑资源', '/cooling'),
+        ('今天的天气风险', '/risk'),
+        ('避暑地点', '/cooling'),
         ('都昌县历史结构脆弱性地图',
          '/duchang-heat-vulnerability-map'),
-        ('指标透明度', '/transparency'),
-        ('信任网络说明', '/about/trust-network'),
+        ('怎么算的', '/transparency'),
+        ('为什么要家人参与', '/about/trust-network'),
     )
     page_rows = '\n'.join(
         f'- [{label}]({base_url}{path})'
@@ -336,10 +341,10 @@ def llms_txt():
         '- 不抓取登录后页面、管理后台、API、家庭与照护关系、'
         '社区私密工作区、手机号、微信身份、绑定码或用户精确位置。\n'
         '- 地表温度不是气温、体感温度或个人医疗风险评分；'
-        '候选地点必须完成人工核验后才会进入正式资源页。\n'
+        '页面也列出待核实的避暑地点。地点已核验只表示名称和位置经过核对，出发前请确认今天是否开放。\n'
         '- 网格展示历史结构脆弱性（人口与地表底数为 2020 年，地表温度为 2020–2024 年）；'
         '实时天气风险仅在县级展示，不据此生成实时村庄或网格风险。\n'
-        '- 透明度页区分回顾性探索回测与前瞻验证；现有回顾性样本仅覆盖一个夏季，'
+        '- “怎么算的”页面区分回顾性探索回测与前瞻验证；现有回顾性样本仅覆盖一个夏季，'
         '不代表生产 DLNM 或个人健康预测已获验证。\n\n'
         'English note: The map contains de-identified, modeled ~1 km '
         'research grids within Duchang County, not county-level totals '
@@ -422,6 +427,12 @@ def index():
         response.headers['Cache-Control'] = 'private, no-store'
         response.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
     return response
+
+
+@bp.route('/status', endpoint='status')
+def status():
+    """只说明入口与使用边界，不查询个人记录或实时统计。"""
+    return render_template('status.html')
 
 
 @bp.route('/entry', endpoint='role_entry')
@@ -619,6 +630,52 @@ def cooling_resources():
         open_only=open_only,
         cooling_candidates=_public_cooling_candidates(),
     )
+
+
+@bp.route('/cooling/<int:resource_id>/feedback', methods=['POST'])
+@limiter.limit(lambda: current_app.config.get('RATE_LIMIT_CONFIRM', '30 per hour'), key_func=rate_limit_key)
+def cooling_feedback(resource_id):
+    """网页只接收本站表单中的固定选项，不能由客户端指定照护关系或渠道。"""
+    if _formal_web_actions_are_read_only():
+        abort(403)
+    fields = {'code', 'context', 'csrf_token'}
+    if (request.mimetype != 'application/x-www-form-urlencoded' or request.args
+            or set(request.form) != fields or any(len(request.form.getlist(k)) != 1 for k in fields)):
+        abort(400)
+    code = request.form['code']
+    context = request.form['context']
+    if code not in FEEDBACK_CODES or not context.isascii() or len(context) != 64:
+        abort(400)
+    actor = resolve_feedback_actor(current_user, session)
+    if not actor.ok:
+        abort(403)
+    owner_id = actor.pair.caregiver_id
+    try:
+        with owner_write_guard(owner_id):
+            # 锁内重读关系、地点和核实时间，防止旧页面把反馈记到其他家庭或新一轮核实。
+            actor = resolve_feedback_actor(current_user, session)
+            if not actor.ok or actor.pair.caregiver_id != owner_id:
+                abort(403)
+            resource = CoolingResource.query.filter_by(
+                id=resource_id, is_active=True,
+            ).populate_existing().with_for_update().first()
+            if not resource or compute_verify_status(resource) != 'verified':
+                abort(404)
+            expected = feedback_context(actor, resource, session['_csrf_token'])
+            if not secrets.compare_digest(context, expected):
+                abort(403)
+            record_feedback(resource, code, pair=actor.pair, channel=actor.channel)
+    except OwnerInactiveError:
+        abort(403)
+    except (SQLAlchemyError, RuntimeError, OSError):
+        db.session.rollback()
+        flash('暂时没能确认反馈是否记下，请稍后再试。', 'warning')
+    else:
+        message = '已记下你的接送需求。这里只做记录，不安排接送。' if code == 'need_ride' else (
+            f'已记下你的反馈“{FEEDBACK_LABELS[code]}”。'
+        )
+        flash(message, 'success')
+    return redirect(url_for('public.cooling_resources'), code=303)
 
 
 @bp.route(
@@ -821,12 +878,12 @@ def wxoa_landing():
         )
     except Exception:
         logger.debug("wxoa_land 埋点写入失败", exc_info=True)
-    return render_template('wxoa_landing.html', source=source, article=article)
+    return render_template('wxoa_landing.html')
 
 
 @bp.route('/about/trust-network', endpoint='about_trust_network')
 def about_trust_network():
-    """Explain the 'trust network' design logic (thesis loop)."""
+    """说明家人转告的使用方法和记录边界。"""
     return render_template('about_trust_network.html')
 
 

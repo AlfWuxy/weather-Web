@@ -635,7 +635,7 @@ def test_family_members_only_prompts_for_unpaired_active_members(
 
     assert pending_response.status_code == 200
     pending_html = pending_response.get_data(as_text=True)
-    assert '还有 1 位家人尚未加入监测' in pending_html
+    assert '有 1 位家人还没有关联家庭照护' in pending_html
     assert 'href="/pairs"' in pending_html
 
     db_session.add(Pair(
@@ -652,7 +652,7 @@ def test_family_members_only_prompts_for_unpaired_active_members(
     complete_response = authenticated_client.get('/family-members')
 
     assert complete_response.status_code == 200
-    assert '尚未加入监测' not in complete_response.get_data(as_text=True)
+    assert '还没有关联家庭照护' not in complete_response.get_data(as_text=True)
 
 
 def test_pair_empty_state_explains_three_steps_for_formal_and_web_runtime(
@@ -667,11 +667,11 @@ def test_pair_empty_state_explains_three_steps_for_formal_and_web_runtime(
 
     assert formal_response.status_code == 200
     formal_html = formal_response.get_data(as_text=True)
-    assert '按下面三步完成设置' in formal_html
-    assert '1. 建立家人档案' in formal_html
-    assert '2. 添加监测对象' in formal_html
-    assert '3. 微信搜索宜老平安 → 宜老天气通 → 照护选择家人' in formal_html
-    assert '复制网页行动链接' not in formal_html
+    assert '第一次用？三步就能开始' in formal_html
+    assert '家人档案可以先不填' in formal_html
+    assert '添加老人。' in formal_html
+    assert '搜索“宜老平安”，进入“宜老天气通”，在“照护”里选择家人' in formal_html
+    assert '不要把链接和短码发到群里' not in formal_html
 
     app.config['WECHAT_FORMAL_RUNTIME'] = False
 
@@ -679,8 +679,8 @@ def test_pair_empty_state_explains_three_steps_for_formal_and_web_runtime(
 
     assert web_response.status_code == 200
     web_html = web_response.get_data(as_text=True)
-    assert '按下面三步完成设置' in web_html
-    assert '3. 创建后可把网页行动入口发给家人' in web_html
+    assert '第一次用？三步就能开始' in web_html
+    assert '复制提醒的话，在微信里单独发给这位老人。不要把链接和短码发到群里。' in web_html
 
 
 def test_family_member_detail_renders_destructive_delete_form(
@@ -709,4 +709,4 @@ def test_family_member_detail_renders_destructive_delete_form(
     assert 'method="POST"' in html
     assert 'name="csrf_token"' in html
     assert '档案与相关健康记录会被删除' in html
-    assert '关联监测对象会停用并解除' in html
+    assert '家庭照护里关联这份档案的记录会停用，并解除关联' in html

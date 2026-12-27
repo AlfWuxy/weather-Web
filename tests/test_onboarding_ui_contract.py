@@ -122,8 +122,8 @@ def test_pair_page_distinguishes_manual_and_automatic_reminders(
     body = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert '需要时复制话术手动提醒' in body
-    assert '自动微信推送需在个人设置中单独配置并开启' in body
+    assert '复制提醒的话发给家人' in body
+    assert '验证接收码并开启提醒。' in body
 
 
 def test_registration_copy_separates_caregiver_and_elder_profiles(
@@ -134,6 +134,6 @@ def test_registration_copy_separates_caregiver_and_elder_profiles(
     body = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert '照护者资料' in body
-    assert '这里的年龄和性别属于照护者账号' in body
+    assert '基本情况' in body
+    assert '这里的年龄和性别是你自己的' in body
     assert '老人的年龄、慢病和称呼' in body

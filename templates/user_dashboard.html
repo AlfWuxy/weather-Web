@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "partials/metric_info.html" import metric_info with context %}
 
-{% block title %}我的主页 · 宜老天气通{% endblock %}
+{% block title %}今日主页 · 宜老天气通{% endblock %}
 {% block body_class %}dashboard-page{% endblock %}
 
 {% block content %}
@@ -20,20 +20,22 @@
     {% set dashboard_family_url = url_for('health.family_members') %}
 {% elif current_user.role in ['caregiver', 'admin'] %}
     {% set dashboard_care_url = url_for('user.caregiver_dashboard') %}
-    {% set dashboard_care_title = '照护工作台' %}
-    {% set dashboard_care_detail = '管理照护行动' %}
+    {% set dashboard_care_title = '家庭照护' %}
+    {% set dashboard_care_detail = '添加老人，查看确认和求助记录' %}
     {% set dashboard_care_icon = 'people' %}
     {% set dashboard_family_url = url_for('health.family_members') %}
 {% else %}
     {% set dashboard_care_url = url_for('user.pair_management') %}
-    {% set dashboard_care_title = '照护工作台' %}
-    {% set dashboard_care_detail = '管理照护行动' %}
+    {% set dashboard_care_title = '家庭照护' %}
+    {% set dashboard_care_detail = '添加老人，查看确认和求助记录' %}
     {% set dashboard_care_icon = 'people' %}
     {% set dashboard_family_url = url_for('health.family_members') %}
 {% endif %}
-{% set risk_score = heat_result.risk_score if heat_result else none %}
-{% set risk_level = heat_result.risk_level if heat_result else none %}
-{% set risk_score_class = 'is-risk-high' if risk_level in ['high', 'extreme'] else 'is-risk-mid' if risk_level == 'medium' else 'is-risk-low' %}
+{% set risk_classes = {'high': 'is-risk-high', 'extreme': 'is-risk-high', 'medium': 'is-risk-mid', 'low': 'is-risk-low'} %}
+{% set has_score = weather_available and heat_result and heat_result.risk_score is number and heat_result.risk_score is not boolean and 0 <= heat_result.risk_score <= 100 and heat_result.risk_level in risk_classes %}
+{% set risk_score = heat_result.risk_score if has_score else none %}
+{% set risk_level = heat_result.risk_level if has_score else none %}
+{% set risk_score_class = risk_classes.get(risk_level, '') %}
 {% set risk_bar_width = risk_score if risk_score is not none else 0 %}
 {% set hero_temperature = weather.temperature if weather_available and weather.temperature is not none else none %}
 {% set hero_motion_risk = 'high' if risk_level in ['high', 'extreme'] else 'cold' if hero_temperature is not none and hero_temperature|float < 10 else '' %}
@@ -42,7 +44,7 @@
     '综合分': risk_score if risk_score is not none else '--',
     '体感热': ((heat_result.heat_index|string) ~ '°C') if heat_result and heat_result.heat_index is not none else '--',
     '夜间最低温': ((heat_result.night_min|string) ~ '°C') if heat_result and heat_result.night_min is not none else '--',
-    '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '0天'
+    '连续高温': ((heat_result.consecutive_hot_days|string) ~ '天') if heat_result and heat_result.consecutive_hot_days is not none else '--'
 } %}
 <div class="yl-dashboard-shell">
     {% include 'partials/dashboard_hazards.html' %}
@@ -58,7 +60,7 @@
         <div class="yl-academic-grid">
             <div class="yl-academic-copy">
                 <div class="yl-today-meta-line">
-                    <span>家庭照护今日页 · 高温健康</span>
+                    <span>今日主页 · 高温健康</span>
                     <span>{{ today_date or '今天' }}</span>
                     <span><i class="bi bi-geo-alt"></i> {{ current_location or '未设置' }}</span>
                 </div>
@@ -66,24 +68,25 @@
                     {% if risk_level in ['high', 'extreme'] %}
                         今天先把外出和补水安排好。
                     {% elif risk_level == 'medium' %}
-                        今天适合提前做一点防护。
-                    {% elif not weather_available or not heat_result %}
+                        今天可以提前做好防暑准备。
+                    {% elif not has_score %}
                         天气正在更新，先按日常防护安排。
                     {% else %}
-                        今天高温健康风险较低，仍需查看其他天气信息。
+                        今天的高温风险较低，出门前再看看当地预警。
                     {% endif %}
                 </h1>
                 <p>
-                    {% if weather_available %}
-                        当前天气为 {{ weather.weather_condition if weather.weather_condition else '未知' }}，
-                        今日高温健康风险为 {{ heat_risk_label or '待计算' }}。先完成下方行动，需要时再查看详细指标。
+                    {% if has_score %}
+                        今天的高温风险等级：{{ heat_risk_label or '待核对' }}。这个分数只供参考，不能代替官方预警。
+                    {% elif weather_available %}
+                        目前的天气资料还不够，暂时算不出高温风险等级。请另查当地预警。
                     {% else %}
-                        天气正在更新，风险等级暂不显示。你仍可查看通用防护和附近避暑资源。
+                        天气正在更新，风险等级暂不显示。你仍可查看日常建议和已登记的避暑地点。
                     {% endif %}
                 </p>
 
                 <div class="yl-academic-actions">
-                    <a class="btn btn-primary" href="{{ nav_action_url }}">记录今天是否做到</a>
+                    <a class="btn btn-primary" href="{{ nav_action_url }}">确认和求助</a>
                     <a class="btn btn-outline-secondary" href="{{ url_for('tools.forecast_7day') }}">看 7 天趋势</a>
                 </div>
 
@@ -114,7 +117,7 @@
                     <span>当前温度</span>
                     <strong>
                     {% if weather_available and weather.temperature is not none %}
-                        <span class="yl-count" data-target="{{ weather.temperature }}" data-decimals="0">{{ weather.temperature }}</span>
+                        <span class="yl-count" data-target="{{ weather.temperature }}" data-decimals="1">{{ weather.temperature }}</span>
                     {% else %}
                         --
                     {% endif %}<small>°C</small>
@@ -133,7 +136,7 @@
 
                 <div class="yl-risk-meter">
                     <div class="yl-risk-meter-head">
-                        <span>健康风险 {{ metric_info('heat_risk_score', heat_context) }}</span>
+                        <span>高温风险 {{ metric_info('heat_risk_score', heat_context) }}</span>
                         <strong class="{{ risk_score_class }}">
                             {% if risk_score is not none %}
                                 <span class="yl-count" data-target="{{ risk_score }}" data-decimals="0">{{ risk_score }}</span>
@@ -150,13 +153,13 @@
                     </div>
                     <div class="yl-risk-label">
                         {% if risk_level in ['high', 'extreme'] %}
-                            高温健康高风险，优先执行今日防暑行动
+                            高温风险偏高，先看下面的防暑建议
                         {% elif risk_level == 'medium' %}
-                            高温健康中等风险，提前准备防暑
-                        {% elif not weather_available or not heat_result %}
+                            高温风险中等，提前准备防暑
+                        {% elif not has_score %}
                             天气更新中
                         {% else %}
-                            高温健康风险较低，仍需留意其他天气
+                            高温风险较低，仍需留意其他天气
                         {% endif %}
                     </div>
                 </div>
@@ -164,7 +167,7 @@
                 <div class="yl-academic-table">
                     <div><span>湿度</span><strong>{{ weather.humidity if weather_available and weather.humidity is not none else '--' }}{% if weather_available and weather.humidity is not none %}%{% endif %}</strong></div>
                     <div><span>气压</span><strong>{{ weather.pressure if weather_available and weather.pressure is not none else '--' }}{% if weather_available and weather.pressure is not none %} hPa{% endif %}</strong></div>
-                    <div><span>风速</span><strong>{{ weather.wind_speed if weather_available and weather.wind_speed is not none else '--' }}{% if weather_available and weather.wind_speed is not none %} m/s{% endif %}</strong></div>
+                    <div><span>风速</span><strong>{{ weather.wind_speed|float|round(1) if weather_available and weather.wind_speed is number and weather.wind_speed is not boolean else '--' }}{% if weather_available and weather.wind_speed is number and weather.wind_speed is not boolean %} m/s{% endif %}</strong></div>
                     <div><span>AQI</span><strong>{{ weather.aqi if weather_available and weather.aqi is not none else '--' }}</strong></div>
                 </div>
             </aside>
@@ -178,7 +181,7 @@
             <strong>{{ heat_actions[0].title }}</strong>
             <p>{{ heat_actions[0].detail }}</p>
         </div>
-        <a class="btn btn-sm btn-outline-primary" href="{{ nav_action_url }}">去打卡 <i class="bi bi-arrow-right"></i></a>
+        <a class="btn btn-sm btn-outline-primary" href="{{ nav_action_url }}">去确认 <i class="bi bi-arrow-right"></i></a>
     </section>
     {% endif %}
 
@@ -220,7 +223,7 @@
                         <img src="{{ url_for('static', filename='illustrations/dashboard/today-actions.png') }}" alt="" width="1254" height="1254" loading="lazy" decoding="async">
                     </div>
                 </div>
-                <a class="btn btn-sm btn-outline-primary" href="{{ nav_action_url }}">打卡 <i class="bi bi-arrow-right"></i></a>
+                <a class="btn btn-sm btn-outline-primary" href="{{ nav_action_url }}">去确认 <i class="bi bi-arrow-right"></i></a>
             </div>
             <div class="yl-action-list mt-3">
                 {% if not weather_available %}
@@ -228,7 +231,7 @@
                         <i class="bi bi-cloud-slash"></i>
                         <div>
                             <strong>先做好日常防护</strong>
-                            <div class="detail">补水、留意体感，需要降温时查看附近避暑资源。</div>
+                            <div class="detail">需要找地方休息时，先查一查已登记的避暑地点。</div>
                         </div>
                     </div>
                 {% elif heat_actions %}
@@ -242,11 +245,13 @@
                     </div>
                     {% endfor %}
                 {% else %}
-                    {# 兜底，保证页面始终有内容可看 #}
-                    <div class="yl-action"><i class="bi bi-cup-hot"></i><div><strong>多喝温水</strong><div class="detail">建议 1.5L，少量多次</div></div></div>
-                    <div class="yl-action"><i class="bi bi-sun"></i><div><strong>避开午后外出</strong><div class="detail">11:00–15:00 紫外线强</div></div></div>
-                    <div class="yl-action"><i class="bi bi-heart-pulse"></i><div><strong>关注血压</strong><div class="detail">早晚各测一次</div></div></div>
-                    <div class="yl-action"><i class="bi bi-capsule"></i><div><strong>按时服药</strong><div class="detail">别漏降压药</div></div></div>
+                    <div class="yl-action" role="status">
+                        <i class="bi bi-cloud-slash"></i>
+                        <div>
+                            <strong>高温风险等级更新中</strong>
+                            <div class="detail">暂时没有按等级给出的建议。出门前请查看当地天气和官方预警。</div>
+                        </div>
+                    </div>
                 {% endif %}
             </div>
         </section>
@@ -293,7 +298,7 @@
                 </a>
                 <a href="{{ url_for('public.cooling_resources') }}" class="yl-feature">
                     <div class="yl-feature-icon"><i class="bi bi-snow2"></i></div>
-                    <div><h5>避暑资源</h5><p>周边纳凉点</p></div>
+                    <div><h5>避暑地点</h5><p>查看已登记的地点，去之前先问问开不开门</p></div>
                 </a>
             </div>
         </section>
@@ -305,7 +310,7 @@
                     <span class="section-kicker">照护指标</span>
                     <h3 style="font-size:1.2rem; margin:4px 0 0;">已登记健康指标</h3>
                 </div>
-                <span class="yl-vital-note">橙线 = 当前登记值定位</span>
+                <span class="yl-vital-note">橙线是最近一次登记的数值，看不出前后变化。</span>
             </div>
 
             {% if dashboard_metric_cards %}
@@ -331,7 +336,7 @@
                 <i class="bi bi-clipboard2-pulse"></i>
                 <div>
                     <strong>{% if current_user.role == 'guest' %}试着建立一份家人档案{% else %}暂无家庭成员健康指标{% endif %}</strong>
-                    <p>{% if current_user.role == 'guest' %}添加示例家人，体验行动打卡与家属确认。{% else %}添加血压、心率或血糖后，这里会显示精简动效卡。{% endif %}</p>
+                    <p>{% if current_user.role == 'guest' %}添加示例家人，体验行动打卡与家属确认。{% else %}登记血压、心率或血糖后，会在这里显示。{% endif %}</p>
                 </div>
                 <a class="btn btn-sm btn-outline-primary" href="{{ dashboard_family_url }}">{% if current_user.role == 'guest' %}体验家人档案{% else %}去补充{% endif %}</a>
             </div>
@@ -342,7 +347,7 @@
         <section class="yl-section yl-fade-up yl-fade-up-d3 yl-panel yl-panel-forecast">
             <div class="section-heading compact d-flex justify-content-between align-items-center flex-wrap gap-3 yl-section-head">
                 <div>
-                    <span class="section-kicker">7 日健康预测</span>
+                    <span class="section-kicker">未来 7 天天气参考</span>
                     <h3 style="font-size:1.2rem; margin:4px 0 0;">接下来一周的暴露关注趋势 {{ metric_info('forecast_exposure_score') }}</h3>
                 </div>
                 <a class="btn btn-sm btn-outline-primary" href="{{ url_for('tools.forecast_7day') }}">查看详情 <i class="bi bi-arrow-right"></i></a>
@@ -416,7 +421,7 @@
                         <i class="bi bi-cloud-slash"></i>
                         <div>
                             <strong>暂无实时 7 日预报</strong>
-                            <p>天气更新后会自动显示 7 日趋势。现在可先查看今天的行动建议。</p>
+                            <p>请稍后刷新。你可以先看今天可以做的事。</p>
                         </div>
                         <a class="btn btn-sm btn-outline-primary" href="{{ url_for('tools.forecast_7day') }}">稍后再试</a>
                     </div>
@@ -439,7 +444,7 @@
                         <div class="fw-semibold text-truncate">{{ m.name }}</div>
                         <div class="text-muted" style="font-size:.8rem;">{{ m.age }}岁 · {{ m.location or '未设定所在地' }}</div>
                     </div>
-                    <span class="risk-badge risk-{{ m.risk_level or 'low' }} badge">{{ m.risk_label or '低' }}</span>
+                    <span class="risk-badge risk-{{ m.risk_level or 'unknown' }} badge">{{ m.risk_label or '待核实' }}</span>
                 </a>
                 {% endfor %}
             </div>

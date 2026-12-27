@@ -51,7 +51,7 @@ https://www.yilaoweather.org/llms.txt*
 
 - HTTP 200。
 - `X-Yilao-Edge-Discovery: v1.1.1`。
-- `X-Yilao-Edge-Discovery-Revision: public-pages-6-heat-map`。
+- `X-Yilao-Edge-Discovery-Revision: clear-weather-and-cooling`。
 - `Content-Signal: ai-train=no, search=yes, ai-input=yes`。
 - Content-Type 与正文正确。
 - `robots.txt` 含 Sitemap 和私密路径边界。

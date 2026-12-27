@@ -1,6 +1,6 @@
 .forecast-hero { background: linear-gradient(145deg, #9f3a12 0%, #ba4b18 100%); }
 .week-summary { margin-top: 20rpx; }
-.summary-number { color: #b64815; font-size: 72rpx; line-height: 1.1; font-weight: 850; }
+.summary-number { color: #a74407; font-size: 72rpx; line-height: 1.1; font-weight: 850; }
 .compact-button { min-height: 88rpx; padding: 14rpx 24rpx; }
 .forecast-card { display: grid; grid-template-columns: 176rpx minmax(0, 1fr) 132rpx; align-items: center; gap: 14rpx; border-left-width: 10rpx; }
 .risk-border-low { border-left-color: #4eaa72; }

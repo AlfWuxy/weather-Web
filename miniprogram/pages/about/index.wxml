@@ -34,7 +34,7 @@
     <view class="principle card"><view class="principle-icon"><image src="/assets/icons/info.png" mode="aspectFit" aria-hidden="true" /></view><view class="strong">依据可核对</view><view class="small muted">来源、缓存、局限透明</view></view>
   </view>
 
-  <view class="section-title">使用边界</view>
+  <view class="section-title">使用说明</view>
   <view class="card about-text">
     <view>“宜老平安”是微信小程序名称，“宜老天气通”是小程序内的适老天气风险与行动提醒服务名称。</view>
     <view>宜老天气通是一项公共健康行动辅助工具。它帮助家庭和社区更早注意天气风险，也帮助记录提醒有没有被看见和执行。</view>

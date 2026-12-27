@@ -2,7 +2,7 @@
   <view wx:if="{{entryContextReady && !familyShareEntry}}" class="hero">
     <view class="hero-kicker">宜老平安小程序 · 宜老天气通服务</view>
     <view class="hero-title">把天气预警变成今天能做的事。</view>
-    <view class="hero-subtitle">先看风险，再照着行动。老人、家属和社区都能快速打开。</view>
+    <view class="hero-subtitle">出门前先看看都昌县的天气和预警，再决定今天怎么安排。</view>
     <button class="hero-share" open-type="share" data-share-source="family_share" hover-class="button-pressed" aria-label="分享宜老天气通给家人">
       <image class="hero-share-icon" src="/assets/icons/share.png" mode="aspectFit" aria-hidden="true" />
       <text>分享给家人</text>
@@ -31,16 +31,17 @@
     <freshness-bar updated-text="{{freshness.updatedText}}" stale="{{freshness.stale}}" source="{{freshness.source}}" refresh-deferred="{{freshness.refreshDeferred}}" refresh-started="{{freshness.refreshStarted}}" />
     <status-card wx:if="{{error}}" state="error" title="天气更新失败，风险信息已暂停" detail="{{error}}" action-label="重试" bind:action="retry" />
 
-    <status-card wx:if="{{!snapshot.available || !snapshot.current.available}}" state="empty" title="实时天气正在更新" detail="页面不会用演示天气代替真实观测。你仍可查看通用防护和避暑资源。" />
+    <status-card wx:if="{{!snapshot.available || !snapshot.current.available}}" state="empty" title="实时天气正在更新" detail="暂时看不到实时观测。可以先看通用防护和避暑地点。" />
 
     <view class="today-card card motion-enter">
+      <view class="card-title">今天的天气风险</view>
       <view class="row-between">
         <view>
           <view class="small muted">{{snapshot.location.name}} · {{freshness.stale ? '较早观测' : '当前'}}</view>
           <view class="temperature">{{snapshot.current.temperatureText}}</view>
           <view class="condition">{{snapshot.current.condition}}</view>
         </view>
-        <view class="risk-bubble risk-{{snapshot.risk.tone}}" role="group" aria-role="group" aria-label="今日风险 {{snapshot.risk.label}}，分数 {{snapshot.risk.scoreText}}">
+        <view class="risk-bubble risk-{{snapshot.risk.tone}}" role="group" aria-role="group" aria-label="风险等级 {{snapshot.risk.label}}，综合分 {{snapshot.risk.scoreText}}">
           <view class="risk-label">{{snapshot.risk.label}}</view>
           <view class="risk-score">{{snapshot.risk.scoreText}}</view>
         </view>
@@ -50,7 +51,7 @@
           <view class="today-action-kicker">今天先做</view>
           <view wx:if="{{topActions.length}}" class="today-action-title">{{topActions[0].title}}</view>
           <view wx:else class="today-action-title">先查看通用防护清单</view>
-          <view class="today-action-hint">{{topActions.length ? '打开清单，按顺序完成今天的防护。' : '天气风险行动待更新，先做好补水、休息等通用防护。'}}</view>
+          <view class="today-action-hint">{{topActions.length ? '打开清单，按顺序完成今天的防护。' : '还没有最新的天气建议，可以先看看通用防护清单。'}}</view>
         </view>
         <navigator
           class="today-action-button"
@@ -83,9 +84,9 @@
         <view class="strong">今日行动</view>
         <view class="small muted">照着做并打勾</view>
       </navigator>
-      <navigator class="quick-card" url="/pages/cooling/index" hover-class="button-pressed" aria-label="查看避暑资源">
+      <navigator class="quick-card" url="/pages/cooling/index" hover-class="button-pressed" aria-label="查看避暑地点">
         <view class="quick-icon"><image class="quick-icon-image" src="/assets/icons/place.png" mode="aspectFit" aria-hidden="true" /></view>
-        <view class="strong">避暑资源</view>
+        <view class="strong">避暑地点</view>
         <view class="small muted">条件不足时求助</view>
       </navigator>
     </view>
@@ -105,8 +106,8 @@
 
     <view class="section-title">更多公开服务</view>
     <view class="grid-two">
-      <navigator class="link-card" url="/pages/gis/index" hover-class="button-pressed"><view class="link-icon"><image class="link-icon-image" src="/assets/icons/map.png" mode="aspectFit" aria-hidden="true" /></view><view><view class="strong">热暴露 GIS</view><view class="small muted">1 km 网格</view></view></navigator>
-      <navigator class="link-card" url="/pages/transparency/index" hover-class="button-pressed"><view class="link-icon"><image class="link-icon-image" src="/assets/icons/info.png" mode="aspectFit" aria-hidden="true" /></view><view><view class="strong">计算透明度</view><view class="small muted">公式与边界</view></view></navigator>
+      <navigator class="link-card" url="/pages/gis/index" hover-class="button-pressed"><view class="link-icon"><image class="link-icon-image" src="/assets/icons/map.png" mode="aspectFit" aria-hidden="true" /></view><view><view class="strong">热暴露地图</view><view class="small muted">1 km 网格</view></view></navigator>
+      <navigator class="link-card" url="/pages/transparency/index" hover-class="button-pressed"><view class="link-icon"><image class="link-icon-image" src="/assets/icons/info.png" mode="aspectFit" aria-hidden="true" /></view><view><view class="strong">怎么算的</view><view class="small muted">分数怎么看</view></view></navigator>
       <navigator class="link-card" url="/pages/about/index" hover-class="button-pressed"><view class="link-icon"><image class="link-icon-image" src="/assets/icons/care.png" mode="aspectFit" aria-hidden="true" /></view><view><view class="strong">为什么这样做</view><view class="small muted">信任网络</view></view></navigator>
       <navigator class="link-card" url="/pages/privacy/index" hover-class="button-pressed"><view class="link-icon"><image class="link-icon-image" src="/assets/icons/lock.png" mode="aspectFit" aria-hidden="true" /></view><view><view class="strong">隐私说明</view><view class="small muted">数据最小化</view></view></navigator>
     </view>

@@ -65,7 +65,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="{{ url_for('static', filename='brand/yilao-apple-touch-icon-180.png') }}">
 
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap/bootstrap.min.css') }}">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap-icons/bootstrap-icons.css') }}">
     {% if needs_fontawesome %}
         <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     {% endif %}
@@ -121,11 +121,11 @@
         {% set nav_care_primary_active = nav_endpoint in ['user.community_dashboard', 'user.community_detail', 'user.community_wechat', 'user.community_announce'] %}
     {% elif current_user.role in ['user', 'caregiver', 'admin'] %}
         {% set nav_care_url = url_for('user.pair_management') %}
-        {% set nav_care_label = '照护' %}
+        {% set nav_care_label = '家庭照护' %}
         {% set nav_care_primary_active = nav_endpoint.startswith('user.caregiver') or nav_endpoint.startswith('user.pair_') %}
     {% else %}
         {% set nav_care_url = url_for('user.pair_management') %}
-        {% set nav_care_label = '照护' %}
+        {% set nav_care_label = '家庭照护' %}
         {% set nav_care_primary_active = nav_endpoint.startswith('user.pair_') %}
     {% endif %}
     {% set nav_care_active = nav_care_primary_active or nav_family_active %}
@@ -163,12 +163,12 @@
 
                     <a class="nav-link {% if request.endpoint == nav_community_risk_endpoint %}active{% endif %}"
                        href="{{ nav_community_risk_url }}" data-nav-key="community-risk"
-                       {% if request.endpoint == nav_community_risk_endpoint %}aria-current="page"{% endif %}>社区风险</a>
+                       {% if request.endpoint == nav_community_risk_endpoint %}aria-current="page"{% endif %}>{{ '社区风险' if nav_patient_authorized else '天气风险' }}</a>
 
                     {% if feature_flags.elder_mode and current_user.role != 'community' %}
                         <a class="nav-link {% if request.endpoint == 'user.elder_dashboard' %}active{% endif %}"
                            href="{{ url_for('user.elder_dashboard') }}" data-nav-key="elder"
-                           {% if request.endpoint == 'user.elder_dashboard' %}aria-current="page"{% endif %}>老人模式</a>
+                           {% if request.endpoint == 'user.elder_dashboard' %}aria-current="page"{% endif %}>大字版</a>
                     {% endif %}
 
                     <div class="app-more-menu" id="appMoreMenu">
@@ -185,16 +185,16 @@
                             <div class="app-mega-grid">
                                 <section class="app-mega-group">
                                     <div class="app-mega-kicker">天气与行动</div>
-                                    <a class="app-mega-link" href="{{ url_for('public.public_risk') }}">风险说明</a>
-                                    <a class="app-mega-link" href="{{ url_for('public.cooling_resources') }}">避暑资源</a>
-                                    <a class="app-mega-link" href="{{ url_for('public.transparency') }}">透明度</a>
+                                    <a class="app-mega-link" href="{{ url_for('public.public_risk') }}">今天的天气风险</a>
+                                    <a class="app-mega-link" href="{{ url_for('public.cooling_resources') }}">避暑地点</a>
+                                    <a class="app-mega-link" href="{{ url_for('public.transparency') }}">怎么算的</a>
                                     {% if feature_flags.heat_exposure_gis %}
                                         <a class="app-mega-link {% if nav_endpoint == 'user.heat_exposure_gis' %}active{% endif %}"
                                            href="{{ url_for('user.heat_exposure_gis') }}"
                                            data-nav-key="heat-exposure-gis"
                                            {% if nav_endpoint == 'user.heat_exposure_gis' %}aria-current="page"{% endif %}>热暴露 GIS</a>
                                     {% endif %}
-                                    <a class="app-mega-link" href="{{ nav_action_url }}">行动打卡</a>
+                                    <a class="app-mega-link" href="{{ nav_action_url }}">{{ '体验确认记录' if nav_is_guest else '确认和求助' }}</a>
                                 </section>
 
                                 {% if current_user.role != 'community' %}
@@ -223,7 +223,7 @@
                                 {% if current_user.role == 'admin' %}
                                 <section class="app-mega-group">
                                     <div class="app-mega-kicker">社区与群体</div>
-                                    <a class="app-mega-link {% if nav_community_workspace_active %}active{% endif %}" href="{{ url_for('user.community_dashboard') }}" {% if nav_community_workspace_active %}aria-current="page"{% endif %}>社区看板</a>
+                                    <a class="app-mega-link {% if nav_community_workspace_active %}active{% endif %}" href="{{ url_for('user.community_dashboard') }}" {% if nav_community_workspace_active %}aria-current="page"{% endif %}>社区工作台</a>
                                     <a class="app-mega-link" href="{{ url_for('admin.admin_dashboard') }}">管理后台</a>
                                     <a class="app-mega-link" href="{{ url_for('analysis.pilot_dashboard') }}">试点数据看板</a>
                                     <a class="app-mega-link" href="{{ url_for('analysis.reports_center') }}">报告导出</a>
@@ -238,7 +238,7 @@
                                     {% if current_user.role != 'guest' %}
                                         <a class="app-mega-link" href="{{ url_for('user.profile') }}">个人设置</a>
                                         {% if feature_flags.elder_mode and current_user.role != 'community' %}
-                                            <a class="app-mega-link" href="{{ url_for('user.elder_dashboard') }}">老人模式</a>
+                                            <a class="app-mega-link" href="{{ url_for('user.elder_dashboard') }}">大字版</a>
                                         {% endif %}
                                     {% else %}
                                         <a class="app-mega-link" href="{{ url_for('guest_experience.page', view='profile') }}">体验个人资料</a>
@@ -269,7 +269,7 @@
                 {% endif %}
 
                 <button class="navbar-toggler d-lg-none" type="button" data-bs-toggle="offcanvas" data-bs-target="#appNavDrawer" aria-controls="appNavDrawer" aria-label="打开菜单">
-                    <i class="bi bi-list" style="font-size:1.4rem;"></i>
+                    <span class="yl-menu-label">菜单</span>
                 </button>
             </div>
         </div>
@@ -303,7 +303,7 @@
                 {% if current_user.is_authenticated %}
                     <a class="nav-link {% if nav_drawer_today_active %}active{% endif %}" href="{{ nav_today_url }}" data-nav-key="today" {% if nav_drawer_today_active %}aria-current="page"{% endif %}><i class="bi bi-heart-pulse me-2"></i>今日主页</a>
                     {% if feature_flags.elder_mode and current_user.role != 'community' %}
-                        <a class="nav-link {% if nav_endpoint == 'user.elder_dashboard' %}active{% endif %}" href="{{ url_for('user.elder_dashboard') }}" data-nav-key="elder" {% if nav_endpoint == 'user.elder_dashboard' %}aria-current="page"{% endif %}><i class="bi bi-eyeglasses me-2"></i>老人模式</a>
+                        <a class="nav-link {% if nav_endpoint == 'user.elder_dashboard' %}active{% endif %}" href="{{ url_for('user.elder_dashboard') }}" data-nav-key="elder" {% if nav_endpoint == 'user.elder_dashboard' %}aria-current="page"{% endif %}><i class="bi bi-eyeglasses me-2"></i>大字版</a>
                     {% endif %}
                 {% endif %}
             </nav>
@@ -318,7 +318,7 @@
                     {% elif nav_is_guest %}
                         <a class="nav-link" href="{{ url_for('guest_experience.page', view='family') }}" data-nav-key="family"><i class="bi bi-person-vcard me-2"></i>体验家人档案</a>
                     {% endif %}
-                    <a class="nav-link {% if nav_endpoint == 'public.action_check' %}active{% endif %}" href="{{ nav_action_url }}" data-nav-key="action" {% if nav_endpoint == 'public.action_check' %}aria-current="page"{% endif %}><i class="bi bi-clipboard-check me-2"></i>行动打卡</a>
+                    <a class="nav-link {% if nav_endpoint == 'public.action_check' %}active{% endif %}" href="{{ nav_action_url }}" data-nav-key="action" {% if nav_endpoint == 'public.action_check' %}aria-current="page"{% endif %}><i class="bi bi-clipboard-check me-2"></i>{{ '体验确认记录' if nav_is_guest else '确认和求助' }}</a>
             </nav>
             {% endif %}
 
@@ -328,13 +328,15 @@
                 {% if config.get('YILAO_AGRICULTURE_WORKBENCH_ENABLED') and current_user.is_authenticated and current_user.role != 'guest' %}
                     <a class="nav-link {% if nav_endpoint.startswith('yilao_community_workbench.') %}active{% endif %}" href="{{ url_for('yilao_community_workbench.page') }}" data-nav-key="agriculture" {% if nav_endpoint.startswith('yilao_community_workbench.') %}aria-current="page"{% endif %}><i class="bi bi-flower1 me-2"></i>宜老农业</a>
                 {% endif %}
-                <a class="nav-link {% if nav_endpoint == 'public.public_risk' %}active{% endif %}" href="{{ url_for('public.public_risk') }}" {% if nav_endpoint == 'public.public_risk' %}aria-current="page"{% endif %}><i class="bi bi-thermometer-sun me-2"></i>风险说明</a>
-                <a class="nav-link {% if nav_endpoint == 'public.cooling_resources' %}active{% endif %}" href="{{ url_for('public.cooling_resources') }}" {% if nav_endpoint == 'public.cooling_resources' %}aria-current="page"{% endif %}><i class="bi bi-geo-alt me-2"></i>避暑资源</a>
+                <a class="nav-link {% if nav_endpoint == 'public.public_risk' %}active{% endif %}" href="{{ url_for('public.public_risk') }}"{% if not nav_patient_authorized %} data-nav-key="community-risk"{% endif %} {% if nav_endpoint == 'public.public_risk' %}aria-current="page"{% endif %}><i class="bi bi-thermometer-sun me-2"></i>今天的天气风险</a>
+                <a class="nav-link {% if nav_endpoint == 'public.cooling_resources' %}active{% endif %}" href="{{ url_for('public.cooling_resources') }}" {% if nav_endpoint == 'public.cooling_resources' %}aria-current="page"{% endif %}><i class="bi bi-geo-alt me-2"></i>避暑地点</a>
+                {% if nav_patient_authorized %}
                 <a class="nav-link {% if nav_endpoint == nav_community_risk_endpoint %}active{% endif %}" href="{{ nav_community_risk_url }}" data-nav-key="community-risk" {% if nav_endpoint == nav_community_risk_endpoint %}aria-current="page"{% endif %}><i class="bi bi-map me-2"></i>社区风险</a>
+                {% endif %}
                 {% if feature_flags.heat_exposure_gis %}
                     <a class="nav-link {% if nav_endpoint == 'user.heat_exposure_gis' %}active{% endif %}" href="{{ url_for('user.heat_exposure_gis') }}" data-nav-key="heat-exposure-gis" {% if nav_endpoint == 'user.heat_exposure_gis' %}aria-current="page"{% endif %}><i class="bi bi-grid-3x3-gap me-2"></i>热暴露 GIS</a>
                 {% endif %}
-                <a class="nav-link {% if nav_endpoint == 'public.transparency' %}active{% endif %}" href="{{ url_for('public.transparency') }}" {% if nav_endpoint == 'public.transparency' %}aria-current="page"{% endif %}><i class="bi bi-shield-check me-2"></i>透明度</a>
+                <a class="nav-link {% if nav_endpoint == 'public.transparency' %}active{% endif %}" href="{{ url_for('public.transparency') }}" {% if nav_endpoint == 'public.transparency' %}aria-current="page"{% endif %}><i class="bi bi-shield-check me-2"></i>怎么算的</a>
             </nav>
 
             {% if current_user.is_authenticated %}
@@ -365,7 +367,7 @@
             {% if current_user.role == 'admin' %}
             <div class="mb-2" style="font-size:.72rem; color:var(--yl-muted); text-transform:uppercase; letter-spacing:.05em; padding:0 4px;">社区</div>
             <nav class="nav flex-column mb-3" aria-label="社区">
-                <a class="nav-link {% if nav_community_workspace_active %}active{% endif %}" href="{{ url_for('user.community_dashboard') }}" data-nav-key="community-workspace" {% if nav_community_workspace_active %}aria-current="page"{% endif %}><i class="bi bi-building me-2"></i>社区看板</a>
+                <a class="nav-link {% if nav_community_workspace_active %}active{% endif %}" href="{{ url_for('user.community_dashboard') }}" data-nav-key="community-workspace" {% if nav_community_workspace_active %}aria-current="page"{% endif %}><i class="bi bi-building me-2"></i>社区工作台</a>
             </nav>
             {% endif %}
 
@@ -376,7 +378,7 @@
                 <a class="nav-link" href="{{ url_for('admin.admin_users') }}">用户管理</a>
                 <a class="nav-link" href="{{ url_for('admin.admin_records') }}">病历管理</a>
                 <a class="nav-link" href="{{ url_for('admin.admin_communities') }}">社区管理</a>
-                <a class="nav-link" href="{{ url_for('admin.admin_cooling_resources') }}">避暑资源</a>
+                <a class="nav-link" href="{{ url_for('admin.admin_cooling_resources') }}">避暑地点</a>
                 <a class="nav-link" href="{{ url_for('admin.admin_statistics') }}">统计分析</a>
             </nav>
 
@@ -423,7 +425,7 @@
                 {% if current_user.role != 'guest' %}
                     <a class="nav-link" href="{{ url_for('user.profile') }}"><i class="bi bi-gear me-2"></i>个人设置</a>
                     {% if feature_flags.elder_mode and current_user.role != 'community' %}
-                        <a class="nav-link" href="{{ url_for('user.elder_dashboard') }}"><i class="bi bi-eyeglasses me-2"></i>老人模式</a>
+                        <a class="nav-link" href="{{ url_for('user.elder_dashboard') }}"><i class="bi bi-eyeglasses me-2"></i>大字版</a>
                         <div class="form-check form-switch px-3 mt-2">
                             <input class="form-check-input" type="checkbox" id="elderModeToggle">
                             <label class="form-check-label" for="elderModeToggle">大字 / 高对比</label>
@@ -479,12 +481,13 @@
     <footer class="site-footer text-center py-4 mt-5" style="color:var(--yl-muted); border-top:1px solid var(--yl-line-soft);">
         <div class="container">
             <nav class="d-flex flex-wrap justify-content-center gap-3 mb-2 small" aria-label="页脚导航">
-                <a href="{{ url_for('public.public_risk') }}">风险说明</a>
-                <a href="{{ url_for('public.cooling_resources') }}">避暑资源</a>
+                <a href="{{ url_for('public.public_risk') }}">今天的天气风险</a>
+                <a href="{{ url_for('public.cooling_resources') }}">避暑地点</a>
                 <a href="{{ url_for('public.heat_vulnerability_preview') }}">热脆弱性地图</a>
-                <a href="{{ url_for('public.transparency') }}">计算与透明度</a>
-                <a href="{{ url_for('public.about_trust_network') }}">家庭信任网络</a>
-                <a href="{{ url_for('public.transparency') }}#privacy">隐私边界</a>
+                <a href="{{ url_for('public.status') }}">使用说明</a>
+                <a href="{{ url_for('public.transparency') }}">怎么算的</a>
+                <a href="{{ url_for('public.about_trust_network') }}">为什么要家人参与</a>
+                <a href="{{ url_for('public.transparency') }}#privacy">隐私说明</a>
             </nav>
             <p class="mb-0">© {{ now().year }} · 宜老天气通 · 把天气变成照护提醒</p>
             <p class="mb-0 mt-1 small">

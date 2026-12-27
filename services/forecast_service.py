@@ -363,7 +363,7 @@ class ForecastService:
             {
                 'priority': 'medium',
                 'title': '社区资源调度',
-                'action': '根据官方天气预警、现场容量和居民反馈调整避暑点开放与宣传频次。'
+                'action': '根据官方天气预警、现场容量和居民反馈调整避暑地点开放与宣传频次。'
             },
             {
                 'priority': 'medium',

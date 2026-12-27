@@ -4,7 +4,7 @@
 .filter-row { display: inline-flex; gap: 14rpx; padding: 2rpx; }
 .filter-pill { display: inline-flex; align-items: center; justify-content: center; gap: 10rpx; min-height: 88rpx; margin: 0; padding: 14rpx 24rpx; border-radius: 999rpx; color: #685a51; background: #f3e8df; font-size: 14px; }
 .filter-pill image { width: 34rpx; height: 34rpx; }
-.filter-pill.active { color: #fff; background: #b64815; }
+.filter-pill.active { color: #fff; background: #a74407; }
 .community-card { display: flex; align-items: flex-start; gap: 20rpx; }
 .rank { display: flex; flex: 0 0 54rpx; align-items: center; justify-content: center; width: 54rpx; height: 54rpx; border-radius: 16rpx; color: #a34216; background: #fff0df; font-weight: 800; }
 .community-copy { flex: 1; min-width: 0; }

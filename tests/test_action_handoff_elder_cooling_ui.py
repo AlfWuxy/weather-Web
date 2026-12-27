@@ -55,9 +55,13 @@ def test_formal_action_handoff_has_real_steps_and_no_fake_qr(client, app):
     body = response.get_data(as_text=True)
     assert '宜老平安' in body
     assert '宜老天气通' in body
-    assert 'pages/actions/index' in body
-    assert '在“照护”中选择家人' in body
+    assert '点底部的“照护”，进入“家庭照护”' in body
+    assert '找到对应的家人，点“确认和求助”' in body
+    assert 'pages/actions/index' not in body
     assert '微信搜索' in body
+    assert body.index('急着找人帮忙，请直接给家人打电话') < body.index('打开微信，搜索小程序')
+    assert body.index('紧急情况请拨打 120') < body.index('打开微信，搜索小程序')
+    assert '记下求助，不代表家人已经看到' in body
     assert 'name="short_code"' not in body
     assert 'data-testid="miniprogram-action-code"' not in body
 
@@ -103,7 +107,8 @@ def test_formal_forward_messages_remove_dead_web_link_and_short_code(app):
     for message in (caregiver, community, waiting):
         assert '宜老平安' in message
         assert '宜老天气通' in message
-        assert 'pages/actions/index' in message
+        assert '照护' in message and '确认和求助' in message
+        assert 'pages/actions/index' not in message
         assert 'https://yilaoweather.org/action' not in message
         assert '654321' not in message
         assert '短码' not in message
@@ -118,7 +123,12 @@ def test_web_only_forward_message_keeps_legacy_link_and_short_code(app):
         short_code='654321',
     )
     with app.app_context():
+        from core.security import hash_short_code
+
         app.config['WECHAT_FORMAL_RUNTIME'] = False
+        app.config['PUBLIC_BASE_URL'] = 'https://yilaoweather.org'
+        pair.status = 'active'
+        pair.short_code_hash = hash_short_code(pair.short_code)
         message = _build_caregiver_message(
             pair,
             action_link='https://yilaoweather.org/action?short_code=654321',
@@ -192,7 +202,7 @@ def test_elder_page_prioritizes_risk_and_confirms_calls(
 
     body = response.get_data(as_text=True)
     assert response.status_code == 200
-    assert '今日高温健康风险' in body
+    assert '今天的天气风险（高温）' in body
     assert re.search(r'\d+(?:\.0)?\s*分\s*</span>', body)
     assert 'type="button"' in body
     assert 'data-bs-target="#contactCallConfirm"' in body
@@ -260,12 +270,18 @@ def test_mobile_touch_target_styles_cover_controls_without_expanding_body_links(
     assert 'body.elder-focus-page .site-footer nav a {' in elder_css
 
 
-def test_formal_wechat_template_uses_miniprogram_copy_label():
-    template = (
-        PROJECT_ROOT / 'templates/caregiver_wechat_template.html'
-    ).read_text(encoding='utf-8')
+def test_formal_wechat_template_uses_miniprogram_copy_label(app):
+    from flask import render_template
+    from services.user.caregiver_service import _reminder_content
 
-    assert 'elif formal_action_handoff %}复制小程序操作说明' in template
+    with app.test_request_context('/caregiver/wechat_template'):
+        app.config['WECHAT_FORMAL_RUNTIME'] = True
+        reminder = _reminder_content(SimpleNamespace(), None, None)
+        template = render_template('caregiver_wechat_template.html', **reminder)
+
+    assert '复制小程序操作说明' in template
+    assert '确认和求助' in reminder['reminder_message']
+    assert '短码' not in reminder['reminder_message']
 
 
 def test_cooling_first_frame_and_filters_are_truthful(client, db_session, monkeypatch):
@@ -294,7 +310,7 @@ def test_cooling_first_frame_and_filters_are_truthful(client, db_session, monkey
     assert 'for="coolingResourceType"' in body
     assert 'id="coolingResourceType"' in body
     assert 'mailto:wuxy.alf2024@gdhfi.com' in body
-    assert '共建避暑资源' in body
+    assert '补充避暑地点信息' in body
 
 
 def test_footer_discloses_operator_type_and_contact(client):

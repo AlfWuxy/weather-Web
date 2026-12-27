@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Mapping
 
+from core.action_codes import HELP_NOTE_OPTIONS, checked_answers
 from core.db_models import DailyStatus, Debrief, Pair, UsageEvent
 from core.extensions import db
 from core.time_utils import utcnow
@@ -23,18 +24,18 @@ MAX_ELDER_ACTIONS = 20
 MAX_ELDER_ACTION_LENGTH = 50
 ABSENT = object()
 WEB_ELDER_ACTION_LABELS = {
-    "stay_cool": "留在有降温条件的室内",
-    "contact_now": "立即联系照护人或邻里",
-    "cooling_center": "条件不足时优先去避暑点",
-    "stay_indoor": "尽量待在阴凉通风处",
-    "hydrate": "少量多次补水",
-    "check_in": "安排每日确认",
+    "stay_cool": "优先留在凉爽的室内",
+    "contact_now": "联系家人或邻里",
+    "cooling_center": "提前确认能去哪里避暑",
+    "stay_indoor": "避开最热的时段",
+    "hydrate": "提前备好饮用水",
+    "check_in": "约好今天的联系时间",
     "avoid_sun": "减少连续暴晒",
-    "cooling": "准备降温物品",
-    "watch_signs": "关注体感变化",
-    "water": "规律补水",
-    "ventilate": "室内通风",
-    "shade": "适度遮阳",
+    "cooling": "准备遮阳降温物品",
+    "watch_signs": "留意身体感受",
+    "water": "按需备水和喝水",
+    "ventilate": "先看天气再通风",
+    "shade": "出门留意遮阳",
 }
 MINIPROGRAM_ELDER_ACTION_LABELS = {
     "drink_water": "少量多次喝水",
@@ -135,7 +136,7 @@ def get_or_create_daily_status(
     resolved_risk = risk_level
     if resolved_risk is None and callable(risk_level_factory):
         resolved_risk = risk_level_factory()
-    if resolved_risk not in _RISK_LEVEL_RANK:
+    if not isinstance(resolved_risk, str) or resolved_risk not in _RISK_LEVEL_RANK:
         resolved_risk = None
 
     if record is None:
@@ -245,13 +246,15 @@ def stage_help_action(
     """暂存求助和匿名事件；空请求不会清除已有照护备注。"""
     _require_active_pair(pair)
     normalized_source = _normalize_source(source)
+    if note_provided and note != "" and note not in HELP_NOTE_OPTIONS:
+        raise ValueError("invalid_note")
     timestamp = now or utcnow()
     first_help_request = not bool(status.help_flag)
     status.help_flag = True
     if status.relay_stage in (None, "", "none"):
         status.relay_stage = "caregiver"
-    if note_provided and str(note or "").strip():
-        status.caregiver_note = str(note).strip()
+    if note_provided and note:
+        status.caregiver_note = note
     status.community_code = pair.community_code
     status.updated_at = timestamp
     pair.last_active_at = timestamp
@@ -289,6 +292,9 @@ def stage_debrief_action(
     normalized_source = _normalize_source(source)
     if not isinstance(opt_in, bool):
         raise ValueError("invalid_debrief_optin")
+    if (set(answers) - {"question_1", "question_2", "question_3"}
+            or checked_answers({**answers, "difficulty": difficulty}) is None):
+        raise ValueError("invalid_debrief_option")
     timestamp = now or utcnow()
     record = Debrief.query.filter_by(
         owner_user_id=pair.caregiver_id,
@@ -322,10 +328,8 @@ def stage_debrief_action(
         pair=pair,
         event_type="feedback_submitted",
         source=normalized_source,
-        meta={
-            "difficulty_len": min(len(record.difficulty), 300),
-            "optin": opt_in,
-        },
+        # 固定选项的长度可能直接指向某个回答，统计仅保留分享设置。
+        meta={"optin": opt_in},
         now=timestamp,
     )
     db.session.flush()

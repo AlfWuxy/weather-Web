@@ -99,6 +99,10 @@ def test_consent_not_prechecked_and_password_required(client, db_session):
     response = client.get('/account/security')
     assert response.status_code == 200
     assert b'name="health_consent" required>' in response.data
+    body = response.get_data(as_text=True)
+    assert '已删除的资料无法通过重新同意找回' in body
+    assert '家人基本档案、确认和求助状态仍保留' in body
+    assert '勾选的事项和求助说明会清空' in body
     post(client, action='grant_consent', health_consent='on', current_password='bad')
     assert not has_health_consent(elder)
     post(client, action='grant_consent', health_consent='on')
@@ -147,6 +151,10 @@ def test_member_withdrawal_deletes_only_its_assessments_in_formal_web(app, clien
     kept_ids = {own_assessment.id, other_assessment.id}
     app.config.update(WECHAT_FORMAL_RUNTIME=True, WEB_PRIVATE_FEATURES_ENABLED=True)
     login(client, owner)
+    page = client.get('/account/security').get_data(as_text=True)
+    assert '只删除所选家人的健康画像' in page
+    assert '<option value="" selected disabled>请选择家人</option>' in page
+    assert 'for="withdraw-member-id"' in page
     response = post(client, action='withdraw_member', member_id=selected_id)
     assert response.status_code == 302
     assert not has_health_consent(selected)

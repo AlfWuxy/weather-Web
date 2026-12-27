@@ -26,14 +26,14 @@
 }
 
 .welcome-title {
-  color: #2f2925;
+  color: #2a2620;
   font-size: 44rpx;
   font-weight: 700;
 }
 
 .welcome-subtitle {
   margin-top: 10rpx;
-  color: #786d65;
+  color: #57504a;
   font-size: 14px;
 }
 
@@ -46,7 +46,7 @@
 }
 
 .section-title {
-  color: #2f2925;
+  color: #2a2620;
   font-size: 36rpx;
   font-weight: 700;
 }
@@ -105,7 +105,7 @@
 }
 
 .consent-copy {
-  color: #36463d;
+  color: #2a2620;
 }
 
 .privacy-link {
@@ -114,7 +114,7 @@
   min-height: 88rpx;
   margin: 0;
   padding: 0 8rpx;
-  color: #8d3511;
+  color: #a74407;
   background: transparent;
   font-weight: 600;
   line-height: 1.7;
@@ -127,8 +127,8 @@
   min-width: 100%;
   min-height: 96rpx;
   border-radius: 20rpx;
-  background: #b64815;
-  color: #ffffff;
+  background: #f68b33;
+  color: #2a1a0f;
   font-size: 16px;
   font-weight: 700;
   line-height: 96rpx;
@@ -137,7 +137,7 @@
 .fallback-link {
   margin-top: 18rpx;
   background: transparent;
-  color: #8d3511;
+  color: #a74407;
   font-size: 14px;
 }
 
@@ -148,12 +148,12 @@
 .fallback-panel {
   margin-top: 20rpx;
   padding-top: 24rpx;
-  border-top: 1rpx solid #e2e9e5;
+  border-top: 1rpx solid #f1e3d6;
 }
 
 .field-label {
   margin-bottom: 12rpx;
-  color: #32433a;
+  color: #2a2620;
   font-size: 14px;
   font-weight: 600;
 }
@@ -163,7 +163,7 @@
   width: 100%;
   min-height: 88rpx;
   padding: 20rpx 24rpx;
-  border: 2rpx solid #ced9d2;
+  border: 2rpx solid #a68c79;
   border-radius: 16rpx;
   background: #ffffff;
   font-size: 14px;
@@ -197,7 +197,7 @@
 .security-note,
 .status-hint,
 .public-note {
-  color: #69776f;
+  color: #57504a;
   font-size: 14px;
   line-height: 1.6;
 }
@@ -210,8 +210,8 @@
 .status-hint {
   padding: 16rpx 20rpx;
   border-radius: 14rpx;
-  background: #f3f8f5;
-  color: #345b45;
+  background: #fbf7ee;
+  color: #2a2620;
 }
 
 .public-note {
@@ -222,7 +222,7 @@
 .public-home-button {
   margin-top: 12rpx;
   background: transparent;
-  color: #8d3511;
+  color: #a74407;
   font-size: 14px;
   font-weight: 600;
 }

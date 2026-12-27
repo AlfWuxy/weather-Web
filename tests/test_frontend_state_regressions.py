@@ -48,11 +48,13 @@ def test_pair_actions_only_confirm_persisted_feedback():
 
 def test_pair_copy_and_countdown_are_failure_safe():
     javascript = _inline_javascript(PAIR_TEMPLATE)
-    countdown = javascript[javascript.index("const updateCountdowns"):javascript.index("const csrfTokenEl")]
+    countdown = javascript[javascript.index("const countdowns"):javascript.index("const csrfTokenEl")]
     copy_handler = javascript[javascript.index("document.querySelectorAll('.copy-reminder')"):javascript.index("document.querySelectorAll('.feedback-btn')")]
 
     assert "deadline.setDate" not in countdown
-    assert "const diff = Math.max(0, deadline - now);" in countdown
+    assert "Number(counter.dataset.deadlineMs) - now" in countdown
+    assert "remaining <= 0" in countdown
+    assert "请刷新页面，看看最新记录。" in countdown
     assert "void logEvent('template_copy'" in copy_handler
     assert copy_handler.index("btn.textContent = '已复制';") < copy_handler.index("void logEvent('template_copy'")
 
@@ -67,9 +69,9 @@ def test_pair_page_hides_third_party_push_when_feature_is_disabled(
     disabled = authenticated_client.get("/pairs")
     disabled_html = disabled.get_data(as_text=True)
     assert disabled.status_code == 200
-    assert "填写 WxPusher UID 并开启推送" not in disabled_html
-    assert "当前请复制话术手动提醒" in disabled_html
-    assert "自动微信推送需在个人设置中单独配置并开启" not in disabled_html
+    assert "检查微信提醒接收码（UID）和开关。" not in disabled_html
+    assert "这里可以复制提醒的话，需要你自己发给家人。" in disabled_html
+    assert "验证接收码并开启提醒。" not in disabled_html
     assert "自动推送暂不可用" not in disabled_html
 
     app.config["FEATURE_WXPUSHER"] = True
@@ -78,8 +80,8 @@ def test_pair_page_hides_third_party_push_when_feature_is_disabled(
     enabled = authenticated_client.get("/pairs")
     enabled_html = enabled.get_data(as_text=True)
     assert enabled.status_code == 200
-    assert "自动微信推送需在个人设置中单独配置并开启" in enabled_html
-    assert "当前请复制话术手动提醒" not in enabled_html
+    assert "验证接收码并开启提醒。" in enabled_html
+    assert "这里可以复制提醒的话，需要你自己发给家人。" not in enabled_html
     assert "自动推送暂不可用" not in enabled_html
 
 

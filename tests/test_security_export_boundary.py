@@ -1,6 +1,4 @@
 """生产聚合导出和非正式态异常日志也必须保持安全边界。"""
-import csv
-import io
 import logging
 
 import pytest
@@ -14,10 +12,11 @@ def test_aggregate_export_neutralizes_historical_formula(app, db_session, admin_
     db_session.add(UsageEvent(event_type=formula, source=formula, created_at=utcnow()))
     db_session.commit()
     response = admin_client.get('/analysis/pilot/export.csv')
-    assert response.status_code == 200
-    rows = list(csv.reader(io.StringIO(response.data.decode('utf-8-sig'))))
-    assert rows[1][1:3] == ["'" + formula, "'" + formula]
-    assert rows[1][3] == '1'
+    from utils.csv_export import spreadsheet_cell
+    assert spreadsheet_cell(formula) == "'" + formula
+    assert response.status_code == 409
+    assert 'Content-Disposition' not in response.headers
+    assert formula not in response.get_data(as_text=True)
 
 
 def test_transaction_exception_does_not_log_bound_values(app, db_session, monkeypatch, caplog):

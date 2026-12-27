@@ -11,7 +11,7 @@
         <div>
             <span class="section-kicker"><i class="bi bi-people"></i> 家人档案</span>
             <h2>你正在关注的家人</h2>
-            <p>管理老人档案、慢病信息与天气阈值，风险变化时第一时间收到提醒。</p>
+            <p>在这里查看和编辑家人资料，也可以设置什么样的天气需要提醒。</p>
         </div>
         <a href="{{ url_for('health.family_member_new') }}" class="btn btn-primary">
             <i class="bi bi-plus-lg me-1"></i>添加家人
@@ -21,11 +21,11 @@
     {% if unpaired_member_count %}
     <div class="alert alert-info d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-3 yl-fade-up" role="status">
         <div>
-            <div class="fw-semibold">档案已建立，还有 {{ unpaired_member_count }} 位家人尚未加入监测。</div>
-            <div class="small">下一步填写所在地，开始查看对应的天气风险与照护行动。</div>
+            <div class="fw-semibold">档案已建立，有 {{ unpaired_member_count }} 位家人还没有关联家庭照护。</div>
+            <div class="small">下一步填好家人所在的地方，再关联相应的家人档案。</div>
         </div>
         <a href="{{ url_for('user.pair_management') }}" class="btn btn-primary flex-shrink-0">
-            下一步：添加监测对象
+            去家庭照护添加老人
         </a>
     </div>
     {% endif %}
@@ -48,9 +48,9 @@
         </div>
         <div class="col-6 col-md-3">
             <div class="yl-stat-card">
-                <div class="k">今日触发</div>
-                <div class="v" style="color:var(--yl-success);">{{ notified_count or 0 }}</div>
-                <div class="sub">天气阈值提醒</div>
+                <div class="k">今天达到提醒条件的人数</div>
+                <div class="v">{{ notified_count if weather_available else '—' }}</div>
+                <div class="sub">{{ '按已开启的天气提醒统计' if weather_available else '暂无法判断' }}</div>
             </div>
         </div>
         <div class="col-6 col-md-3">
@@ -66,12 +66,12 @@
     <div class="yl-section mb-4 yl-fade-up yl-fade-up-d1">
         <form method="GET" class="row g-2 align-items-end">
             <div class="col-md-4">
-                <label class="form-label">搜索姓名</label>
-                <input type="text" class="form-control" name="q" value="{{ search_query or '' }}" placeholder="家人名字…">
+                <label class="form-label" for="memberSearch">搜索姓名</label>
+                <input type="text" class="form-control" id="memberSearch" name="q" value="{{ search_query or '' }}" placeholder="家人名字…">
             </div>
             <div class="col-md-3">
-                <label class="form-label">风险等级</label>
-                <select name="risk_level" class="form-select">
+                <label class="form-label" for="memberRisk">风险等级</label>
+                <select id="memberRisk" name="risk_level" class="form-select">
                     <option value="">全部</option>
                     <option value="unknown" {% if risk_filter == 'unknown' %}selected{% endif %}>风险未知 · 待回访</option>
                     <option value="high" {% if risk_filter == 'high' %}selected{% endif %}>高关注</option>
@@ -87,7 +87,7 @@
 
     {% if not weather_available %}
     <div class="alert alert-warning yl-fade-up yl-fade-up-d1" role="status">
-        <i class="bi bi-cloud-slash me-1"></i>天气正在更新，家庭成员的阈值提醒稍后恢复。你仍可查看档案并做好日常防护。
+        <i class="bi bi-cloud-slash me-1"></i>天气正在更新，暂时不能判断是否需要提醒。你仍可查看家人档案。
     </div>
     {% endif %}
 
@@ -113,7 +113,7 @@
                         </div>
 
                         <div class="d-flex flex-wrap gap-2 mb-3" style="font-size:.85rem;">
-                            <span class="badge bg-light"><i class="bi bi-geo-alt me-1"></i>{{ m.location or '当前监测地' }}</span>
+                            <span class="badge bg-light"><i class="bi bi-geo-alt me-1"></i>{{ m.location or '当前地点' }}</span>
                             {% if m.chronic %}
                                 {% for c in m.chronic %}
                                     <span class="badge bg-info-subtle">{{ c }}</span>
@@ -150,7 +150,7 @@
         <div class="yl-section text-center yl-fade-up yl-fade-up-d2" style="padding:60px 30px;">
             <div style="font-size:3rem; color:var(--yl-orange-400);"><i class="bi bi-people"></i></div>
             <h4 class="mt-3">还没有添加家人</h4>
-            <p class="text-muted">添加要关注的老人,我们会在风险变化时提醒你。</p>
+            <p class="text-muted">先添加家人。你可以随时回来查看和编辑档案。</p>
             <a href="{{ url_for('health.family_member_new') }}" class="btn btn-primary mt-2">
                 <i class="bi bi-plus-lg me-1"></i>添加第一位家人
             </a>

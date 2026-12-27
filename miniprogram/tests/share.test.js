@@ -330,7 +330,7 @@ test('首页只向视图层传递当前天气和前三项行动', () => {
   page.renderSnapshot.call(page, result);
 
   assert.equal(page.data.snapshot.current.temperature, 35);
-  assert.equal(page.data.snapshot.warningsStatusText, '当前暂无预警');
+  assert.equal(page.data.snapshot.warningsStatusText, '这次未查到预警');
   assert.equal(Object.hasOwn(page.data.snapshot, 'forecast'), false);
   assert.equal(Object.hasOwn(page.data.snapshot, 'actions'), false);
   assert.equal(Object.hasOwn(page.data.snapshot, 'sources'), false);

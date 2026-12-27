@@ -174,7 +174,7 @@ test('健康同意页默认不勾选并完整说明范围、拒绝影响与删�
   assert.match(view, /账号、隐私与注销/);
   assert.match(view, /UTC 同意时间：\{\{consentTimeUtc\}\}/);
   const source = fs.readFileSync(path.join(__dirname, '../pages/health-consent/index.js'), 'utf8');
-  assert.match(source, /如需逐条删除，请先取消本次撤回并到对应功能删除；撤回后仍可通过账号注销删除账号关联资料，重新单独同意后也可进入各功能管理。/);
+  assert.match(source, /健康筛查、日记、用药、事后记录、通知及健康资料会被删除.*删除后无法恢复.*家人基本档案、确认和求助状态会保留.*取消/);
   const style = fs.readFileSync(path.join(__dirname, '../pages/health-consent/index.wxss'), 'utf8');
   assert.match(style, /\.text-link\s*\{[\s\S]*?min-height:\s*88rpx/);
 });
@@ -191,7 +191,11 @@ test('健康同意页先读取服务端版本，再原样提交单独同意', as
         health_consented_at: null,
       };
     }
-    return { health_consent_current: true };
+    return {
+      required_health_consent_version: 'health-v3',
+      health_consent_current: true,
+      health_consented_at: '2026-07-19T10:00:00Z',
+    };
   };
   delete require.cache[require.resolve('../pages/health-consent/index')];
   pageDefinition = null;
@@ -230,7 +234,7 @@ test('未勾选时不提交，取消会销毁私密页面栈并回公开首页',
   assert.equal(relaunchedTo, '/pages/home/index');
 });
 
-test('管理模式保留当前回执页面，确认撤回后只关闭私密功能并回公开首页', async () => {
+test('撤回会删除健康资料，取消不写入，确认成功后保留登录并回公开首页', async () => {
   resetSession('manage-consent-token');
   const methods = [];
   const paths = [];
@@ -244,7 +248,11 @@ test('管理模式保留当前回执页面，确认撤回后只关闭私密功�
         health_consented_at: '2026-07-19T10:00:00Z',
       };
     }
-    return { health_consent_current: false };
+    return {
+      required_health_consent_version: 'health-v4',
+      health_consent_current: false,
+      health_consented_at: null,
+    };
   };
   delete require.cache[require.resolve('../pages/health-consent/index')];
   pageDefinition = null;
@@ -259,7 +267,18 @@ test('管理模式保留当前回执页面，确认撤回后只关闭私密功�
   assert.deepEqual(navigations, []);
 
   page.withdrawConsent.call(page);
-  assert.match(modalOptions.title, /撤回/);
+  assert.match(modalOptions.title, /撤回.*删除/);
+  assert.match(modalOptions.content, /健康筛查.*日记.*用药.*事后记录.*删除.*无法恢复/);
+  assert.match(modalOptions.content, /基本档案.*求助状态会保留/);
+  assert.equal(modalOptions.showCancel, true);
+  assert.equal(modalOptions.cancelText, '取消');
+  const cancelled = modalOptions.success;
+  await cancelled({ cancel: true, confirm: false });
+  await cancelled({ confirm: true });
+  assert.deepEqual(methods, ['GET']);
+  assert.equal(page.data.consentCurrent, true);
+  assert.equal(relaunchedTo, '');
+  page.withdrawConsent();
   await modalOptions.success({ confirm: true });
 
   assert.deepEqual(methods, ['GET', 'DELETE']);
@@ -395,7 +414,7 @@ test('健康同意核验网络失败通知页面持久报错且重试后才能�
   assert.equal(await careSession.guardHealthSensitivePage(page, async () => { loads += 1; }), false);
   assert.equal(guardErrors, 1);
   assert.equal(loads, 0);
-  assert.match(toasts.at(-1).title, /核验失败/);
+  assert.match(toasts.at(-1).title, /暂时无法确认是否已授权/);
   assert.deepEqual(navigations, []);
 
   requestImpl = async () => ({
@@ -655,6 +674,7 @@ test('撤回 DELETE 期间隐藏，返回后确认权威状态并回公开首页
     return {
       required_health_consent_version: 'health-v9',
       health_consent_current: getCount === 1,
+      health_consented_at: getCount === 1 ? '2026-07-19T10:00:00Z' : null,
     };
   };
   delete require.cache[require.resolve('../pages/health-consent/index')];
@@ -677,4 +697,81 @@ test('撤回 DELETE 期间隐藏，返回后确认权威状态并回公开首页
   assert.equal(page.data.busy, false);
   assert.equal(relaunchedTo, '/pages/home/index');
   assert.equal(storage.get(SESSION_KEY).token, 'hidden-consent-delete-token');
+});
+
+function loadConsentPage() {
+  const pagePath = require.resolve('../pages/health-consent/index');
+  delete require.cache[pagePath];
+  require(pagePath);
+  return pageDefinition;
+}
+
+test('撤回回执缺失或版本过期不声称删除，不重发请求，核实后再回首页', async () => {
+  resetSession('withdrawal-recheck');
+  const methods = [];
+  const version = 'health-v12';
+  let current = true;
+  let consentedAt = '2026-07-19T10:00:00Z';
+  requestImpl = async ({ method }) => {
+    methods.push(method);
+    if (method === 'DELETE') return {};
+    return {
+      required_health_consent_version: version,
+      health_consent_current: current,
+      health_consented_at: consentedAt,
+    };
+  };
+  const page = makePage(loadConsentPage());
+  currentPages = [page];
+  await page.onLoad({ manage: '1' });
+  page.withdrawConsent();
+  await modalOptions.success({ confirm: true });
+  assert.match(page.data.loadError, /无法确认是否已撤回并删除/);
+  assert.equal(relaunchedTo, '');
+  assert.equal(toasts.length, 0);
+  current = false;
+  await page.loadConsentStatus();
+  assert.equal(relaunchedTo, '');
+  assert.match(page.data.loadError, /授权过期/);
+  assert.equal(toasts.length, 0);
+  consentedAt = null;
+  await page.loadConsentStatus();
+  assert.equal(page.data.consentCurrent, false);
+  assert.deepEqual(methods, ['GET', 'DELETE', 'GET', 'GET']);
+});
+
+test('隐藏前打开的撤回弹窗失效，恢复页面后需重新确认', async () => {
+  resetSession('withdrawal-hidden-modal');
+  let requests = 0;
+  requestImpl = async () => { requests += 1; return {}; };
+  const page = makePage(loadConsentPage(), { manageMode: true, consentCurrent: true, loading: false });
+  page.withdrawConsent();
+  const previous = modalOptions;
+  page.withdrawConsent();
+  assert.equal(previous, modalOptions);
+  page.onHide();
+  await page.onShow();
+  await previous.success({ confirm: true });
+  assert.equal(requests, 0);
+  page.withdrawConsent();
+  assert.notEqual(modalOptions, previous);
+  await modalOptions.success({ confirm: true, cancel: true });
+  assert.equal(requests, 0);
+});
+
+test('单独同意需要版本一致且时间明确的服务端回执', async () => {
+  for (const receipt of [
+    {},
+    { health_consent_current: true, required_health_consent_version: 'v1' },
+    { health_consent_current: true, required_health_consent_version: 'v2', health_consented_at: '2026-07-19T10:00:00Z' },
+  ]) {
+    resetSession('consent-unconfirmed');
+    requestImpl = async () => receipt;
+    const page = makePage(loadConsentPage(), { manageMode: true, loading: false, agreed: true, requiredVersion: 'v1' });
+    await page.submitConsent();
+    assert.equal(page.data.consentCurrent, false);
+    assert.equal(page.data.agreed, false);
+    assert.match(page.data.statusHint, /还不能确认授权/);
+    assert.equal(toasts.length, 0);
+  }
 });

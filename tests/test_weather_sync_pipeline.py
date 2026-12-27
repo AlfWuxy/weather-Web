@@ -538,7 +538,7 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     assert record.confirm_rate == 1
     assert record.escalation_rate == 1
     assert sum(json.loads(record.risk_distribution).values()) == 1
-    assert record.outreach_summary == '已有1个家庭进入升级链，优先安排社区跟进。'
+    assert record.outreach_summary == '1 户有求助记录。1 户标为需要跟进。请先核对联系情况。'
 
 
 @pytest.mark.parametrize('overwrite', [False, True], ids=['keep', 'overwrite'])
@@ -831,3 +831,67 @@ def test_sync_action_daily_sync_first_serializes_pair_stop(
     db_session.expire_all()
     assert DailyStatus.query.filter_by(pair_id=pair_id).count() == 1
     assert db_session.get(Pair, pair_id).status == 'inactive'
+
+
+@pytest.mark.parametrize('invalid_result', [None, {}, {'risk_level': 'unknown'}, {'risk_level': []}])
+def test_sync_action_daily_skips_unknown_heat_level_without_writes(
+    app, db_session, monkeypatch, invalid_result,
+):
+    """天气有效也不能将缺失、错误或陌生的等级写成低风险。"""
+    owner = User(username='missing-heat-level', role='caregiver')
+    owner.set_password('test-password')
+    db_session.add(owner)
+    db_session.flush()
+    _create_pair(db_session, owner, '91234501')
+    db_session.commit()
+    pipeline = _load_pipeline(app, monkeypatch)
+    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
+    monkeypatch.setattr(pipeline, 'get_consecutive_hot_days', lambda *a, **kw: 1)
+    monkeypatch.setattr(
+        pipeline.HeatActionService, 'calculate_heat_risk', lambda *a, **kw: invalid_result,
+    )
+    target_date = date(2026, 7, 12)
+    result = pipeline.sync_action_daily(target_date=target_date)
+    assert result['updated'] == result['processed_communities'] == 0
+    assert result['skipped'] is True
+    assert result['reason'] == 'weather_unavailable_for_all_communities'
+    assert result['skipped_communities']['同步测试社区']['reason'] == 'risk_unavailable'
+    for model, column in [(WeatherData, 'date'), (DailyStatus, 'status_date'), (CommunityDaily, 'date')]:
+        assert model.query.filter_by(**{column: target_date}).count() == 0
+
+
+def test_sync_action_daily_partial_unknown_level_preserves_previous_peak(
+    app, db_session, monkeypatch,
+):
+    """同一轮里等级有效的社区正常写入，另一社区的已有峰值保持不变。"""
+    owner = User(username='partial-heat-level', role='caregiver')
+    owner.set_password('test-password')
+    db_session.add(owner)
+    db_session.flush()
+    first = _create_pair(db_session, owner, '91234502', community='A')
+    second = _create_pair(db_session, owner, '91234503', community='B')
+    db_session.flush()
+    target_date = date(2026, 7, 12)
+    first_id, second_id = first.id, second.id
+    db_session.add(DailyStatus(
+        pair_id=second_id, status_date=target_date, community_code='B', risk_level='极高',
+    ))
+    db_session.commit()
+    pipeline = _load_pipeline(app, monkeypatch)
+    calls = _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
+    monkeypatch.setattr(
+        pipeline, 'get_consecutive_hot_days', lambda code, **kw: {'A': 1, 'B': 2}[code],
+    )
+    monkeypatch.setattr(
+        pipeline.HeatActionService, 'calculate_heat_risk',
+        lambda *a, consecutive_hot_days=None: {'risk_level': 'low' if consecutive_hot_days == 1 else None},
+    )
+    result = pipeline.sync_action_daily(target_date=target_date)
+    assert len(calls) == 1
+    assert result['updated'] == result['processed_communities'] == 1
+    assert result['skipped'] is True and result['reason'] == 'some_communities_skipped'
+    assert list(result['skipped_communities']) == ['B']
+    assert result['skipped_communities']['B']['reason'] == 'risk_unavailable'
+    assert DailyStatus.query.filter_by(pair_id=first_id).one().risk_level == '低风险'
+    assert DailyStatus.query.filter_by(pair_id=second_id).one().risk_level == '极高'
+    assert CommunityDaily.query.filter_by(date=target_date).one().community_code == 'A'

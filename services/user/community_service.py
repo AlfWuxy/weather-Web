@@ -13,8 +13,11 @@ from core.weather import (
     get_weather_with_cache,
     is_heat_action_weather_ready,
     normalize_location_name,
+    weather_source_label,
 )
+from services.family_reminders import sharing_window
 from services.heat_action_service import HeatActionService
+from services.heat_risk_labels import heat_risk_label
 from utils.validators import sanitize_input
 
 from ._common import (
@@ -76,8 +79,20 @@ def _load_heat_risk(location):
     except Exception:
         logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
         return weather_data, None, None
-    risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
-    return weather_data, heat_result, risk_label
+    risk_label = heat_risk_label(heat_result)
+    return weather_data, heat_result if risk_label else None, risk_label
+
+
+def _community_window(weather_data, risk_label):
+    """只转发本次核实过来源、观测时间与等级的天气。"""
+    if risk_label not in HEAT_RISK_LABELS.values() or not isinstance(weather_data, dict):
+        return None
+    source = weather_source_label(weather_data)
+    labels = {'QWeather': 'QWeather', 'Open-Meteo': 'Open-Meteo 模型估算'}
+    if source not in labels:
+        return None
+    window = sharing_window(weather_data)
+    return {**window, 'source': labels[source]} if window else None
 
 
 def community_dashboard():
@@ -141,8 +156,9 @@ def community_dashboard():
         escalation_count = snapshot['escalation_count']
 
         location = normalize_location_name(comm.name)
-        _weather_data, _heat_result, risk_label = _load_heat_risk(location)
-        weather_available = risk_label is not None
+        weather_data, _heat_result, risk_label = _load_heat_risk(location)
+        window = _community_window(weather_data, risk_label)
+        weather_available = window is not None
         if not weather_available:
             risk_label = _WEATHER_WAITING_LABEL
         resources = resources_by_comm.get(comm.name, [])
@@ -165,9 +181,12 @@ def community_dashboard():
             'flag_count': escalation_count,
             'risk_label': risk_label,
             'weather_available': weather_available,
+            'share_window': window,
             'outreach_suggestions': outreach_suggestions,
             'group_message': (
-                _build_community_message(comm.name, risk_label, resources)
+                _build_community_message(
+                    comm.name, risk_label, resources, window=window,
+                )
                 if weather_available else None
             )
         })
@@ -214,8 +233,9 @@ def community_detail(community_code):
     escalation_count = snapshot['escalation_count']
 
     location = normalize_location_name(community_code)
-    _weather_data, _heat_result, risk_label = _load_heat_risk(location)
-    weather_available = risk_label is not None
+    weather_data, _heat_result, risk_label = _load_heat_risk(location)
+    window = _community_window(weather_data, risk_label)
+    weather_available = window is not None
     if not weather_available:
         risk_label = _WEATHER_WAITING_LABEL
 
@@ -256,9 +276,12 @@ def community_detail(community_code):
         escalation_count=escalation_count,
         risk_label=risk_label,
         weather_available=weather_available,
+        share_window=window,
         outreach_suggestions=outreach_suggestions,
         group_message=(
-            _build_community_message(community_code, risk_label, resources)
+            _build_community_message(
+                community_code, risk_label, resources, window=window,
+            )
             if weather_available else None
         ),
         status_date=status_date
@@ -266,7 +289,7 @@ def community_detail(community_code):
 
 
 def community_wechat(community_code):
-    """社区微信模板"""
+    """社区微信提醒"""
     if not _require_roles('community', 'admin'):
         return redirect(url_for('user.user_dashboard'))
 
@@ -276,46 +299,35 @@ def community_wechat(community_code):
         return redirect(url_for('user.community_dashboard'))
 
     location = normalize_location_name(community_code)
-    _weather_data, _heat_result, risk_label = _load_heat_risk(location)
-    weather_available = risk_label is not None
+    weather_data, _heat_result, risk_label = _load_heat_risk(location)
+    window = _community_window(weather_data, risk_label)
+    weather_available = window is not None
     actions = _action_plan(risk_label) if weather_available else []
     resources = CoolingResource.query.filter_by(
         community_code=community_code,
         is_active=True
     ).all()
 
-    message_lines = []
+    message = ''
     if weather_available:
-        message_lines = [
-            '【社区高温行动提醒】',
-            f'社区：{community_code}',
-            f'今日热风险：{risk_label}',
-            '行动建议（非医疗诊断/治疗）：'
-        ]
-        for item in actions:
-            message_lines.append(f'- {item["title"]}：{item["detail"]}')
-        if resources:
-            message_lines.append('附近避暑点可参考：')
-            for item in resources[:3]:
-                name_line = f'- {item.name}'
-                if item.address_hint:
-                    name_line += f'（{item.address_hint}）'
-                message_lines.append(name_line)
-        message_lines.append('如需帮助请联系社区服务人员。')
+        message = _build_community_message(
+            community_code, risk_label, resources, window=window, include_entry=False,
+        )
 
     return render_template(
         'community_wechat.html',
-        message='\n'.join(message_lines),
+        message=message,
         community_code=community_code,
         risk_label=risk_label if weather_available else _WEATHER_WAITING_LABEL,
         weather_available=weather_available,
+        share_window=window,
         actions=actions,
         resources=resources
     )
 
 
 def community_announce():
-    """公共传播包生成器"""
+    """生成宣传材料"""
     if not _require_roles('community', 'caregiver', 'admin'):
         return redirect(url_for('user.user_dashboard'))
 
@@ -331,17 +343,20 @@ def community_announce():
             requested_community or authorized_community,
         )
         if not community_code or not _community_access_allowed(community_code):
-            flash('无权生成该社区传播包', 'error')
+            flash('你没有权限为这个社区生成宣传材料。', 'error')
             return redirect(url_for('user.user_dashboard'))
     location = normalize_location_name(community_code)
     display_location = community_code or location
-    _weather_data, _heat_result, risk_label = _load_heat_risk(location)
-    weather_available = risk_label is not None
+    weather_data, _heat_result, risk_label = _load_heat_risk(location)
+    window = _community_window(weather_data, risk_label)
+    weather_available = window is not None
     actions = _action_plan(risk_label) if weather_available else []
     updated_at = now_local()
 
+    source_lines = list(ANNOUNCE_SOURCE_LINES)
     messages = {}
     if weather_available:
+        source_lines.insert(0, f"天气：{window['source']}。")
         messages = {
             'elder': _build_announce_message(
                 '高温提醒｜老人版',
@@ -349,23 +364,29 @@ def community_announce():
                 risk_label,
                 actions,
                 extra_lines=['如有不适请及时联系家人或社区。'],
-                updated_at=updated_at
+                updated_at=updated_at,
+                source_lines=source_lines,
+                window=window,
             ),
             'caregiver': _build_announce_message(
-                '高温提醒｜家属照护版',
+                '高温提醒｜家属版',
                 display_location,
                 risk_label,
                 actions,
-                extra_lines=['请联系老人确认状态，提醒补水与避暑。'],
-                updated_at=updated_at
+                extra_lines=['问问老人今天有什么安排，需不需要帮忙。'],
+                updated_at=updated_at,
+                source_lines=source_lines,
+                window=window,
             ),
             'community': _build_announce_message(
-                '社区高温行动提醒｜社区版',
+                '高温提醒｜社区版',
                 display_location,
                 risk_label,
                 actions,
-                extra_lines=['请优先关注高风险家庭与未确认对象。'],
-                updated_at=updated_at
+                extra_lines=['请先核对今天的求助记录，再联系风险较高或还没确认的家庭。'],
+                updated_at=updated_at,
+                source_lines=source_lines,
+                window=window,
             )
         }
 
@@ -375,9 +396,10 @@ def community_announce():
         location=display_location,
         risk_label=risk_label if weather_available else _WEATHER_WAITING_LABEL,
         weather_available=weather_available,
+        share_window=window,
         updated_at=updated_at,
         disclaimer_lines=ANNOUNCE_DISCLAIMER_LINES,
-        source_lines=ANNOUNCE_SOURCE_LINES
+        source_lines=source_lines
     )
 
 

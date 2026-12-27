@@ -2,10 +2,10 @@
   <view class="hero actions-hero">
     <view class="hero-kicker">今日行动清单</view>
     <view class="hero-title">一项一项做，做完就打勾。</view>
-    <view class="hero-subtitle">记录只保存在这台手机中，不上传个人行动。</view>
+    <view class="hero-subtitle">这里打的勾只保存在这台手机上。要给家人做记录，请登录后在“照护”里选家人，再点“确认和求助”。</view>
   </view>
 
-  <status-card wx:if="{{loading}}" state="loading" title="正在生成今日行动" detail="天气快照 30 分钟内不会重复获取。" />
+  <status-card wx:if="{{loading}}" state="loading" title="正在生成今日行动" detail="正在根据都昌县的天气整理清单。" />
 
   <block wx:if="{{!loading}}">
     <freshness-bar wx:if="{{freshness.updatedText}}" updated-text="{{freshness.updatedText}}" stale="{{freshness.stale}}" source="{{freshness.source}}" refresh-deferred="{{freshness.refreshDeferred}}" refresh-started="{{freshness.refreshStarted}}" />
@@ -19,7 +19,7 @@
         </view>
         <view class="progress-percent" aria-label="已完成百分之 {{progressPercent}}">{{progressPercent}}%</view>
       </view>
-      <progress class="action-progress" percent="{{progressPercent}}" stroke-width="10" activeColor="#b64815" backgroundColor="#f4dfd2" active="{{!reduceMotion}}" active-mode="forwards" duration="{{reduceMotion ? 0 : 320}}" aria-label="今日行动完成进度 {{progressPercent}}%" />
+      <progress class="action-progress" percent="{{progressPercent}}" stroke-width="10" activeColor="#a74407" backgroundColor="#f4dfd2" active="{{!reduceMotion}}" active-mode="forwards" duration="{{reduceMotion ? 0 : 320}}" aria-label="今日行动完成进度 {{progressPercent}}%" />
     </view>
 
     <view class="section-title">行动清单</view>
@@ -40,7 +40,7 @@
 
     <button class="secondary-button copy-button" bindtap="copyReminder" hover-class="button-pressed">复制给家人的提醒</button>
     <button wx:if="{{completedCount === 0}}" class="secondary-button share-button" open-type="share" data-share-source="family_share" hover-class="button-pressed" aria-label="分享今日清单给家人"><image class="button-icon" src="/assets/icons/share.png" mode="aspectFit" aria-hidden="true" />分享今日清单给家人</button>
-    <navigator class="primary-button" url="/pages/cooling/index" hover-class="button-pressed">查看避暑资源</navigator>
-    <view class="safe-note action-note">行动建议用于日常防护。慢病患者的饮水、用药和活动安排应遵循医生给出的个体要求。</view>
+    <navigator class="primary-button" url="/pages/cooling/index" hover-class="button-pressed">查看避暑地点</navigator>
+    <view class="safe-note action-note">这份清单只供日常防护参考。慢病患者的饮水、用药和活动安排应遵循医生给出的个体要求。</view>
   </block>
 </view>

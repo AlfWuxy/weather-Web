@@ -25,7 +25,7 @@ DEFAULT_API_TOKEN_SCOPES = (
     "miniprogram:sensitive",
 )
 
-_USAGE_SOURCES = {'web', 'miniprogram', 'cron', 'system'}
+USAGE_SOURCES = frozenset({'web', 'miniprogram', 'cron', 'system'})
 USAGE_EVENT_RETENTION_DAYS = 30
 USAGE_EVENT_RETENTION_BATCH_SIZE = 1000
 USAGE_EVENT_RETENTION_MAX_BATCHES = 10
@@ -78,7 +78,6 @@ _USAGE_META_INTEGER_LIMITS = {
     'alert_id': (1, 2_147_483_647),
     'actions_done_count': (0, 1000),
     'caregiver_actions_count': (0, 1000),
-    'difficulty_len': (0, 300),
 }
 
 
@@ -111,6 +110,20 @@ def _sanitize_usage_meta(meta):
     if meta.get('error'):
         safe['has_error'] = True
     return safe or None
+
+
+def valid_stored_usage_meta(meta):
+    """已存数据仅能包含写入器认可的类型、枚举及三个派生摘要。"""
+    if not isinstance(meta, dict):
+        return False
+    clean = _sanitize_usage_meta(meta) or {}
+    if meta.get('has_error') is True:
+        clean['has_error'] = True
+    if meta.get('location_scope') == 'duchang_county':
+        clean['location_scope'] = 'duchang_county'
+    if meta.get('alert_scope') == 'weather_alert':
+        clean['alert_scope'] = 'weather_alert'
+    return clean == meta
 
 
 def _token_ttl_days(value=None):
@@ -258,7 +271,7 @@ def log_usage_event(event_type, user_id=None, pair_id=None, member_id=None, sour
                 sort_keys=True,
             )
         normalized_source = str(source or '').strip().lower()
-        if normalized_source not in _USAGE_SOURCES:
+        if normalized_source not in USAGE_SOURCES:
             normalized_source = 'web'
         if (
             user_id is not None

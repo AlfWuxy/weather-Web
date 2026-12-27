@@ -27,8 +27,10 @@ from werkzeug.routing import RequestRedirect
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from core.constants import DEFAULT_CITY_LABEL, GUEST_ID_PREFIX
+from core.action_codes import DEBRIEF_QUESTIONS, debrief_answers
 from core.extensions import db
 from core.security import (
+    generate_csrf_token,
     hash_identifier,
     hash_pair_token,
     hash_short_code,
@@ -70,8 +72,13 @@ from services.community_daily_service import (
     refresh_community_daily_best_effort as _refresh_community_daily_best_effort,
 )
 from services.heat_action_service import HeatActionService
-from services.cooling_service import compute_verify_status, present_cooling_cards
-from services.public_weather_presenter import public_official_alerts, configured_miniprogram_qr
+from services.heat_risk_labels import HEAT_RISK_LABELS, heat_risk_rank as _risk_level_value
+from services.user._common import _action_plan as _action_plan
+from services.cooling_service import (
+    FEEDBACK_LABELS, compute_verify_status, feedback_context,
+    present_cooling_cards, resolve_feedback_actor,
+)
+from services.public_weather_presenter import beijing_weather_time, public_official_alerts, configured_miniprogram_qr
 from services.guest_experience import (
     GuestExperienceError,
     delete_experience,
@@ -103,13 +110,6 @@ _DUMMY_LOGIN_PASSWORD_HASH = generate_password_hash(
     "yilao-login-dummy-password-check"
 )
 
-HEAT_RISK_LABELS = {
-    'low': '低风险',
-    'medium': '中风险',
-    'high': '高风险',
-    'extreme': '极高'
-}
-
 PAIR_TOKEN_SESSION_KEY = 'pair_token'
 IDENTITY_SCOPED_SESSION_KEYS = frozenset({
     'pair_session_id',
@@ -127,7 +127,7 @@ IDENTITY_SCOPED_SESSION_KEYS = frozenset({
     'guest_id',
 })
 FORMAL_WEB_ACTION_READ_ONLY_MESSAGE = (
-    '微信正式版的网页家庭行动页仅供查看。请在微信小程序中登录后完成确认、求助或复盘。'
+    '这个网页不能提交确认、求助或事后记录。请打开微信小程序“宜老平安”，登录后进入“照护”。'
 )
 
 _HEAT_RISK_WEATHER_FIELDS = (
@@ -443,48 +443,13 @@ def _clear_short_code_failures():
             db.session.delete(attempt)
 
 
-def _risk_level_value(label):
-    return {
-        '低风险': 1,
-        '中风险': 2,
-        '高风险': 3,
-        '极高': 4
-    }.get(label, 0)
-
-
-def _action_plan(risk_label):
-    if risk_label == '极高':
-        return [
-            {'id': 'stay_cool', 'title': '留在有降温条件的室内', 'detail': '尽量避免外出，保持室内通风降温。'},
-            {'id': 'contact_now', 'title': '立即联系照护人/邻里', 'detail': '提前告知今日风险与行动安排。'},
-            {'id': 'cooling_center', 'title': '条件不足时优先去避暑点', 'detail': '优先选择就近、开放的避暑场所。'}
-        ]
-    if risk_label == '高风险':
-        return [
-            {'id': 'stay_indoor', 'title': '尽量待在阴凉通风处', 'detail': '避开正午高温时段外出。'},
-            {'id': 'hydrate', 'title': '少量多次补水', 'detail': '身边备好水或淡盐饮品。'},
-            {'id': 'check_in', 'title': '安排每日确认', 'detail': '与家人/邻里保持联系。'}
-        ]
-    if risk_label == '中风险':
-        return [
-            {'id': 'avoid_sun', 'title': '减少连续暴晒', 'detail': '户外活动分段进行。'},
-            {'id': 'cooling', 'title': '准备降温物品', 'detail': '风扇、湿毛巾或遮阳物品。'},
-            {'id': 'watch_signs', 'title': '关注体感变化', 'detail': '感到不适及时休息。'}
-        ]
-    return [
-        {'id': 'water', 'title': '规律补水', 'detail': '保持日常饮水习惯。'},
-        {'id': 'ventilate', 'title': '室内通风', 'detail': '早晚开窗换气。'},
-        {'id': 'shade', 'title': '适度遮阳', 'detail': '外出注意遮阳防晒。'}
-    ]
-
-
 def _resolve_pair(short_code, token):
     short_code_hash = hash_short_code(short_code)
     pair = Pair.query.filter_by(short_code_hash=short_code_hash, status='active').first()
     if pair:
         action_token_valid = bool(token) and _validate_pair_action_token(pair, short_code, token)
         if not _pair_short_code_is_valid(pair) and not action_token_valid:
-            return None, '短码已过期，请联系照护人重新生成'
+            return None, '短码已过期，请让家人重新发一个'
         if token and not action_token_valid and not _validate_pair_token_binding(pair, short_code, token):
             return None, '绑定令牌不匹配'
         return pair, None
@@ -496,10 +461,10 @@ def _resolve_pair(short_code, token):
     if link.expires_at and ensure_utc_aware(link.expires_at) < utcnow():
         with atomic_transaction():
             link.status = 'expired'
-        return None, '短码已过期，请联系照护人重新生成'
+        return None, '短码已过期，请让家人重新发一个'
     # 防止重复赎回
     if link.redeemed_at:
-        return None, '短码已被赎回，无法重复使用'
+        return None, '这个短码已经用过了，请让家人重新发一个'
     if not token:
         return None, '需要绑定令牌'
     if not verify_pair_token(token, link.token_hash):
@@ -624,7 +589,7 @@ def _build_action_context(pair, status_date):
         and is_qweather_online_weather(current)
         and risk.get('available') is True
         and risk.get('score') is not None
-        and risk.get('level') in set(HEAT_RISK_LABELS.values())
+        and risk.get('level') in HEAT_RISK_LABELS.values()
         and isinstance(stored_heat_result, dict)
         and isinstance(stored_risk_reasons, list)
     )
@@ -673,7 +638,9 @@ def _render_action_page(
         confirm_action=confirm_action,
         help_action=help_action,
         debrief_action=debrief_action,
-        focus_debrief=focus_debrief,
+        # 只在首次打开时定位表单，提交后保留页首的保存结果和求助提示。
+        focus_debrief=focus_debrief and request.method == 'GET',
+        debrief_questions=DEBRIEF_QUESTIONS,
         web_actions_read_only=_formal_web_actions_are_read_only(),
     )
 
@@ -739,7 +706,7 @@ def _handle_action_lookup(token=None, entry_action=None, confirm_action=None, he
                 flash('尝试次数过多，请稍后再试。', 'error')
             else:
                 if error in ('需要绑定令牌', '绑定令牌不匹配'):
-                    flash('短码或令牌无效，请联系照护人确认。', 'error')
+                    flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 else:
                     flash(error, 'error')
             return render_template(
@@ -752,7 +719,7 @@ def _handle_action_lookup(token=None, entry_action=None, confirm_action=None, he
         try:
             with _active_pair_write_guard(pair) as locked_pair:
                 if locked_pair is None:
-                    flash('绑定已停用，请联系照护人重新生成。', 'error')
+                    flash('这个短码已停用，请让家人重新发一个。', 'error')
                     return redirect(url_for('public.action_check'))
                 pair = locked_pair
                 session['pair_session_id'] = pair.id
@@ -773,12 +740,12 @@ def _handle_action_lookup(token=None, entry_action=None, confirm_action=None, he
                 ) = _build_action_context(pair, status_date)
                 db.session.commit()
         except OwnerInactiveError:
-            flash('照护账号已失效，请联系照护人重新生成。', 'error')
+            flash('这个家庭照护账号已失效，请先联系家人。', 'error')
             return redirect(url_for('public.action_check'))
         except (SQLAlchemyError, OSError, RuntimeError, ValueError):
             db.session.rollback()
-            logger.exception('短码查询写锁不可用，今日行动页暂未打开')
-            flash('今日行动页暂时无法打开，请稍后重试。', 'error')
+            logger.exception('短码查询写锁不可用，确认和求助暂未打开')
+            flash('暂时打不开“确认和求助”，请稍后重试。需要帮忙请直接联系家人。', 'error')
             return redirect(url_for('public.action_check'))
         action_routes = _resolve_action_routes(
             token=token,
@@ -911,8 +878,8 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
         login_url = url_for('public.login', next=next_url)
         if request.is_json or request.accept_mimetypes.best == 'application/json':
             return jsonify(error='login_required', login_url=login_url,
-                           message='确认行动完成需要登录正式账号；短码仍可用于查看与求助。'), 401
-        flash('确认行动完成需要登录正式账号；登录后请重新校验短码。', 'info')
+                           message='请先登录正式账号，再记录做过的事。你可以直接用短码查看和求助。'), 401
+        flash('请先登录正式账号，再输入短码，记录做过的事。', 'info')
         return redirect(login_url)
     resolution_token = token or _get_pair_token()
     pair = _resolve_pair_from_session_or_code(
@@ -937,18 +904,18 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
             if not (session_bound or owner_bound or token_bound):
                 if request.is_json:
                     return jsonify(error='pair_authorization_required'), 403
-                flash('请先用有效短码或家庭安全链接进入对应行动页面。', 'error')
+                flash('请先输入短码，或用家人发来的链接打开“确认和求助”。', 'error')
                 return redirect(url_for('public.action_check', short_code=short_code))
             if (token or request.path.startswith('/e/')) and not _validate_pair_token_binding(
                 pair, short_code, token
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
             if (
                 not _pair_short_code_is_valid(pair)
                 and not _validate_pair_action_token(pair, short_code, resolution_token)
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
             status_date = today_local()
             (
@@ -968,6 +935,17 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
                 for item in actions
                 if isinstance(item, dict) and item.get('id')
             }
+            if not actions_done:
+                if request.is_json:
+                    return jsonify(error='actions_required', message='请至少选一件你做过的事。'), 400
+                flash('请至少选一件你做过的事。需要帮忙可以直接点“我需要帮忙”。' if actions
+                      else '今天没有可选的项目，暂时不能确认。需要帮忙可以直接求助。', 'warning')
+                return _render_action_page(
+                    pair, status, actions, resources, weather_data, heat_result, risk_label,
+                    risk_reasons=risk_reasons, **_resolve_action_routes(
+                        token=token, confirm_action=confirm_action, debrief_action=debrief_action,
+                    ),
+                ), 400
             if (
                 len(actions_done) > 20
                 or len(actions_done) != len(set(actions_done))
@@ -1016,8 +994,8 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
         event_logger=logger,
     )
     if request.is_json:
-        return jsonify(ok=True, message='已记录今日确认。')
-    flash('已记录今日确认。', 'success')
+        return jsonify(ok=True, message='已记下你今天做的事。')
+    flash('已记下你今天做的事。', 'success')
     action_routes = _resolve_action_routes(token=token, confirm_action=confirm_action, debrief_action=debrief_action)
     return _render_action_page(
         pair,
@@ -1052,19 +1030,19 @@ def _handle_action_help(token=None, confirm_action=None, debrief_action=None):
     try:
         with _active_pair_write_guard(pair) as locked_pair:
             if locked_pair is None:
-                flash('绑定已停用，无法记录求助。', 'error')
+                flash('这个短码已停用，求助没有记下。请直接给家人打电话。', 'error')
                 return redirect(url_for('public.action_check'))
             pair = locked_pair
             if (token or request.path.startswith('/e/')) and not _validate_pair_token_binding(
                 pair, short_code, token
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
             if (
                 not _pair_short_code_is_valid(pair)
                 and not _validate_pair_action_token(pair, short_code, resolution_token)
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
             status_date = today_local()
             (
@@ -1083,19 +1061,19 @@ def _handle_action_help(token=None, confirm_action=None, debrief_action=None):
             db.session.expunge(status)
             db.session.commit()
     except OwnerInactiveError:
-        flash('照护账号已失效，无法记录求助。', 'error')
+        flash('家人的账号已失效，求助没有记下。请直接给家人打电话。', 'error')
         return redirect(url_for('public.action_check'))
     except (OSError, RuntimeError, ValueError):
         db.session.rollback()
         logger.exception('公开求助授权锁不可用，记录未保存')
-        flash('求助暂时无法保存，请稍后重试。', 'error')
+        flash('还不能确认求助有没有记下，请直接给家人打电话。', 'error')
         return redirect(url_for('public.action_check'))
     _refresh_community_daily_best_effort(
         mutation.community_code,
         mutation.status_date,
         event_logger=logger,
     )
-    flash('求助需求已记录，请同时直接联系照护人。', 'success')
+    flash('求助已记下。这里不会自动通知家人，请直接给家人打电话。', 'success')
     action_routes = _resolve_action_routes(token=token, confirm_action=confirm_action, debrief_action=debrief_action)
     return _render_action_page(
         pair,
@@ -1128,29 +1106,30 @@ def _handle_action_debrief(token=None, confirm_action=None, debrief_action=None,
         flash('短码无效或已失效', 'error')
         return redirect(url_for('public.action_check'))
 
-    q1 = sanitize_input(request.form.get('question_1'), max_length=200)
-    q2 = sanitize_input(request.form.get('question_2'), max_length=200)
-    q3 = sanitize_input(request.form.get('question_3'), max_length=200)
-    difficulty = sanitize_input(request.form.get('difficulty'), max_length=500)
-    optin = request.form.get('debrief_optin') == '1'
-
     try:
         with _active_pair_write_guard(pair) as locked_pair:
             if locked_pair is None:
-                flash('绑定已停用，无法保存复盘。', 'error')
+                flash('绑定已停用，事后记录没有保存。', 'error')
                 return redirect(url_for('public.action_check'))
             pair = locked_pair
             if (token or request.path.startswith('/e/')) and not _validate_pair_token_binding(
                 pair, short_code, token
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
             if (
                 not _pair_short_code_is_valid(pair)
                 and not _validate_pair_action_token(pair, short_code, resolution_token)
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
+            answers = debrief_answers(request.form, request.files)
+            if answers is None:
+                # 无效表单不能消耗专属链接，也不能覆盖当天展示授权。
+                db.session.rollback()
+                flash('事后记录没有保存。请重新打开页面，至少选一项再提交。', 'error')
+                return redirect(url_for('public.action_check'))
+            optin = request.form.get('debrief_optin') == '1'
             status_date = today_local()
             (
                 status,
@@ -1164,12 +1143,8 @@ def _handle_action_debrief(token=None, confirm_action=None, debrief_action=None,
             mutation = stage_debrief_action(
                 pair,
                 status,
-                answers={
-                    'question_1': q1,
-                    'question_2': q2,
-                    'question_3': q3,
-                },
-                difficulty=difficulty,
+                answers={key: answers[key] or '' for key in ('question_1', 'question_2', 'question_3')},
+                difficulty=answers['difficulty'] or '',
                 opt_in=optin,
                 source='web',
             )
@@ -1179,19 +1154,22 @@ def _handle_action_debrief(token=None, confirm_action=None, debrief_action=None,
             db.session.expunge(status)
             db.session.commit()
     except OwnerInactiveError:
-        flash('照护账号已失效，无法保存复盘。', 'error')
+        flash('照护账号已失效，事后记录没有保存。', 'error')
         return redirect(url_for('public.action_check'))
     except (OSError, RuntimeError, ValueError):
         db.session.rollback()
         logger.exception('公开复盘授权锁不可用，记录未保存')
-        flash('复盘暂时无法保存，请稍后重试。', 'error')
+        flash('事后记录暂时无法保存，请稍后重试。', 'error')
         return redirect(url_for('public.action_check'))
     _refresh_community_daily_best_effort(
         mutation.community_code,
         mutation.status_date,
         event_logger=logger,
     )
-    flash('复盘已提交，感谢反馈。', 'success')
+    message = ('回答已保存。这里不会发出求助。需要帮忙，请点“我需要帮忙”，并直接给家人打电话。'
+               if answers['question_3'] == '需要' else '事后记录已保存。')
+    message += ('已允许这位家人查看今天的回答。' if optin else '这位家人在照护详情里看不到你今天的回答。')
+    flash(message, 'success')
     action_routes = _resolve_action_routes(token=token, confirm_action=confirm_action, debrief_action=debrief_action)
     return _render_action_page(
         pair,
@@ -1212,7 +1190,7 @@ def render_role_entry():
     is_guest = is_authenticated and is_guest_user(current_user)
     is_real_user = is_authenticated and not is_guest
     role = getattr(current_user, 'role', None) if is_authenticated else None
-    # Pilot定位：老人不一定会用网页；主要入口是子女端（照护工作台）
+    # 按现有权限选择入口。体验、公开查询和正式工作台分别标注。
     default_caregiver_next = url_for('user.pair_management')
     caregiver_next = default_caregiver_next
     community_next = url_for('user.community_dashboard')
@@ -1223,7 +1201,7 @@ def render_role_entry():
         caregiver_requires_login = False
     elif is_real_user and role in {'user', 'caregiver', 'admin'}:
         caregiver_target = caregiver_next
-        caregiver_action_label = '进入照护工作台'
+        caregiver_action_label = '进入家庭照护'
         caregiver_requires_login = False
     elif is_real_user:
         caregiver_target = url_for('public.role_entry')
@@ -1240,18 +1218,18 @@ def render_role_entry():
     if is_real_user:
         if role in ('community', 'admin'):
             community_target = community_next
-            community_action_label = '进入社区看板'
+            community_action_label = '进入社区工作台'
         else:
             community_target = url_for('public.public_risk')
-            community_action_label = '查看公开风险'
+            community_action_label = '看今天的天气风险'
         community_requires_login = False
     elif is_guest:
         community_target = url_for('public.public_risk')
-        community_action_label = '查看公开风险'
+        community_action_label = '看今天的天气风险'
         community_requires_login = False
     else:
         community_target = url_for('public.public_risk')
-        community_action_label = '查看公开风险'
+        community_action_label = '看今天的天气风险'
         community_requires_login = False
 
     return render_template(
@@ -1273,7 +1251,7 @@ def render_account_link_page():
     return render_template(
         'account_link.html',
         last_link_code=last_link_code,
-        last_link_expires_at=last_link_expires_at,
+        last_link_expires_at=beijing_weather_time(last_link_expires_at),
     )
 
 
@@ -1299,6 +1277,7 @@ def handle_account_link_phone():
             if locked_user.phone_normalized != phone_normalized:
                 locked_user.phone_normalized = phone_normalized
                 locked_user.phone_verified_at = None
+            phone_is_verified = locked_user.phone_verified_at is not None
             db.session.commit()
     except OwnerInactiveError:
         flash('账号已失效，请重新登录。', 'error')
@@ -1313,7 +1292,10 @@ def handle_account_link_phone():
         flash('手机号暂时无法保存，请稍后重试。', 'error')
         return redirect(url_for('public.account_link'))
 
-    flash('手机号已保存为待验证标识，当前不能用于登录。', 'success')
+    if phone_is_verified:
+        flash('手机号没有变，仍可用这个号码登录。', 'success')
+    else:
+        flash('手机号已保存，还没验证。请用用户名登录。', 'success')
     return redirect(url_for('public.account_link'))
 
 
@@ -1336,7 +1318,7 @@ def handle_account_link_code():
             challenge = create_account_link_challenge(owner_user_id)
         session['last_mini_link_code'] = challenge['code']
         session['last_mini_link_expires_at'] = challenge['expires_at']
-        flash('一次性绑定码已生成，请在 10 分钟内到微信小程序输入。', 'success')
+        flash('绑定码已生成，请到小程序的“我的”里点“绑定网页账号”。', 'success')
     except OwnerInactiveError:
         flash('账号已失效，请重新登录。', 'error')
         return redirect(url_for('public.login'))
@@ -1777,12 +1759,14 @@ def render_cooling_resources_page(
     try:
         cooling_weather, _ = get_weather_with_cache(weather_location)
     except Exception as exc:
-        logger.warning("避暑资源页天气读取失败，已隐藏室外温度计: %s", exc)
+        logger.warning("避暑地点页天气读取失败，已隐藏室外温度计: %s", exc)
         cooling_weather = {}
     outdoor_temp = None
     cooling_weather_source = None
-    if is_live_observational_weather(cooling_weather):
-        outdoor_temp = cooling_weather.get('temperature')
+    if (isinstance(cooling_weather, dict)
+            and not isinstance(cooling_weather.get('temperature'), bool)
+            and is_live_observational_weather(cooling_weather)):
+        outdoor_temp = float(cooling_weather['temperature'])
         cooling_weather_source = weather_source_label(cooling_weather)
 
     query = CoolingResource.query.filter_by(is_active=True)
@@ -1831,8 +1815,19 @@ def render_cooling_resources_page(
 
     amap_key = current_app.config.get('AMAP_JS_API_KEY')
     amap_security_js_code = current_app.config.get('AMAP_SECURITY_JS_CODE')
+    feedback_actor = resolve_feedback_actor(current_user, session) if verified_cards else None
+    feedback_contexts = {}
+    if feedback_actor and feedback_actor.ok:
+        csrf_token = generate_csrf_token()
+        feedback_contexts = {
+            card.id: feedback_context(feedback_actor, card.resource, csrf_token)
+            for card in verified_cards
+        }
     response = make_response(render_template(
         'cooling.html',
+        feedback_contexts=feedback_contexts,
+        feedback_labels=FEEDBACK_LABELS,
+        feedback_needs_choice=feedback_actor and feedback_actor.ambiguous,
         resources_by_community=grouped,
         verified_cards=verified_cards,
         pending_cards=pending_cards,
@@ -1855,7 +1850,10 @@ def render_cooling_resources_page(
         cooling_candidates=candidate_preview,
         cooling_filters_enabled=cooling_filters_enabled,
     ))
-    if not map_points:
+    # 表单和回执只属于本次会话，避免中间缓存复用。
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
+    if not map_points or not amap_key:
         # 没有可计算距离的正式点位时，浏览器不应提供定位能力。
         response.headers['Permissions-Policy'] = (
             'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
@@ -1873,13 +1871,16 @@ def render_public_risk_page(location, elder_mode=False):
         else normalize_location_name(None)
     )
     location_name = str(snapshot_location.get('name') or fallback_location)
-    risk = snapshot.get('risk') or {}
+    risk = snapshot.get('risk') if isinstance(snapshot.get('risk'), dict) else {}
     calculation = risk.get('calculation') if isinstance(risk.get('calculation'), dict) else {}
     stored_heat_result = calculation.get('heat_result')
     stored_risk_reasons = calculation.get('risk_reasons')
     risk_ready = (
-        risk.get('available') is True
+        snapshot.get('available') is True
+        and snapshot.get('stale') is False
+        and risk.get('available') is True
         and risk.get('score') is not None
+        and risk.get('level') in HEAT_RISK_LABELS.values()
         and isinstance(stored_heat_result, dict)
         and isinstance(stored_risk_reasons, list)
     )
@@ -1894,10 +1895,13 @@ def render_public_risk_page(location, elder_mode=False):
         heat_result=heat_result,
         risk_label=risk_label,
         risk=risk,
-        actions=snapshot.get('actions') or [],
+        actions=(snapshot.get('actions') or []) if risk_ready else [],
         risk_reasons=risk_reasons,
         family_reminder=snapshot.get('family_reminder'),
         official_alerts=public_official_alerts(location_name),
+        page_checked_ms=int(utcnow().timestamp() * 1000),
+        expires_at=snapshot.get('expires_at') if risk_ready else None,
+        expires_label=beijing_weather_time(snapshot.get('expires_at')) if risk_ready else '',
         elder_mode=elder_mode,
         miniprogram_qr=configured_miniprogram_qr(),
     )

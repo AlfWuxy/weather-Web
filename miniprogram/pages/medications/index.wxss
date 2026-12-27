@@ -3,14 +3,14 @@
 }
 
 .page-title {
-  color: #14251c;
+  color: #2a2620;
   font-size: 42rpx;
   font-weight: 700;
 }
 
 .page-copy {
   margin-top: 10rpx;
-  color: #66736c;
+  color: #57504a;
   font-size: 14px;
   line-height: 1.65;
 }
@@ -22,7 +22,7 @@
   padding: 28rpx;
   border-radius: 24rpx;
   background: #ffffff;
-  box-shadow: 0 12rpx 32rpx rgba(25, 58, 39, 0.07);
+  box-shadow: 0 12rpx 32rpx rgba(61, 39, 20, 0.07);
 }
 
 .field-group {
@@ -35,7 +35,7 @@
 
 .field-label {
   margin-bottom: 12rpx;
-  color: #2a3e33;
+  color: #2a2620;
   font-size: 14px;
   font-weight: 600;
 }
@@ -51,10 +51,10 @@
   width: 100%;
   min-height: 88rpx;
   padding: 21rpx 22rpx;
-  border: 2rpx solid #ced9d2;
+  border: 2rpx solid #a68c79;
   border-radius: 16rpx;
   background: #ffffff;
-  color: #1e3026;
+  color: #2a2620;
   font-size: 14px;
 }
 
@@ -76,7 +76,7 @@
   gap: 10rpx;
   margin: 24rpx 0 0;
   background: transparent;
-  color: #176d40;
+  color: #a74407;
   font-size: 14px;
 }
 
@@ -99,11 +99,11 @@
   margin-top: 12rpx;
   padding: 22rpx;
   border-radius: 18rpx;
-  background: #f2f8f4;
+  background: #fef8ee;
 }
 
 .trigger-copy {
-  color: #5f7167;
+  color: #57504a;
   font-size: 14px;
   line-height: 1.6;
 }
@@ -125,8 +125,8 @@
   min-height: 92rpx;
   margin-top: 26rpx;
   border-radius: 18rpx;
-  background: #167a43;
-  color: #ffffff;
+  background: #f68b33;
+  color: #2a1a0f;
   font-size: 15px;
   font-weight: 700;
   line-height: 92rpx;
@@ -142,13 +142,13 @@
 
 .section-title {
   margin-top: 38rpx;
-  color: #21372b;
+  color: #2a2620;
   font-size: 33rpx;
   font-weight: 700;
 }
 
 .state-box {
-  color: #68766e;
+  color: #57504a;
   text-align: center;
 }
 
@@ -180,14 +180,14 @@
 }
 
 .retry-button {
-  background: #167a43;
+  background: #a74407;
   color: #ffffff;
 }
 
 .return-button {
-  border: 1rpx solid #cbd8d0;
+  border: 1rpx solid #e8c5a7;
   background: #ffffff;
-  color: #315340;
+  color: #a74407;
 }
 
 .inline-state,
@@ -200,8 +200,8 @@
 }
 
 .inline-state {
-  background: #f2f5f3;
-  color: #5f6f67;
+  background: #fbf7ee;
+  color: #57504a;
 }
 
 .inline-retry {
@@ -217,7 +217,7 @@
 }
 
 .medicine-name {
-  color: #243c2f;
+  color: #2a2620;
   font-size: 15.5px;
   font-weight: 700;
 }
@@ -225,7 +225,7 @@
 .medicine-dose,
 .medicine-meta {
   margin-top: 9rpx;
-  color: #65736b;
+  color: #57504a;
   font-size: 14px;
   line-height: 1.55;
 }
@@ -233,8 +233,8 @@
 .time-badge {
   padding: 10rpx 16rpx;
   border-radius: 999rpx;
-  background: #edf7f1;
-  color: #176d40;
+  background: #fff1df;
+  color: #a74407;
   font-size: 14px;
   font-weight: 700;
 }

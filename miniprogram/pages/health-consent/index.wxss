@@ -48,7 +48,7 @@
 
 .current-copy {
   margin-top: 12rpx;
-  color: #52655a;
+  color: #57504a;
   font-size: 16px;
   line-height: 1.65;
   word-break: break-all;
@@ -101,7 +101,7 @@
 
 .version-text {
   margin-top: 8rpx;
-  color: #786d65;
+  color: #57504a;
   font-size: 14px;
   line-height: 1.5;
   word-break: break-all;

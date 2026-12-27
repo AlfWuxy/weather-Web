@@ -27,14 +27,14 @@
         );
         if (!copied) throw new Error('copy_failed');
         if (label) label.textContent = '已复制';
-        if (status) status.textContent = '今日提醒已复制到剪贴板。';
+        if (status) status.textContent = '已复制。请在微信里发给家人。';
       } catch (_error) {
         if (label) label.textContent = '复制失败，请手动选择文字';
         if (status) status.textContent = '复制失败，请手动选择提醒文字。';
       }
 
       resetTimer = window.setTimeout(function () {
-        if (label) label.textContent = '复制今日提醒';
+        if (label) label.textContent = '复制提醒的话';
         if (status) status.textContent = '';
       }, 2500);
     });

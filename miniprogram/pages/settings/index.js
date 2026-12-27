@@ -59,7 +59,7 @@ Page({
     if (this.data.busy) return;
     wx.showModal({
       title: '退出登录？',
-      content: '会清理本机登录状态，公共天气仍可继续查看。',
+      content: '退出后，这台设备仍能看天气。退出不会撤回健康授权，也不会删除账号里的家人资料。下次打开“照护”需要重新登录。',
       confirmText: '退出登录',
       success: async (result) => {
         if (!result.confirm) return;
@@ -86,7 +86,7 @@ Page({
           // 远端注销失败时，本机私人数据仍已立即清除。
           wx.showModal({
             title: '本机已退出',
-            content: '本机私人数据已清除，但服务端会话撤销未确认。会话将在有效期结束后失效；也可在网页修改密码撤销其他会话。',
+            content: '这台设备上的私人数据已清除。暂时无法确认服务器是否已结束这次登录，登录到期后会自动失效。',
             showCancel: false,
           });
         }

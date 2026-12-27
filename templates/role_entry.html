@@ -7,7 +7,7 @@
     <div class="row mb-3">
         <div class="col-12">
             <h2><i class="bi bi-diagram-3"></i> 选择适合你的入口</h2>
-            <p class="text-muted mb-0">行动短码用于确认或求助，大字今日页用于阅读今天的风险和行动；家属与社区入口各自处理跟进。</p>
+            <p class="text-muted mb-0">老人可以看大字版，家属可以复制提醒的话，社区人员可以安排走访。</p>
         </div>
     </div>
 
@@ -19,47 +19,49 @@
                         <div class="icon-box bg-primary bg-opacity-10 text-primary rounded p-2 me-2">
                             <i class="bi bi-person"></i>
                         </div>
-                        <h5 class="mb-0">老人行动短码</h5>
+                        <h5 class="mb-0">老人</h5>
                     </div>
                     <p class="text-muted small flex-grow-1">
                         {% if config.get('WECHAT_FORMAL_RUNTIME') %}
-                            在微信搜索“宜老平安”，进入“宜老天气通”的“行动”查看今天怎么做；家属可在“照护”中选择家人。
+                            在微信搜索“宜老平安”，进入“宜老天气通”并登录。在“照护”里选好家人，点“确认和求助”。网页不读取短码。
                         {% else %}
-                            已收到家属提供的行动码时，从这里输入短码，完成今日确认或记录求助。
+                            输入家人给的短码，可以看提醒或求助。要确认做过的事，请先登录正式账号。
                         {% endif %}
                     </p>
                     <a class="btn btn-outline-primary w-100" data-entry-key="elder" href="{{ elder_target }}">
-                        进入行动短码
+                        {{ '查看小程序操作说明' if config.get('WECHAT_FORMAL_RUNTIME') else '输入短码' }}
                     </a>
-                    <a class="btn btn-link w-100 mt-2" data-entry-key="elder-mode" href="{{ url_for('public.guest_login', next=url_for('user.elder_dashboard')) if not current_user.is_authenticated else url_for('user.elder_dashboard') }}">
-                        打开大字今日页
+                    <a class="btn btn-link w-100 mt-2" data-entry-key="elder-mode" href="{{ url_for('user.elder_dashboard') }}">
+                        打开大字版
                     </a>
                 </div>
             </div>
         </div>
         <div class="col-lg-4">
-            <div class="card shadow-sm h-100">
+            <div id="care-entry" class="card shadow-sm h-100">
                 <div class="card-body d-flex flex-column">
                     <div class="d-flex align-items-center mb-2">
-                        <div class="icon-box bg-success bg-opacity-10 text-success rounded p-2 me-2">
+                        <div class="icon-box bg-primary bg-opacity-10 text-primary rounded p-2 me-2">
                             <i class="bi bi-people"></i>
                         </div>
                         <h5 class="mb-0">家属 / 子女</h5>
                     </div>
                     <p class="text-muted small flex-grow-1">
-                        关注家人所在地，查看风险提醒，复制沟通话术并跟进行动。
+                        设好家人所在地，看风险提醒，复制提醒的话，记下有没有做到。
                     </p>
                     {% if current_user.is_authenticated and current_user.role == 'community' %}
                         <div class="text-muted small mb-2">当前是社区账号。家庭照护需使用家庭账号登录。</div>
+                    {% elif not current_user.is_authenticated or current_user.role == 'guest' %}
+                        <div class="text-muted small mb-2">这里用示例资料体验。要添加自己的家人，请先<a href="{{ url_for('public.login', next=url_for('user.pair_management')) }}">登录</a>。</div>
                     {% elif caregiver_requires_login %}
-                        <div class="text-muted small mb-2">需登录后进入照护工作台。</div>
+                        <div class="text-muted small mb-2">登录后使用。</div>
                     {% endif %}
                     {% if current_user.is_authenticated and current_user.role == 'community' %}
                     <span class="btn btn-secondary disabled w-100" data-entry-key="care" aria-disabled="true">
                         家庭账号入口
                     </span>
                     {% else %}
-                    <a class="btn btn-success w-100" data-entry-key="care" href="{{ caregiver_target }}">
+                    <a class="btn btn-primary w-100" data-entry-key="care" href="{{ caregiver_target }}">
                         {{ caregiver_action_label }}
                     </a>
                     {% endif %}
@@ -70,16 +72,16 @@
             <div class="card shadow-sm h-100">
                 <div class="card-body d-flex flex-column">
                     <div class="d-flex align-items-center mb-2">
-                        <div class="icon-box bg-info bg-opacity-10 text-info rounded p-2 me-2">
+                        <div class="icon-box bg-primary bg-opacity-10 text-primary rounded p-2 me-2">
                             <i class="bi bi-building"></i>
                         </div>
                         <h5 class="mb-0">社区人员</h5>
                     </div>
-                    <p class="text-muted small flex-grow-1">查看哪些社区需要优先提醒、走访和安排避暑资源。</p>
-                    {% if community_requires_login %}
-                        <div class="text-muted small mb-2">登录后可查看公开风险；社区工作台需管理员开通角色。</div>
+                    <p class="text-muted small flex-grow-1">查看哪些社区需要优先提醒、走访和安排避暑地点。</p>
+                    {% if not current_user.is_authenticated or current_user.role not in ['community', 'admin'] %}
+                        <div class="text-muted small mb-2">不用登录就能看公开天气。社区工作台要管理员开通。</div>
                     {% endif %}
-                    <a class="btn btn-outline-info w-100" data-entry-key="community" href="{{ community_target }}">
+                    <a class="btn btn-outline-primary w-100" data-entry-key="community" href="{{ community_target }}">
                         {{ community_action_label }}
                     </a>
                 </div>
@@ -91,7 +93,7 @@
         <div class="col-12">
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
-                    <h6 class="mb-0"><i class="bi bi-shield-check"></i> 使用提醒</h6>
+                    <h6 class="mb-0"><i class="bi bi-shield-check"></i> 使用说明</h6>
                 </div>
                 <div class="card-body">
                     {% include "partials/disclaimer_block.html" %}

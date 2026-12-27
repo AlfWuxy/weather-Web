@@ -12,7 +12,7 @@
 .filters { width: 100%; margin: 20rpx 0; white-space: nowrap; }
 .filter-row { display: inline-flex; gap: 14rpx; padding: 2rpx; }
 .filter-pill { display: inline-flex; align-items: center; justify-content: center; gap: 10rpx; min-height: 88rpx; margin: 0; padding: 14rpx 24rpx; border-radius: 999rpx; color: #685a51; background: #f3e8df; font-size: 14px; line-height: 1.4; }
-.filter-pill.active { color: #fff; background: #b64815; }
+.filter-pill.active { color: #fff; background: #a74407; }
 .filter-icon { flex: 0 0 34rpx; width: 34rpx; height: 34rpx; }
 .filter-state { font-size: 14px; font-weight: 700; }
 .resource-name { flex: 1; min-width: 0; }
@@ -29,7 +29,7 @@
 .safe-note { font-size: 14px; }
 .empty-guidance { margin-top: 20rpx; }
 .guidance-row { display: flex; align-items: flex-start; gap: 18rpx; margin-top: 20rpx; color: #5f5148; font-size: 15px; line-height: 1.6; }
-.guidance-number { display: flex; flex: 0 0 52rpx; align-items: center; justify-content: center; width: 52rpx; height: 52rpx; border-radius: 50%; color: #fff; background: #b64815; font-size: 14px; font-weight: 800; }
+.guidance-number { display: flex; flex: 0 0 52rpx; align-items: center; justify-content: center; width: 52rpx; height: 52rpx; border-radius: 50%; color: #fff; background: #a74407; font-size: 14px; font-weight: 800; }
 .guidance-button { margin-top: 24rpx; }
 
 @media screen and (max-width: 340px) {

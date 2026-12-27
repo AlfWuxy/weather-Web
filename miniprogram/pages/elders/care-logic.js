@@ -288,28 +288,33 @@ function markSnapshotStale(weather) {
 
 function buildReminderMessage(input) {
   const relation = cleanText(input && input.relation, 20);
-  const elderName = cleanText(input && input.elderName, 50);
   const trigger = cleanText(input && input.trigger, 20);
   const tmax = toFiniteNumber(input && input.tmax);
   const tmin = toFiniteNumber(input && input.tmin);
-  let address = elderName || '您';
+  let address = '';
   if (['母亲', '妈妈', '妈'].includes(relation)) address = '妈';
   if (['父亲', '爸爸', '爸'].includes(relation)) address = '爸';
 
-  let heading = `【都昌县天气提醒】${address}，今天也要照顾好自己。`;
-  let advice = '出门前看看天气，随身带水或外套，按平时安排休息和服药。';
+  const opening = address
+    ? `${address}，今天要出门吗？走之前咱们再看看天气。`
+    : '您今天打算出门吗？出门前，咱们再看看当地的天气和预警。';
+
+  let heading = '【都昌县天气提醒】';
+  let advice = '要出门的话，记得带上水，按天气添减衣服。';
   if (trigger === 'heat') {
-    heading = `【都昌县高温提醒】${address}，今天可能很热${tmax !== null ? `，最高约 ${tmax}°C` : ''}。`;
+    heading = `【都昌县高温提醒】今天可能很热${tmax !== null ? `，最高约 ${tmax}°C` : ''}。`;
     advice = '请避开中午外出，少量多次喝水；室内开风扇或空调，感觉不舒服就先休息并告诉家人。';
   } else if (trigger === 'cold') {
-    heading = `【都昌县低温提醒】${address}，今天可能较冷${tmin !== null ? `，最低约 ${tmin}°C` : ''}。`;
+    heading = `【都昌县低温提醒】今天可能较冷${tmin !== null ? `，最低约 ${tmin}°C` : ''}。`;
     advice = '请尽量减少外出，注意保暖和防滑；取暖时保持通风，避免烫伤。';
   }
   return [
+    opening,
     heading,
     advice,
     `地点：${FIXED_LOCATION}`,
-    '这是行动提醒和状态筛查，不作医疗诊断。若出现胸痛、呼吸困难、意识异常、持续高热等严重症状，请立即联系家人并及时就医或求助。',
+    '这份天气提醒不作医疗诊断。若出现胸痛、呼吸困难、意识异常、持续高热等严重症状，请立即联系家人并及时就医或求助。',
+    '要我帮忙就给我打电话。',
   ].join('\n');
 }
 

@@ -13,7 +13,7 @@ test('使用液态量求和，不把总降水或概率当雨量；窗口包含�
     assert.equal(result.amount, '时段雨量预报：10 mm');
     assert.equal(result.intensity, '最强小时平均雨强：强（8 mm/h）');
     assert.equal(result.probability, '最高降雨概率：90%（不是雨量）');
-    assert.equal(result.window, '2026-10-06 09:00 — 2026-10-06 11:00（北京时间，2 小时）');
+    assert.equal(result.window, '2026年10月6日 09:00 — 2026年10月6日 11:00（北京时间，2 小时）');
     assert.match(result.source, /Open-Meteo.*预报/);
 });
 
@@ -66,7 +66,7 @@ test('负数、非有限数、布尔及字符串量不算真实数值', () => {
 
 test('无结果、模拟或无来源时保留未知，过期窗口明确失效', () => {
     assert.equal(summarize(null, now).amount, '时段雨量预报：未知');
-    for (const [key, value] of [['available',false],['is_mock',true],['source','']]) {
+    for (const [key, value] of [['available',false],['is_mock',true],['is_demo',true],['stale',true],['source','']]) {
         const payload = sample(); payload.data[key] = value;
         assert.equal(summarize(payload, now).rows.length, 0);
     }
@@ -75,7 +75,7 @@ test('无结果、模拟或无来源时保留未知，过期窗口明确失效',
 
 test('跨日与UTC时间按北京时间显示绝对窗口', () => {
     const payload = sample(); payload.data.timeline[0].time = '2026-10-06T16:00:00Z'; payload.data.timeline[1].time = '2026-10-06T17:00:00Z';
-    assert.equal(summarize(payload, now).window, '2026-10-06 23:00 — 2026-10-07 01:00（北京时间，2 小时）');
+    assert.equal(summarize(payload, now).window, '2026年10月6日 23:00 — 2026年10月7日 01:00（北京时间，2 小时）');
 });
 
 test('标准ISO毫秒时间可正确解析', () => {

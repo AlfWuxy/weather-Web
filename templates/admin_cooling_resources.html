@@ -1,20 +1,20 @@
 {% extends "base.html" %}
 
-{% block title %}避暑资源管理 - 管理后台{% endblock %}
+{% block title %}避暑地点管理 - 管理后台{% endblock %}
 
 {% block content %}
 <div class="container-fluid">
     <div class="row mb-4">
         <div class="col-12">
-            <h2><i class="bi bi-geo-alt"></i> 避暑资源管理</h2>
-            <p class="text-muted">维护避暑点信息与可达性字段</p>
+            <h2><i class="bi bi-geo-alt"></i> 避暑地点管理</h2>
+            <p class="text-muted">在这里登记或修改地点、开放时间和无障碍信息。启用后还要核实服务，地图另需核实坐标。</p>
         </div>
     </div>
 
     <div class="card shadow-sm">
         <div class="card-header bg-white d-flex justify-content-between align-items-center flex-wrap gap-2">
             <form method="get" class="d-flex align-items-center gap-2">
-                <select class="form-select" name="community" style="min-width: 180px;">
+                <select class="form-select" aria-label="按社区筛选" name="community" style="min-width: 180px;">
                     <option value="">全部社区</option>
                     {% for community in communities %}
                         <option value="{{ community.name }}" {% if community.name == selected_community %}selected{% endif %}>{{ community.name }}</option>
@@ -25,10 +25,10 @@
             </form>
             <div class="d-flex gap-2 flex-wrap">
                 <a href="{{ url_for('admin.admin_cooling_candidates') }}" class="btn btn-outline-primary">
-                    <i class="bi bi-map"></i> 查看待核验候选
+                    <i class="bi bi-map"></i> 查看待核实的地点
                 </a>
                 <a href="{{ url_for('admin.admin_add_cooling_resource') }}" class="btn btn-primary">
-                    <i class="bi bi-plus-circle"></i> 添加资源
+                    <i class="bi bi-plus-circle"></i> 添加地点
                 </a>
             </div>
         </div>
@@ -41,6 +41,9 @@
                             <th>名称</th>
                             <th>类型</th>
                             <th>开放时间</th>
+                            <th>服务核实情况</th>
+                            <th>高温预警时</th>
+                            <th>交通</th>
                             <th>空调</th>
                             <th>无障碍</th>
                             <th>坐标</th>
@@ -50,23 +53,32 @@
                     </thead>
                     <tbody>
                         {% for item in resources %}
+                        {% set card = verification[item.id] %}
                         <tr>
                             <td>{{ item.community_code }}</td>
                             <td>{{ item.name }}</td>
                             <td>{{ item.resource_type or '-' }}</td>
-                            <td>{{ item.open_hours or '-' }}</td>
+                            <td>{{ item.open_hours or '未标注' }}</td>
+                            <td>
+                                {{ card.status_label }}
+                                {% if card.last_verified_label %}
+                                <div class="small text-muted">{{ card.last_verified_label }}</div>
+                                {% endif %}
+                            </td>
+                            <td>{{ card.alert_open_label or '还要确认' }}</td>
+                            <td>{{ card.transport_label or '还要确认' }}</td>
                             <td>
                                 {% if item.has_ac %}
                                     <span class="badge bg-success">有</span>
                                 {% else %}
-                                    <span class="badge bg-secondary">无</span>
+                                    <span class="badge bg-secondary">未标注</span>
                                 {% endif %}
                             </td>
                             <td>
                                 {% if item.is_accessible %}
                                     <span class="badge bg-primary">支持</span>
                                 {% else %}
-                                    <span class="badge bg-secondary">不支持</span>
+                                    <span class="badge bg-secondary">未标注</span>
                                 {% endif %}
                             </td>
                             <td>
@@ -84,7 +96,7 @@
                                 {% endif %}
                             </td>
                             <td>
-                                <a href="{{ url_for('admin.admin_edit_cooling_resource', resource_id=item.id) }}" class="btn btn-sm btn-outline-warning">
+                                <a href="{{ url_for('admin.admin_edit_cooling_resource', resource_id=item.id) }}" class="btn btn-sm btn-outline-warning" aria-label="编辑{{ item.name }}">
                                     <i class="bi bi-pencil"></i>
                                 </a>
                             </td>
@@ -95,7 +107,7 @@
             </div>
         </div>
         {% if not resources %}
-            <div class="card-footer bg-white text-muted small">暂无避暑资源。</div>
+            <div class="card-footer bg-white text-muted small">按这些条件还没查到登记的避暑地点。</div>
         {% endif %}
     </div>
 </div>

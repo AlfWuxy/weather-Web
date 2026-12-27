@@ -12,6 +12,15 @@ from sqlalchemy import text
 from core.time_utils import utcnow
 
 
+def test_closed_debrief_choice_cannot_be_inferred_from_event_length():
+    from core.usage import _sanitize_usage_meta
+
+    for choice in ("看不懂提示", "天气不便"):
+        assert _sanitize_usage_meta({
+            "optin": False, "difficulty": choice, "difficulty_len": len(choice),
+        }) == {"optin": False}
+
+
 SERVER_ONLY_EVENTS = (
     "pair_created",
     "elder_profile_created",
@@ -665,3 +674,26 @@ def test_scheduled_weather_sync_leaves_usage_event_retention_to_daily_cleanup(
 
     assert "usage_events_deleted" not in result
     assert UsageEvent.query.count() == 1
+
+
+def test_legacy_difficulty_length_only_validates_and_never_reaches_reports():
+    from types import SimpleNamespace
+
+    from core.time_utils import utcnow
+    from services.pilot_reporting import UnverifiedPilotData, _verified_event
+
+    def event(value, event_type='feedback_submitted', **meta):
+        return SimpleNamespace(
+            event_type=event_type, source='web', created_at=utcnow(),
+            meta_json=json.dumps(dict(meta, difficulty_len=value)),
+        )
+
+    day, kind, source = _verified_event(event(300, optin=False))
+    assert len(day) == 10 and kind == 'feedback_submitted' and source == 'web'
+    for value in (True, -1, 300 + 1, '5', {'text': '测试'}, None):
+        with pytest.raises(UnverifiedPilotData):
+            _verified_event(event(value))
+    with pytest.raises(UnverifiedPilotData):
+        _verified_event(event(2, 'template_copy'))
+    with pytest.raises(UnverifiedPilotData):
+        _verified_event(event(2, note='测试'))

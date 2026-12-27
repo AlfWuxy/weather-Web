@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 
-{% block title %}家庭信任网络与天气提醒｜宜老天气通{% endblock %}
-{% block meta_description %}了解宜老天气通如何提供家属转述、行动确认和后续跟进入口。{% endblock %}
+{% block title %}为什么要家人参与 · 宜老天气通{% endblock %}
+{% block meta_description %}看看家属怎样转告天气提醒、协助老人，以及这些记录能说明什么。{% endblock %}
 
 {% block content %}
 <div class="container my-4">
@@ -9,49 +9,48 @@
     <div class="col-lg-9">
       <div class="card shadow-sm">
         <div class="card-body p-4">
-          <h1 class="h2 mb-3"><i class="bi bi-diagram-3"></i> 为什么天气防护需要家人参与？</h1>
-          <p class="text-muted">
-            本工具采用一项待观察的设计假设：部分老人收到家属转述的天气行动建议时，可能更容易理解并采取行动。
-            宜老天气通把公开风险、简短行动话术和家庭记录入口放在同一条流程中，同时保留老人直接使用大字今日页和行动短码的入口。
-          </p>
-
+          <h1 class="h2 mb-3"><i class="bi bi-diagram-3"></i> 为什么要让家人转告？</h1>
+          <p>有些人喜欢自己看天气，有些人更习惯听家里人说。家属可以把提醒改成平时说话的样子，再问问老人今天怎么安排、要不要帮忙。</p>
+          <p>老人也可以自己看大字版。需要帮忙时，可以直接联系家人。紧急情况不要等网页回复。</p>
           <div class="row g-3 mt-1">
             <div class="col-md-6">
               <div class="border rounded p-3 h-100">
-                <div class="fw-semibold mb-2">L1：只展示风险信息</div>
-                <ul class="mb-0 text-muted">
-                  <li>用户仍需自行理解风险含义</li>
-                  <li>行动建议可能缺少生活情境</li>
-                  <li>服务无法知道提醒是否被看到</li>
+                <h2 class="h5 mb-2">自己看提醒，有时会碰到这些情况</h2>
+                <ul class="mb-0">
+                  <li>不会用，或者不想用</li>
+                  <li>不知道该不该信</li>
+                  <li>做起来麻烦，也没人提醒</li>
                 </ul>
               </div>
             </div>
             <div class="col-md-6">
               <div class="border rounded p-3 h-100">
-                <div class="fw-semibold mb-2">L2：由家人转述与跟进</div>
-                <ul class="mb-0 text-muted">
-                  <li>家人可复制简短话术后自行转述</li>
-                  <li>建议可以结合当天生活安排</li>
-                  <li>自愿确认能形成简单跟进记录</li>
+                <h2 class="h5 mb-2">家人可以怎么帮忙？</h2>
+                <ul class="mb-0">
+                  <li>问问老人今天打不打算出门</li>
+                  <li>一起核对当地天气和官方预警</li>
+                  <li>商量好谁能帮忙、什么时候再联系</li>
                 </ul>
               </div>
             </div>
           </div>
 
-          <div class="alert alert-success mt-3 mb-0">
-            <div class="fw-semibold mb-1">如何评估这项服务？</div>
-            <div class="text-muted">
-              试点阶段会记录受限的账号级产品事件，再由后台以聚合结果评估页面访问、话术复制和自愿确认等使用情况。事件不包含姓名、电话、原始 IP、自由文本或精确位置，保留边界以隐私说明为准。这些指标用于改进流程，不代表个人健康结果，也不用于医疗判断。
-            </div>
-          </div>
+          <section class="mt-4">
+            <h2 class="h5 mb-2">从记录里能知道什么？</h2>
+            <p>网站会记录复制提醒、提交确认等操作。复制后有没有发出去、谁看过这段话，还得和家人核对。</p>
+            <p>这些记录只用来观察大家怎么用，目前还不能证明家人转告让老人做得更好。</p>
+            <p class="text-muted mb-0">使用统计只记录受限的账号级产品事件，后台汇总查看。这些事件不包含姓名、电话、原始 IP、自由文本或精确位置。统计不代表个人健康结果，也不用于医疗判断。详见<a href="{{ url_for('public.transparency') }}#privacy">隐私说明</a>。</p>
+          </section>
         </div>
       </div>
 
       <div class="d-flex flex-wrap gap-2 mt-3">
         {% if current_user.is_authenticated and current_user.role == 'community' %}
-          <a class="btn btn-primary" href="{{ url_for('public.role_entry') }}"><i class="bi bi-diagram-3"></i> 查看家庭账号入口</a>
+          <a class="btn btn-primary" href="{{ url_for('public.role_entry') }}">查看家庭账号入口</a>
+        {% elif current_user.is_authenticated and current_user.role == 'guest' %}
+          <a class="btn btn-primary" href="{{ url_for('guest_experience.page', view='family') }}">体验添加家人</a>
         {% else %}
-          <a class="btn btn-primary" href="{{ url_for('user.pair_management') }}"><i class="bi bi-people"></i> 登录后管理家庭照护</a>
+          <a class="btn btn-primary" href="{{ url_for('user.pair_management') }}">{{ '去添加家人' if current_user.is_authenticated else '登录后管理家庭照护' }}</a>
         {% endif %}
         <a class="btn btn-outline-secondary" href="{{ url_for('public.index') }}">返回首页</a>
       </div>

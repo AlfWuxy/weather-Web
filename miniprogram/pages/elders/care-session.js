@@ -404,7 +404,7 @@ async function guardHealthSensitivePage(page, loader) {
             // 页面错误态写回失败时仍保持门禁关闭，不继续读取私密资料。
           }
         }
-        wx.showToast({ title: '健康资料授权状态核验失败', icon: 'none' });
+        wx.showToast({ title: '暂时无法确认是否已授权', icon: 'none' });
       }
       return false;
     }

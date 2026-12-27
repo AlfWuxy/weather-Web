@@ -465,7 +465,7 @@ for (const pageName of ['settings', 'account']) {
         assert.equal(modals.length, 1);
       } else {
         assert.equal(modals.length, 2);
-        assert.match(modals[1].content, /服务端会话撤销未确认/);
+        assert.match(modals[1].content, /暂时无法确认服务器是否已结束这次登录/);
         assert.equal(modals[1].showCancel, false);
       }
     });
@@ -565,7 +565,7 @@ test('今日行动未勾选时不会提交，勾选后只保存实际选项', as
   const requests = [];
   authApiImpl = async (options) => {
     requests.push(options);
-    return { ok: true };
+    return { pair_id: 9, confirmed_at: '2026-07-18T08:00:00Z' };
   };
   lastToast = null;
   const definition = loadPage('../pages/action-checkin/index');
@@ -610,7 +610,7 @@ test('今日行动提交期间锁定勾选并以提交快照显示保存结果',
   assert.equal(page.data.busyAction, 'confirm');
   page.onActionsChange.call(page, { detail: { value: ['carry_water'] } });
   assert.deepEqual(page.data.selectedActions, ['check_weather']);
-  gate.resolve({ ok: true });
+  gate.resolve({ pair_id: 9, confirmed_at: '2026-07-18T08:00:00Z' });
   await pending;
 
   assert.equal(requests.length, 1);
@@ -1454,15 +1454,15 @@ test('关键选择控件和公开信息带有可读语义', () => {
   const freshnessView = fs.readFileSync(path.join(miniRoot, 'components/freshness-bar/index.wxml'), 'utf8');
 
   assert.match(actionView, /aria-checked=/);
-  assert.match(actionView, /保存已完成行动/);
+  assert.match(actionView, /记下我做的事/);
   assert.doesNotMatch(actionView, /确认今日平安/);
   assert.doesNotMatch(actionView, /日常留意/);
   assert.match(actionView, /wx:elif="\{\{contextReady\}\}"/);
   assert.match(actionView, /bindtap="loadContext"/);
-  assert.match(actionView, /天气数据待更新，当前显示通用安全行动/);
+  assert.match(actionView, /天气暂时查不到，下面只列出平时可以做的事/);
   assert.match(actionStyles, /\.danger-title\s*\{[^}]*font-size:\s*16px/s);
   assert.match(actionStyles, /\.help-disclaimer\s*\{[^}]*font-size:\s*16px/s);
-  assert.match(actionStyles, /\.help-input\s*\{[^}]*font-size:\s*16px/s);
+  assert.match(actionStyles, /\.picker-field\s*\{[^}]*font-size:\s*16px/s);
   assert.match(actionStyles, /\.help-button,\s*\.emergency-button\s*\{[^}]*font-size:\s*16px/s);
   assert.match(actionStyles, /\.help-button,\s*\.emergency-button\s*\{[^}]*line-height:\s*1\.4/s);
   assert.match(actionStyles, /@media screen and \(max-width:\s*340px\)[\s\S]*\.help-buttons\s*\{[^}]*flex-direction:\s*column/s);
@@ -1477,4 +1477,39 @@ test('关键选择控件和公开信息带有可读语义', () => {
   assert.match(accountView, /wx:elif="\{\{accountVerified\}\}"/);
   assert.match(settingsView, /wx:if="\{\{loggedIn\}\}" class="logout-button"[\s\S]*bindtap="logout"/);
   assert.match(freshnessView, /当前离线，正在显示上次保存的数据/);
+});
+
+test('只有剪贴板确认成功才提示已复制，失败时可手动复制且不记录复制事件', () => {
+  const original = wx.setClipboardData;
+  const requests = [];
+  authApiImpl = async (request) => { requests.push(request); };
+  let callbacks;
+  wx.setClipboardData = (options) => { callbacks = options; };
+  try {
+    const page = makePage(loadPage('../pages/template/index'), {
+      pairId: 9, contextReady: true, message: '提醒内容',
+    });
+    lastToast = null;
+    page.copyMessage();
+    assert.equal(lastToast, null);
+    callbacks.fail();
+    assert.match(lastToast.title, /长按文字复制/);
+    assert.equal(requests.length, 0);
+    page.copyMessage();
+    callbacks.success();
+    assert.match(lastToast.title, /已复制，请到微信里发给家人/);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].data.event_type, 'template_copy');
+  } finally {
+    wx.setClipboardData = original;
+  }
+});
+
+test('照护页进入确认和求助，公开清单仅保存在本机', () => {
+  const view = (page) => fs.readFileSync(path.join(__dirname, '..', 'pages', page, 'index.wxml'), 'utf8');
+  assert.match(view('elders'), /bindtap="goCheckin">确认和求助/);
+  assert.match(view('elders'), /bindtap="goTemplate">提醒的话/);
+  assert.match(view('actions'), /只保存在这台手机上.*照护.*确认和求助/);
+  assert.match(view('alerts'), /预警有效期.*effectiveText.*至.*expiresText/);
+  assert.match(view('alerts'), /天气预计开始于.*onsetText/);
 });

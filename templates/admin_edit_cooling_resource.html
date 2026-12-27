@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 
-{% block title %}编辑避暑资源 - 管理后台{% endblock %}
+{% block title %}编辑避暑地点 - 管理后台{% endblock %}
 
 {% block content %}
 <div class="container">
     <div class="row mb-4">
         <div class="col-12">
-            <h2><i class="bi bi-pencil"></i> 编辑避暑资源</h2>
+            <h2><i class="bi bi-pencil"></i> 编辑避暑地点</h2>
             <nav aria-label="breadcrumb">
                 <ol class="breadcrumb">
                     <li class="breadcrumb-item"><a href="{{ url_for('admin.admin_dashboard') }}">管理后台</a></li>
-                    <li class="breadcrumb-item"><a href="{{ url_for('admin.admin_cooling_resources') }}">避暑资源管理</a></li>
-                    <li class="breadcrumb-item active">编辑资源</li>
+                    <li class="breadcrumb-item"><a href="{{ url_for('admin.admin_cooling_resources') }}">避暑地点管理</a></li>
+                    <li class="breadcrumb-item active">编辑地点</li>
                 </ol>
             </nav>
         </div>
@@ -24,8 +24,8 @@
                     <form method="POST" action="{{ url_for('admin.admin_edit_cooling_resource', resource_id=resource.id) }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <div class="mb-3">
-                            <label class="form-label">社区 <span class="text-danger">*</span></label>
-                            <input class="form-control" name="community_code" list="communityOptions" value="{{ resource.community_code }}" required>
+                            <label class="form-label" for="cooling_community_code">社区 <span class="text-danger">*</span></label>
+                            <input class="form-control" id="cooling_community_code" name="community_code" list="communityOptions" value="{{ resource.community_code }}" required>
                             <datalist id="communityOptions">
                                 {% for community in communities %}
                                     <option value="{{ community.name }}"></option>
@@ -33,24 +33,24 @@
                             </datalist>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">名称 <span class="text-danger">*</span></label>
-                            <input class="form-control" name="name" value="{{ resource.name }}" required>
+                            <label class="form-label" for="cooling_name">名称 <span class="text-danger">*</span></label>
+                            <input class="form-control" id="cooling_name" name="name" value="{{ resource.name }}" required>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">类型</label>
-                            <input class="form-control" name="resource_type" value="{{ resource.resource_type or '' }}">
+                            <label class="form-label" for="cooling_resource_type">类型</label>
+                            <input class="form-control" id="cooling_resource_type" name="resource_type" value="{{ resource.resource_type or '' }}">
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">位置提示</label>
-                            <input class="form-control" name="address_hint" value="{{ resource.address_hint or '' }}">
+                            <label class="form-label" for="cooling_address_hint">位置提示</label>
+                            <input class="form-control" id="cooling_address_hint" name="address_hint" value="{{ resource.address_hint or '' }}">
                         </div>
                         <div class="row">
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">纬度（GCJ-02）</label>
+                                <label class="form-label" for="coordinateLatitude">纬度（GCJ-02）</label>
                                 <input class="form-control" id="coordinateLatitude" name="latitude" type="number" min="28.5" max="30" step="0.000001" value="{{ resource.latitude if resource.latitude is not none else '' }}">
                             </div>
                             <div class="col-md-6 mb-3">
-                                <label class="form-label">经度（GCJ-02）</label>
+                                <label class="form-label" for="coordinateLongitude">经度（GCJ-02）</label>
                                 <input class="form-control" id="coordinateLongitude" name="longitude" type="number" min="115.3" max="117.1" step="0.000001" value="{{ resource.longitude if resource.longitude is not none else '' }}">
                             </div>
                         </div>
@@ -73,11 +73,11 @@
                         </div>
                         <div class="form-text mb-3">
                             坐标必须成对填写并位于都昌周边 80 公里内。修改坐标、坐标系或来源后，本页会取消原核验，请重新勾选。
-                            {% if resource.coordinate_verified_at %}当前核验时间：{{ resource.coordinate_verified_at }}。{% else %}当前坐标尚未核验，小程序不会获得距离排序或地图入口。{% endif %}
+                            {% if local_coordinate_check %}上次核实坐标的时间为北京时间 {{ local_coordinate_check.year }}年{{ local_coordinate_check.month }}月{{ local_coordinate_check.day }}日 {{ local_coordinate_check.strftime('%H:%M') }}。{% else %}当前坐标还没核实，小程序不会显示地图位置，也不能按距离排序。{% endif %}
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">开放时间</label>
-                            <input class="form-control" name="open_hours" value="{{ resource.open_hours or '' }}">
+                            <label class="form-label" for="cooling_open_hours">开放时间</label>
+                            <input class="form-control" id="cooling_open_hours" name="open_hours" value="{{ resource.open_hours or '' }}">
                         </div>
                         <div class="row">
                             <div class="col-md-4 mb-3">
@@ -95,17 +95,17 @@
                             <div class="col-md-4 mb-3">
                                 <div class="form-check">
                                     <input class="form-check-input" type="checkbox" name="is_active" value="1" id="isActive" {% if resource.is_active %}checked{% endif %}>
-                                    <label class="form-check-label" for="isActive">启用</label>
+                                    <label class="form-check-label" for="isActive">启用此地点</label>
                                 </div>
                             </div>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">联系提示</label>
-                            <input class="form-control" name="contact_hint" value="{{ resource.contact_hint or '' }}">
+                            <label class="form-label" for="cooling_contact_hint">联系提示（只填公开信息）</label>
+                            <input class="form-control" id="cooling_contact_hint" name="contact_hint" value="{{ resource.contact_hint or '' }}">
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">备注</label>
-                            <textarea class="form-control" name="notes" rows="3">{{ resource.notes or '' }}</textarea>
+                            <label class="form-label" for="cooling_notes">备注（请勿填写个人资料）</label>
+                            <textarea class="form-control" id="cooling_notes" name="notes" rows="3">{{ resource.notes or '' }}</textarea>
                         </div>
                         <div class="d-flex gap-2">
                             <button type="submit" class="btn btn-primary">

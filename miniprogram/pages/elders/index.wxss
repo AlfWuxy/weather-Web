@@ -11,24 +11,24 @@
 }
 
 .page-title {
-  color: #14251c;
+  color: #2a2620;
   font-size: 44rpx;
   font-weight: 700;
 }
 
 .page-subtitle {
   margin-top: 8rpx;
-  color: #66736c;
+  color: #57504a;
   font-size: 16px;
 }
 
 .header-button,
 .edit-button {
   margin: 0;
-  border: 1rpx solid #cbd8d0;
+  border: 1rpx solid #e8c5a7;
   border-radius: 16rpx;
   background: #ffffff;
-  color: #315340;
+  color: #a74407;
   font-size: 16px;
 }
 
@@ -36,7 +36,7 @@
   margin-top: 26rpx;
   padding: 28rpx;
   border-radius: 24rpx;
-  background: #edf7f1;
+  background: #fff1df;
 }
 
 .weather-strip.heat {
@@ -63,20 +63,20 @@
 }
 
 .weather-label {
-  color: #496157;
+  color: #57504a;
   font-size: 16px;
 }
 
 .weather-value {
   margin-top: 8rpx;
-  color: #173c29;
+  color: #2a2620;
   font-size: 44rpx;
   font-weight: 700;
 }
 
 .weather-range {
   margin-left: 12rpx;
-  color: #496157;
+  color: #57504a;
   font-size: 16px;
   font-weight: 400;
 }
@@ -87,7 +87,7 @@
 
 .weather-status-copy {
   margin-top: 10rpx;
-  color: #496157;
+  color: #57504a;
   font-size: 16px;
   line-height: 1.55;
 }
@@ -97,7 +97,7 @@
 }
 
 .weather-status-copy.unavailable {
-  color: #4f5f56;
+  color: #57504a;
 }
 
 .risk-badge {
@@ -139,7 +139,7 @@
   min-height: 92rpx;
   margin: 24rpx 0;
   border-radius: 20rpx;
-  background: #167a43;
+  background: #a74407;
   color: #ffffff;
   font-size: 16px;
   font-weight: 700;
@@ -158,11 +158,11 @@
   padding: 30rpx;
   border-radius: 24rpx;
   background: #ffffff;
-  box-shadow: 0 12rpx 32rpx rgba(25, 58, 39, 0.07);
+  box-shadow: 0 12rpx 32rpx rgba(61, 39, 20, 0.07);
 }
 
 .state-box {
-  color: #65736b;
+  color: #57504a;
   text-align: center;
 }
 
@@ -176,8 +176,8 @@
 }
 
 .inline-refresh {
-  background: #f2f5f3;
-  color: #65736b;
+  background: #fbf7ee;
+  color: #57504a;
 }
 
 .inline-warning {
@@ -206,7 +206,7 @@
 }
 
 .empty-title {
-  color: #21372b;
+  color: #2a2620;
   font-size: 34rpx;
   font-weight: 700;
   text-align: center;
@@ -214,7 +214,7 @@
 
 .empty-copy {
   margin-top: 14rpx;
-  color: #67756d;
+  color: #57504a;
   font-size: 16px;
   line-height: 1.7;
   text-align: center;
@@ -228,8 +228,8 @@
   width: 84rpx;
   height: 84rpx;
   border-radius: 24rpx;
-  background: #e8f5ed;
-  color: #147a42;
+  background: #ffe8ce;
+  color: #a74407;
   font-size: 36rpx;
   font-weight: 700;
   line-height: 84rpx;
@@ -244,7 +244,7 @@
 
 .elder-name {
   overflow: hidden;
-  color: #152b1f;
+  color: #2a2620;
   font-size: 34rpx;
   font-weight: 700;
   text-overflow: ellipsis;
@@ -253,7 +253,7 @@
 
 .elder-meta {
   margin-top: 6rpx;
-  color: #6b776f;
+  color: #57504a;
   font-size: 14px;
 }
 
@@ -264,13 +264,18 @@
 .primary-actions,
 .care-tools {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12rpx;
   margin-top: 26rpx;
 }
 
 .primary-action,
 .tool-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 14rpx 6rpx;
   margin: 0;
   border-radius: 16rpx;
   font-size: 16px;
@@ -278,10 +283,10 @@
 
 .primary-action {
   min-height: 88rpx;
-  background: #edf7f1;
-  color: #176d40;
+  background: #fff1df;
+  color: #a74407;
   font-weight: 600;
-  line-height: 88rpx;
+  line-height: 1.4;
 }
 
 .warning-action {
@@ -291,10 +296,10 @@
 
 .tool-button {
   min-height: 88rpx;
-  border: 1rpx solid #d7e0db;
+  border: 1rpx solid #e8c5a7;
   background: #ffffff;
-  color: #43564b;
-  line-height: 88rpx;
+  color: #2a2620;
+  line-height: 1.4;
 }
 
 .delete-link {
@@ -314,8 +319,8 @@
   margin-top: 10rpx;
   padding: 24rpx;
   border-radius: 18rpx;
-  background: #f2f5f3;
-  color: #65736b;
+  background: #fbf7ee;
+  color: #57504a;
   font-size: 16px;
   line-height: 1.7;
 }

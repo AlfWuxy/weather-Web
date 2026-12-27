@@ -7,15 +7,15 @@
 <div class="container py-4 py-lg-5" style="max-width: 880px;">
     <header class="mb-4">
         <span class="section-kicker">网页版与微信小程序</span>
-        <h1 class="mt-2 mb-2">把两端串成同一个账号</h1>
+        <h1 class="mt-2 mb-2">把微信小程序和网页账号连起来</h1>
         <p class="text-muted mb-0">
-            手机号当前只保存为待验证标识，不发送短信验证码，也不能用于登录。
+            绑定后，网页和小程序会用同一个家庭照护账号。绑定时不用填手机号。
         </p>
     </header>
 
     <div class="alert alert-light border" role="note">
-        <strong>推荐顺序：</strong>
-        先保存手机号，再到微信小程序完成微信登录，最后输入这里生成的 8 位码。绑定完成后，两端会读取同一份家庭照护数据。
+        <strong>怎么绑定</strong>
+        在这里生成 8 位绑定码。用自己的微信登录小程序，在“我的”里点“绑定网页账号”，输入绑定码。不要把码发给别人。
     </div>
 
     <div class="row g-4">
@@ -23,41 +23,6 @@
             <section class="card shadow-sm h-100">
                 <div class="card-body p-4">
                     <div class="d-flex align-items-center gap-2 mb-3">
-                        <span class="badge text-bg-primary">1</span>
-                        <h2 class="h5 mb-0">保存待验证手机号</h2>
-                    </div>
-                    <form method="POST" action="{{ url_for('public.account_link_phone') }}">
-                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <div class="mb-3">
-                            <label class="form-label" for="accountPhone">手机号</label>
-                            <input
-                                class="form-control"
-                                id="accountPhone"
-                                name="phone"
-                                type="tel"
-                                inputmode="tel"
-                                autocomplete="tel"
-                                value="{{ current_user.phone_normalized or '' }}"
-                                placeholder="例如 13800138000"
-                                required
-                            >
-                            <div class="form-text">保存后仍需使用用户名登录。状态：待验证。</div>
-                        </div>
-                        <div class="mb-3">
-                            <label class="form-label" for="phoneCurrentPassword">当前密码</label>
-                            <input class="form-control" id="phoneCurrentPassword" name="current_password" type="password" autocomplete="current-password" required>
-                        </div>
-                        <button class="btn btn-outline-primary w-100" type="submit">保存手机号</button>
-                    </form>
-                </div>
-            </section>
-        </div>
-
-        <div class="col-lg-6">
-            <section class="card shadow-sm h-100">
-                <div class="card-body p-4">
-                    <div class="d-flex align-items-center gap-2 mb-3">
-                        <span class="badge text-bg-primary">2</span>
                         <h2 class="h5 mb-0">生成一次性绑定码</h2>
                     </div>
 
@@ -72,7 +37,7 @@
                             readonly
                         >
                         <div class="small mt-2">
-                            10 分钟内有效，只能使用一次。{% if last_link_expires_at %}到期：{{ last_link_expires_at }}{% endif %}
+                            绑定码只能用一次。{% if last_link_expires_at %}请在北京时间 {{ last_link_expires_at }} 前使用。{% else %}暂时查不到到期时间，请重新生成。{% endif %}
                         </div>
                     </div>
                     {% endif %}
@@ -82,7 +47,7 @@
                         <div class="mb-3">
                             <label class="form-label" for="linkCurrentPassword">当前密码</label>
                             <input class="form-control" id="linkCurrentPassword" name="current_password" type="password" autocomplete="current-password" required>
-                            <div class="form-text">绑定相当于新增登录身份，所以需要再次确认密码。</div>
+                            <div class="form-text">绑定后可以用微信登录这个账号。请再输一次当前密码。</div>
                         </div>
                         <div class="form-check mb-3">
                             <input class="form-check-input" type="checkbox" value="1" name="miniprogram_privacy_consent" id="accountLinkConsent" required>
@@ -91,6 +56,48 @@
                             </label>
                         </div>
                         <button class="btn btn-primary w-100" type="submit">生成 8 位绑定码</button>
+                    </form>
+                </div>
+            </section>
+        </div>
+
+        <div class="col-lg-6">
+            <section class="card shadow-sm h-100">
+                <div class="card-body p-4">
+                    <div class="d-flex align-items-center gap-2 mb-3">
+                        <h2 class="h5 mb-0">手机号（选填）</h2>
+                    </div>
+                    <form method="POST" action="{{ url_for('public.account_link_phone') }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <div class="mb-3">
+                            <label class="form-label" for="accountPhone">手机号</label>
+                            <input
+                                class="form-control"
+                                id="accountPhone"
+                                name="phone"
+                                type="tel"
+                                inputmode="tel"
+                                autocomplete="tel"
+                                value="{{ current_user.phone_normalized or '' }}"
+                                placeholder="输入你的手机号"
+                                aria-describedby="accountPhoneHint"
+                                required
+                            >
+                            <div class="form-text" id="accountPhoneHint">
+                                {% if current_user.phone_normalized and current_user.phone_verified_at %}
+                                现在的号码已验证，可以用来登录。换号后请先用用户名登录。
+                                {% elif current_user.phone_normalized %}
+                                这个号码还没验证，请用用户名登录。这里暂时不发短信验证码。
+                                {% else %}
+                                这里暂时不发短信验证码，保存后仍需用用户名登录。
+                                {% endif %}
+                            </div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label" for="phoneCurrentPassword">当前密码</label>
+                            <input class="form-control" id="phoneCurrentPassword" name="current_password" type="password" autocomplete="current-password" required>
+                        </div>
+                        <button class="btn btn-outline-primary w-100" type="submit">保存手机号</button>
                     </form>
                 </div>
             </section>

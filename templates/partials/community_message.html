@@ -1,0 +1,17 @@
+{% from "partials/reminder_fields.html" import validity %}
+{# 无脚本或天气已过期时只提供通用联系说明。正文、手动复制与按钮共用剪贴板的到期检查。 #}
+{% macro community_message(text, window, field, button, label, button_class, rows, printable=false) -%}
+    {% if window and text %}
+    <p class="text-muted small mb-2" id="{{ field }}-notice" role="status">请先核实天气，再转发提醒。</p>
+    <textarea class="form-control{% if printable %} d-print-none{% endif %}" rows="{{ rows }}"
+              id="{{ field }}" aria-label="{{ label }}" aria-describedby="{{ field }}-notice" readonly
+              {{ validity(window, text, {'label': '复制联系说明'}, button, field ~ '-notice') }}>出门前请查看当地的天气和官方预警。需要帮忙，请直接联系家人或社区工作人员。</textarea>
+    {% if printable %}
+    <div class="d-none d-print-block" data-community-print style="white-space: pre-wrap" id="{{ field }}-print"></div>
+    {% endif %}
+    <button class="{{ button_class }} d-print-none" type="button" id="{{ button }}" aria-describedby="{{ field }}-notice"
+            data-copy-target="{{ field }}" data-copy-status="{{ field }}-status"
+            data-copy-success="已复制。请到微信里发送。">复制联系说明</button>
+    <div class="small d-print-none" id="{{ field }}-status" role="status"></div>
+    {% endif %}
+{%- endmacro %}

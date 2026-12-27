@@ -1261,3 +1261,63 @@ def test_registration_post_has_dedicated_rate_limit(app, db_session):
     assert responses[0].status_code in (301, 302, 303)
     assert responses[1].status_code in (301, 302, 303)
     assert responses[2].status_code == 429
+
+
+def test_account_link_does_not_require_phone_and_displays_local_deadline(
+    app, client, db_session,
+):
+    """网页账号不用提供手机号即可生成一次性码，到期时间使用北京时间。"""
+    from core.db_models import User
+
+    _configure_wechat(app)
+    user = User(username="link_without_phone", role="user")
+    user.set_password("long-web-password")
+    db_session.add(user)
+    db_session.commit()
+    csrf = _login_web(client, user.username, "long-web-password")
+    code = _generate_link_code(client, csrf)
+    assert len(code) == 8 and user.phone_normalized is None
+    with client.session_transaction() as state:
+        state["last_mini_link_expires_at"] = "2032-07-09T16:05:32+00:00"
+    page = client.get("/account-link").get_data(as_text=True)
+    assert "绑定时不用填手机号" in page and "先保存手机号" not in page
+    assert page.index("生成一次性绑定码") < page.index("手机号（选填）")
+    assert "请在北京时间 2032年7月10日 00:05 前使用" in page
+    assert "绑定网页账号" in page and f'value="{code}"' in page
+    again = client.get("/account-link").get_data(as_text=True)
+    assert 'aria-label="一次性微信小程序绑定码"' not in again
+
+
+def test_account_link_phone_copy_matches_persisted_verification(client, db_session):
+    """重复保存已验号码保留验证，改号后按未验证号码提示。"""
+    from core.db_models import User
+    from core.time_utils import utcnow
+
+    user = User(
+        username="phone_copy_user", role="user",
+        phone_normalized="+8613800138000", phone_verified_at=utcnow(),
+    )
+    user.set_password("long-web-password")
+    db_session.add(user)
+    db_session.commit()
+    csrf = _login_web(client, user.username, "long-web-password")
+
+    def save(phone):
+        response = client.post(
+            "/account-link/phone",
+            data={"csrf_token": csrf, "current_password": "long-web-password", "phone": phone},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        db_session.expire_all()
+        return response.get_data(as_text=True)
+
+    page = save("138 0013 8000")
+    assert user.phone_verified_at is not None
+    assert "现在的号码已验证" in page and "仍可用这个号码登录" in page
+    assert "这个号码还没验证" not in page
+    for _ in range(2):
+        page = save("13900000001")
+        assert user.phone_verified_at is None
+        assert "这个号码还没验证" in page and "请用用户名登录" in page
+        assert "仍可用这个号码登录" not in page

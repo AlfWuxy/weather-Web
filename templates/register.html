@@ -10,11 +10,11 @@
 
             <section class="auth-panel yl-fade-up">
                 <div class="auth-panel-head text-center">
-                    <div class="auth-icon-wrap" style="background: linear-gradient(135deg, #4E8B49, #6aaa5f); box-shadow: 0 8px 20px rgba(78,139,73,.25);">
+                    <div class="auth-icon-wrap">
                         <i class="bi bi-person-plus-fill"></i>
                     </div>
                     <h2>注册账号</h2>
-                    <p>几步就好，大多数字段都可选</p>
+                    <p>几步就好，大多数字段都可选。注册后，你可以添加要关注的老人，看天气提醒和家人的回应。</p>
                 </div>
 
                 <div class="card auth-form-card">
@@ -44,8 +44,8 @@
                                     <label for="phone" class="form-label">
                                         <i class="bi bi-phone me-1"></i>手机号
                                     </label>
-                                    <input type="tel" class="form-control" id="phone" name="phone" value="{{ form_data.get('phone', '') }}" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="可选，例如 13800138000">
-                                    <small class="text-muted">当前不发送短信验证码，仅保存为待验证标识，不能用于登录。</small>
+                                    <input type="tel" class="form-control" id="phone" name="phone" value="{{ form_data.get('phone', '') }}" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="选填" aria-describedby="registerPhoneHint">
+                                    <small class="text-muted" id="registerPhoneHint">不填也能注册。这里暂时不发短信验证码，填了也要用用户名登录。</small>
                                 </div>
                                 <div class="col-md-6">
                                     <label for="password" class="form-label">
@@ -63,9 +63,9 @@
                             </div>
 
                             <label class="my-3"><input type="checkbox" name="health_consent"> 我单独同意处理选填健康资料，用于天气健康提醒，可随时撤回。<a href="{{ url_for('public.privacy') }}">处理说明</a></label>
-                            {# 照护者资料 #}
+                            {# 基本情况 #}
                             <div class="mb-3" style="font-size:.8rem; color:var(--yl-muted); text-transform:uppercase; letter-spacing:.05em; font-weight:600;">
-                                照护者资料 <span style="text-transform:none; letter-spacing:0; color:var(--yl-muted); font-weight:400;">· 选填，这里填写的是账号使用者本人</span>
+                                基本情况 <span style="text-transform:none; letter-spacing:0; color:var(--yl-muted); font-weight:400;">· 选填，请填你自己的年龄和性别</span>
                             </div>
 
                             <div class="row g-3">
@@ -102,7 +102,7 @@
                             </div>
 
                             <div class="alert alert-info mt-4 mb-4">
-                                <i class="bi bi-info-circle me-1"></i>这里的年龄和性别属于照护者账号。老人的年龄、慢病和称呼请在注册后的“家人档案”中按实际情况补充。
+                                <i class="bi bi-info-circle me-1"></i>这里的年龄和性别是你自己的。老人的年龄、慢病和称呼，请征得本人同意后在“家人档案”中填写。
                             </div>
 
                             <div class="d-grid">

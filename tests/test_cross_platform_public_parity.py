@@ -98,7 +98,7 @@ def test_web_and_bootstrap_share_persisted_risk_actions_and_reminder(
 
     assert risk["score"] is not None
     assert f"高温健康：{risk['level']}" in body
-    assert f"综合评分 {risk['score']}" in body
+    assert f"综合分 {risk['score']}/100" in body
     for action in bootstrap["actions"]:
         assert action["title"] in body
         assert action["detail"] in body
@@ -108,7 +108,7 @@ def test_web_and_bootstrap_share_persisted_risk_actions_and_reminder(
     assert "都昌县" in body
     assert "地区：任意地点" not in body
     assert 'id="copyFamilyReminder"' in body
-    assert 'aria-label="复制今日提醒正文和追问"' in body
+    assert 'aria-label="复制提醒的话和问题"' in body
     assert 'aria-describedby="familyReminderCopyStatus"' in body
     assert 'role="status"' in body
     assert "/static/js/risk-reminder.js" in body
@@ -231,7 +231,7 @@ def test_fresh_snapshot_keeps_persisted_risk_and_actions(
     assert payload["snapshot_id"] == snapshot_id
     assert payload["risk"] == expected_risk
     assert payload["actions"] == expected_actions
-    assert "综合评分 67.0" in body
+    assert "综合分 67.0/100" in body
     assert "已落库因子" in body
     assert "稳定值" in body
 
@@ -392,3 +392,68 @@ def test_web_and_miniprogram_persist_the_same_valid_snapshot_risk(
         pair_id=pair.id,
         status_date=today_local(),
     ).count() == 1
+
+
+@pytest.mark.parametrize("result", [None, {}, {"risk_level": "unknown"}, {"risk_level": []}, {"risk_level": False}])
+def test_unknown_calculated_level_has_no_actions_or_low_risk_reminder(monkeypatch, result):
+    """无效等级不能发布低风险清单，仍保留中性家庭提醒。"""
+    from services import public_risk_service
+
+    monkeypatch.setattr(
+        public_risk_service.HeatActionService, "calculate_heat_risk",
+        lambda *args, **kwargs: result,
+    )
+    context = public_risk_service.build_public_risk_context(CURRENT, WARNINGS, date_value=FIXED_NOW)
+    assert context["available"] is False
+    assert context["risk"]["available"] is False
+    assert context["risk"]["level"] == "未知"
+    assert context["risk"]["score"] is None
+    assert context["heat_result"] is None
+    assert context["actions"] == context["risk_reasons"] == []
+    assert context["family_reminder"]["risk_level"] == "unknown"
+    assert "还在更新" in context["family_reminder"]["message"]
+
+
+@pytest.mark.parametrize("field, value", [
+    ("risk_level", []), ("risk_level", None), ("risk_level", "unknown"),
+    ("level", {}), ("level", "未知"), ("available", "true"), ("available", None),
+])
+def test_damaged_persisted_level_cannot_recreate_actions_when_read(
+    app, client, db_session, monkeypatch, field, value,
+):
+    """快照损坏时网页和小程序同时停止展示风险与清单，读取不重算。"""
+    from services import miniprogram_service, public_risk_service
+
+    monkeypatch.setattr(miniprogram_service, "utcnow", lambda: FIXED_NOW)
+    _forbid_weather_requests(monkeypatch)
+    with app.app_context():
+        record = miniprogram_service.persist_snapshot(CURRENT, [], WARNINGS, fetched_at=FIXED_NOW)
+        risk = json.loads(record.risk_json)
+        assert risk["available"] is True
+        if field == "risk_level":
+            risk["calculation"]["heat_result"][field] = value
+        else:
+            risk[field] = value
+        record.risk_json = json.dumps(risk, ensure_ascii=False)
+        record.actions_json = json.dumps([{"id": "water", "title": "坏快照中的行动"}], ensure_ascii=False)
+        db_session.commit()
+
+    monkeypatch.setattr(
+        public_risk_service.HeatActionService, "calculate_heat_risk",
+        lambda *args, **kwargs: pytest.fail("损坏的快照不能在读取时重算"),
+    )
+    bootstrap = client.get("/mp/api/v1/bootstrap")
+    web = client.get("/risk")
+    assert bootstrap.status_code == web.status_code == 200
+    payload = bootstrap.get_json()["data"]
+    assert payload["available"] is True
+    assert payload["risk"]["available"] is False
+    assert payload["risk"]["score"] is None
+    assert payload["risk"]["level"] == "未知"
+    assert payload["actions"] == []
+    assert payload["family_reminder"]["risk_level"] == "unknown"
+    body = web.get_data(as_text=True)
+    assert payload["family_reminder"]["message"] in body
+    assert "天气更新中" in body
+    assert "高温健康：低风险" not in body and "坏快照中的行动" not in body
+    assert 'id="heatRiskAdjust"' not in body

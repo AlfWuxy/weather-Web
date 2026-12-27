@@ -104,7 +104,7 @@ def test_community_risk_page_has_academic_sections(admin_client):
 
     html = response.get_data(as_text=True)
     assert '社区风险与行动地图' in html
-    assert '查看哪些社区需要优先提醒、走访和安排避暑资源' in html
+    assert '查看哪些社区需要优先提醒、走访和安排避暑地点' in html
     assert '地图显示' in html
     assert '天气与预警' in html
     assert '社区脆弱性' in html

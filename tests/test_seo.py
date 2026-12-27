@@ -166,7 +166,7 @@ def test_footer_links_to_trust_network_and_public_copy_avoids_internal_notes(cli
     trust = client.get("/about/trust-network").get_data(as_text=True)
 
     assert 'href="/about/trust-network"' in home
-    assert "家庭信任网络" in home
+    assert "为什么要家人参与" in home
     assert "你的论文" not in trust
     assert "登录后管理家庭照护" in trust
     assert "受限的账号级产品事件" in trust
@@ -189,6 +189,10 @@ def test_llms_txt_lists_only_public_discovery_pages_and_privacy_boundary(client)
     )
     assert response.headers["Cache-Control"] == "public, max-age=3600"
     assert "实验性 AI 发现摘要" in body
+    for title in ("今天的天气风险", "避暑地点", "怎么算的", "为什么要家人参与"):
+        assert f"[{title}]" in body
+    assert "出发前请确认今天是否开放" in body
+    assert "已核验避暑资源" not in body
     assert "不代表正式或通用的网络标准" in body
     for path in (
         "/",
