@@ -95,16 +95,20 @@ def _acquire_community_projection_db_lock(
 
 
 def outreach_summary(total_people, confirmed_count, help_count, escalation_count):
+    """求助和跟进可以重叠。转到备选联系人阶段也不能推断社区已经接手。"""
     if total_people <= 0:
-        return "暂无可用行动数据。"
-    pending = max(total_people - confirmed_count, 0)
-    if escalation_count > 0:
-        return f"已有{escalation_count}个家庭进入升级链，优先安排社区跟进。"
+        return '当天没有可统计的家庭。'
+    notices = []
     if help_count > 0:
-        return f"已有{help_count}个家庭发出求助，请尽快联系。"
+        notices.append(f'{help_count} 户有求助记录。')
+    if escalation_count > 0:
+        notices.append(f'{escalation_count} 户标为需要跟进。')
+    if notices:
+        return ''.join(notices) + '请先核对联系情况。'
+    pending = total_people - confirmed_count
     if pending > 0:
-        return f"仍有{pending}个家庭未确认，建议分批提醒。"
-    return "全部家庭已完成确认，继续关注高温变化。"
+        return f'还有 {pending} 户未确认做过至少一项。'
+    return '每户都确认做过至少一项。'
 
 
 def build_community_household_metrics(
