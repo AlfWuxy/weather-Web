@@ -148,3 +148,46 @@ def test_admin_reset_requires_reauth_and_revokes_api(client, db_session):
     assert elder.check_password('old-password') and verify_api_token(token)
     client.post(f'/admin/user/{elder.id}/edit', data={**data, 'current_password': 'old-password'})
     assert elder.check_password('new-password') and verify_api_token(token) is None
+
+
+@pytest.mark.parametrize('purpose', ['verify', 'reset'])
+def test_email_form_allows_manual_entry_without_external_scripts(client, purpose):
+    response = client.get('/account/email-token?purpose=' + purpose)
+    assert response.status_code == 200
+    assert response.headers['Cache-Control'] == 'no-store'
+    assert response.headers['Referrer-Policy'] == 'no-referrer'
+    body = response.text
+    assert '<form method="post" action="/account/email-token">' in body
+    assert 'name="csrf_token"' in body
+    assert f'name="purpose" id="email-purpose" value="{purpose}"' in body
+    assert 'name="token" id="email-token" type="password" required' in body
+    assert '复制 # 后面的 43 个字符' in body
+    assert body.count('minlength="12" maxlength="100"') == (2 if purpose == 'reset' else 0)
+    scripts = re.findall(r'<script src="([^"]+)"', body)
+    assert len(scripts) == body.count('<script') == 1
+    assert scripts[0].split('?')[0] == '/static/js/account-email-token.js'
+    assert client.get(scripts[0]).status_code == 200
+
+
+def test_manual_email_reset_requires_full_password_and_explicit_post(mail, client, db_session):
+    from core.time_utils import utcnow
+    from services.account_email_service import issue_email
+    elder, _, _ = users(db_session)
+    elder.email = 'elder@example.com'
+    elder.email_verified_at = utcnow()
+    db_session.commit()
+    assert issue_email(elder, 'reset')
+    token = last_token(mail)
+    assert len(token) == 43
+    with client.session_transaction() as session:
+        session['_csrf_token'] = 'csrf-test'
+    data = {'purpose': 'reset', 'token': token, 'csrf_token': 'csrf-test'}
+    short = 'x' * 11
+    error = client.post('/account/email-token', data=dict(data, new_password=short, confirm_password=short))
+    assert '密码长度至少12位' in error.text
+    assert token not in error.text
+    assert not elder.check_password(short)
+    valid = 'x' * 12
+    success = client.post('/account/email-token', data=dict(data, new_password=valid, confirm_password=valid))
+    assert success.status_code == 302
+    assert elder.check_password(valid)
