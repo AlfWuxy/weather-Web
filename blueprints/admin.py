@@ -621,93 +621,53 @@ def admin_add_user():
     return render_template('admin_add_user.html', communities=communities)
 
 
+@bp.route('/admin/community/<int:community_id>/edit', methods=['GET', 'POST'], endpoint='admin_edit_community')
 @bp.route('/admin/community/add', methods=['GET', 'POST'], endpoint='admin_add_community')
 @admin_page_required
-def admin_add_community():
-    """添加社区"""
-    if request.method == 'POST':
-        name = sanitize_input(request.form.get('name'), max_length=100)
-        if not name:
-            flash('社区名称不能为空', 'error')
-            return redirect(url_for('admin.admin_add_community'))
+def admin_community_form(community_id=None):
+    """添加或编辑社区，保存时按相同口径重新计算脆弱性。"""
+    editing = community_id is not None
+    if editing:
+        community = db.get_or_404(Community, community_id)
+    else:
+        community = Community(elderly_ratio=0, chronic_disease_ratio=0)
 
-        # 检查社区名称是否已存在
-        if Community.query.filter_by(name=name).first():
-            flash('社区名称已存在', 'error')
-            return redirect(url_for('admin.admin_add_community'))
+    form_action = url_for(request.endpoint, **request.view_args)
+    if request.method != 'POST':
+        return render_template('admin_community_form.html', community=community,
+                               editing=editing, form_action=form_action)
 
-        # 创建新社区
-        community = Community(
-            name=name,
-            location=sanitize_input(request.form.get('location'), max_length=200),
-            latitude=parse_float(request.form.get('latitude')),
-            longitude=parse_float(request.form.get('longitude')),
-            population=parse_int(request.form.get('population')),
-            elderly_ratio=parse_float(request.form.get('elderly_ratio'), default=0),
-            chronic_disease_ratio=parse_float(request.form.get('chronic_disease_ratio'), default=0)
-        )
+    form = request.form
+    name = sanitize_input(form.get('name'), max_length=100)
+    if not name:
+        flash('社区名称不能为空', 'error')
+        return redirect(form_action)
+    if name != community.name and Community.query.filter_by(name=name).first():
+        flash('社区名称已存在', 'error')
+        return redirect(form_action)
 
-        # 计算脆弱性指数
-        from services.health_risk_service import HealthRiskService
-        service = HealthRiskService()
-        result = service.calculate_community_vulnerability_index({
-            'elderly_ratio': community.elderly_ratio or 0,
-            'chronic_disease_ratio': community.chronic_disease_ratio or 0,
-            'medical_accessibility': 60,
-            'env_quality_score': 70
-        })
-        community.vulnerability_index = result['vulnerability_index']
-        community.risk_level = result['risk_level']
+    community.name = name
+    community.location = sanitize_input(form.get('location'), max_length=200)
+    community.latitude = parse_float(form.get('latitude'))
+    community.longitude = parse_float(form.get('longitude'))
+    community.population = parse_int(form.get('population'))
+    community.elderly_ratio = parse_float(form.get('elderly_ratio'), default=0)
+    community.chronic_disease_ratio = parse_float(form.get('chronic_disease_ratio'), default=0)
 
+    from services.health_risk_service import HealthRiskService
+    risk = HealthRiskService().calculate_community_vulnerability_index({
+        'elderly_ratio': community.elderly_ratio,
+        'chronic_disease_ratio': community.chronic_disease_ratio,
+        'medical_accessibility': 60,
+        'env_quality_score': 70,
+    })
+    community.vulnerability_index = risk['vulnerability_index']
+    community.risk_level = risk['risk_level']
+    if not editing:
         db.session.add(community)
-        db.session.commit()
-
-        flash('社区添加成功', 'success')
-        return redirect(url_for('admin.admin_communities'))
-
-    return render_template('admin_add_community.html')
-
-
-@bp.route('/admin/community/<int:community_id>/edit', methods=['GET', 'POST'], endpoint='admin_edit_community')
-@admin_page_required
-def admin_edit_community(community_id):
-    """编辑社区"""
-    community = Community.query.get_or_404(community_id)
-
-    if request.method == 'POST':
-        name = sanitize_input(request.form.get('name'), max_length=100)
-        if not name:
-            flash('社区名称不能为空', 'error')
-            return redirect(url_for('admin.admin_edit_community', community_id=community_id))
-        if name != community.name and Community.query.filter_by(name=name).first():
-            flash('社区名称已存在', 'error')
-            return redirect(url_for('admin.admin_edit_community', community_id=community_id))
-
-        community.name = name
-        community.location = sanitize_input(request.form.get('location'), max_length=200)
-        community.latitude = parse_float(request.form.get('latitude'))
-        community.longitude = parse_float(request.form.get('longitude'))
-        community.population = parse_int(request.form.get('population'))
-        community.elderly_ratio = parse_float(request.form.get('elderly_ratio'), default=0)
-        community.chronic_disease_ratio = parse_float(request.form.get('chronic_disease_ratio'), default=0)
-
-        # 重新计算脆弱性指数
-        from services.health_risk_service import HealthRiskService
-        service = HealthRiskService()
-        result = service.calculate_community_vulnerability_index({
-            'elderly_ratio': community.elderly_ratio,
-            'chronic_disease_ratio': community.chronic_disease_ratio,
-            'medical_accessibility': 60,
-            'env_quality_score': 70
-        })
-        community.vulnerability_index = result['vulnerability_index']
-        community.risk_level = result['risk_level']
-
-        db.session.commit()
-        flash('社区信息更新成功', 'success')
-        return redirect(url_for('admin.admin_communities'))
-
-    return render_template('admin_edit_community.html', community=community)
+    db.session.commit()
+    flash('社区信息更新成功' if editing else '社区添加成功', 'success')
+    return redirect(url_for('admin.admin_communities'))
 
 
 @bp.route('/admin/cooling', endpoint='admin_cooling_resources')
