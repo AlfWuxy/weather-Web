@@ -82,7 +82,7 @@ def _community_name_reference_counts(community_name):
         ('照护关系社区', Pair.community_code),
         ('日度行动社区', DailyStatus.community_code),
         ('社区日汇总', CommunityDaily.community_code),
-        ('避暑资源社区', CoolingResource.community_code),
+        ('避暑地点所在社区', CoolingResource.community_code),
         ('行动复盘社区', Debrief.community_code),
     ])
 
@@ -1072,7 +1072,7 @@ def admin_add_cooling_resource():
         )
         db.session.add(resource)
         db.session.commit()
-        flash('避暑资源已添加', 'success')
+        flash('避暑地点已添加', 'success')
         return redirect(url_for('admin.admin_cooling_resources'))
 
     communities = Community.query.order_by(Community.name).all()
@@ -1087,8 +1087,8 @@ def admin_add_cooling_resource():
             None,
         )
     role_labels = {
-        'cooling_candidate': '待核验公共避暑资源',
-        'service_candidate': '待核验志愿服务',
+        'cooling_candidate': '待核实的公共避暑地点',
+        'service_candidate': '待核实的志愿服务',
         'medical_support': '医疗支持',
     }
     prefill = {}
@@ -1162,7 +1162,7 @@ def admin_edit_cooling_resource(resource_id):
         resource.is_active = parse_bool(request.form.get('is_active'), default=False)
 
         db.session.commit()
-        flash('避暑资源已更新', 'success')
+        flash('避暑地点已更新', 'success')
         return redirect(url_for('admin.admin_cooling_resources'))
 
     communities = Community.query.order_by(Community.name).all()

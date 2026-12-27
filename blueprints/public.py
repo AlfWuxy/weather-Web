@@ -312,7 +312,7 @@ def llms_txt():
     public_pages = (
         ('主页', '/'),
         ('公开天气风险与行动建议', '/risk'),
-        ('已核验避暑资源', '/cooling'),
+        ('避暑地点', '/cooling'),
         ('都昌县历史结构脆弱性地图',
          '/duchang-heat-vulnerability-map'),
         ('指标透明度', '/transparency'),

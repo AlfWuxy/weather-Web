@@ -66,10 +66,10 @@
         const content = document.createElement('div');
         content.className = 'cooling-map-info';
         const title = document.createElement('strong');
-        title.textContent = point.name || '避暑资源';
+        title.textContent = point.name || '避暑地点';
         content.appendChild(title);
         content.appendChild(textRow(
-            [point.type, point.community].filter(Boolean).join(' · ') || '避暑资源'
+            [point.type, point.community].filter(Boolean).join(' · ') || '避暑地点'
         ));
         content.appendChild(textRow(point.address || '地址未标注'));
         content.appendChild(textRow(point.open_hours || '开放时间未标注'));
@@ -251,7 +251,7 @@
             openPoint(nearest.point);
             setStatus(
                 '本页直线距离最近的是“'
-                + (nearest.point.name || '避暑资源')
+                + (nearest.point.name || '避暑地点')
                 + '”，约 '
                 + formatDistance(nearest.distance)
                 + '。精确位置不上传至本项目服务器或保存，也不会用于地图打点。'
@@ -325,7 +325,7 @@
                 locateButton.disabled = true;
             }
             if (points.length > 0) {
-                setStatus('地图服务暂时无法加载，下面的资源地址和开放信息仍可使用。', 'error');
+                setStatus('地图服务暂时无法加载，可以看下面的地址和开放时间。', 'error');
             }
             return;
         }
@@ -343,7 +343,7 @@
         points.forEach(function (point) {
             const marker = new window.AMap.Marker({
                 position: [point.lng, point.lat],
-                title: point.name || '避暑资源',
+                title: point.name || '避暑地点',
                 anchor: 'bottom-center'
             });
             marker.on('click', function () {
@@ -364,7 +364,7 @@
                 return item.id === String(button.dataset.coolingMapFocus);
             });
             if (!point || !map) {
-                setStatus('这个资源暂无可用地图点位，请以文字地址为准。', 'error');
+                setStatus('这个地点还没有可用的地图位置，请先问清地址。', 'error');
                 return;
             }
             openPoint(point);

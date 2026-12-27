@@ -781,13 +781,13 @@ def test_cooling_page_empty_database_renders_safe_candidate_preview(
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert CoolingResource.query.count() == 0
-    assert '暂无已发布且完成核验的避暑资源' in body
-    assert '场所地点与纳凉资料' in body
+    assert '按这些条件没查到近期已核实的避暑地点' in body
+    assert '其他待核实的地点' in body
     assert '都昌县图书馆' in body
     assert '都昌志愿服务联合会' in body
     assert '待人工核验' in body
     assert '地点已核验' in body
-    assert '旧的待核验场所仍需联系确认' in body
+    assert '今天是否开放、有没有空调，仍要联系场所确认' in body
     assert '都昌县人民医院' not in body
     assert '左里中心卫生院' not in body
     assert '万达广场' not in body
@@ -803,7 +803,7 @@ def test_cooling_page_empty_database_renders_safe_candidate_preview(
     verified_count = sum(item.get('location_verification_status') == 'verified' for item in candidates)
     assert body.count('data-cooling-candidate="location-verified"') == verified_count
     assert body.count('data-cooling-candidate="pending"') == len(candidates) - verified_count
-    assert '筛选将在正式资源发布后开放，候选资料不参与正式资源筛选' in body
+    assert '还没有可筛选的登记地点。下方待核实的公开资料不参加筛选' in body
     assert re.search(r'id="coolingCommunity"[^>]*\sdisabled(?:\s|>)', body)
     assert re.search(r'id="coolingResourceType"[^>]*\sdisabled(?:\s|>)', body)
     assert re.search(r'id="coolingFilterSubmit"[^>]*\sdisabled(?:\s|>)', body)
@@ -858,8 +858,8 @@ def test_cooling_page_keeps_formal_resources_separate_from_candidates(client, db
     assert '距你' not in body
     assert '都昌县图书馆' in body
     assert '万达广场' not in body
-    assert '场所地点与纳凉资料' in body
-    assert '筛选将在正式资源发布后开放，候选资料不参与正式资源筛选' not in body
+    assert '其他待核实的地点' in body
+    assert '还没有可筛选的登记地点。下方待核实的公开资料不参加筛选' not in body
     assert not re.search(r'id="coolingCommunity"[^>]*\sdisabled(?:\s|>)', body)
     assert not re.search(r'id="coolingResourceType"[^>]*\sdisabled(?:\s|>)', body)
     assert not re.search(r'id="coolingFilterSubmit"[^>]*\sdisabled(?:\s|>)', body)
@@ -1073,7 +1073,7 @@ def test_cooling_page_explains_local_only_location_boundary(
     body = response.get_data(as_text=True)
 
     assert response.status_code == 200
-    assert '地图只接收服务核验未超过 30 天且坐标核验仍有效的公开资源点' in body
+    assert '地图上的地点都在近 30 天内核实过服务，位置也在核实有效期内' in body
     assert '精确位置仅在本页内存计算距离' in body
     assert '不上传至本项目服务器或保存' in body
     assert '也不会用于地图打点' in body

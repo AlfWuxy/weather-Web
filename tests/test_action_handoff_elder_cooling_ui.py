@@ -294,7 +294,7 @@ def test_cooling_first_frame_and_filters_are_truthful(client, db_session, monkey
     assert 'for="coolingResourceType"' in body
     assert 'id="coolingResourceType"' in body
     assert 'mailto:wuxy.alf2024@gdhfi.com' in body
-    assert '共建避暑资源' in body
+    assert '补充避暑地点信息' in body
 
 
 def test_footer_discloses_operator_type_and_contact(client):

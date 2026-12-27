@@ -117,7 +117,7 @@ def _seed_reference(db_session, owner, reference_name):
             name="测试避暑点",
             is_active=False,
         ))
-        return "避暑资源社区"
+        return "避暑地点所在社区"
     if reference_name == "debrief":
         db_session.add(Debrief(
             date=date.today(),
