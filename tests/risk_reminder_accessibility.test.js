@@ -13,7 +13,7 @@ function setup(copyText) {
   const listeners = {};
   const timers = new Map();
   let timerId = 0;
-  const label = { textContent: '复制今日提醒' };
+  const label = { textContent: '复制提醒的话' };
   const button = {
     addEventListener(type, handler) {
       this.listeners = this.listeners || {};
@@ -61,11 +61,11 @@ test('复制成功后按钮和读屏状态都会按时复位', async () => {
   assert.equal(harness.label.textContent, '已复制');
   assert.equal(
     harness.elements.familyReminderCopyStatus.textContent,
-    '今日提醒已复制到剪贴板。',
+    '已复制。请在微信里发给家人。',
   );
 
   Array.from(harness.timers.values()).at(-1)();
-  assert.equal(harness.label.textContent, '复制今日提醒');
+  assert.equal(harness.label.textContent, '复制提醒的话');
   assert.equal(harness.elements.familyReminderCopyStatus.textContent, '');
 });
 
@@ -87,6 +87,6 @@ test('连续复制会撤销旧计时器，失败状态也会复位', async () =>
   );
 
   Array.from(harness.timers.values()).at(-1)();
-  assert.equal(harness.label.textContent, '复制今日提醒');
+  assert.equal(harness.label.textContent, '复制提醒的话');
   assert.equal(harness.elements.familyReminderCopyStatus.textContent, '');
 });

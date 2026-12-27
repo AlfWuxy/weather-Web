@@ -148,7 +148,7 @@
         <div class="col-12 d-flex flex-wrap justify-content-between align-items-start gap-2">
             <div>
                 <h2 class="mb-1"><i class="bi bi-clipboard-data me-1"></i>预警准确率统计</h2>
-                <p class="text-muted mb-0">按学术常用核验框架评估预警性能：分类指标、可靠性与阈值敏感性。</p>
+                <p class="text-muted mb-0">过去发出的预警，有多少次和实际记录对得上？先选日期和地区，再看命中、空报和漏报。</p>
             </div>
             <div class="d-flex flex-wrap gap-2">
                 <span class="aa-chip">核验窗口：{{ follow_days }} 天</span>
@@ -402,7 +402,7 @@
             <div class="card aa-card h-100">
                 <div class="card-body">
                     <h6 class="mb-2">可靠性图（Reliability Diagram）</h6>
-                    <p class="text-muted small mb-2">将 CAP certainty 映射为概率后，比较预测概率与实际命中频率；理想状态落在对角线附近。</p>
+                    <p class="text-muted small mb-2">这里把预警中的确定性描述（CAP certainty）换算成概率，再和实际命中频率比较。换算值只用于分析，不能当作官方发布的概率。</p>
                     <div class="aa-chart-wrap">
                         <canvas id="reliabilityChart"></canvas>
                     </div>
@@ -715,7 +715,7 @@
                             <td>{{ row.severity_label }} / {{ row.certainty_label }} / {{ row.urgency_label }}</td>
                         </tr>
                         {% else %}
-                        <tr><td colspan="11" class="text-muted">暂无预警记录</td></tr>
+                        <tr><td colspan="11" class="text-muted">按这些条件没查到历史预警记录</td></tr>
                         {% endfor %}
                     </tbody>
                 </table>

@@ -216,7 +216,10 @@ def test_dual_runtime_forecast_uses_route_auth_and_renders_normally(
 
     assert response.status_code == 200
     assert response.request.path == "/forecast-7day"
-    assert 'id="forecastChart"' in response.get_data(as_text=True)
+    body = response.get_data(as_text=True)
+    assert 'id="forecastLocation"' in body
+    assert '这周哪天要调整安排？' in body
+    assert '7 天天气正在更新' in body and 'id="forecastChart"' not in body
 
 
 def test_dual_runtime_private_route_still_requires_login(app, client):

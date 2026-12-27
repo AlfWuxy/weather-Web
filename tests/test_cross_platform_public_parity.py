@@ -98,7 +98,7 @@ def test_web_and_bootstrap_share_persisted_risk_actions_and_reminder(
 
     assert risk["score"] is not None
     assert f"高温健康：{risk['level']}" in body
-    assert f"综合评分 {risk['score']}" in body
+    assert f"综合分 {risk['score']}/100" in body
     for action in bootstrap["actions"]:
         assert action["title"] in body
         assert action["detail"] in body
@@ -108,7 +108,7 @@ def test_web_and_bootstrap_share_persisted_risk_actions_and_reminder(
     assert "都昌县" in body
     assert "地区：任意地点" not in body
     assert 'id="copyFamilyReminder"' in body
-    assert 'aria-label="复制今日提醒正文和追问"' in body
+    assert 'aria-label="复制提醒的话和问题"' in body
     assert 'aria-describedby="familyReminderCopyStatus"' in body
     assert 'role="status"' in body
     assert "/static/js/risk-reminder.js" in body
@@ -231,7 +231,7 @@ def test_fresh_snapshot_keeps_persisted_risk_and_actions(
     assert payload["snapshot_id"] == snapshot_id
     assert payload["risk"] == expected_risk
     assert payload["actions"] == expected_actions
-    assert "综合评分 67.0" in body
+    assert "综合分 67.0/100" in body
     assert "已落库因子" in body
     assert "稳定值" in body
 

@@ -77,7 +77,7 @@ def test_alerts_history_post_renders_verification_sections(admin_client, db_sess
     html = response.get_data(as_text=True)
     assert '命中率（Alert Hit Rate）' in html
     assert '事件命中率（POD）' in html
-    assert '预警时间线（发布 vs 实况）' in html
+    assert '预警发布时间和实况对照' in html
     assert 'CAP语义' in html
     assert '命中' in html
     assert '空报' in html

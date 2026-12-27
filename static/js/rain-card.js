@@ -4,7 +4,10 @@
     const isNumber = (value, max) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= max;
     const amountText = value => Number(value.toFixed(2)).toString();
     const grade = amount => amount === 0 ? '未预报到降雨' : amount <= 2.54 ? '弱' : amount <= 7.62 ? '中' : '强';
-    const localTime = value => new Date(value + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
+    const localTime = value => {
+        const date = new Date(value + 8 * 3600000);
+        return `${date.getUTCFullYear()}年${date.getUTCMonth() + 1}月${date.getUTCDate()}日 ${date.toISOString().slice(11, 16)}`;
+    };
     const parseTime = value => {
         if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?$/.test(value)) return NaN;
         const parts = value.slice(0, 19).split(/[-T:]/).map(Number);
@@ -19,9 +22,9 @@
         const unknown = {window: '统计时段：未知', amount: '时段雨量预报：未知',
             intensity: '小时雨强：未知', probability: '最高降雨概率：未知', source: '数据来源：未知', rows: []};
         const data = payload && payload.data;
-        if (!payload || payload.success !== true || !data || data.available !== true || data.is_mock
+        if (!payload || payload.success !== true || !data || data.available !== true || data.is_mock || data.is_demo || data.stale
             || typeof data.source !== 'string' || !data.source.trim()) return unknown;
-        unknown.source = '数据来源：' + data.source + ' · 小时级预报';
+        unknown.source = '数据来源：' + data.source + ' · 逐小时预报';
         if (data.timezone !== 'Asia/Shanghai' || data.precipitation_unit !== 'mm' || data.rainfall_interval_minutes !== 60
             || data.rainfall_time_reference !== 'interval_end'
             || !Array.isArray(data.timeline) || !data.timeline.length || data.timeline.length > 24) return unknown;

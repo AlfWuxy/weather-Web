@@ -24,6 +24,7 @@ from services.forecast_cards import (
     build_weather_only_forecast_cards,
 )
 from services.forecast_service import get_forecast_service
+from services.public_weather_presenter import beijing_weather_time
 from services.ml_prediction_service import get_ml_service
 from utils.parsers import parse_float, parse_int
 from utils.validators import sanitize_input
@@ -97,13 +98,8 @@ def _level_bucket(score):
 
 
 def _format_qweather_update_time(raw_value):
-    if not raw_value:
-        return ''
-    try:
-        normalized = str(raw_value).replace('Z', '+00:00')
-        return datetime.fromisoformat(normalized).strftime('%Y-%m-%d %H:%M')
-    except Exception:
-        return str(raw_value)
+    """预报时间与官方预警统一换算为北京时间。"""
+    return beijing_weather_time(str(raw_value)) if raw_value else ''
 
 
 def _forecast_weather_context(weather_data):
@@ -275,7 +271,7 @@ def forecast_7day():
 
     if len(qweather_days or []) >= 7:
         forecast_meta['source'] = 'QWeather'
-        forecast_meta['source_label'] = '和风天气'
+        forecast_meta['source_label'] = 'QWeather（和风天气）'
         forecast_meta['from_cache'] = bool(from_cache)
         forecast_meta['update_time_label'] = _format_qweather_update_time(
             forecast_meta.get('update_time') or forecast_meta.get('fetched_at')

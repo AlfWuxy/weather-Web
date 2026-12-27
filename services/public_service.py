@@ -71,7 +71,7 @@ from services.community_daily_service import (
 )
 from services.heat_action_service import HeatActionService
 from services.cooling_service import compute_verify_status, present_cooling_cards
-from services.public_weather_presenter import public_official_alerts, configured_miniprogram_qr
+from services.public_weather_presenter import beijing_weather_time, public_official_alerts, configured_miniprogram_qr
 from services.guest_experience import (
     GuestExperienceError,
     delete_experience,
@@ -1878,7 +1878,9 @@ def render_public_risk_page(location, elder_mode=False):
     stored_heat_result = calculation.get('heat_result')
     stored_risk_reasons = calculation.get('risk_reasons')
     risk_ready = (
-        risk.get('available') is True
+        snapshot.get('available') is True
+        and snapshot.get('stale') is False
+        and risk.get('available') is True
         and risk.get('score') is not None
         and isinstance(stored_heat_result, dict)
         and isinstance(stored_risk_reasons, list)
@@ -1898,6 +1900,9 @@ def render_public_risk_page(location, elder_mode=False):
         risk_reasons=risk_reasons,
         family_reminder=snapshot.get('family_reminder'),
         official_alerts=public_official_alerts(location_name),
+        page_checked_ms=int(utcnow().timestamp() * 1000),
+        expires_at=snapshot.get('expires_at') if risk_ready else None,
+        expires_label=beijing_weather_time(snapshot.get('expires_at')) if risk_ready else '',
         elder_mode=elder_mode,
         miniprogram_qr=configured_miniprogram_qr(),
     )

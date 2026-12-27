@@ -10,6 +10,7 @@ from flask import current_app, has_app_context, render_template, request
 from flask_login import current_user
 from sqlalchemy import and_, or_
 
+from services.public_weather_presenter import alert_validity_label
 from core.extensions import db
 from core.guest import get_guest_assessment, is_guest_user
 from core.health_profiles import reminder_triggered
@@ -159,8 +160,7 @@ def _dashboard_alert_card(alert, now=None):
             else '来源未标明'
         ),
         'validity_label': (
-            f"有效期 {utc_to_local_date(starts_at).isoformat()} 至 "
-            f"{utc_to_local_date(ends_at).isoformat()}"
+            alert_validity_label(starts_at, ends_at)
             if is_verified_official
             else f"生成于 {local_date.isoformat()}"
             if local_date
