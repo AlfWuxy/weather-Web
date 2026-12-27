@@ -4,8 +4,8 @@ from datetime import date, timedelta
 from core.db_models import MedicalRecord, WeatherAlert
 from core.extensions import db
 from core.time_utils import date_to_utc_end, date_to_utc_start, today_local, utc_to_local_date
-from services.alert_evaluation import VisitBaseline, threshold_quantile
-from utils.parsers import bounded_int, parse_date
+from services.alert_evaluation import AlertCase, VisitBaseline, threshold_quantile
+from utils.parsers import bounded_int, parse_date, safe_json_loads
 from utils.validators import sanitize_input
 
 
@@ -107,6 +107,25 @@ def _filtered_alerts(start, end, location, alert_type, level, *, history):
             options(WeatherAlert.alert_type), options(WeatherAlert.alert_level))
 
 
+def _history_field(value, expected):
+    if isinstance(value, expected):
+        return value
+    # 旧明细先去掉全角等 Unicode 空白。二进制列不作为 JSON 文本解码。
+    parsed = safe_json_loads(str(value).strip(), None)
+    return parsed if isinstance(parsed, expected) else expected()
+
+
+def _alert_case(record, samples, *, history):
+    location = (record.location or '').strip() or '未知'
+    return AlertCase(
+        id=record.id, alert_date=record.alert_date, day=utc_to_local_date(record.alert_date),
+        location=location, alert_type=record.alert_type, alert_level=record.alert_level,
+        description=record.description, baseline=samples.for_location(location),
+        affected_communities_count=len(_history_field(record.affected_communities, list)) if history else 0,
+        disease_corr=_history_field(record.disease_correlation, dict) if history else {},
+    )
+
+
 class AlertReport:
     """读取一个报表窗口。两个管理员页面共享筛选、选项和样本，历史页还需要两列详情。"""
 
@@ -122,7 +141,8 @@ class AlertReport:
             values.get('start_date'), values.get('end_date'), self.coverage['alert_max'],
             auto_days=60 if history else 90, default_days=30 if history else 90,
         )
-        self.alerts, self.type_options, self.level_options = _filtered_alerts(
+        records, self.type_options, self.level_options = _filtered_alerts(
             self.start, self.end, self.location, self.alert_type, self.alert_level, history=history,
         )
         self.samples = VisitBaselines.load(self.start, self.end, self.follow_days)
+        self.alerts = [_alert_case(record, self.samples, history=history) for record in records]

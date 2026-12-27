@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 from datetime import date, datetime, timedelta, timezone
 
+from flask import template_rendered
+
 from core.db_models import Community, MedicalRecord, WeatherAlert
 
 
@@ -81,3 +83,24 @@ def test_alerts_history_post_renders_verification_sections(admin_client, db_sess
     assert 'CAP语义' in html
     assert '命中' in html
     assert '空报' in html
+
+
+def test_history_preserves_padded_json_columns_and_ignores_wrong_shapes(admin_client, db_session):
+    for hour, communities, correlation in [
+        (1, '\u3000["甲"]\u3000', '\xa0{"A":0}\xa0'),
+        (2, '{}', '[]'), (3, '["甲"', '{'), (4, b'["A"]', b'{"A":1}'),
+    ]:
+        db_session.add(WeatherAlert(
+            alert_date=datetime(2026, 1, 1, hour), location='甲',
+            affected_communities=communities, disease_correlation=correlation,
+        ))
+    db_session.commit()
+    details = []
+
+    def capture(sender, template, context, **extra):
+        details.extend((row['affected_communities_count'], row['disease_corr']) for row in context['rows'])
+
+    with template_rendered.connected_to(capture, admin_client.application):
+        response = admin_client.get('/alerts/history?start_date=2026-01-01&end_date=2026-01-01')
+    assert response.status_code == 200
+    assert details == [(0, {}), (0, {}), (0, {}), (1, {'A': 0})]

@@ -150,3 +150,31 @@ def test_non_admin_requests_do_not_query_report_data(authenticated_client, db_se
     assert urlsplit(anonymous_response.headers['Location']).path == '/login'
     assert urlsplit(user_response.headers['Location']).path == '/dashboard'
     assert queries == []
+
+
+def test_duplicate_alerts_and_follow_up_days_use_different_alert_and_calendar_totals(admin_client, db_session):
+    first = datetime(2026, 1, 1, 4)
+    for offset in (0, 0, 10):
+        db_session.add(WeatherAlert(alert_date=first + timedelta(days=offset), location='甲'))
+    for offset, count in [(0, 2), (5, 4), (11, 6)]:
+        for _ in range(count):
+            db_session.add(MedicalRecord(visit_time=first + timedelta(days=offset), community='甲'))
+    db_session.commit()
+    query = {'start_date': '2026-01-01', 'end_date': '2026-01-11', 'follow_days': 1, 'min_days': 3}
+    accuracy = _open_report(admin_client, '/alerts/accuracy', {**query, 'threshold_q': '0.80'})
+    # 含两侧随访日的十三天里仅三天有记录。P75 阈值为零，不能进入核验。
+    assert [r['evaluable_alerts'] for r in accuracy['sensitivity_rows']] == [0, 3, 3, 3, 3]
+    assert accuracy['data_summary']['hit_alerts'] == 3
+    # 同日两条合为一个预警日。最后一条依靠第十二天命中，该日不在日级矩阵里。
+    assert accuracy['contingency'] == {
+        'hit': 1, 'false_alarm': 2, 'miss': 1, 'correct_negative': 7, 'total': 11,
+    }
+    assert accuracy['chart_payload']['trend']['alerts'] == [2] + [0] * 9 + [1]
+    assert [r['date'] for r in accuracy['miss_rows']] == [date(2026, 1, 6)]
+    high = _open_report(admin_client, '/alerts/accuracy', {**query, 'threshold_q': '0.95'})
+    assert high['data_summary']['hit_alerts'] == 1
+    assert high['data_summary']['event_total'] == 0
+    assert high['sensitivity_rows'] == accuracy['sensitivity_rows']
+    history = _open_report(admin_client, '/alerts/history', {**query, 'threshold_q': '0.75'})
+    assert history['data_summary']['evaluable_count'] == 0
+    assert history['chart_payload']['trend']['alerts'] == [2] + [0] * 9 + [1]

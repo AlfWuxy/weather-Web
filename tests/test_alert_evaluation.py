@@ -17,7 +17,7 @@ def test_local_and_county_baselines_keep_missing_days_and_first_peak():
     local = samples.for_location('甲')
     assert local.positive_counts == [1, 1] and local.window_days == 3
     assert local.threshold(0.90, 3) is None
-    observed = local.observe(start, 2, 0.90, 2)
+    observed = local.observe(start, 2, local.threshold(0.90, 2))
     assert observed.outcome == 'hit' and observed.lead_hours == 0
     assert observed.peak_day == observed.first_hit_day == start
     assert [point['visits'] for point in observed.window_points] == [1, 0, 1]

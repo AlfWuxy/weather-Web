@@ -1,31 +1,15 @@
 """历史预警核验与准确率报告页面。"""
-import json
-from collections import defaultdict
-from datetime import timedelta
 
 from flask import render_template, request
 
 from core.auth import admin_page_required
-from core.time_utils import utc_to_local_date
+from services.alert_accuracy import evaluate_accuracy
 from services.alert_evaluation import (
-    THRESHOLD_QUANTILES,
-    action_from_alert_semantics,
-    alert_cap_semantics,
-    certainty_to_probability,
-    compute_contingency_scores,
-    impact_bucket_from_severity,
-    likelihood_bucket_from_certainty,
-    safe_ratio,
+    OUTCOME_LABELS, THRESHOLD_QUANTILES, action_from_alert_semantics,
+    AlertEvaluation, daily_trend, impact_bucket_from_severity, likelihood_bucket_from_certainty,
 )
 from services.alert_reports import AlertReport
-from services.analysis_statistics import ProbabilityObservation, brier_score_from_pairs, roc_auc_from_pairs
 from utils.validators import sanitize_input
-
-
-OUTCOME_LABELS = {'hit': '命中', 'false_alarm': '空报', 'insufficient': '样本不足'}
-SEVERITY_LABELS = {'Extreme': '极高', 'Severe': '高', 'Moderate': '中', 'Minor': '低', 'Unknown': '未知'}
-CERTAINTY_LABELS = {'Observed': '已发生', 'Likely': '较可能', 'Possible': '可能', 'Unlikely': '较不可能', 'Unknown': '未知'}
-URGENCY_LABELS = {'Immediate': '立即', 'Expected': '预期', 'Future': '后续', 'Past': '已过', 'Unknown': '未知'}
 
 
 def _filter_context(report):
@@ -58,92 +42,36 @@ def _append_no_overlap_note(notes, coverage):
         )
 
 
-def _json_loads_safe(raw_text, default):
-    if raw_text is None:
-        return default
-    if isinstance(raw_text, (dict, list)):
-        return raw_text
-    text = str(raw_text).strip()
-    if not text:
-        return default
-    try:
-        return json.loads(text)
-    except (TypeError, ValueError):
-        return default
-
-
 @admin_page_required
 def alerts_history():
     """预警历史记录（预警-实况核验）"""
     report = AlertReport(request.values, history=True)
     outcome_filter = sanitize_input(request.values.get('outcome'), max_length=20) or 'all'
-    if outcome_filter not in {'all', 'hit', 'false_alarm', 'insufficient'}:
+    if outcome_filter not in OUTCOME_LABELS:
         outcome_filter = 'all'
 
     timeline_rows = []
     pre_rows = []
-    for alert in report.alerts:
-        alert_day = utc_to_local_date(alert.alert_date)
-        location_key = (alert.location or '').strip() or '未知'
-        baseline = report.samples.for_location(location_key)
-        observation = baseline.observe(alert_day, report.follow_days, report.threshold_q, report.min_days)
-
-        severity, certainty, urgency = alert_cap_semantics(
-            alert.alert_level, alert.alert_type, alert.description
+    evaluation = AlertEvaluation(report)
+    for alert, observation in evaluation.observations():
+        row = alert.detail(observation)
+        row.update(
+            alert_time=alert.alert_date,
+            lead_days=observation.lead_days,
+            action_text=action_from_alert_semantics(row['severity'], row['certainty'], row['urgency']),
+            impact_bucket=impact_bucket_from_severity(row['severity']),
+            likelihood_bucket=likelihood_bucket_from_certainty(row['certainty']),
+            affected_communities_count=alert.affected_communities_count,
+            disease_corr=alert.disease_corr,
+            eval_key=alert.baseline.key,
         )
-        action_text = action_from_alert_semantics(severity, certainty, urgency)
-        impact_bucket = impact_bucket_from_severity(severity)
-        likelihood_bucket = likelihood_bucket_from_certainty(certainty)
-
-        affected_communities = _json_loads_safe(alert.affected_communities, [])
-        if not isinstance(affected_communities, list):
-            affected_communities = []
-        disease_corr = _json_loads_safe(alert.disease_correlation, {})
-        if not isinstance(disease_corr, dict):
-            disease_corr = {}
-
-        row = {
-            'id': alert.id,
-            'alert_day': alert_day,
-            'alert_time': alert.alert_date,
-            'alert_time_text': alert.alert_date.strftime('%Y-%m-%d %H:%M') if alert.alert_date else '--',
-            'location': location_key,
-            'alert_type': alert.alert_type or '--',
-            'alert_level': alert.alert_level or '--',
-            'description': alert.description or '--',
-            'threshold': observation.threshold,
-            'threshold_evaluable': observation.evaluable,
-            'threshold_source': baseline.label,
-            'peak_visits': observation.peak_visits,
-            'peak_day_text': observation.peak_day.strftime('%Y-%m-%d') if observation.peak_day else '--',
-            'first_hit_day_text': observation.first_hit_day.strftime('%Y-%m-%d') if observation.first_hit_day else '--',
-            'lead_days': observation.lead_days,
-            'lead_hours': observation.lead_hours,
-            'observed_ratio': observation.observed_ratio,
-            'outcome': observation.outcome,
-            'outcome_label': OUTCOME_LABELS[observation.outcome],
-            'severity': severity,
-            'severity_label': SEVERITY_LABELS.get(severity, severity),
-            'certainty': certainty,
-            'certainty_label': CERTAINTY_LABELS.get(certainty, certainty),
-            'urgency': urgency,
-            'urgency_label': URGENCY_LABELS.get(urgency, urgency),
-            'action_text': action_text,
-            'impact_bucket': impact_bucket,
-            'likelihood_bucket': likelihood_bucket,
-            'window_points': observation.window_points,
-            'affected_communities_count': len(affected_communities),
-            'disease_corr': disease_corr,
-            'eval_key': baseline.key,
-            'using_global': baseline.is_global
-        }
         pre_rows.append(row)
         timeline_rows.append({
-            'date': alert_day.strftime('%Y-%m-%d') if alert_day else '--',
+            'date': alert.day.strftime('%Y-%m-%d') if alert.day else '--',
             'time': row['alert_time_text'],
             'kind': 'alert',
             'kind_label': '预警发布',
-            'location': location_key,
+            'location': alert.location,
             'title': f"{row['alert_type']} {row['alert_level']}".strip(),
             'detail': row['description']
         })
@@ -153,98 +81,41 @@ def alerts_history():
     else:
         rows = [row for row in pre_rows if row['outcome'] == outcome_filter]
 
-    outcome_counts = {'hit': 0, 'false_alarm': 0, 'insufficient': 0}
+    outcome_counts = dict.fromkeys(OUTCOME_LABELS, 0)
     for row in rows:
-        outcome_counts[row['outcome']] = outcome_counts.get(row['outcome'], 0) + 1
+        outcome_counts[row['outcome']] += 1
 
     evaluable_rows = [row for row in rows if row['threshold_evaluable']]
     total_alerts = len(rows)
     evaluable_count = len(evaluable_rows)
-    hit_count = sum(1 for row in evaluable_rows if row['outcome'] == 'hit')
-    false_alarm_count = sum(1 for row in evaluable_rows if row['outcome'] == 'false_alarm')
+    hit_count = outcome_counts['hit']
+    false_alarm_count = outcome_counts['false_alarm']
     hit_rate = (hit_count / evaluable_count) * 100 if evaluable_count else None
     far = (false_alarm_count / evaluable_count) * 100 if evaluable_count else None
     lead_hours_values = [row['lead_hours'] for row in evaluable_rows if row['lead_hours'] is not None]
     avg_lead_hours = (sum(lead_hours_values) / len(lead_hours_values)) if lead_hours_values else None
 
-    key_set = sorted({row['eval_key'] for row in rows})
-    alert_days_by_key = {}
+    alert_days_by_key = {key: set() for key in sorted({row['eval_key'] for row in rows})}
     for row in rows:
-        if row['alert_day'] is None:
-            continue
-        alert_days_by_key.setdefault(row['eval_key'], set()).add(row['alert_day'])
+        if row['alert_day'] is not None:
+            alert_days_by_key[row['eval_key']].add(row['alert_day'])
 
-    events_by_day = {}
-    event_rows = []
-    matched_events = 0
-    total_events = 0
-    for key in key_set:
-        baseline = report.samples.for_event(key)
-        if baseline is None:
-            continue
-        threshold = baseline.threshold(report.threshold_q, report.min_days)
-        if threshold is None or threshold <= 0:
-            continue
-        day_map, key_label = baseline.daily, baseline.label
-
-        alert_days = sorted(alert_days_by_key.get(key, set()))
-        cursor = report.start
-        while cursor <= report.end:
-            visits = day_map.get(cursor, 0)
-            if visits >= threshold:
-                total_events += 1
-                matched = False
-                for alert_day in alert_days:
-                    delta_days = (cursor - alert_day).days
-                    if 0 <= delta_days <= report.follow_days:
-                        matched = True
-                        break
-                if matched:
-                    matched_events += 1
-                events_by_day[cursor] = events_by_day.get(cursor, 0) + 1
-                event_rows.append({
-                    'date': cursor,
-                    'date_text': cursor.strftime('%Y-%m-%d'),
-                    'location': key_label,
-                    'visits': visits,
-                    'threshold': threshold,
-                    'matched': matched
-                })
-                timeline_rows.append({
-                    'date': cursor.strftime('%Y-%m-%d'),
-                    'time': f"{cursor.strftime('%Y-%m-%d')} 23:59",
-                    'kind': 'observed',
-                    'kind_label': '实况超阈值',
-                    'location': key_label,
-                    'title': f"病例 {visits} ≥ 阈值 {threshold:.2f}",
-                    'detail': '与预警窗口匹配' if matched else '未在预警窗口内'
-                })
-            cursor += timedelta(days=1)
-
-    miss_count = max(0, total_events - matched_events)
+    counts, event_rows = evaluation.evaluate_days(alert_days_by_key, report.threshold_q, include_events=True)
+    matched_events, miss_count = counts['hit'], counts['miss']
+    total_events = matched_events + miss_count
     pod = (matched_events / total_events) * 100 if total_events else None
-
-    trend_labels = []
-    trend_alerts = []
-    trend_hits = []
-    trend_events = []
-    alerts_by_day = {}
-    hits_by_day = {}
-    for row in rows:
-        day = row['alert_day']
-        if day is None:
-            continue
-        alerts_by_day[day] = alerts_by_day.get(day, 0) + 1
-        if row['outcome'] == 'hit':
-            hits_by_day[day] = hits_by_day.get(day, 0) + 1
-
-    cursor = report.start
-    while cursor <= report.end:
-        trend_labels.append(cursor.strftime('%m-%d'))
-        trend_alerts.append(alerts_by_day.get(cursor, 0))
-        trend_hits.append(hits_by_day.get(cursor, 0))
-        trend_events.append(events_by_day.get(cursor, 0))
-        cursor += timedelta(days=1)
+    trend = daily_trend(report, rows, event_rows, show_coverage=False)
+    for event in event_rows:
+        event['matched'] = event.pop('warned')
+        timeline_rows.append({
+            'date': event['date_text'],
+            'time': f"{event['date_text']} 23:59",
+            'kind': 'observed',
+            'kind_label': '实况超阈值',
+            'location': event['location'],
+            'title': f"病例 {event['visits']} ≥ 阈值 {event['threshold']:.2f}",
+            'detail': '与预警窗口匹配' if event['matched'] else '未在预警窗口内',
+        })
 
     matrix_counts = {
         'high': {'high': 0, 'medium': 0, 'low': 0},
@@ -340,19 +211,10 @@ def alerts_history():
         },
         chart_payload={
             'outcome': {
-                'labels': ['命中', '空报', '样本不足'],
-                'values': [
-                    outcome_counts['hit'],
-                    outcome_counts['false_alarm'],
-                    outcome_counts['insufficient']
-                ]
+                'labels': list(OUTCOME_LABELS.values()),
+                'values': list(outcome_counts.values()),
             },
-            'trend': {
-                'labels': trend_labels,
-                'alerts': trend_alerts,
-                'hits': trend_hits,
-                'events': trend_events
-            }
+            'trend': trend
         }
     )
 
@@ -362,449 +224,10 @@ def alerts_accuracy():
     """预警准确率统计（分类核验 + 可靠性 + 阈值敏感性）"""
     report = AlertReport(request.values, history=False)
 
-    lead_bucket_labels = ['当天', '+24h', '+48h', '+72h', '>72h']
-
-    def lead_bucket_for_hours(lead_hours):
-        if lead_hours is None:
-            return None
-        if lead_hours <= 0:
-            return '当天'
-        if lead_hours <= 24:
-            return '+24h'
-        if lead_hours <= 48:
-            return '+48h'
-        if lead_hours <= 72:
-            return '+72h'
-        return '>72h'
-
-    def evaluate_quantile(q_value, include_rows=False):
-        total_alerts = len(report.alerts)
-        evaluable_alerts = 0
-        hit_alerts = 0
-        false_alarm_alerts = 0
-        insufficient_alerts = 0
-        global_fallback_count = 0
-        lead_hours_values = []
-        lead_bucket_counts = {label: 0 for label in lead_bucket_labels}
-
-        alert_days_by_key = defaultdict(set)
-        alerts_by_day = defaultdict(int)
-        hit_alerts_by_day = defaultdict(int)
-        certainty_pairs = []
-        weekly_calibration_map = {}
-        level_groups = {}
-        type_groups = {}
-        certainty_groups = {}
-        rows = []
-
-        for alert in report.alerts:
-            alert_day = utc_to_local_date(alert.alert_date)
-            location_key = (alert.location or '').strip() or '未知'
-            baseline = report.samples.for_location(location_key)
-            observation = baseline.observe(alert_day, report.follow_days, q_value, report.min_days)
-
-            severity, certainty, urgency = alert_cap_semantics(
-                alert.alert_level, alert.alert_type, alert.description
-            )
-            probability = certainty_to_probability(certainty)
-
-            if observation.evaluable:
-                evaluable_alerts += 1
-                if baseline.is_global:
-                    global_fallback_count += 1
-                if alert_day is not None:
-                    alerts_by_day[alert_day] += 1
-                    alert_days_by_key[baseline.key].add(alert_day)
-                if observation.outcome == 'hit':
-                    hit_alerts += 1
-                    if alert_day is not None:
-                        hit_alerts_by_day[alert_day] += 1
-                    if observation.lead_hours is not None:
-                        lead_hours_values.append(observation.lead_hours)
-                        lead_bucket = lead_bucket_for_hours(observation.lead_hours)
-                        if lead_bucket:
-                            lead_bucket_counts[lead_bucket] += 1
-                else:
-                    false_alarm_alerts += 1
-
-                pair: ProbabilityObservation = {
-                    'probability': probability,
-                    'observed': 1 if observation.outcome == 'hit' else 0,
-                }
-                certainty_pairs.append(pair)
-                if alert_day is not None:
-                    iso = alert_day.isocalendar()
-                    week_key = f"{iso.year}-W{iso.week:02d}"
-                    week_item = weekly_calibration_map.setdefault(week_key, {
-                        'year': iso.year,
-                        'week': iso.week,
-                        'pairs': []
-                    })
-                    week_item['pairs'].append(pair)
-
-                level_key = alert.alert_level or '--'
-                level_group = level_groups.setdefault(level_key, {
-                    'name': level_key,
-                    'alerts': 0,
-                    'hit': 0,
-                    'false_alarm': 0,
-                    'lead_sum': 0.0,
-                    'lead_n': 0
-                })
-                level_group['alerts'] += 1
-                if observation.outcome == 'hit':
-                    level_group['hit'] += 1
-                    if observation.lead_hours is not None:
-                        level_group['lead_sum'] += observation.lead_hours
-                        level_group['lead_n'] += 1
-                else:
-                    level_group['false_alarm'] += 1
-
-                type_key = alert.alert_type or '--'
-                type_group = type_groups.setdefault(type_key, {
-                    'name': type_key,
-                    'alerts': 0,
-                    'hit': 0,
-                    'false_alarm': 0,
-                    'lead_sum': 0.0,
-                    'lead_n': 0
-                })
-                type_group['alerts'] += 1
-                if observation.outcome == 'hit':
-                    type_group['hit'] += 1
-                    if observation.lead_hours is not None:
-                        type_group['lead_sum'] += observation.lead_hours
-                        type_group['lead_n'] += 1
-                else:
-                    type_group['false_alarm'] += 1
-
-                certainty_group = certainty_groups.setdefault(certainty, {
-                    'certainty': certainty,
-                    'label': CERTAINTY_LABELS.get(certainty, certainty),
-                    'probability': probability,
-                    'alerts': 0,
-                    'hit': 0,
-                    'false_alarm': 0
-                })
-                certainty_group['alerts'] += 1
-                if observation.outcome == 'hit':
-                    certainty_group['hit'] += 1
-                else:
-                    certainty_group['false_alarm'] += 1
-            else:
-                insufficient_alerts += 1
-
-            if include_rows:
-                rows.append({
-                    'id': alert.id,
-                    'alert_time_text': alert.alert_date.strftime('%Y-%m-%d %H:%M') if alert.alert_date else '--',
-                    'alert_day': alert_day,
-                    'location': location_key,
-                    'alert_type': alert.alert_type or '--',
-                    'alert_level': alert.alert_level or '--',
-                    'description': alert.description or '--',
-                    'threshold': observation.threshold,
-                    'threshold_source': baseline.label,
-                    'threshold_evaluable': observation.evaluable,
-                    'peak_visits': observation.peak_visits,
-                    'peak_day_text': observation.peak_day.strftime('%Y-%m-%d') if observation.peak_day else '--',
-                    'first_hit_day_text': observation.first_hit_day.strftime('%Y-%m-%d') if observation.first_hit_day else '--',
-                    'lead_hours': observation.lead_hours,
-                    'observed_ratio': observation.observed_ratio,
-                    'outcome': observation.outcome,
-                    'outcome_label': OUTCOME_LABELS[observation.outcome],
-                    'severity': severity,
-                    'severity_label': SEVERITY_LABELS.get(severity, severity),
-                    'certainty': certainty,
-                    'certainty_label': CERTAINTY_LABELS.get(certainty, certainty),
-                    'urgency': urgency,
-                    'urgency_label': URGENCY_LABELS.get(urgency, urgency),
-                    'probability': probability,
-                    'using_global': baseline.is_global,
-                    'window_points': observation.window_points
-                })
-
-        warned_days_by_key = {}
-        for key, alert_days in alert_days_by_key.items():
-            warned_set = set()
-            for alert_day in alert_days:
-                for offset in range(report.follow_days + 1):
-                    day = alert_day + timedelta(days=offset)
-                    if report.start <= day <= report.end:
-                        warned_set.add(day)
-            warned_days_by_key[key] = warned_set
-
-        hit_count = 0
-        false_alarm_count = 0
-        miss_count = 0
-        correct_negative_count = 0
-        event_rows = []
-        miss_rows = []
-        events_by_day = defaultdict(int)
-        warned_events_by_day = defaultdict(int)
-
-        for key, warned_days in warned_days_by_key.items():
-            baseline = report.samples.for_event(key)
-            if baseline is None:
-                continue
-            threshold = baseline.threshold(q_value, report.min_days)
-            if threshold is None or threshold <= 0:
-                continue
-            day_map, key_label = baseline.daily, baseline.label
-
-            cursor = report.start
-            while cursor <= report.end:
-                visits = day_map.get(cursor, 0)
-                observed = visits >= threshold
-                warned = cursor in warned_days
-                if warned and observed:
-                    hit_count += 1
-                elif warned and not observed:
-                    false_alarm_count += 1
-                elif (not warned) and observed:
-                    miss_count += 1
-                else:
-                    correct_negative_count += 1
-
-                if observed:
-                    events_by_day[cursor] += 1
-                    if warned:
-                        warned_events_by_day[cursor] += 1
-                    item = {
-                        'date': cursor,
-                        'date_text': cursor.strftime('%Y-%m-%d'),
-                        'location': key_label,
-                        'visits': visits,
-                        'threshold': threshold,
-                        'warned': warned,
-                        'exceed_ratio': (visits / threshold) if threshold > 0 else None
-                    }
-                    event_rows.append(item)
-                    if not warned:
-                        miss_rows.append(item)
-                cursor += timedelta(days=1)
-
-        contingency = {
-            'hit': hit_count,
-            'false_alarm': false_alarm_count,
-            'miss': miss_count,
-            'correct_negative': correct_negative_count,
-            'total': hit_count + false_alarm_count + miss_count + correct_negative_count
-        }
-        scores = compute_contingency_scores(
-            hit_count=hit_count,
-            false_alarm_count=false_alarm_count,
-            miss_count=miss_count,
-            correct_negative_count=correct_negative_count
-        )
-
-        alert_hit_rate = safe_ratio(hit_alerts, evaluable_alerts)
-        alert_far = safe_ratio(false_alarm_alerts, evaluable_alerts)
-        avg_lead_hours = (sum(lead_hours_values) / len(lead_hours_values)) if lead_hours_values else None
-
-        reliability_rows = []
-        reliability_specs = [
-            (0.00, 0.40, '0.00-0.40'),
-            (0.40, 0.60, '0.40-0.60'),
-            (0.60, 0.80, '0.60-0.80'),
-            (0.80, 1.01, '0.80-1.00')
-        ]
-        for left, right, label in reliability_specs:
-            subset = [item for item in certainty_pairs if left <= item['probability'] < right]
-            count = len(subset)
-            avg_probability = None
-            observed_rate = None
-            if count > 0:
-                avg_probability = sum(item['probability'] for item in subset) / count
-                observed_rate = sum(item['observed'] for item in subset) / count
-            reliability_rows.append({
-                'label': label,
-                'count': count,
-                'avg_probability': avg_probability,
-                'observed_rate': observed_rate
-            })
-
-        brier_score = brier_score_from_pairs(certainty_pairs)
-        brier_skill = None
-        climatology = None
-        sharpness = None
-        roc_auc = None
-        if certainty_pairs:
-            climatology = sum(item['observed'] for item in certainty_pairs) / len(certainty_pairs)
-            sharpness = sum(
-                (item['probability'] - climatology) ** 2
-                for item in certainty_pairs
-            ) / len(certainty_pairs)
-            brier_reference = sum(
-                (climatology - item['observed']) ** 2
-                for item in certainty_pairs
-            ) / len(certainty_pairs)
-            if brier_reference > 0:
-                brier_skill = 1 - (brier_score / brier_reference)
-            roc_auc = roc_auc_from_pairs(certainty_pairs)
-
-        weekly_calibration_rows = []
-        for week_key, week_item in sorted(weekly_calibration_map.items(), key=lambda kv: kv[0]):
-            pairs = week_item['pairs']
-            sample_count = len(pairs)
-            if sample_count <= 0:
-                continue
-            week_prob_avg = sum(item['probability'] for item in pairs) / sample_count
-            week_obs_rate = sum(item['observed'] for item in pairs) / sample_count
-            week_sharpness = sum(
-                (item['probability'] - week_prob_avg) ** 2
-                for item in pairs
-            ) / sample_count
-            week_auc = roc_auc_from_pairs(pairs)
-            weekly_calibration_rows.append({
-                'week_key': week_key,
-                'sample_count': sample_count,
-                'avg_probability': week_prob_avg,
-                'observed_rate': week_obs_rate,
-                'brier_score': brier_score_from_pairs(pairs),
-                'sharpness': week_sharpness,
-                'roc_auc': week_auc
-            })
-
-        level_rows = []
-        for group in level_groups.values():
-            level_rows.append({
-                'name': group['name'],
-                'alerts': group['alerts'],
-                'hit': group['hit'],
-                'false_alarm': group['false_alarm'],
-                'hit_rate': safe_ratio(group['hit'], group['alerts']),
-                'far': safe_ratio(group['false_alarm'], group['alerts']),
-                'avg_lead_hours': (group['lead_sum'] / group['lead_n']) if group['lead_n'] else None
-            })
-        level_rows = sorted(level_rows, key=lambda item: (item['alerts'], item['hit']), reverse=True)
-
-        type_rows = []
-        for group in type_groups.values():
-            type_rows.append({
-                'name': group['name'],
-                'alerts': group['alerts'],
-                'hit': group['hit'],
-                'false_alarm': group['false_alarm'],
-                'hit_rate': safe_ratio(group['hit'], group['alerts']),
-                'far': safe_ratio(group['false_alarm'], group['alerts']),
-                'avg_lead_hours': (group['lead_sum'] / group['lead_n']) if group['lead_n'] else None
-            })
-        type_rows = sorted(type_rows, key=lambda item: (item['alerts'], item['hit']), reverse=True)
-
-        certainty_rows = []
-        for group in certainty_groups.values():
-            certainty_rows.append({
-                'certainty': group['certainty'],
-                'label': group['label'],
-                'probability': group['probability'],
-                'alerts': group['alerts'],
-                'hit': group['hit'],
-                'false_alarm': group['false_alarm'],
-                'observed_rate': safe_ratio(group['hit'], group['alerts'])
-            })
-        certainty_rows = sorted(certainty_rows, key=lambda item: item['probability'], reverse=True)
-
-        top_false_alerts = sorted(
-            [row for row in rows if row['outcome'] == 'false_alarm'],
-            key=lambda item: (
-                item['peak_visits'],
-                item['observed_ratio'] if item['observed_ratio'] is not None else 0,
-                item['alert_time_text']
-            ),
-            reverse=True
-        )[:8]
-        miss_rows = sorted(
-            miss_rows,
-            key=lambda item: (
-                item['exceed_ratio'] if item['exceed_ratio'] is not None else 0,
-                item['date']
-            ),
-            reverse=True
-        )[:12]
-        event_rows = sorted(event_rows, key=lambda item: item['date'], reverse=True)[:60]
-
-        trend = {
-            'labels': [],
-            'alerts': [],
-            'hits': [],
-            'events': [],
-            'warned_events': []
-        }
-        if include_rows:
-            cursor = report.start
-            while cursor <= report.end:
-                trend['labels'].append(cursor.strftime('%m-%d'))
-                trend['alerts'].append(alerts_by_day.get(cursor, 0))
-                trend['hits'].append(hit_alerts_by_day.get(cursor, 0))
-                trend['events'].append(events_by_day.get(cursor, 0))
-                trend['warned_events'].append(warned_events_by_day.get(cursor, 0))
-                cursor += timedelta(days=1)
-
-        lead_buckets = [
-            {'label': label, 'count': lead_bucket_counts[label]}
-            for label in lead_bucket_labels
-        ]
-
-        return {
-            'total_alerts': total_alerts,
-            'evaluable_alerts': evaluable_alerts,
-            'insufficient_alerts': insufficient_alerts,
-            'hit_alerts': hit_alerts,
-            'false_alarm_alerts': false_alarm_alerts,
-            'alert_hit_rate': alert_hit_rate,
-            'alert_far': alert_far,
-            'avg_lead_hours': avg_lead_hours,
-            'global_fallback_count': global_fallback_count,
-            'contingency': contingency,
-            'scores': scores,
-            'event_total': hit_count + miss_count,
-            'event_matched': hit_count,
-            'event_miss': miss_count,
-            'rows': rows,
-            'level_rows': level_rows,
-            'type_rows': type_rows,
-            'certainty_rows': certainty_rows,
-            'lead_buckets': lead_buckets,
-            'event_rows': event_rows,
-            'miss_rows': miss_rows,
-            'top_false_alerts': top_false_alerts,
-            'reliability_rows': reliability_rows,
-            'reliability_summary': {
-                'brier_score': brier_score,
-                'brier_skill': brier_skill,
-                'climatology': climatology,
-                'sample_count': len(certainty_pairs),
-                'sharpness': sharpness,
-                'roc_auc': roc_auc
-            },
-            'weekly_calibration_rows': weekly_calibration_rows,
-            'trend': trend
-        }
-
-    evaluations = {}
-    for q_value in THRESHOLD_QUANTILES:
-        evaluations[q_value] = evaluate_quantile(
-            q_value,
-            include_rows=(q_value == report.threshold_q)
-        )
-    selected = evaluations[report.threshold_q]
+    selected, sensitivity_rows = evaluate_accuracy(report)
 
     def ratio_to_percent(value):
         return (value * 100.0) if value is not None else None
-
-    sensitivity_rows = []
-    for q_value in THRESHOLD_QUANTILES:
-        result = evaluations[q_value]
-        sensitivity_rows.append({
-            'quantile': q_value,
-            'label': f"P{int(round(q_value * 100))}",
-            'evaluable_alerts': result['evaluable_alerts'],
-            'alert_hit_rate': result['alert_hit_rate'],
-            'pod': result['scores']['pod'],
-            'csi': result['scores']['csi'],
-            'hss': result['scores']['hss']
-        })
 
     reliability_points = []
     for item in selected['reliability_rows']:

@@ -10,6 +10,7 @@ python_version = "3.12"
 files = [
     "core/community_levels.py",
     "core/weather_values.py",
+    "services/alert_accuracy.py",
     "services/alert_evaluation.py",
     "services/alert_reports.py",
     "services/analysis_statistics.py",
