@@ -1,5 +1,6 @@
 """约束运行模块的显式依赖，包括函数体内的延迟导入。"""
 import ast
+import tomllib
 
 import pytest
 
@@ -298,6 +299,7 @@ def test_shell_wrappers_and_entrypoint_tests_reach_the_executed_modules():
 CALCULATION_DEPENDENCIES = {
     'utils.statistics': set(),
     'core.community_levels': set(),
+    'core.health_assessment': set(),
     'core.weather_values': set(),
     'services.alert_accuracy': {'services.alert_evaluation', 'services.analysis_statistics'},
     'services.alert_evaluation': {'services.analysis_statistics'},
@@ -319,7 +321,7 @@ NUMERIC_IMPORTS = {
     'collections.abc': {'Sequence'},
     'dataclasses': {'dataclass'},
     'datetime': {'date', 'datetime', 'time', 'timedelta'},
-    'typing': {'Literal', 'TypedDict'},
+    'typing': {'Literal', 'NamedTuple', 'TypedDict'},
     'statistics': {'mean', 'pstdev'},
     'utils.parsers': {'parse_finite_number'},
     'numpy': {'array', 'clip', 'count_nonzero', 'dot', 'isfinite', 'mean', 'median', 'std'},
@@ -349,6 +351,13 @@ def _calculation_violations(source, dependencies):
         elif not isinstance(node, ast.Name) or node.id not in {'open', '__import__', 'input'}:
             continue
         yield node.lineno, ast.unparse(node)
+
+
+def test_calculation_modules_are_type_checked():
+    config = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
+    checked = set(config['tool']['mypy']['files'])
+    required = {name.replace('.', '/') + '.py' for name in CALCULATION_DEPENDENCIES}
+    assert required <= checked
 
 
 @pytest.mark.parametrize('module', CALCULATION_DEPENDENCIES)
