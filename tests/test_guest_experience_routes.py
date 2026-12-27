@@ -420,7 +420,7 @@ def test_expired_open_form_cannot_run_model_or_recreate_experience(experience_ap
     def must_not_run(*_args, **_kwargs):
         pytest.fail('过期游客的旧表单不得查询天气或执行模型')
 
-    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache', must_not_run)
+    monkeypatch.setattr('services.user.assessment_service.get_weather_with_cache', must_not_run)
     monkeypatch.setattr('blueprints.tools.get_weather_with_cache', must_not_run)
     monkeypatch.setattr('blueprints.tools.get_ml_service', must_not_run)
     monkeypatch.setattr('services.health_risk_service.HealthRiskService.assess_personal_weather_health_risk', must_not_run)
@@ -557,10 +557,10 @@ def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
     def must_not_notify(*_args, **_kwargs):
         pytest.fail('游客健康评估不得创建真实提醒')
 
-    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache',
+    monkeypatch.setattr('services.user.assessment_service.get_weather_with_cache',
                         lambda _location: (dict(weather), False))
     monkeypatch.setattr('services.health_risk_service.HealthRiskService.assess_personal_weather_health_risk', assess)
-    monkeypatch.setattr('services.user.profile_service.create_notification', must_not_notify)
+    monkeypatch.setattr('services.user.assessment_service.create_notification', must_not_notify)
     csrf = _tokens(client, '/experience/profile', 'profile')['csrf_token']
     response = client.post('/health-assessment', data={
         'csrf_token': csrf, 'outdoor_exposure': 'low', 'symptom_level': 'none',
@@ -579,6 +579,8 @@ def test_guest_health_assessment_uses_profile_and_saves_only_temporary_state(
     assert seen[0][2]['hydration'] == 'good'
     after = _state(experience_app, client)
     assert after['version'] == before['version'] + 1
+    assert set(after['assessment']) == {'assessment_date', 'risk_score', 'risk_level', 'recommendations', 'explain'}
+    assert json.loads(after['assessment']['explain'])['rule_version'] == 'guest-integration-only'
     assert after['assessment']['risk_score'] == 57
     assert after['assessment']['risk_level'] == '中风险'
     assert json.loads(after['assessment']['recommendations']) == ['合成评估建议仅用于测试']

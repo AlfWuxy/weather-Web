@@ -138,7 +138,7 @@ def test_health_assessment_page_has_screening_controls(authenticated_client, db_
 @pytest.fixture
 def submit_screening(authenticated_client, db_session, monkeypatch):
     _seed_health_assessment_user(db_session)
-    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache',
+    monkeypatch.setattr('services.user.assessment_service.get_weather_with_cache',
                         lambda _location: (_qweather_payload(), False))
 
     def submit(data):
@@ -184,6 +184,67 @@ def test_direct_service_screening_only_recognizes_option_codes():
     assert service._screening_score(dict.fromkeys(_DEFAULTS, 'unknown')) == 3.75
 
 
+@pytest.mark.parametrize(('enabled', 'streak', 'expected'), [
+    (False, 3, []), (True, 2, ['健康风险偏高']), (True, 3, ['健康风险偏高', '高风险持续提醒']),
+])
+def test_assessment_commits_snapshot_before_notifying(
+        app, authenticated_client, db_session, monkeypatch, enabled, streak, expected):
+    from services.user import assessment_service
+
+    owner = User.query.filter_by(username='testuser').one()
+    monkeypatch.setitem(app.config, 'FEATURE_NOTIFICATIONS', enabled)
+    monkeypatch.setitem(app.config, 'NOTIFICATION_ESCALATION_DAYS', 3)
+    weather = {'data_source': 'QWeather', 'temperature': 0}
+    result = {
+        'risk_level': '高风险', 'risk_score': 88,
+        'recommendations': [{'advice': '合成建议'}], 'disease_risks': {'合成指标': 0},
+        'rule_version': '本次规则', 'triggered_rules': ['合成命中'],
+        'weather': {'temperature': 0}, 'internal_only': '不存储',
+    }
+    monkeypatch.setattr(assessment_service, 'get_weather_with_cache', lambda _location: (weather, False))
+    monkeypatch.setattr(HealthRiskService, 'assess_personal_weather_health_risk', lambda *_a, **_k: result)
+    events = []
+    from sqlalchemy import event
+
+    def after_commit(_session):
+        events.append('commit')
+
+    def lookup(user_id):
+        assert user_id == owner.id
+        events.append('streak')
+        return streak
+
+    def notify(user_id, *, title, action_url, category, **_kwargs):
+        assert user_id == owner.id
+        assert action_url == '/health-assessment' and category == 'risk'
+        events.append(title)
+
+    monkeypatch.setattr(assessment_service, 'get_high_risk_streak', lookup)
+    monkeypatch.setattr(assessment_service, 'create_notification', notify)
+    session = db_session()
+    event.listen(session, 'after_commit', after_commit)
+    try:
+        response = authenticated_client.post('/health-assessment', data={'csrf_token': 'test-csrf-token'})
+    finally:
+        event.remove(session, 'after_commit', after_commit)
+
+    assert response.status_code == 302
+    assert [name for name in events if name not in ('commit', 'streak')] == expected
+    assert events[0] == 'commit'
+    assert events.count('streak') == int(enabled)
+    if enabled:
+        assert events.index('健康风险偏高') < events.index('streak')
+    record = HealthRiskAssessment.query.filter_by(user_id=owner.id).one()
+    assert (record.risk_level, record.risk_score) == ('高风险', 88)
+    assert json.loads(record.weather_condition) == weather
+    assert json.loads(record.recommendations) == result['recommendations']
+    assert json.loads(record.disease_risks) == result['disease_risks']
+    saved = json.loads(record.explain)
+    assert saved['triggered_rules'] == result['triggered_rules']
+    assert saved['rule_version'] == '本次规则' and saved['academic_profile']['weather'] == result['weather']
+    assert 'internal_only' not in record.explain
+
+
 def test_health_assessment_post_persists_academic_payload(
     authenticated_client,
     db_session,
@@ -191,7 +252,7 @@ def test_health_assessment_post_persists_academic_payload(
 ):
     _seed_health_assessment_user(db_session)
     monkeypatch.setattr(
-        'services.user.profile_service.get_weather_with_cache',
+        'services.user.assessment_service.get_weather_with_cache',
         lambda _location: (_qweather_payload(), False)
     )
 
@@ -294,8 +355,11 @@ def test_health_assessment_post_persists_academic_payload(
             'humidity': 70,
             'data_source': 'QWeather',
         },
+        {'temperature': True, 'data_source': 'QWeather'},
+        {'temperature': 'inf', 'data_source': 'QWeather'},
+        {'temperature': 0, 'humidity': 'nan', 'data_source': 'QWeather'},
     ],
-    ids=['demo', 'mock', 'non-qweather', 'missing-temperature']
+    ids=['demo', 'mock', 'non-qweather', 'missing-temperature', 'boolean', 'infinity', 'nan-humidity']
 )
 def test_health_assessment_post_waits_for_real_weather_without_side_effects(
     authenticated_client,
@@ -307,7 +371,7 @@ def test_health_assessment_post_waits_for_real_weather_without_side_effects(
     _seed_health_assessment_user(db_session)
     app.config['FEATURE_NOTIFICATIONS'] = True
     monkeypatch.setattr(
-        'services.user.profile_service.get_weather_with_cache',
+        'services.user.assessment_service.get_weather_with_cache',
         lambda _location: (weather_data, False)
     )
 
@@ -322,7 +386,7 @@ def test_health_assessment_post_waits_for_real_weather_without_side_effects(
         unexpected_assessment
     )
     monkeypatch.setattr(
-        'services.user.profile_service.create_notification',
+        'services.user.assessment_service.create_notification',
         unexpected_notification
     )
 
@@ -417,7 +481,7 @@ def test_stored_weather_description_uses_only_the_assessment_snapshot(authentica
     def unexpected_weather(_location):
         pytest.fail('历史评估页面不应读取当前天气')
 
-    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache', unexpected_weather)
+    monkeypatch.setattr('services.user.assessment_service.get_weather_with_cache', unexpected_weather)
     user = User.query.filter_by(username='testuser').one()
     record = HealthRiskAssessment(
         user_id=user.id, risk_score=52, risk_level='中风险', recommendations='[]',
@@ -462,12 +526,12 @@ def test_guest_weather_description_reads_its_temporary_assessment(client, db_ses
     assert client.get('/health-assessment').status_code == 200
     with client.session_transaction() as session:
         token = session['_csrf_token']
-    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache',
+    monkeypatch.setattr('services.user.assessment_service.get_weather_with_cache',
                         lambda _location: ({**_qweather_payload(), 'weather_condition': '合成阵雨'}, False))
     posted = client.post('/health-assessment', data={'csrf_token': token})
     assert posted.status_code == 302
     assert HealthRiskAssessment.query.count() == 0
-    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache',
+    monkeypatch.setattr('services.user.assessment_service.get_weather_with_cache',
                         lambda _location: pytest.fail('游客查看已保存的评估不应再取天气'))
     response = client.get('/health-assessment')
     assert response.status_code == 200
