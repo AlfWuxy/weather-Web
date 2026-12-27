@@ -344,7 +344,7 @@ def test_miniprogram_auth_errors_are_centralized_and_binding_errors_are_distinct
 
     for kind in ("token", "config", "network", "service"):
         assert f"error.kind === '{kind}'" in bind_js
-    assert "Token 无效或已失效" in bind_js
+    assert "绑定码不对，或者已经失效" in bind_js
     assert "服务配置有误" in bind_js
     assert "网络连接失败" in bind_js
     assert "服务暂时不可用" in bind_js
@@ -360,7 +360,7 @@ def test_miniprogram_invalid_pair_deep_links_return_to_list():
         assert "/^[1-9]\\d*$/.test(text)" in source
         assert "Number.isSafeInteger(pairId)" in source
         assert "showInvalidPairAndReturn()" in source
-        assert "监测对象不存在或链接已失效" in source
+        assert "找不到这位老人，或者链接已失效" in source
         assert "wx.reLaunch({ url: '/pages/elders/index' })" in source
 
 
@@ -370,9 +370,9 @@ def test_miniprogram_monitoring_copy_matches_actual_behavior():
 
     assert "【低温提醒】" in template_js
     assert "【寒潮提醒】" not in template_js
-    assert "编辑监测信息" in edit_wxml
-    assert "用于记录家庭监测档案" in edit_wxml
-    assert "当前提醒话术不会根据慢病信息自动调整" in edit_wxml
+    assert "编辑老人信息" in edit_wxml
+    assert "只记在家人档案里" in edit_wxml
+    assert "提醒的话不会因此改变" in edit_wxml
 
 
 def test_dlnm_api_rejects_missing_and_string_temperature(authenticated_client):

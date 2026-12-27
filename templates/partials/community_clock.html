@@ -4,12 +4,12 @@
 
 {% macro clock_notice(window) -%}
 {% if window %}
-<p data-family-current class="text-muted small mb-2">请在都昌时间 {{ window.label }} 前重新核对，转发时保留日期。</p>
-<p data-family-expired tabindex="-1" hidden role="status" class="alert alert-warning">本页天气已经到期，原天气内容已撤下。需要转发天气时请重新查询。</p>
+<p data-family-current class="text-muted small mb-2">这份天气有效到都昌时间 {{ window.label }}，到时请刷新页面；转发时保留日期。</p>
+<p data-family-expired tabindex="-1" hidden role="status" class="alert alert-warning">这份天气已过期，原来的天气内容已撤下。需要转发天气时请刷新页面。</p>
 {% endif %}
 {%- endmacro %}
 
 {% macro dated(window, text) -%}
-{% if window %}都昌时间 {{ window.day }}，请在 {{ window.label }} 前复核。
+{% if window %}都昌时间 {{ window.day }}，这份天气有效到 {{ window.label }}。
 {% endif %}{{ text }}
 {%- endmacro %}

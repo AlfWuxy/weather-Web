@@ -13,7 +13,7 @@
     {% else %}
         <div data-official-live>
             <strong>都昌县参考点 · 官方预警查询</strong>
-            <div class="mt-1">北京时间 {{ snapshot.checked }} 核对，请在 {{ snapshot.expires }} 前重新查询。</div>
+            <div class="mt-1">北京时间 {{ snapshot.checked }} 查询，有效到 {{ snapshot.expires }}，到时请点“重新查询”。</div>
             {% if snapshot.status == 'empty' %}
                 <p class="my-1">本次查询未返回预警。出门前请再核对往返沿途和目的地。</p>
             {% elif snapshot.status == 'ended' and not snapshot.changes %}
@@ -37,7 +37,7 @@
                 {% if row.text %}<details><summary>查看发布原文</summary><p style="white-space:pre-wrap">{{ row.text }}</p></details>{% endif %}
             </article>
             {% endfor %}
-            <div class="mt-2">数据来源 QWeather</div>
+            <div class="mt-2">数据来源：QWeather</div>
             {% for credit in snapshot.attributions %}<div style="white-space:pre-wrap">{{ credit }}</div>{% endfor %}
         </div>
         <div data-official-stale role="status" hidden>本次预警信息已过时，请刷新核对最新发布。</div>

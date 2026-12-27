@@ -119,11 +119,11 @@
             return;
         }
         if (data.state.closed) {
-            tell(help, '照护人已确认收到，并将这次求助标为已处理。仍需帮助时请直接打电话，也可以再次求助。', true);
+            tell(help, '家人已经收到，并把这次求助标成已处理。仍需帮助时请直接打电话，也可以再次求助。', true);
             return;
         }
         if (data.state.help_acknowledged) {
-            tell(help, '照护人已确认收到，请再核实谁能来帮忙。', true);
+            tell(help, '家人已经收到，请再确认谁能来帮忙。', true);
             // 兼容只报告确认的旧端。新版在原有次数上限内继续核对同一轮是否结案。
             if (data.state.closed === undefined) return;
         } else {

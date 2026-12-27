@@ -48,7 +48,7 @@ def render(monkeypatch, app):
 def _window(body, at, last):
     assert body.count('class="wp-track"') == 7
     assert 'js/forecast_expiry.js' in body and at.date().isoformat() in body
-    assert last.strftime('%m月%d日 %H:%M:%S') in body
+    assert f'{last.month}月{last.day}日 {last:%H:%M}' in body
     template = body.split('<template id="wp-expired"', 1)[1].split('</template>', 1)[0]
     assert f'data-server-ms="{int(at.timestamp()*1000)}"' in template
     assert f'data-deadline-ms="{int(last.timestamp()*1000)}"' in template

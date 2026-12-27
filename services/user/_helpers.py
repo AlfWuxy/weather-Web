@@ -273,7 +273,7 @@ def _build_outreach_suggestions(total_people, confirmed_count, help_count, escal
         suggestions.append('优先完成短码绑定，建立行动名单。')
         return suggestions
     if help_count > 0:
-        suggestions.append('还有求助尚未结案，请优先处理并回访。')
+        suggestions.append('还有求助没处理完，请优先处理并回访。')
     pending = max(total_people - confirmed_count, 0)
     if pending > 0:
         suggestions.append(f'仍有{pending}户未确认，优先联系高风险家庭。')
@@ -282,7 +282,7 @@ def _build_outreach_suggestions(total_people, confirmed_count, help_count, escal
     if high_count > 0:
         suggestions.append(f'高风险{high_count}户，建议当天上门或电话提醒。')
     if escalation_count > 0:
-        suggestions.append('升级链已触发，安排社区人员跟进并记录进展。')
+        suggestions.append('已有家庭转到社区，请安排人跟进并记下进展。')
     if not suggestions:
         suggestions.append('确认率良好，继续关注天气变化与行动完成度。')
     return suggestions[:3]
@@ -311,7 +311,7 @@ def _build_caregiver_message(pair, alert_kind=None, weather_data=None, member=No
     if not hot and not outdoor and not active:
         lines.append('出发前再查当地最新预警，临时需要接送就告诉我。')
     lines.append('如有明显不适，请及时寻求帮助。')
-    lines.append(f'（可选）行动页：{action_link}  短码：{pair.short_code}')
+    lines.append(f'做到了或者需要帮忙，点这里告诉我：{action_link}  短码：{pair.short_code}')
     return '\n'.join(lines)
 
 
@@ -320,19 +320,19 @@ def _build_community_message(community_code, risk_label, resources, *, heat_resu
     lines = [
         '【社区天气行动提醒】',
         f'社区：{community_code}',
-        f'今日天气行动参考：{risk_label}',
-        '行动建议（非医疗诊断/治疗）：'
+        f'今天的风险等级：{risk_label}',
+        '今天可以做的事（不是医疗诊断或治疗建议）：'
     ]
     for item in _action_plan(risk_label, heat_result=heat_result):
         lines.append(f'- {item["title"]}：{item["detail"]}')
     if resources and 'heat' in ((heat_result or {}).get('active_hazards') or []):
-        lines.append('避暑点候选，出发前请先核实是否开放。')
+        lines.append('可以去的避暑地点（出发前先问清开没开门）：')
         for item in resources[:3]:
             name_line = f'- {item.name}'
             if item.address_hint:
                 name_line += f'（{item.address_hint}）'
             lines.append(name_line)
-    lines.append(f'行动入口：{action_link}')
+    lines.append(f'确认和求助：{action_link}')
     lines.append('如需帮助请联系社区服务人员。')
     return '\n'.join(lines)
 
@@ -343,15 +343,15 @@ def _build_announce_message(title, location, risk_label, actions, extra_lines=No
     lines = [
         f'【{title}】',
         f'地点：{location}',
-        f'今日天气行动参考：{risk_label}'
+        f'今天的风险等级：{risk_label}'
     ]
     if extra_lines:
         lines.extend(extra_lines)
     if actions:
-        lines.append('行动建议：')
+        lines.append('今天可以做的事：')
         for item in actions[:3]:
             lines.append(f'- {item["title"]}：{item["detail"]}')
-    lines.append('免责声明：')
+    lines.append('使用说明：')
     lines.extend([f'- {item}' for item in ANNOUNCE_DISCLAIMER_LINES])
     lines.append('数据来源：')
     lines.extend([f'- {item}' for item in ANNOUNCE_SOURCE_LINES])
@@ -482,9 +482,9 @@ def _daily_summary(total, confirmed, escalated, open_help):
     if total <= 0:
         return '暂无可用行动数据。'
     if open_help:
-        return f'还有{open_help}次求助尚未结案，请尽快联系。'
+        return f'还有{open_help}次求助没处理完，请尽快联系。'
     if escalated:
-        return f'已有{escalated}个家庭进入升级链，优先安排社区跟进。'
+        return f'已有{escalated}个家庭转到社区，请优先安排跟进。'
     if total > confirmed:
         return f'仍有{total - confirmed}个家庭未确认，建议分批提醒。'
     return '全部家庭已完成确认，继续关注高温变化与行动完成度。'

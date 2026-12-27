@@ -116,7 +116,7 @@ def _week_window(meta, verified, *, review, review_crossed):
         'now': ceil(verified.timestamp() * 1000),
         'until': floor(deadline.timestamp() * 1000),
         'day': day.isoformat(),
-        'label': deadline.astimezone(LOCAL).strftime('%m月%d日 %H:%M:%S'),
+        'label': (lambda t: f'{t.month}月{t.day}日 {t:%H:%M}')(deadline.astimezone(LOCAL)),
         'review_crossed': review_crossed,
     }
 

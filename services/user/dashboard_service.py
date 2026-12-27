@@ -402,7 +402,7 @@ def _dashboard_notices(weather_data, forecast, now):
         for kind, text in (('高温', heat), ('低温', other.get('cold')), ('大风', other.get('wind'))):
             if text and not any(item['kind'] == kind for item in entries):
                 if source == 'Open-Meteo':
-                    text = text.replace('实况', '格点模型')
+                    text = text.replace('实况', '模型估算')
                 entries.append({'kind': kind, 'text': text, 'source': source, 'stamp': stamp_label})
 
     daily_stamp = parse_stamp(weather_data.get('temperature_range_updated_at'))

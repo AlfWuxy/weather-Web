@@ -202,7 +202,7 @@ def feels_hot_detail(t, humidity, speed):
 
 def current_temperature_label(data):
     """当前时刻的格点估计与站点实况分开标识。"""
-    return '格点模型' if isinstance(data, dict) and data.get('data_source') == 'Open-Meteo' else '实况'
+    return '模型估算' if isinstance(data, dict) and data.get('data_source') == 'Open-Meteo' else '实况'
 
 
 def heat_notice(data, at=None):

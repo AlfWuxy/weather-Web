@@ -1,10 +1,10 @@
 <view style="padding: 16px;">
   <view class="card">
     <view style="font-size: 18px; font-weight: 700;">
-      {{mode === 'create' ? '新增老人' : '编辑监测信息'}}
+      {{mode === 'create' ? '添加老人' : '编辑老人信息'}}
     </view>
     <view class="muted" style="margin-top: 6px; font-size: 12px;">
-      慢病信息仅填写“类别”（可选），用于记录家庭监测档案。当前提醒话术不会根据慢病信息自动调整。
+      慢病只填“类别”，可以不填。只记在家人档案里，提醒的话不会因此改变。
     </view>
 
     <block wx:if="{{mode === 'create'}}">
@@ -29,13 +29,13 @@
     </block>
 
     <view style="margin-top: 14px;">
-      <view class="reference-title">天气与预警参考范围</view>
+      <view class="reference-title">天气按哪里看</view>
       <picker mode="selector" range="{{referenceOptions}}" value="{{referenceIndex}}" bindchange="onReference" disabled="{{!ready || busy}}">
         <view class="reference-choice">
           <text>{{referenceOptions[referenceIndex]}}</text><text class="reference-change">选择</text>
         </view>
       </picker>
-      <view class="reference-note">选县内乡镇也只看都昌县参考点的天气与预警。请另查家人所在地的乡镇实况和当地发布，无需填写住址。</view>
+      <view class="reference-note">选县内哪里，天气统一使用都昌县参考点；乡镇名只用于县内照护备注，请另查当地实况和预警。不用填住址。</view>
       <view class="reference-note">县外家人可选“暂不使用都昌县参考”。保存后推送开关不变，已开启的提醒会按新范围核对。</view>
       <view class="reference-note" wx:if="{{mode === 'edit' && referenceIndex === 0}}">未改选时，原记录保持不变。</view>
     </view>
@@ -46,7 +46,7 @@
     </view>
 
     <view style="display:flex; gap: 10px; margin-top: 14px;">
-      <button class="btn-primary" style="flex:1;" bindtap="onSave" disabled="{{!ready || busy}}">{{mode === 'create' ? '创建' : '保存'}}</button>
+      <button class="btn-primary" style="flex:1;" bindtap="onSave" disabled="{{!ready || busy}}">{{mode === 'create' ? '添加' : '保存'}}</button>
       <button class="btn-outline" style="flex:1;" bindtap="onCancel">取消</button>
     </view>
   </view>

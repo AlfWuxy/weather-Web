@@ -26,7 +26,7 @@ function actionErrorMessage(error) {
   if (!error) return '操作失败';
   if (error.code === 'invalid_transition') return '状态已变化，请重新核对';
   if (error.code === 'forbidden') return '无权执行该操作';
-  if (error.code === 'not_found') return '配对不存在或已解绑';
+  if (error.code === 'not_found') return '这位老人已解除绑定或不存在';
   if (error.kind === 'network') return '网络中断，请核对最新状态';
   return '未能确认，请检查最新状态';
 }
@@ -34,7 +34,7 @@ function actionErrorMessage(error) {
 function currentSteps(today) {
   return [
     ['delivered', '已转告'], ['seen', '已查看'], ['understood', '已看懂'],
-    ['self_reported', '本人反馈'], ['caregiver_verified', '家属核验'],
+    ['self_reported', '老人回应'], ['caregiver_verified', '家属已核实'],
   ].filter(([code]) => today[code]).map(([, text]) => text).join(' · ');
 }
 
@@ -64,7 +64,7 @@ function groupPairs({ pairs, business_day: day }, version, actions) {
         add('openHelp', round, '等待确认收到');
       } else {
         const canVerify = round.date === day && today.self_reported && !round.caregiver_verified;
-        add('closable', round, '已确认收到求助，处理完再结案', canVerify);
+        add('closable', round, '已确认收到求助，处理完点“已处理完”', canVerify);
       }
     });
     pair.unverified_help_days.forEach(date => {
@@ -74,8 +74,8 @@ function groupPairs({ pairs, business_day: day }, version, actions) {
       });
     });
     if (!today.help_requested && !today.closed && !pair.unverified_help_days.includes(day)) {
-      if (today.caregiver_verified) add('closable', null, '今日行动已核验');
-      else if (today.self_reported) add('toVerify', null, '本人已反馈，请先联系核实');
+      if (today.caregiver_verified) add('closable', null, '今天的行动已核实');
+      else if (today.self_reported) add('toVerify', null, '老人已回应，请先联系核实');
     }
   });
   grouped.openHelp.sort((a, b) => a.date.localeCompare(b.date));

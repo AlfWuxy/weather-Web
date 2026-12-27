@@ -167,7 +167,7 @@ def test_community_risk_page_has_academic_sections(authenticated_client):
     assert '正在确认可用数据与分析模式' in html
     # 正式完整画像轨道仍保留，由 API 成功后的模式切换显示。
     assert '社区风险与行动地图' in html
-    assert '查看哪些社区需要优先提醒、走访和安排避暑资源' in html
+    assert '查看哪些社区需要优先提醒、走访和安排避暑地点' in html
     assert '地图显示' in html
     assert '天气与预警' in html
     assert '社区脆弱性' in html
@@ -821,10 +821,10 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         return pageText(nodes.get('profileDataAlert'));
     };
     const real = await showReference(reference);
-    assert.ok(real.includes('2026-01-02 00:15') && real.includes('和风实况 0°C'));
+    assert.ok(real.includes('2026-01-02 00:15') && real.includes('QWeather 实况 0°C'));
     assert.ok(real.includes('不参与历史排名'));
     const model = await showReference({...reference, data_source:'Open-Meteo', observed_at_kind:'model_valid_time'});
-    assert.ok(model.includes('Open-Meteo 模型估计') && !model.includes('和风实况'));
+    assert.ok(model.includes('Open-Meteo 模型估算') && !model.includes('QWeather 实况'));
     for (const invalid of [null, {...reference, temperature:null}, {...reference, data_source:'Open-Meteo'}]) {
         const empty = await showReference(invalid);
         assert.ok(empty.includes('排名仍可使用') && !empty.includes('0°C'));
@@ -903,5 +903,5 @@ def test_community_detail_missing_values_are_distinct_from_real_zero(app):
     assert "中 未核验" in panel
     assert "极 未核验" in panel
     assert "0.0%" in panel
-    assert "未结案求助（含跨夜）：</span><strong>未核验</strong>" in panel
+    assert "没处理完的求助（含跨夜）：</span><strong>未核验</strong>" in panel
     assert "统计未核验，暂不显示。" in html

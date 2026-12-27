@@ -31,7 +31,7 @@ def test_picker_matches_closed_catalog_and_both_database_dialects():
     names = re.findall(r"'([^']+)'", code.split("const TOWNS = [")[1].split("];")[0])
     assert names == [p.name for p in POINTS.values()] and len(set(names)) == 24
     assert '<picker mode="selector"' in picker and "onLocation" not in picker
-    assert "只看都昌县参考点" in picker and "推送开关不变" in picker
+    assert "天气统一使用都昌县参考点" in picker and "推送开关不变" in picker
     assert FAMILY_REFERENCES == (COUNTY, *(f"都昌县{x}（县级参考）" for x in names))
     assert COUNTY in code and FAMILY_NO_REFERENCE in code
     for field, limit in (("community_code", 100), ("location_query", 200)):

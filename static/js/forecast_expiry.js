@@ -85,7 +85,7 @@
         for (const btn of root.querySelectorAll('[data-family-copy]')) {
             btn.dataset.message = fallback;
             btn.dataset.alertKind = '';
-            btn.textContent = root.dataset.expiredLabel || '复制行动链接说明';
+            btn.textContent = root.dataset.expiredLabel || '复制链接和短码';
             btn.disabled = false;
         }
         for (const box of root.querySelectorAll('[data-family-message]')) {

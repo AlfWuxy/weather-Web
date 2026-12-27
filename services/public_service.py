@@ -364,7 +364,7 @@ def _resolve_pair(short_code, token):
     if pair:
         action_token_valid = bool(token) and _validate_pair_action_token(pair, short_code, token)
         if not _pair_short_code_is_valid(pair) and not action_token_valid:
-            return None, '短码已过期，请联系照护人重新生成'
+            return None, '短码已过期，请让家人重新发一个'
         if token and not action_token_valid and not _validate_pair_token_binding(pair, short_code, token):
             return None, '绑定令牌不匹配'
         return pair, None
@@ -376,7 +376,7 @@ def _resolve_pair(short_code, token):
     if link.expires_at and ensure_utc_aware(link.expires_at) <= utcnow():
         with atomic_transaction():
             link.status = 'expired'
-        return None, '短码已过期，请联系照护人重新生成'
+        return None, '短码已过期，请让家人重新发一个'
     # 防止重复赎回
     if link.redeemed_at:
         return None, '短码已被赎回，无法重复使用'
@@ -845,7 +845,7 @@ def _handle_action_lookup(token=None, entry_action=None, confirm_action=None, he
                 flash('尝试次数过多，请稍后再试。', 'error')
             else:
                 if error in ('需要绑定令牌', '绑定令牌不匹配'):
-                    flash('短码或令牌无效，请联系照护人确认。', 'error')
+                    flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 else:
                     flash(error, 'error')
             return render_template(
@@ -1336,7 +1336,7 @@ def _handle_action_debrief(token=None, confirm_action=None, debrief_action=None,
         meta={'optin': bool(optin)},
     )
     _refresh_community_daily(pair.community_code, status_date)
-    flash('已记录复盘。如需帮助，请点“做不到，需要帮助”并直接联系家人。' if q3 == '需要' else '复盘已提交，感谢反馈。', 'success')
+    flash('已记下。如需帮助，请点“做不到，需要帮助”，并直接给家人打电话。' if q3 == '需要' else '事后记录已提交，谢谢。', 'success')
 
     status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
         pair, status_date

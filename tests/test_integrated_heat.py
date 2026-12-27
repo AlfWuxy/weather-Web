@@ -390,7 +390,7 @@ def test_public_risk_page_separates_peak_air_and_unavailable_inputs(client, monk
     body = rendered()
     assert '今日预报最高 37°C' in body
     assert '连续高温 记录不足' in body and '连续高温 0天' not in body
-    assert '今日天气行动参考 · 高风险' in body
+    assert '今天的天气风险 · 高风险' in body
     data.update(temperature=20, temperature_max=22, temperature_min=17, aqi=220)
     air = rendered()
     assert '空气质量实况' in air and 'AQI 220' in air
@@ -398,7 +398,7 @@ def test_public_risk_page_separates_peak_air_and_unavailable_inputs(client, monk
     data.update(air_observed_at=(NOW - timedelta(hours=3)).isoformat())
     expired = rendered()
     assert '空气质量暂未核实' in expired and 'AQI 220' not in expired
-    assert '本次没有正分量' in expired
+    assert '这次没有哪一项天气在加分' in expired
     data.update(observed_at=None, temperature_max=37)
     partial = rendered()
     assert '今日预报最高 37°C' in partial

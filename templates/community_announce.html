@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}公共传播包 · 宜老天气通{% endblock %}
+{% block title %}宣传材料 · 宜老天气通{% endblock %}
 
 {% from "partials/community_clock.html" import clock_attrs, clock_notice, dated %}
 {% block content %}
@@ -9,10 +9,10 @@
     <div class="row mb-3">
         <div class="col-12 d-flex flex-wrap justify-content-between align-items-center gap-2">
             <div>
-                <h2><i class="bi bi-megaphone"></i> 公共传播包生成器</h2>
+                <h2><i class="bi bi-megaphone"></i> 生成宣传材料</h2>
                 <p class="text-muted mb-1">面向老人、家属与社区的传播文案，可直接复制/打印。</p>
                 <div data-family-current class="text-muted small">
-                    受众社区：{{ location }} · {% if weather_available %}县域天气行动参考：{{ risk_label }} · 天气来源：{{ weather_source_label }}{% else %}状态：天气更新中{% endif %} · 页面生成时间：{{ updated_at.strftime('%Y-%m-%d %H:%M') }}
+                    受众社区：{{ location }} · {% if weather_available %}全县风险等级：{{ risk_label }} · 天气来源：{{ weather_source_label }}{% else %}状态：天气更新中{% endif %} · 页面生成时间：{{ updated_at.strftime('%Y-%m-%d %H:%M') }}
                     {% if weather_available %}<br>{{ reference_line }}{% endif %}
                 </div>
             </div>
@@ -23,7 +23,7 @@
                 </button>
                 {% endif %}
                 <a class="btn btn-outline-primary" href="{{ url_for('public.transparency') }}">
-                    <i class="bi bi-shield-check"></i> 透明度说明
+                    <i class="bi bi-shield-check"></i> 怎么算的
                 </a>
             </div>
         </div>
@@ -82,7 +82,7 @@
         <div class="col-lg-6">
             <div class="card shadow-sm">
                 <div class="card-header bg-light">
-                    <h6 class="mb-0"><i class="bi bi-shield-check"></i> 统一免责声明</h6>
+                    <h6 class="mb-0"><i class="bi bi-shield-check"></i> 使用说明</h6>
                 </div>
                 <div class="card-body">
                     {% include "partials/disclaimer_block.html" %}

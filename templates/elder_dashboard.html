@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "partials/metric_info.html" import metric_info with context %}
 
-{% block title %}大字今日页 · 宜老天气通{% endblock %}
+{% block title %}大字版 · 宜老天气通{% endblock %}
 {% block body_class %}elder-focus-page{% endblock %}
 
 {% block content %}
@@ -32,7 +32,7 @@
                 <option value="{{ key }}"{% if key == elder_ref %} selected{% endif %}>{{ label }}</option>
                 {% endfor %}
             </select>
-            <button class="btn btn-primary btn-lg mt-2 mb-3" type="submit">确认使用这位家人的行动页</button>
+            <button class="btn btn-primary btn-lg mt-2 mb-3" type="submit">就选这位</button>
         </form>
         {% endif %}
         {% if elder_pair %}
@@ -71,21 +71,21 @@
                     当前 {{ weather.temperature|round(0) if weather.temperature is not none else '--' }}°C,
                     {{ heat_risk_label or '风险待计算' }}。
                 {% elif elder_weather_available %}
-                    当前天气可以查看，计算今日天气行动分所需的数据还不完整。出发前请核对沿途天气。
+                    当前天气可以查看，算风险等级的数据还不完整。出发前请核对沿途天气。
                 {% else %}
                     出门前先和家人确认路线和时间，不舒服时及时联系家人。
                 {% endif %}
             </p>
             {% if elder_weather_available and weather_source_label %}
             <p class="small mb-0">
-                数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。{% if weather_as_of %}北京时间 {{ weather_as_of }} {{ '格点模型时间' if weather_source_label == 'Open-Meteo' else '实况' }}。{% endif %}
-                天气行动参考会分别核对气温、湿度、风和空气资料，不能替代官方预警。{% if weather_source_label == 'Open-Meteo' %}空气质量暂无可用观测。{% endif %}
+                数据来源：{{ weather_source_label }}{% if weather_source_city %}（{{ weather_source_city }}）{% endif %}。{% if weather_as_of %}北京时间 {{ weather_as_of }} {{ '模型估算' if weather_source_label == 'Open-Meteo' else '实况' }}。{% endif %}
+                风险等级参考了气温、湿度、风和空气，不能代替官方预警。{% if weather_source_label == 'Open-Meteo' %}空气质量暂无可用观测。{% endif %}
             </p>
             {% endif %}
         </div>
 
         <div class="yl-elder-risk-card">
-            <span>天气行动参考 {{ metric_info('heat_risk_score', elder_risk_context, label='查看天气行动分怎么算') }}</span>
+            <span>今天的天气风险 {{ metric_info('heat_risk_score', elder_risk_context, label='查看风险分怎么算') }}</span>
             <strong>
                 {% if risk_score is not none %}
                     {{ risk_score|round(0) }}
@@ -140,6 +140,7 @@
     <section class="yl-elder-actions yl-fade-up yl-fade-up-d1" aria-label="今日行动确认">
         {% if elder_pair and elder_ref %}
         <p class="fs-5">正在为 <strong>{{ elder_label }}</strong> 记录。下方按钮只用于这位家人。</p>
+        {% include "partials/elder_howto.html" %}
         {% set understood_action = url_for('user.elder_mode_understood', view=elder_view) %}
         {% set select_action = url_for('user.elder_mode_select', view=elder_view) %}
         {% set confirm_action = url_for('user.elder_mode_confirm', view=elder_view) %}
@@ -147,8 +148,8 @@
         {% elif elder_choices %}
         <p role="status">选好家人并确认后，才可在这里记录或求助。急需帮助请直接打电话。</p>
         {% else %}
-        <p>还没有可用的行动绑定。可用家人给的短码打开行动页。急需帮助请直接打电话。</p>
-        <a id="btnHelp" class="btn btn-primary btn-lg" href="{{ url_for('public.action_check') }}">用短码进入行动页</a>
+        <p>还没有绑定家人。可以用家人给的短码打开确认页。急需帮助请直接打电话。</p>
+        <a id="btnHelp" class="btn btn-primary btn-lg" href="{{ url_for('public.action_check') }}">用短码打开</a>
         {% endif %}
     </section>
 

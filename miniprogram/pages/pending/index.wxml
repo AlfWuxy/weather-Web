@@ -7,7 +7,7 @@
       </button>
     </view>
     <view class="day {{item.current ? '' : 'prior'}}">
-      {{item.date}} · {{item.current ? (item.help ? '当日求助' : '当日行动') : '以前未结的求助'}}
+      {{item.date}} · {{item.current ? (item.help ? '今天的求助' : '今天的行动') : '以前没处理完的求助'}}
     </view>
     <view class="description">{{item.description}}</view>
     <view wx:if="{{item.communityReview}}" class="prior">社区归属待核对。请直接联系本人确认地点和接手人，别等社区回复。</view>
@@ -16,9 +16,9 @@
       <button wx:if="{{item.group === 'openHelp'}}" class="btn-primary" size="mini"
               data-key="{{item.key}}" bindtap="onAck" disabled="{{busy}}">确认收到求助</button>
       <button wx:if="{{item.group === 'toVerify' || item.mayVerify}}" class="btn-primary" size="mini"
-              data-key="{{item.key}}" bindtap="onVerify" disabled="{{busy}}">核验老人已做到</button>
+              data-key="{{item.key}}" bindtap="onVerify" disabled="{{busy}}">核实老人已做到</button>
       <button wx:if="{{item.group === 'closable'}}" class="btn-primary" size="mini"
-              data-key="{{item.key}}" bindtap="onClose" disabled="{{busy}}">已处理，结案</button>
+              data-key="{{item.key}}" bindtap="onClose" disabled="{{busy}}">已处理完</button>
       <button wx:if="{{item.current}}" class="btn-outline" size="mini"
               data-key="{{item.key}}" bindtap="openDeliver" disabled="{{busy}}">已转告老人</button>
     </view>
@@ -53,17 +53,17 @@
       <template is="roundCard" data="{{item, busy}}" />
     </block>
 
-    <view class="section-title">待核验 · {{toVerify.length}}</view>
+    <view class="section-title">待核实 · {{toVerify.length}}</view>
     <block wx:if="{{toVerify.length === 0}}">
-      <view class="card muted center">暂无待核验</view>
+      <view class="card muted center">暂时没有要核实的</view>
     </block>
     <block wx:for="{{toVerify}}" wx:key="key">
       <template is="roundCard" data="{{item, busy}}" />
     </block>
 
-    <view class="section-title">处理完可结案 · {{closable.length}}</view>
+    <view class="section-title">处理完就点“已处理完” · {{closable.length}}</view>
     <block wx:if="{{closable.length === 0}}">
-      <view class="card muted center">暂无可结案</view>
+      <view class="card muted center">暂时没有</view>
     </block>
     <block wx:for="{{closable}}" wx:key="key">
       <template is="roundCard" data="{{item, busy}}" />

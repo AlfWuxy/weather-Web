@@ -226,7 +226,7 @@ def test_care_form_codes_only_and_debrief_consent(client, family):
     status.debrief_optin = True
     family.session.commit()
     page = client.get(family.detail).text
-    assert '复盘（如已关联）' in page and search('支持来源.*家人', page)
+    assert '事后记录（如已关联）' in page and search('支持来源.*家人', page)
     assert '旧称呼不可显示' not in page and '旧困难不可显示' not in page
     fields = dict(csrf_token=CSRF, caregiver_actions='remind')
     for value in ('自行添加内容', '已电话确认 更多文字'):

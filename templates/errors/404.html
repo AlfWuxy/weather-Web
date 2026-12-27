@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+
+{% block title %}找不到这个页面 · 宜老天气通{% endblock %}
+
+{% block content %}
+<div class="container py-5">
+    <div class="row justify-content-center">
+        <div class="col-md-8 col-lg-6">
+            <section class="card shadow-sm border-0" aria-labelledby="notFoundTitle">
+                <div class="card-body p-4 p-md-5 text-center">
+                    <div class="display-5 text-secondary mb-3" aria-hidden="true">
+                        <i class="bi bi-signpost-split"></i>
+                    </div>
+                    <h1 class="h3" id="notFoundTitle">找不到这个页面</h1>
+                    <p class="text-muted mt-3 mb-0">可能是链接打错了，或者页面已经换了地方。</p>
+                    <div class="d-flex flex-column flex-sm-row justify-content-center gap-2 mt-4">
+                        <a class="btn btn-primary" href="{{ url_for('public.public_risk') }}">看今天的天气</a>
+                        <a class="btn btn-outline-secondary" href="{{ url_for('public.index') }}">回首页</a>
+                    </div>
+                </div>
+            </section>
+        </div>
+    </div>
+</div>
+{% endblock %}
