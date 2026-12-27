@@ -9,8 +9,9 @@ from flask import Blueprint, current_app, flash, redirect, render_template, requ
 from core.auth import admin_page_required
 from core.extensions import db
 from core.audit import log_audit
-from core.db_models import Community, CoolingResource, MedicalRecord, User, WeatherAlert
+from core.db_models import Community, CoolingResource, MedicalRecord, User
 from core.time_utils import utcnow
+from services.admin_statistics import dashboard_statistics, record_statistics
 from utils.parsers import parse_bool, parse_float, parse_int
 from utils.validators import (
     sanitize_input, validate_age, validate_email, validate_gender, validate_password, validate_username
@@ -33,60 +34,8 @@ def _load_cooling_candidates():
 @admin_page_required
 def admin_dashboard():
     """管理员仪表板"""
-    # 统计数据
-    total_users = User.query.count()
-    total_records = MedicalRecord.query.count()
-    total_communities = Community.query.count()
-    # 使用 UTC-aware 时间比较（alert_date 是 UTC 时间戳）
-    active_alerts = WeatherAlert.query.filter(
-        WeatherAlert.alert_date >= utcnow() - timedelta(days=1)
-    ).count()
-
-    # 统计数据中所有月份的病例趋势（完整时间范围）
-    from sqlalchemy import func
-
-    # Flask-SQLAlchemy (SQLAlchemy 2.x) may leave db.session.bind unset.
-    # Use db.engine to reliably detect the active dialect.
-    dialect = db.engine.dialect.name
-    if dialect == 'postgresql':
-        month_expr = func.to_char(MedicalRecord.visit_time, 'YYYY-MM')
-    elif dialect == 'mysql':
-        month_expr = func.date_format(MedicalRecord.visit_time, '%Y-%m')
-    else:
-        month_expr = func.strftime('%Y-%m', MedicalRecord.visit_time)
-
-    month_rows = db.session.query(
-        month_expr.label('month'),
-        func.count(MedicalRecord.id)
-    ).filter(
-        MedicalRecord.visit_time.isnot(None)
-    ).group_by(month_expr).order_by(month_expr).all()
-
-    month_labels = [row[0] for row in month_rows if row[0]]
-    month_trend = [row[1] for row in month_rows if row[0]]
-
-    # Top10疾病分类统计（管理后台显示前10）
-    disease_stats = db.session.query(
-        MedicalRecord.disease_category,
-        func.count(MedicalRecord.id)
-    ).filter(
-        MedicalRecord.disease_category.isnot(None)
-    ).group_by(MedicalRecord.disease_category).order_by(
-        func.count(MedicalRecord.id).desc()
-    ).limit(10).all()
-
-    disease_labels = [stat[0] for stat in disease_stats]
-    disease_counts = [stat[1] for stat in disease_stats]
-
-    return render_template('admin_dashboard.html',
-                         total_users=total_users,
-                         total_records=total_records,
-                         total_communities=total_communities,
-                         active_alerts=active_alerts,
-                         month_labels=month_labels,
-                         month_trend=month_trend,
-                         disease_labels=disease_labels,
-                         disease_counts=disease_counts)
+    stats = dashboard_statistics(active_alert_since=utcnow() - timedelta(days=1))
+    return render_template('admin_dashboard.html', **stats)
 
 
 @bp.route('/admin/users', endpoint='admin_users')
@@ -234,9 +183,6 @@ def admin_statistics():
     end_date_str = request.args.get('end_date', '')
     community_filter = sanitize_input(request.args.get('community', ''), max_length=100)
 
-    # 构建基础查询
-    query = MedicalRecord.query
-
     # 解析日期
     start_date = None
     end_date = None
@@ -256,189 +202,9 @@ def admin_statistics():
             logger.warning("结束日期解析失败，异常类型=%s", type(exc).__name__)
             end_date = None
 
-    # 应用时间筛选
-    if start_date:
-        query = query.filter(MedicalRecord.visit_time >= start_date)
-    if end_date:
-        query = query.filter(MedicalRecord.visit_time <= end_date)
-
-    # 社区筛选
-    if community_filter:
-        query = query.filter(MedicalRecord.community == community_filter)
-
-    # 疾病分类统计 - 显示所有分类
-    disease_stats = db.session.query(
-        MedicalRecord.disease_category,
-        db.func.count(MedicalRecord.id)
-    ).filter(
-        MedicalRecord.disease_category.isnot(None)
-    )
-
-    if start_date:
-        disease_stats = disease_stats.filter(MedicalRecord.visit_time >= start_date)
-    if end_date:
-        disease_stats = disease_stats.filter(MedicalRecord.visit_time <= end_date)
-
-    if community_filter:
-        disease_stats = disease_stats.filter(MedicalRecord.community == community_filter)
-
-    disease_stats = disease_stats.group_by(MedicalRecord.disease_category).order_by(
-        db.func.count(MedicalRecord.id).desc()
-    ).all()
-
-    disease_labels = [stat[0] for stat in disease_stats]
-    disease_counts = [stat[1] for stat in disease_stats]
-
-    # 年龄分布统计（根据筛选条件）
-    age_ranges = {
-        '0-18岁': 0,
-        '19-35岁': 0,
-        '36-50岁': 0,
-        '51-65岁': 0,
-        '65岁以上': 0
-    }
-
-    age_query = MedicalRecord.query.filter(MedicalRecord.age.isnot(None))
-    if start_date:
-        age_query = age_query.filter(MedicalRecord.visit_time >= start_date)
-    if end_date:
-        age_query = age_query.filter(MedicalRecord.visit_time <= end_date)
-    if community_filter:
-        age_query = age_query.filter(MedicalRecord.community == community_filter)
-
-    age_case = db.case(
-        (MedicalRecord.age <= 18, '0-18岁'),
-        (MedicalRecord.age <= 35, '19-35岁'),
-        (MedicalRecord.age <= 50, '36-50岁'),
-        (MedicalRecord.age <= 65, '51-65岁'),
-        else_='65岁以上'
-    )
-    age_stats = age_query.with_entities(
-        age_case.label('age_group'),
-        db.func.count(MedicalRecord.id)
-    ).group_by(age_case).all()
-    for group, count in age_stats:
-        if group in age_ranges:
-            age_ranges[group] = count
-
-    # 性别统计（根据筛选条件）
-    gender_query = db.session.query(
-        MedicalRecord.gender,
-        db.func.count(MedicalRecord.id)
-    ).filter(MedicalRecord.gender.isnot(None))
-
-    if start_date:
-        gender_query = gender_query.filter(MedicalRecord.visit_time >= start_date)
-    if end_date:
-        gender_query = gender_query.filter(MedicalRecord.visit_time <= end_date)
-    if community_filter:
-        gender_query = gender_query.filter(MedicalRecord.community == community_filter)
-
-    gender_stats = gender_query.group_by(MedicalRecord.gender).all()
-
-    # 社区病例统计（根据时间筛选，不受社区筛选影响）
-    community_query = db.session.query(
-        MedicalRecord.community,
-        db.func.count(MedicalRecord.id)
-    ).filter(MedicalRecord.community.isnot(None))
-
-    if start_date:
-        community_query = community_query.filter(MedicalRecord.visit_time >= start_date)
-    if end_date:
-        community_query = community_query.filter(MedicalRecord.visit_time <= end_date)
-
-    community_stats = community_query.group_by(MedicalRecord.community).all()
-
-    community_labels = [stat[0] for stat in community_stats]
-    community_counts = [stat[1] for stat in community_stats]
-
-    # 月度就诊趋势 - 基于真实数据（根据筛选条件）
-    # 获取病历记录（根据筛选）
-    trend_query = MedicalRecord.query.filter(MedicalRecord.visit_time.isnot(None))
-
-    if start_date:
-        trend_query = trend_query.filter(MedicalRecord.visit_time >= start_date)
-    if end_date:
-        trend_query = trend_query.filter(MedicalRecord.visit_time <= end_date)
-    if community_filter:
-        trend_query = trend_query.filter(MedicalRecord.community == community_filter)
-
-    # Flask-SQLAlchemy (SQLAlchemy 2.x) may leave db.session.bind unset.
-    dialect = db.engine.dialect.name
-    if dialect == 'postgresql':
-        month_expr = db.func.to_char(MedicalRecord.visit_time, 'YYYY-MM')
-    else:
-        month_expr = db.func.strftime('%Y-%m', MedicalRecord.visit_time)
-
-    month_rows = trend_query.with_entities(
-        month_expr.label('month'),
-        db.func.count(MedicalRecord.id)
-    ).group_by(month_expr).order_by(month_expr).all()
-
-    month_labels = [row[0] for row in month_rows if row[0]]
-    month_counts = [row[1] for row in month_rows if row[0]]
-
-    # 社区风险对比
-    communities = Community.query.all()
-    community_risk_labels = [c.name for c in communities]
-    community_risk_values = [c.vulnerability_index or 0 for c in communities]
-
-    # 获取社区（村庄）列表用于下拉
-    all_communities = Community.query.all()
-
-    # 社区按性别分类统计（根据时间筛选）
-    community_gender_stats = {
-        community: {'male': 0, 'female': 0} for community in community_labels
-    }
-    if community_labels:
-        gender_by_comm = db.session.query(
-            MedicalRecord.community,
-            MedicalRecord.gender,
-            db.func.count(MedicalRecord.id)
-        ).filter(
-            MedicalRecord.community.isnot(None),
-            MedicalRecord.gender.isnot(None)
-        )
-
-        if start_date:
-            gender_by_comm = gender_by_comm.filter(MedicalRecord.visit_time >= start_date)
-        if end_date:
-            gender_by_comm = gender_by_comm.filter(MedicalRecord.visit_time <= end_date)
-
-        gender_by_comm = gender_by_comm.filter(
-            MedicalRecord.community.in_(community_labels)
-        ).group_by(
-            MedicalRecord.community,
-            MedicalRecord.gender
-        ).all()
-
-        for community, gender, count in gender_by_comm:
-            stats = community_gender_stats.get(community)
-            if not stats:
-                continue
-            if gender == '男':
-                stats['male'] = count
-            elif gender == '女':
-                stats['female'] = count
-
-    return render_template('admin_statistics.html',
-                         disease_labels=disease_labels,
-                         disease_counts=disease_counts,
-                         age_labels=list(age_ranges.keys()),
-                         age_counts=list(age_ranges.values()),
-                         gender_stats=gender_stats,
-                         community_labels=community_labels,
-                         community_counts=community_counts,
-                         month_labels=month_labels,
-                         month_counts=month_counts,
-                         community_risk_labels=community_risk_labels,
-                         community_risk_values=community_risk_values,
-                         community_gender_stats=community_gender_stats,
-                         all_communities=all_communities,
-                         start_date_str=start_date_str,
-                         end_date_str=end_date_str,
-                         community_filter=community_filter,
-                         total_filtered=sum(disease_counts) if disease_counts else 0)
+    stats = record_statistics(start_date, end_date, community_filter)
+    return render_template('admin_statistics.html', start_date_str=start_date_str,
+                           end_date_str=end_date_str, community_filter=community_filter, **stats)
 
 
 @bp.route('/admin/user/<int:user_id>/delete', methods=['POST'], endpoint='admin_delete_user')
