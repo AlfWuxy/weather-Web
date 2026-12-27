@@ -59,7 +59,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 const dailyLevels = [[0, 0, 0, 0, 0], [1, 1, 1, 2, 2], [1, 1, 2, 3, 3], [2, 2, 3, 4, 4], [3, 3, 4, 4, 4]];
 
-async function page(search = '', {matrix = JSON.stringify(dailyLevels), scores = workbench, expectFailure = false} = {}) {
+async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = geojson, scores = workbench, expectFailure = false} = {}) {
     const elements = new Map();
     const getElement = (id) => {
         if (!elements.has(id)) elements.set(id, new Element());
@@ -99,7 +99,7 @@ async function page(search = '', {matrix = JSON.stringify(dailyLevels), scores =
         document, window, URL, URLSearchParams, Intl, Date: TestDate,
         console: {error: (...args) => errors.push(args)},
         fetch: (url) => {
-            if (url === 'geojson') return Promise.resolve({ok: true, json: async () => geojson});
+            if (url === 'geojson') return Promise.resolve({ok: true, json: async () => grid});
             if (url === 'workbench') return Promise.resolve({ok: true, json: async () => scores});
             return new Promise((resolve, reject) => requests.push({resolve, reject}));
         }
@@ -116,6 +116,11 @@ async function page(search = '', {matrix = JSON.stringify(dailyLevels), scores =
         assert.equal(context.hrw.ui.mapFallback.textContent, context.hrw.ui.lede.textContent);
         assert.equal(context.hrw.ui.map.hidden, true);
         assert.equal(context.hrw.ui.matrixBody.children.length, 0);
+        assert.equal(context.hrw.state.meta, null);
+        assert.equal(context.hrw.state.dailyLevels, null);
+        assert.equal(context.hrw.state.cells.length, 0);
+        assert.equal(context.hrw.state.cellById.size, 0);
+        assert.equal(context.hrw.state.cellByRowCol.size, 0);
         return;
     }
     assert.deepEqual(errors, [], '脚本初始化不应异常');
@@ -330,6 +335,43 @@ test('未评分的空等级可正常加载，已评分格缺失等级时不显�
     level[workbench.cells.scored.indexOf(1)] = null;
     const scores = {...workbench, cells: {...workbench.cells, level}};
     await page('', {scores, expectFailure: true});
+});
+
+function twoCellGrid(geometryIds, scoreIds) {
+    const shapes = geojson.features.filter(feature => feature.properties.feature_type === 'modis_cell');
+    const boundary = geojson.features.find(feature => feature.properties.feature_type === 'study_boundary');
+    const features = geometryIds.map((id, i) => ({
+        ...shapes[i], properties: {...shapes[i].properties, cell_id: id},
+    }));
+    const cells = Object.fromEntries(Object.entries(workbench.cells).map(([key, values]) => [key, values.slice(0, scoreIds.length)]));
+    Object.assign(cells, {cell_id: scoreIds, land: [1, 1], scored: [1, 1], level: [3, 1], score: [70, 30]});
+    return {grid: {...geojson, features: [boundary, ...features]}, scores: {...workbench, cells}};
+}
+
+test('几何与评分的网格 ID 必须完整唯一且两边一一对应', async () => {
+    for (const [geometryIds, scoreIds] of [
+        [['A', 'B'], ['A', 'A']], [['A', 'A'], ['A', 'B']], [['A', 'A'], ['A', 'A']],
+        [['A', 'B'], ['A', 'C']], [['A', 'B'], ['A']], [['A'], ['A', 'B']], [[], []],
+        ...[undefined, null, '', '   ', 5].map(id => [['A', id], ['A', id]]),
+    ]) {
+        await page('', {...twoCellGrid(geometryIds, scoreIds), expectFailure: true});
+    }
+});
+
+test('评分与几何顺序相反时按网格 ID 关联分数、位置和索引', async () => {
+    const fixture = twoCellGrid(['A', 'B'], ['B', 'A']);
+    const h = await page('', fixture);
+    assert.equal(h.state.cells.length, 2);
+    for (const [id, index, shape, score] of [['B', 0, 2, 70], ['A', 1, 1, 30]]) {
+        const p = fixture.grid.features[shape].properties;
+        const cell = h.state.cells[index];
+        assert.equal(h.state.cellById.get(id), index);
+        assert.equal(h.state.cellByRowCol.get(`${p.modis_row_0based}:${p.modis_col_0based}`), index);
+        assert.equal(cell.id, id);
+        assert.equal(cell.lon, p.center_lon_wgs84);
+        assert.equal(cell.lat, p.center_lat_wgs84);
+        assert.equal(cell.score, score);
+    }
 });
 
 function poiPayload() {

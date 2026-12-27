@@ -330,21 +330,23 @@
             || !levels.every(row => Array.isArray(row) && row.length === 5 && row.every(isLevel))) {
             throw new Error('逐日风险矩阵无效');
         }
-        state.dailyLevels = levels;
-        state.meta = workbench.metadata;
-        state.cellMeta = geojson.metadata;
-        state.boundary = geojson.features.find((f) => f.properties.feature_type === 'study_boundary');
         const features = geojson.features.filter((f) => f.properties.feature_type === 'modis_cell');
         const fields = workbench.cells;
         const byId = new Map(features.map((f) => [f.properties.cell_id, f]));
-        if (fields.cell_id.length !== features.length) throw new Error('风险分与网格数量不一致');
+        if (!features.length || fields.cell_id.length !== features.length) throw new Error('网格为空或与风险分数量不一致');
+        if (byId.size !== features.length) throw new Error('几何网格 ID 重复');
 
         const spatial = geojson.metadata.spatial_definition;
         const halfLat = spatial.native_nominal_resolution_m / (2 * spatial.native_sphere_radius_m) * 180 / Math.PI;
+        const cells = [];
+        const cellById = new Map();
+        const cellByRowCol = new Map();
 
-        fields.cell_id.forEach((cellId, i) => {
+        for (const [i, cellId] of fields.cell_id.entries()) {
             const feature = byId.get(cellId);
-            if (!feature) throw new Error(`网格缺失：${cellId}`);
+            if (typeof cellId !== 'string' || !cellId.trim() || !feature || cellById.has(cellId)) {
+                throw new Error('评分与几何网格 ID 无法一一对应');
+            }
             const p = feature.properties;
             const halfLon = halfLat / Math.cos(p.center_lat_wgs84 * Math.PI / 180);
             const cell = {
@@ -381,12 +383,16 @@
                 top_pct_p95: fields.top_pct_p95[i]
             };
             if (cell.scored && !isLevel(cell.level)) throw new Error('已评分网格缺少有效静态等级');
-            state.cells.push(cell);
-            state.cellById.set(cellId, i);
-            state.cellByRowCol.set(`${cell.row}:${cell.col}`, i);
+            cells.push(cell);
+            cellById.set(cellId, i);
+            cellByRowCol.set(`${cell.row}:${cell.col}`, i);
+        }
+        // 全部评分行均成功匹配后，再发布地图、选择器和邻接查询使用的同一批网格。
+        Object.assign(state, {
+            dailyLevels: levels, meta: workbench.metadata, cellMeta: geojson.metadata,
+            boundary: geojson.features.find((f) => f.properties.feature_type === 'study_boundary'),
+            cells, cellById, cellByRowCol, townships: workbench.townships.features, facilities: workbench.facilities,
         });
-        state.townships = workbench.townships.features;
-        state.facilities = workbench.facilities;
     }
 
     function cellValue(cell, layer) {
