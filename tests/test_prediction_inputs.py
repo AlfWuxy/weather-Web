@@ -73,6 +73,7 @@ def test_predictors_receive_weather(authenticated_client, app, monkeypatch, pred
 
 @pytest.mark.parametrize('submitted,error', [
     ({'sunshine_hours': 25}, '参数错误'),
+    ({'sunshine_duration_hours': 25}, '参数错误'),
     ({'temperature': None, 'tmin': 0, 'tmax': 10}, '参数类型错误'),
 ])
 def test_invalid_weather_stops_both_predictions(authenticated_client, app, monkeypatch, predictor, submitted, error):
@@ -103,3 +104,28 @@ def test_anonymous_predictions_require_login(client, predictor):
         assert '/login?' in response.location
     predictor.predict_disease_risk.assert_not_called()
     predictor.predict_community_risk.assert_not_called()
+
+
+@pytest.mark.parametrize(('payload', 'expected'), [
+    (None, 321.0),
+    ({}, 321.0),
+    ({'sunshine_duration_seconds': '坏值', 'sunshine_hours': 3}, 321.0),
+    ({'sunshine_duration_seconds': 0, 'sunshine_duration_hours': 3}, 0.0),
+    ({'sunshine_duration_seconds': 99000, 'sunshine_hours': 30}, 86400.0),
+    ({'sunshine_duration_hours': -1}, 0.0),
+    ({'sunshine_duration_hours': 25, 'sunshine_hours': 3}, 86400.0),
+    ({'sunshine_duration_hours': None, 'sunshine_hours': '1.5'}, 5400.0),
+    ({'sunshine_hours': 24}, 86400.0),
+    ({'sunshine_hours': 90125}, 321.0),
+])
+def test_direct_model_uses_its_own_sunshine_default_and_hour_limit(monkeypatch, caplog, payload, expected):
+    from services.ml_prediction_service import MLPredictionService
+
+    monkeypatch.setattr(MLPredictionService, '_load_model', lambda self: None)
+    model = MLPredictionService()
+    model.weather_defaults['sunshine_hours'] = 321.0
+    assert model._normalize_sunshine_seconds(payload) == expected
+    if payload == {'sunshine_hours': 90125}:
+        assert 'sunshine_hours' in caplog.text and '90125' not in caplog.text
+    else:
+        assert 'sunshine_hours' not in caplog.text

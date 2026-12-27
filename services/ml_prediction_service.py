@@ -11,6 +11,7 @@ import numpy as np
 import os
 import threading
 from core.time_utils import now_local
+from core.weather_values import DEFAULT_SUNSHINE_SECONDS, sunshine_seconds
 from services.model_features import AGE_GROUP_NAMES, SEASON_NAMES, season_code
 from utils.parsers import numeric_age_group
 
@@ -85,7 +86,7 @@ class MLPredictionService:
             'wind_speed': 2.5,
             'precipitation': 0.0,
             # 历史字段名为 sunshine_hours，但训练集单位实际为秒
-            'sunshine_hours': 20000.0
+            'sunshine_hours': DEFAULT_SUNSHINE_SECONDS
         }
         
         # 疾病-天气关联矩阵（用于风险调整）
@@ -859,43 +860,14 @@ class MLPredictionService:
             }
 
     def _normalize_sunshine_seconds(self, weather_info):
-        """Normalize sunshine duration to seconds for model features."""
+        """模型直调沿用自己的填充值，旧字段超过一天时不能推断为秒。"""
         default_seconds = self.weather_defaults['sunshine_hours']
-        if not isinstance(weather_info, dict):
-            return default_seconds
-
-        legacy_hours = False
-        if weather_info.get('sunshine_duration_seconds') is not None:
-            raw = weather_info.get('sunshine_duration_seconds')
-            as_hours = False
-        elif weather_info.get('sunshine_duration_hours') is not None:
-            raw = weather_info.get('sunshine_duration_hours')
-            as_hours = True
-        elif weather_info.get('sunshine_hours') is not None:
-            raw = weather_info.get('sunshine_hours')
-            as_hours = True
-            legacy_hours = True
-        else:
-            raw = default_seconds
-            as_hours = False
-
         try:
-            value = float(raw)
-        except (TypeError, ValueError):
+            return sunshine_seconds(weather_info, default_seconds=default_seconds, clamp_explicit_hours=True)
+        except ValueError:
+            logger.warning("旧字段 sunshine_hours 单位不明确，已回退默认秒值")
             return default_seconds
 
-        if as_hours:
-            if legacy_hours and value > 24.0:
-                logger.warning(
-                    "收到歧义 legacy 字段 sunshine_hours=%s，已回退默认秒值；"
-                    "请改用 sunshine_duration_seconds/hours。",
-                    value
-                )
-                return default_seconds
-            value *= 3600.0
-
-        return max(0.0, min(value, 86400.0))
-    
     def _generate_community_recommendations(self, elderly_ratio, weather_info, disease_risks):
         """生成社区健康建议"""
         recommendations = []

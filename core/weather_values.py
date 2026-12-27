@@ -2,6 +2,35 @@
 from utils.parsers import parse_finite_number
 
 
+DEFAULT_SUNSHINE_SECONDS = 20000.0
+
+
+def sunshine_seconds(payload, *, default_seconds=DEFAULT_SUNSHINE_SECONDS, clamp_explicit_hours=False):
+    """按显式秒、显式小时、旧小时字段的优先级取日照时长。只有模型直调允许截断超限的显式小时。"""
+    if not isinstance(payload, dict):
+        return default_seconds
+
+    for field in ('sunshine_duration_seconds', 'sunshine_duration_hours', 'sunshine_hours'):
+        raw = payload.get(field)
+        if raw is not None:
+            break
+    else:
+        field, raw = 'sunshine_duration_seconds', default_seconds
+
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return default_seconds
+    if field != 'sunshine_duration_seconds':
+        if value > 24.0 and not (clamp_explicit_hours and field == 'sunshine_duration_hours'):
+            raise ValueError(
+                "sunshine_hours 已废弃且存在单位歧义；请改用 "
+                "sunshine_duration_seconds 或 sunshine_duration_hours"
+            )
+        value *= 3600.0
+    return max(0.0, min(value, 86400.0))
+
+
 def weather_source_label(weather_data):
     """返回显式天气来源标签，缺少 provenance 时保持未知。"""
     if not isinstance(weather_data, dict):
