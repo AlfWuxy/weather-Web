@@ -66,7 +66,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 const dailyLevels = [[0, 0, 0, 0, 0], [1, 1, 1, 2, 2], [1, 1, 2, 3, 3], [2, 2, 3, 4, 4], [3, 3, 4, 4, 4]];
 
-async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = geojson, scores = workbench, withGrid = true, expectFailure = false} = {}) {
+async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = geojson, scores = workbench, withGrid = true, requestType = Request, expectFailure = false} = {}) {
     const digest = grid === geojson ? geometryDigest : createHash('sha256').update(JSON.stringify(grid)).digest();
     if (grid !== geojson) {
         // 合成格网可能刚改过坐标或行序，按送给页面的最终内容生成匹配清单。
@@ -86,6 +86,7 @@ async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = g
         return button;
     });
     getElement('heatRiskWorkbench').dataset = {geojsonUrl: geometryUrl, workbenchUrl: 'workbench', dailyUrl: 'daily', dailyLevels: matrix};
+    getElement('hrwMetaDay').textContent = '预报载入中';
     const document = {
         getElementById: getElement,
         createElement: (tag) => new Element(tag),
@@ -111,7 +112,7 @@ async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = g
         print() { listeners.beforeprint?.(); }
     };
     const context = vm.createContext({
-        document, window, URL, URLSearchParams, Intl, btoa, Request, Date: TestDate,
+        document, window, URL, URLSearchParams, Intl, btoa, Request: requestType, Date: TestDate,
         console: {error: (...args) => errors.push(args)},
         fetch: (url, options) => {
             if (url === geometryUrl) {
@@ -136,6 +137,8 @@ async function page(search = '', {matrix = JSON.stringify(dailyLevels), grid = g
         assert.equal(requests.length, 0);
         assert.equal(context.hrw.ui.mapFallback.hidden, false);
         assert.match(context.hrw.ui.lede.textContent, /工作台数据载入失败/);
+        assert.equal(context.hrw.ui.metaDay.textContent, '预报不可用');
+        assert.equal(context.hrw.ui.mapLoading.hidden, true);
         assert.equal(context.hrw.ui.mapFallback.textContent, context.hrw.ui.lede.textContent);
         assert.equal(context.hrw.ui.map.hidden, true);
         assert.equal(context.hrw.ui.matrixBody.children.length, 0);
@@ -397,6 +400,18 @@ test('网格装配独立于页面，每次返回本批次的索引和按评分�
     first.cellById.clear();
     assert.equal(next.cellById.get('B'), 0);
     assert.equal(next.cellById.get('A'), 1);
+});
+
+test('客户端不支持请求完整性校验时退出加载，不请求逐日数据', async () => {
+    await page('', {requestType: class RequestWithoutIntegrity {}, expectFailure: true});
+});
+
+test('没有数组 flatMap 方法时仍能按网格核对巡访榜单', async () => {
+    const h = await page();
+    const data = payload({day: {level: 2}});
+    data.priority.flatMap = undefined;
+    h.applyDaily(data);
+    assert.equal(h.priorityForDay()[0].daily_level, 3);
 });
 
 test('缺少网格装配脚本时显示固定提示且不请求逐日数据', async () => {

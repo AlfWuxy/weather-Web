@@ -279,13 +279,13 @@
         const workbench = await scores.json();
 
         // 先读本批评分的输入清单。浏览器在解析前核验实际收到的底图字节。
-        const inputs = workbench?.metadata?.input_fingerprints;
+        const inputs = workbench && workbench.metadata && workbench.metadata.input_fingerprints;
         const url = app.dataset.geojsonUrl;
         const name = new URL(url, window.location.href).pathname.split('/').pop();
-        const matches = Array.isArray(inputs) ? inputs.filter(row => row?.logical_name === name) : [];
-        const hex = matches[0]?.sha256;
-        if (matches.length !== 1 || typeof hex !== 'string' || !/^[0-9a-f]{64}$/.test(hex)
-                || !('integrity' in Request.prototype)) {
+        const matches = Array.isArray(inputs) ? inputs.filter(row => row && row.logical_name === name) : [];
+        const hex = matches.length === 1 && matches[0].sha256;
+        if (typeof hex !== 'string' || !/^[0-9a-f]{64}$/.test(hex)
+                || typeof Request !== 'function' || !('integrity' in Request.prototype)) {
             throw new Error('无法核验底图来源');
         }
         const bytes = hex.match(/../g).map(pair => Number.parseInt(pair, 16));
@@ -1430,7 +1430,7 @@
         ui.title.textContent = `${demoPrefix()}${when}先去哪几个村`;
         const reasons = dayReasons(day).length ? `（${dayReasons(day).join('，')}）` : '';
         if (!day.level) {
-            const score = top?.static_score;
+            const score = top ? top.static_score : null;
             const summary = isRiskScore(score)
                 ? `静态风险最高的已收录聚落点：${top.name}（综合分 ${fmt(score, 0)}）。` : '';
             ui.lede.textContent = `${demoPrefix()}${when}都昌无高温（最高 ${fmt(day.temperature_max, 0)} °C），按常规随访。${summary}`;
@@ -1659,15 +1659,24 @@
         if (unavailable && state.layer === 'daily') setLayer('score');
     }
 
+    function hasVillageList(day) {
+        return day && Array.isArray(day.villages);
+    }
+
     function verifiedVillageData(villages, priority) {
-        const copies = villages.concat(priority.flatMap(day => Array.isArray(day?.villages) ? day.villages : []));
+        const copies = villages.slice();
+        for (const day of priority) {
+            if (hasVillageList(day)) {
+                for (const point of day.villages) copies.push(point);
+            }
+        }
         const bindings = new Map();
         for (const point of copies) {
             if (!point || !Object.prototype.hasOwnProperty.call(point, 'cell_id')) continue;
             const id = poiId(point, 'villages');
             const cell = state.cells[state.cellById.get(point.cell_id)];
             const sameCell = !bindings.has(id) || bindings.get(id) === cell;
-            bindings.set(id, cell?.land && cell.scored && sameCell ? cell : null);
+            bindings.set(id, cell && cell.land && cell.scored && sameCell ? cell : null);
         }
 
         // 同一村的目录和逐日榜必须与同一格相符。旧精简记录可以省略标识和可选分数。
@@ -1693,7 +1702,7 @@
         }
         return {
             villages: villages.map(checked),
-            priority: priority.map(day => Array.isArray(day?.villages) ? {...day, villages: day.villages.map(checked)} : day),
+            priority: priority.map(day => hasVillageList(day) ? {...day, villages: day.villages.map(checked)} : day),
         };
     }
 
@@ -1707,7 +1716,7 @@
         if (hasCatalog) state.sourceVillages = payload.villages;
         const priority = Array.isArray(payload.priority) ? payload.priority : [];
         // 新榜可重新核对先前的原始目录。请求失败或没有新村点记录时，沿用上次的展示状态。
-        const villageData = hasCatalog || priority.some(day => Array.isArray(day?.villages) && day.villages.length)
+        const villageData = hasCatalog || priority.some(day => hasVillageList(day) && day.villages.length)
             ? verifiedVillageData(state.sourceVillages, priority)
             : {villages: previous ? previous.villages : [], priority};
         state.daily = {
@@ -1774,7 +1783,8 @@
     function fail() {
         ui.mapLoading.hidden = true;
         ui.map.hidden = true;
-        ui.lede.textContent = '工作台数据载入失败，请稍后重试或切换到科研版视图。';
+        if (ui.metaDay) ui.metaDay.textContent = '预报不可用';
+        ui.lede.textContent = '工作台数据载入失败，请刷新页面重试或切换到科研版视图。';
         ui.mapFallback.textContent = ui.lede.textContent;
         ui.mapFallback.hidden = false;
         console.error('热风险工作台初始化失败');
