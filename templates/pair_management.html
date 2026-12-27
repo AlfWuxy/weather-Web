@@ -118,10 +118,10 @@
                         <label class="form-label small" for="altContactPhone">联系方式</label>
                         <input class="form-control" id="altContactPhone" placeholder="仅保存在本机">
                     </div>
-                    <button class="btn btn-outline-secondary btn-sm w-100" type="button" id="addAltContact">
+                    <button class="btn btn-outline-secondary btn-sm w-100" type="button" id="addAltContact" aria-describedby="altContactStatus" disabled>
                         <i class="bi bi-device-ssd"></i> 添加到本机列表
                     </button>
-                    <div class="small" id="altContactStatus" role="status"></div>
+                    <div class="small" id="altContactStatus" role="status">本机联系人功能尚未就绪。</div>
                     <ul class="list-group list-group-flush mt-3" id="altContactList"></ul>
                     <div class="text-muted small mt-2">备选联系人仅保存在当前设备。</div>
                 </div>
@@ -287,4 +287,5 @@
 
 {% block extra_js %}
 <script src="{{ url_for('static', filename='js/pair-feedback.js') }}"></script>
+<script src="{{ url_for('static', filename='js/local-contacts.js') }}"></script>
 {% endblock %}

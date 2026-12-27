@@ -6,6 +6,9 @@ const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
 const template = fs.readFileSync(path.join(root, 'templates/pair_management.html'), 'utf8');
+const actionTemplate = fs.readFileSync(path.join(root, 'templates/action_checkin.html'), 'utf8');
+const singleKey = 'heat_action_contact';
+const listKey = 'heat_action_alt_contacts';
 
 function element() {
     const attributes = new Map();
@@ -17,7 +20,7 @@ function element() {
         getAttribute(name) { return attributes.get(name) ?? null; },
         removeAttribute(name) { attributes.delete(name); },
         addEventListener(name, callback) { this.listeners[name] = callback; },
-        click() { return this.listeners.click(); },
+        click() { if (!this.disabled) return this.listeners.click?.(); },
         appendChild(child) { this.children.push(child); },
         replaceChildren(...children) { this.children = children; },
         focus() { this.focused = true; },
@@ -33,11 +36,69 @@ function deferred() {
 
 const accepted = () => ({ok: true, json: async () => ({success: true})});
 
-function setup({request = async () => accepted(), token = 'synthetic', stored = '[]', copy = async () => true, write = () => {}} = {}) {
+function contactStorage(values = {}) {
+    return {
+        data: new Map(Object.entries(values)), reads: [], writes: [],
+        getItem(key) {
+            this.reads.push(key);
+            if (this.blockRead) throw new Error('合成存储错误详情');
+            return this.data.get(key) ?? null;
+        },
+        setItem(key, value) {
+            this.writes.push(key);
+            if (this.blockWrite) throw new Error('合成存储错误详情');
+            this.data.set(key, value);
+        }
+    };
+}
+
+function runScripts(markup, context) {
+    const ready = [];
+    context.document.addEventListener = (event, callback) => {
+        if (event === 'DOMContentLoaded') ready.push(callback);
+    };
+    for (const [, attributes, inline] of markup.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
+        const asset = attributes.match(/filename='(js\/[^']+)'/);
+        vm.runInNewContext(asset ? fs.readFileSync(path.join(root, 'static', asset[1]), 'utf8') : inline, context);
+    }
+    for (const callback of ready) callback();
+}
+
+function readContactMarkup(markup, ids, buttonId, statusId) {
+    const buttonTag = markup.match(new RegExp('<button\\b([^>]*\\bid="' + buttonId + '"[^>]*)>'))[1];
+    const statusText = markup.match(new RegExp('<div\\b[^>]*\\bid="' + statusId + '"[^>]*>([^<]*)</div>'))[1];
+    ids.get(buttonId).disabled = /(?:^|\s)disabled(?:[\s=]|$)/.test(buttonTag);
+    ids.get(statusId).textContent = statusText.trim();
+}
+
+function setupAction({storage = contactStorage(), focus = false, reduced = false, lookup = false, draft = {}, scripts = true} = {}) {
+    const ids = new Map();
+    const calls = [], scrolls = [];
+    if (!lookup) {
+        for (const [, id] of actionTemplate.matchAll(/\bid="(localContact\w+|saveLocalContact|debrief-section)"/g)) {
+            ids.set(id, element());
+        }
+        readContactMarkup(actionTemplate, ids, 'saveLocalContact', 'localContactStatus');
+        ids.get('localContactName').value = draft.name ?? '';
+        ids.get('localContactPhone').value = draft.phone ?? '';
+        ids.get('debrief-section').scrollIntoView = options => scrolls.push({...options});
+    }
+    const markup = actionTemplate.replace(/{%\s*if focus_debrief\s*%}([\s\S]*?){%\s*endif\s*%}/g,
+        (_, section) => focus ? section : '');
+    if (scripts) runScripts(markup, {
+        document: {getElementById: id => ids.get(id), querySelectorAll: () => []},
+        window: {matchMedia: query => ({matches: reduced && query === '(prefers-reduced-motion: reduce)'})},
+        localStorage: storage, fetch: () => calls.push('fetch'), setTimeout() {}
+    });
+    return {ids, calls, scrolls};
+}
+
+function setup({request = async () => accepted(), token = 'synthetic', storage = contactStorage(), copy = async () => true, scripts = true} = {}) {
     const calls = [], copied = [], timers = new Map();
     let nextTimer = 0;
     const ids = new Map();
     for (const id of ['pairWorkbench', 'reminder-17', 'altContactName', 'altContactPhone', 'altContactList', 'altContactStatus', 'addAltContact']) ids.set(id, element());
+    readContactMarkup(template, ids, 'addAltContact', 'altContactStatus');
     const source = element();
     source.value = '合成第一行\n保留字面量 \\n 与第二行';
     const details = ids.get('reminder-17');
@@ -77,14 +138,10 @@ function setup({request = async () => accepted(), token = 'synthetic', stored = 
     };
     const context = {
         document, window, AbortController, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout, setInterval() {}, alert() {},
-        localStorage: {getItem() { if (stored instanceof Error) throw stored; return stored; }, setItem: write},
+        localStorage: storage,
         fetch(url, options) { calls.push({url, payload: JSON.parse(options.body), headers: {...options.headers}}); return request(); }
     };
-    for (const [, attributes, inline] of template.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
-        const asset = attributes.match(/filename='(js\/[^']+)'/);
-        vm.runInNewContext(asset ? fs.readFileSync(path.join(root, 'static', asset[1]), 'utf8') : inline, context);
-    }
-    document.listeners.DOMContentLoaded?.();
+    if (scripts) runScripts(template, context);
     function fireTimer(predicate) {
         const [id, entry] = Array.from(timers).find(([, timer]) => predicate(timer.delay));
         timers.delete(id);
@@ -170,9 +227,21 @@ test('剪贴板不可用时展开该卡片的原文，给键盘焦点和选择�
 });
 
 test('损坏或不可访问的本机联系人不阻断复制和反馈，也不覆盖原存储', async () => {
-    for (const stored of ['{', '{}', '[null]', new Error('不可读取')]) {
-        const page = setup({stored, write: () => assert.fail('不能覆盖无法解析的联系人')});
-        assert.match(page.ids.get('altContactStatus').textContent, /读取/);
+    const original = '[{"name":"合成保留值"}]';
+    for (const stored of ['{', '{}', '[null]', '[{"phone":["合成保留值"]}]', '[{}]', '[{"opaque":7}]',
+        '[{"name":"合成保留值"},{"name":"  ","phone":""}]', original]) {
+        const storage = contactStorage({[listKey]: stored});
+        storage.blockRead = stored === original;
+        const page = setup({storage});
+        const status = page.ids.get('altContactStatus');
+        assert.match(status.textContent, /读取/);
+        assert.doesNotMatch(status.textContent, /合成保留值|合成存储错误详情/);
+        assert.equal(page.ids.get('altContactList').children.length, 0);
+        page.ids.get('altContactName').value = '合成新增';
+        page.ids.get('addAltContact').click();
+        assert.deepEqual(storage.writes, []);
+        assert.equal(storage.data.get(listKey), stored);
+        assert.equal(page.calls.length, 0);
         await page.acted.click();
         await page.copyButton.click();
         assert.match(page.acted.status.textContent, /已提交/);
@@ -181,12 +250,10 @@ test('损坏或不可访问的本机联系人不阻断复制和反馈，也不�
 });
 
 test('旧联系人可读取，保存失败时保留输入和原列表供重试', () => {
-    const writes = [];
-    let blocked = true;
-    const page = setup({stored: '[{"name":"示例甲","phone":""}]', write(key, value) {
-        if (blocked) throw new Error('不可写入');
-        writes.push([key, JSON.parse(value)]);
-    }});
+    const original = '[{"name":"示例甲","phone":""}]';
+    const storage = contactStorage({[listKey]: original});
+    storage.blockWrite = true;
+    const page = setup({storage});
     const name = page.ids.get('altContactName');
     const list = page.ids.get('altContactList');
     const add = page.ids.get('addAltContact');
@@ -196,11 +263,169 @@ test('旧联系人可读取，保存失败时保留输入和原列表供重试',
     assert.equal(name.value, '示例乙');
     assert.equal(list.children.length, 1);
     assert.match(page.ids.get('altContactStatus').textContent, /未保存/);
-    blocked = false;
+    assert.equal(storage.data.get(listKey), original);
+    storage.blockWrite = false;
     add.click();
     assert.equal(name.value, '');
     assert.equal(list.children.length, 2);
-    list.children[0].children[1].click();
-    assert.deepEqual(writes.at(-1), ['heat_action_alt_contacts', [{name: '示例乙', phone: ''}]]);
+    const removeFirst = list.children[0].children[1];
+    storage.blockWrite = true;
+    removeFirst.click();
+    assert.equal(list.children.length, 2);
+    assert.equal(JSON.parse(storage.data.get(listKey)).length, 2);
+    assert.match(page.ids.get('altContactStatus').textContent, /未保存/);
+    storage.blockWrite = false;
+    removeFirst.click();
+    removeFirst.click();
+    assert.deepEqual(JSON.parse(storage.data.get(listKey)), [{name: '示例乙', phone: ''}]);
     assert.equal(page.calls.length, 0);
+});
+
+test('行动页读取损坏、格式错误或被拒的记录时仍定位复盘且不覆盖原值', () => {
+    const original = '{"name":"合成保留值"}';
+    for (const stored of ['{"name":"合成保留值"', '', 'null', '[]', '{"phone":["合成保留值"]}', original]) {
+        const storage = contactStorage({[singleKey]: stored});
+        storage.blockRead = stored === original;
+        const page = setupAction({storage, focus: true, reduced: true});
+        assert.deepEqual(page.scrolls, [{behavior: 'auto', block: 'start'}]);
+        const status = page.ids.get('localContactStatus');
+        assert.match(status.textContent, /读取/);
+        assert.doesNotMatch(status.textContent, /合成保留值|合成存储错误详情|已保存/);
+        assert.equal(page.ids.get('localContactName').value, '');
+        assert.equal(page.ids.get('localContactPhone').value, '');
+        page.ids.get('localContactName').value = '合成编辑';
+        page.ids.get('saveLocalContact').click();
+        assert.deepEqual(storage.writes, []);
+        assert.equal(storage.data.get(singleKey), stored);
+        assert.equal(page.calls.length, 0);
+    }
+});
+
+test('修复读取权限后重开行动页能编辑旧对象，写失败后保留输入并可重试或清空', () => {
+    const original = '{"name":"合成旧名","example":7}';
+    const storage = contactStorage({[singleKey]: original});
+    storage.blockRead = true;
+    setupAction({storage});
+    storage.blockRead = false;
+    const page = setupAction({storage, focus: true});
+    assert.deepEqual(page.scrolls, [{behavior: 'smooth', block: 'start'}]);
+    assert.deepEqual(storage.writes, []);
+    const name = page.ids.get('localContactName'), phone = page.ids.get('localContactPhone');
+    const save = page.ids.get('saveLocalContact'), status = page.ids.get('localContactStatus');
+    assert.equal(name.value, '合成旧名');
+    assert.equal(phone.value, '');
+    phone.value = '合成号码';
+    storage.blockWrite = true;
+    save.click();
+    assert.match(status.textContent, /未保存/);
+    assert.doesNotMatch(status.textContent, /已保存|合成存储错误详情|合成号码/);
+    assert.doesNotMatch(save.textContent, /已保存/);
+    assert.equal(phone.value, '合成号码');
+    assert.equal(storage.data.get(singleKey), original);
+    storage.blockWrite = false;
+    save.click();
+    assert.match(status.textContent, /已保存/);
+    assert.deepEqual(JSON.parse(storage.data.get(singleKey)), {name: '合成旧名', phone: '合成号码', example: 7});
+    phone.value = '合成未存号码';
+    phone.listeners.input?.();
+    assert.doesNotMatch(status.textContent, /已保存/);
+    storage.blockRead = true;
+    save.click();
+    assert.match(status.textContent, /未保存/);
+    assert.equal(phone.value, '合成未存号码');
+    assert.equal(JSON.parse(storage.data.get(singleKey)).phone, '合成号码');
+    storage.blockRead = false;
+    name.value = phone.value = '';
+    save.click();
+    assert.deepEqual(JSON.parse(storage.data.get(singleKey)), {name: '', phone: '', example: 7});
+    assert.equal(page.calls.length, 0);
+});
+
+test('两个页面可在同一本机存储独立编辑，已有的对象字段和数组成员均保留', () => {
+    const originalList = '[{"phone":"合成列表号码","example":9}]';
+    const storage = contactStorage({[listKey]: originalList});
+    const action = setupAction({storage});
+    assert.deepEqual(action.scrolls, []);
+    assert.deepEqual(storage.reads, [singleKey]);
+    action.ids.get('localContactName').value = '合成单人';
+    action.ids.get('saveLocalContact').click();
+    const single = storage.data.get(singleKey);
+    assert.deepEqual(JSON.parse(single), {name: '合成单人', phone: ''});
+    assert.equal(storage.data.get(listKey), originalList);
+    storage.reads.length = 0;
+    const pair = setup({storage});
+    assert.deepEqual(storage.reads, [listKey]);
+    pair.ids.get('altContactName').value = '合成列表成员';
+    pair.ids.get('addAltContact').click();
+    assert.equal(storage.data.get(singleKey), single);
+    assert.deepEqual(JSON.parse(storage.data.get(listKey)), [
+        {phone: '合成列表号码', example: 9}, {name: '合成列表成员', phone: ''}
+    ]);
+    assert.deepEqual(storage.writes, [singleKey, listKey]);
+    assert.equal(action.calls.length + pair.calls.length, 0);
+});
+
+test('另一页面在编辑期间改了同一键，旧页面的保存和列表删除均保留新内容', () => {
+    const storage = contactStorage({[singleKey]: '{"name":"合成甲"}', [listKey]: '[{"name":"合成乙"}]'});
+    const action = setupAction({storage}), pair = setup({storage});
+    const single = '{"name":"合成新单人"}', list = '[{"name":"合成新成员"}]';
+    storage.data.set(singleKey, single);
+    storage.data.set(listKey, list);
+    action.ids.get('localContactName').value = '合成草稿';
+    action.ids.get('saveLocalContact').click();
+    pair.ids.get('altContactList').children[0].children[1].click();
+    assert.deepEqual(storage.writes, []);
+    assert.match(action.ids.get('localContactStatus').textContent, /刷新/);
+    assert.match(pair.ids.get('altContactStatus').textContent, /刷新/);
+    assert.equal(action.ids.get('localContactName').value, '合成草稿');
+    assert.equal(storage.data.get(singleKey), single);
+    assert.equal(storage.data.get(listKey), list);
+    assert.equal(action.calls.length + pair.calls.length, 0);
+});
+
+test('行动短码输入页没有联系人控件，不读取本机联系人', () => {
+    const storage = contactStorage();
+    const page = setupAction({storage, lookup: true});
+    assert.deepEqual(storage.reads, []);
+    assert.deepEqual(storage.writes, []);
+    assert.deepEqual(page.scrolls, []);
+    assert.equal(page.calls.length, 0);
+});
+
+test('浏览器恢复或用户先填了一栏时保留整份草稿，显式保存后才替换旧记录', () => {
+    const original = '{"name":"合成旧姓名","phone":"合成旧电话"}';
+    for (const draft of [{name: '合成新姓名', phone: ''}, {name: '', phone: '合成新电话'}, {name: ' ', phone: ''}]) {
+        const storage = contactStorage({[singleKey]: original});
+        const page = setupAction({storage, draft});
+        assert.equal(page.ids.get('localContactName').value, draft.name);
+        assert.equal(page.ids.get('localContactPhone').value, draft.phone);
+        assert.equal(storage.data.get(singleKey), original);
+        assert.deepEqual(storage.writes, []);
+        page.ids.get('saveLocalContact').click();
+        assert.deepEqual(JSON.parse(storage.data.get(singleKey)), draft);
+        assert.equal(page.calls.length, 0);
+    }
+});
+
+test('无脚本时两个页面的保存均锁定并有提示，只在成功初始化后启用', () => {
+    for (const [load, buttonId, statusId] of [
+        [setupAction, 'saveLocalContact', 'localContactStatus'], [setup, 'addAltContact', 'altContactStatus']
+    ]) {
+        const storage = contactStorage();
+        const initial = load({storage, scripts: false});
+        assert.equal(initial.ids.get(buttonId).disabled, true);
+        assert.match(initial.ids.get(statusId).textContent, /尚未就绪|暂不可用/);
+        initial.ids.get(buttonId).click();
+        assert.deepEqual(storage.reads, []);
+        assert.deepEqual(storage.writes, []);
+        assert.equal(initial.calls.length, 0);
+        storage.blockRead = true;
+        const blocked = load({storage});
+        assert.equal(blocked.ids.get(buttonId).disabled, true);
+        assert.match(blocked.ids.get(statusId).textContent, /无法读取/);
+        storage.blockRead = false;
+        const ready = load({storage});
+        assert.equal(ready.ids.get(buttonId).disabled, false);
+        assert.equal(ready.ids.get(statusId).textContent, '');
+    }
 });

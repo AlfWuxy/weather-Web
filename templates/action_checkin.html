@@ -245,16 +245,17 @@
                     </div>
                     <div class="card-body">
                         <div class="mb-2">
-                            <label class="form-label small">联系人姓名</label>
+                            <label class="form-label small" for="localContactName">联系人姓名</label>
                             <input class="form-control" id="localContactName" placeholder="不上传服务器">
                         </div>
                         <div class="mb-2">
-                            <label class="form-label small">联系方式</label>
+                            <label class="form-label small" for="localContactPhone">联系方式</label>
                             <input class="form-control" id="localContactPhone" placeholder="仅保存在本机">
                         </div>
-                        <button class="btn btn-outline-secondary btn-sm w-100" type="button" id="saveLocalContact">
+                        <button class="btn btn-outline-secondary btn-sm w-100" type="button" id="saveLocalContact" aria-describedby="localContactStatus" disabled>
                             <i class="bi bi-device-ssd"></i> 保存到本机
                         </button>
+                        <div class="small" id="localContactStatus" role="status">本机联系人功能尚未就绪。</div>
                         <div class="text-muted small mt-2">此信息不会写入后台数据库。</div>
                     </div>
                 </div>
@@ -296,31 +297,9 @@
 </div>
 
 <script defer src="{{ url_for('static', filename='js/heat-adjust.js') }}"></script>
+{% if focus_debrief %}
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    const nameInput = document.getElementById('localContactName');
-    const phoneInput = document.getElementById('localContactPhone');
-    const saveBtn = document.getElementById('saveLocalContact');
-    if (nameInput && phoneInput && saveBtn) {
-        const stored = JSON.parse(localStorage.getItem('heat_action_contact') || '{}');
-        if (stored.name) nameInput.value = stored.name;
-        if (stored.phone) phoneInput.value = stored.phone;
-        saveBtn.addEventListener('click', function () {
-            const payload = {
-                name: nameInput.value || '',
-                phone: phoneInput.value || ''
-            };
-            localStorage.setItem('heat_action_contact', JSON.stringify(payload));
-            saveBtn.classList.add('btn-success');
-            saveBtn.textContent = '已保存';
-            setTimeout(() => {
-                saveBtn.classList.remove('btn-success');
-                saveBtn.textContent = '保存到本机';
-            }, 1200);
-        });
-    }
-
-    {% if focus_debrief %}
     const debriefSection = document.getElementById('debrief-section');
     if (debriefSection) {
         const reduceMotion = Boolean(
@@ -332,11 +311,14 @@ document.addEventListener('DOMContentLoaded', function () {
             block: 'start'
         });
     }
-    {% endif %}
 });
 </script>
+{% endif %}
 {% endblock %}
 
 {% block extra_js %}
+{% if stage != 'lookup' %}
+<script src="{{ url_for('static', filename='js/local-contacts.js') }}"></script>
+{% endif %}
 <script src="{{ url_for('static', filename='js/care-charts.js') }}"></script>
 {% endblock %}
