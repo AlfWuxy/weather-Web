@@ -25,7 +25,9 @@ def stable_legacy_id(name):
 
 
 def _has_grid_risk(point):
+    # 历史精简输入可省略标识；显式未落格时不能采用残留等级。
     return (point.get("risk_data_status") != "no_grid_data"
+            and ("cell_id" not in point or grid.valid_cell_id(point["cell_id"]))
             and grid.is_scored_land(point.get("land", 1), point.get("scored", 1))
             and grid.risk_level(point.get("static_level")) is not None)
 

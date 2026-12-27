@@ -209,13 +209,18 @@ def geometry_covers(lon, lat, geometry):
     return False
 
 
+def valid_cell_id(value: object) -> bool:
+    """标识按原值关联。纯空白或只含字节序标记的值无法标识网格。"""
+    return isinstance(value, str) and bool(value.replace("\ufeff", "").strip())
+
+
 def index_cell_ids(values: object) -> dict[str, int]:
     """只接受可一一对应的标识列。整列作废能避免同一格静默采用首行或末行。"""
     if not isinstance(values, list):
         return {}
     rows: dict[str, int] = {}
     for i, value in enumerate(values):
-        if not isinstance(value, str) or not value.replace("\ufeff", "").strip() or value in rows:
+        if not valid_cell_id(value) or value in rows:
             return {}
         rows[value] = i
     return rows

@@ -218,6 +218,16 @@ def test_cooling_rows_respect_crs_and_valid_verification(monkeypatch):
     assert all(row["cooling_status"] == "verified" for row in actual)
 
 
+@pytest.mark.parametrize("invalid_id", [None, "", " \ufeff", False, 1, []])
+def test_explicit_missing_cell_id_cannot_reuse_a_level_but_legacy_inputs_still_rank(invalid_id):
+    compact = {"id": "compact", "name": "精简输入", "static_level": 2}
+    invalid = dict(compact, id="unbound", name="未落格", cell_id=invalid_id)
+    assert "网格数据缺失" in poi.priority_exclusion_reason(invalid)
+    assert poi.priority_exclusion_reason(compact) is None
+    rows = workbench.rank_villages([invalid, compact], {"level": 2})
+    assert [item["id"] for item in rows] == ["compact"]
+
+
 def test_missing_grid_is_not_ranked_as_low_risk():
     village = {"id": "unknown:1", "name": "无网格聚落", "static_level": None, "static_score": None}
     assert workbench.rank_villages([village], {"level": 2}) == []
