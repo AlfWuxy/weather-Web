@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """点位目录的坐标、来源、去重、缓存与未知值边界。"""
 
+import hashlib
 import json
 from datetime import timedelta
 from types import SimpleNamespace
@@ -262,6 +263,9 @@ def test_legacy_and_catalog_keep_points_with_invalid_grid_levels(catalogs, monke
     geometry = grid.static_asset_path(grid.CELLS_GEOJSON_FILENAME)
     geometry.parent.mkdir(parents=True)
     geometry.write_text(json.dumps({"features": features}), encoding="utf-8")
+    data["metadata"] = {"input_fingerprints": [
+        {"logical_name": geometry.name, "sha256": hashlib.sha256(geometry.read_bytes()).hexdigest()},
+    ]}
     grid.static_asset_path(grid.WORKBENCH_FILENAME).write_text(json.dumps(data), encoding="utf-8")
     points = [{"lon_wgs84": i + 0.5, "lat_wgs84": 1} for i in range(len(ids))]
     originals = workbench.village_points({

@@ -1,4 +1,5 @@
 """同一发布中，工作台网格和点位目录应当使用同一版几何与等级。"""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,10 @@ import pytest
 from services import heat_risk_grid as grid
 from services import heat_risk_poi_service as poi
 from services import heat_risk_workbench_service as workbench
+
+
+def _fingerprint(geometry):
+    return {"logical_name": geometry.name, "sha256": hashlib.sha256(geometry.read_bytes()).hexdigest()}
 
 
 def _publish(root, cell, level):
@@ -24,6 +29,8 @@ def _publish(root, cell, level):
     for filename, payload in ((grid.CELLS_GEOJSON_FILENAME, geometry), (grid.WORKBENCH_FILENAME, data)):
         path = root / "static" / filename
         path.parent.mkdir(exist_ok=True, parents=True)
+        if filename == grid.WORKBENCH_FILENAME:
+            data["metadata"]["input_fingerprints"] = [_fingerprint(root / "static" / grid.CELLS_GEOJSON_FILENAME)]
         path.write_text(json.dumps(payload), encoding="utf-8")
         os.utime(path, (1700000000, 1700000000))
 
@@ -157,6 +164,7 @@ def _publish_pair(root, geometry_ids, score_ids):
     scores = grid.static_asset_path(grid.WORKBENCH_FILENAME)
     payload = json.loads(scores.read_text(encoding="utf-8"))
     payload["cells"] = {"cell_id": score_ids, "level": [4, 1]}
+    payload["metadata"]["input_fingerprints"] = [_fingerprint(geometry)]
     scores.write_text(json.dumps(payload), encoding="utf-8")
 
 
@@ -216,3 +224,36 @@ def test_builder_rejects_repeated_cell_ids_before_computing_scores(tmp_path, mon
     with pytest.raises(ValueError, match="网格 ID"):
         workbench.build_workbench_data(geometry, towns, tmp_path / "unused.csv", output)
     assert not output.exists()
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate", "mismatch", "malformed", "unknown"])
+def test_unverified_geometry_cannot_supply_village_risk(tmp_path, monkeypatch, case):
+    monkeypatch.setattr(grid, "PROJECT_ROOT", tmp_path)
+    _publish(tmp_path, "A", 4)
+    geometry = grid.static_asset_path(grid.CELLS_GEOJSON_FILENAME)
+    path = grid.static_asset_path(grid.WORKBENCH_FILENAME)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    inputs = data["metadata"]["input_fingerprints"]
+    if case == "missing":
+        del data["metadata"]["input_fingerprints"]
+    elif case == "duplicate":
+        inputs.append(inputs[0])
+    elif case == "unknown":
+        inputs[0]["logical_name"] = "other.geojson"
+    elif case == "malformed":
+        data["metadata"]["input_fingerprints"] = {}
+    else:
+        # 文件名和网格 ID 不变，但底图字节来自另一次发布。
+        geometry.write_bytes(geometry.read_bytes() + b"\n")
+    path.write_text(json.dumps(data), encoding="utf-8")
+    for point in [*workbench.village_points({"村": grid.wgs84_to_gcj02(0.3, 0.3)}), _point()]:
+        assert point["cell_id"] == "A"
+        assert point["risk_data_status"] == "no_grid_data"
+        assert point["static_level"] is None
+
+    # 底图和评分版本对齐后自动恢复，其他来源的顺序不影响关联。
+    data["metadata"]["input_fingerprints"] = [
+        {"logical_name": "other.geojson", "sha256": "0" * 64}, _fingerprint(geometry),
+    ]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert _point()["static_level"] == 4

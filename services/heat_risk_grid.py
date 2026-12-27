@@ -83,7 +83,7 @@ class FileStamp(NamedTuple):
     path: Path
     revision: tuple[int, ...] | str
 
-    def read_json(self) -> Any:
+    def read_bytes(self) -> bytes:
         """只缓存与版本匹配的内容，避免发布或回滚时将新数据记在旧键下。"""
         with self.path.open("rb") as stream:
             data = stream.read()
@@ -93,7 +93,10 @@ class FileStamp(NamedTuple):
                 matches = file_revision(os.fstat(stream.fileno())) == self.revision
         if not matches:
             raise OSError("读取时网格或点位文件已变更")
-        return json.loads(data.decode("utf-8"))
+        return data
+
+    def read_json(self) -> Any:
+        return json.loads(self.read_bytes().decode("utf-8"))
 
 
 class GridFiles(NamedTuple):
@@ -218,10 +221,18 @@ def index_cell_ids(values: object) -> dict[str, int]:
     return rows
 
 
+class CellLayer(NamedTuple):
+    boundary: dict[str, Any] | None
+    polygons: list[CellPolygon]
+    sha256: str
+
+
 @lru_cache(maxsize=4)
-def cell_geometries(source: FileStamp) -> tuple[dict[str, Any] | None, list[CellPolygon]]:
-    """县界与落格多边形来自同一次 GeoJSON 解析。"""
-    collection = source.read_json()
+def cell_geometries(source: FileStamp) -> CellLayer:
+    """县界、多边形与来源指纹取自同一份已核验的字节。"""
+    data = source.read_bytes()
+    digest = source.revision if isinstance(source.revision, str) else hashlib.sha256(data).hexdigest()
+    collection = json.loads(data.decode("utf-8"))
     boundary = None
     cells = []
     for feature in collection["features"]:
@@ -235,13 +246,13 @@ def cell_geometries(source: FileStamp) -> tuple[dict[str, Any] | None, list[Cell
         cells.append((feature["properties"].get("cell_id"), bounds, geometry))
     if not index_cell_ids([cell[0] for cell in cells]):
         logger.warning("几何网格 ID 无效，暂不匹配村点")
-        return boundary, []
-    return boundary, sorted(cells, key=lambda cell: cell[0])
+        cells = []
+    return CellLayer(boundary, sorted(cells, key=lambda cell: cell[0]), digest)
 
 
 def locate_cell(lon: float, lat: float, source: FileStamp | None = None) -> str | None:
     """按发布网格实际多边形落格；共边点取字典序首格，范围外返回空。"""
-    _, cells = cell_geometries(source or file_stamp(static_asset_path(CELLS_GEOJSON_FILENAME)))
+    cells = cell_geometries(source or file_stamp(static_asset_path(CELLS_GEOJSON_FILENAME))).polygons
     for cell_id, (west, south, east, north), geometry in cells:
         if west - 1e-10 <= lon <= east + 1e-10 and south - 1e-10 <= lat <= north + 1e-10 and geometry_covers(lon, lat, geometry):
             return cell_id
@@ -250,13 +261,26 @@ def locate_cell(lon: float, lat: float, source: FileStamp | None = None) -> str 
 
 @lru_cache(maxsize=4)
 def _score_rows(files: GridFiles) -> tuple[dict[str, Any], dict[str, int]]:
-    _, polygons = cell_geometries(files.geometry)
-    fields = load_workbench(files.workbench).get("cells")
+    layer = cell_geometries(files.geometry)
+    payload = load_workbench(files.workbench)
+    metadata = payload.get("metadata")
+    inputs = metadata.get("input_fingerprints") if isinstance(metadata, dict) else None
+    # 逐文件发布时，ID 相同的两批网格也可能有不同的边界。
+    if not isinstance(inputs, list):
+        inputs = []
+    expected = [
+        row.get("sha256") for row in inputs
+        if isinstance(row, dict) and row.get("logical_name") == files.geometry.path.name
+    ]
+    if expected != [layer.sha256]:
+        logger.warning("无法验证评分所用的几何文件，暂不生成村点评分")
+        return {}, {}
+    fields = payload.get("cells")
     if not isinstance(fields, dict):
         logger.warning("网格评分表缺失，暂不生成村点评分")
         return {}, {}
     rows = index_cell_ids(fields.get("cell_id"))
-    if not rows or rows.keys() != {cell[0] for cell in polygons}:
+    if not rows or rows.keys() != {cell[0] for cell in layer.polygons}:
         logger.warning("评分与几何网格 ID 无法一一对应，暂不生成村点评分")
         return {}, {}
     return fields, rows

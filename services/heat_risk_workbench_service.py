@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import io
 import json
 import math
 from datetime import date, datetime, timedelta, timezone
@@ -29,7 +31,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services.heat_risk_grid import (
-    CELLS_GEOJSON_FILENAME, PROJECT_ROOT, WORKBENCH_FILENAME, GridFiles, current_grid_files, file_sha256,
+    CELLS_GEOJSON_FILENAME, PROJECT_ROOT, WORKBENCH_FILENAME, GridFiles, current_grid_files,
     gcj02_to_wgs84, haversine_km, index_cell_ids, load_workbench, locate_township,
     match_grid_cell, point_measurements, risk_level, static_asset_path, wgs84_to_gcj02 as wgs84_to_gcj02,
 )
@@ -245,14 +247,14 @@ def _benjamini_hochberg(p_values, q):
     return significant
 
 
-def _read_climate_thresholds(path: Path) -> dict[str, Any]:
+def _read_climate_thresholds(data: bytes) -> dict[str, Any]:
     """从都昌逐日气象计算热夜阈值（全年日最低气温第 95 百分位）。"""
     import numpy as np
 
     tmin_column = "2米最低气温 (多源融合)(°C)"
     tmax_column = "2米最高气温 (多源融合)(°C)"
     tmins, tmaxs, dates = [], [], []
-    with path.open(newline="", encoding="utf-8") as handle:
+    with io.StringIO(data.decode("utf-8"), newline="") as handle:
         for row in csv.DictReader(handle):
             try:
                 tmins.append(float(row[tmin_column]))
@@ -290,14 +292,18 @@ def build_workbench_data(
     import numpy as np
     from scipy.stats import norm, rankdata
 
-    collection = json.loads(cells_path.read_text(encoding="utf-8"))
-    township_collection = json.loads(townships_path.read_text(encoding="utf-8"))
+    # 计算和指纹共用同一份输入，避免构建期间文件替换后记入其他版本的摘要。
+    cells_bytes = cells_path.read_bytes()
+    towns_bytes = townships_path.read_bytes()
+    collection = json.loads(cells_bytes.decode("utf-8"))
+    township_collection = json.loads(towns_bytes.decode("utf-8"))
     townships = township_collection["features"]
     cells = [f for f in collection["features"] if f["properties"]["feature_type"] == "modis_cell"]
     props = [f["properties"] for f in cells]
     cell_ids = [p.get("cell_id") for p in props]
     if not index_cell_ids(cell_ids):
         raise ValueError("网格 ID 缺失、重复或无效")
+    climate_bytes = climate_path.read_bytes()
     n = len(cells)
 
     def column(key):
@@ -492,7 +498,7 @@ def build_workbench_data(
             "assignment": "网格中心点落入 OSM 乡镇多边形；落在多边形缝隙时取最近乡镇驻地",
         },
         "daily": {
-            **_read_climate_thresholds(climate_path),
+            **_read_climate_thresholds(climate_bytes),
             "hazard_levels": HAZARD_LEVELS,
             "escalation": "当日最低气温达到热夜阈值，或已连续 ≥ 3 天最高气温 ≥ 35 °C 时，危险等级上调一级（最高 4 级）",
             "matrix": "危险等级为 0 时当日风险为 0；否则按静态风险等级调整：静态 0–1 级 −1，2 级不变，3–4 级 +1，结果限定在 1–4 级",
@@ -500,9 +506,12 @@ def build_workbench_data(
         "action_cards": ACTION_CARDS,
         "sources": SOURCE_NOTES,
         "input_fingerprints": [
-            {"logical_name": Path(CELLS_GEOJSON_FILENAME).name, "sha256": file_sha256(cells_path)},
-            {"logical_name": townships_path.name, "sha256": file_sha256(townships_path)},
-            {"logical_name": climate_path.name, "sha256": file_sha256(climate_path)},
+            {"logical_name": name, "sha256": hashlib.sha256(content).hexdigest()}
+            for name, content in (
+                (Path(CELLS_GEOJSON_FILENAME).name, cells_bytes),
+                (townships_path.name, towns_bytes),
+                (climate_path.name, climate_bytes),
+            )
         ],
     }
 

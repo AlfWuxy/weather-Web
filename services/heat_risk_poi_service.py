@@ -70,7 +70,7 @@ def _coordinates(values):
 
 @lru_cache(maxsize=4)
 def _spatial_context(signature):
-    boundary, _ = grid.cell_geometries(signature.geometry)
+    boundary = grid.cell_geometries(signature.geometry).boundary
     if boundary is None:
         raise ValueError("网格文件缺少范围边界")
     payload = grid.load_workbench(signature.workbench)
