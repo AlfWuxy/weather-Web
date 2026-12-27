@@ -14,8 +14,6 @@ from core.db_models import (
     ApiToken,
     Community,
     HealthRiskAssessment,
-    MiniProgramLinkChallenge,
-    MiniProgramSession,
     User,
 )
 from core.extensions import db
@@ -317,7 +315,7 @@ def profile():
         if form_id in ('revoke_api_token', 'revoke_all_api_tokens'):
             token_id = request.form.get('token_id', type=int)
             if form_id == 'revoke_api_token' and token_id is None:
-                flash('凭证不存在', 'error')
+                flash('找不到这个绑定码。', 'error')
                 return redirect(url_for('user.profile'))
             try:
                 with owner_write_guard(int(current_user.id)):
@@ -327,20 +325,20 @@ def profile():
                     query.update({ApiToken.revoked_at: utcnow()}, synchronize_session=False)
                     db.session.commit()
                 session.pop('last_api_token_plain', None)
-                flash('旧版绑定凭证已撤销', 'success')
+                flash('旧版绑定码已撤销', 'success')
             except OwnerInactiveError:
                 flash('账号已失效，请重新登录。', 'error')
                 return redirect(url_for('public.login'))
             except (OSError, RuntimeError, ValueError):
                 db.session.rollback()
                 logger.exception('凭证撤销锁不可用，撤销未完成')
-                flash('凭证暂时无法撤销，请稍后重试。', 'error')
+                flash('暂时不能撤销绑定码，请稍后重试。', 'error')
             return redirect(url_for('user.profile'))
 
         if form_id == 'api_token':
             token_name = sanitize_input(request.form.get('token_name'), max_length=80)
             if request.form.get('miniprogram_privacy_consent') != '1':
-                flash('请先阅读并同意小程序隐私说明，再生成绑定凭证。', 'error')
+                flash('请先阅读并同意小程序隐私说明，再生成旧版绑定码。', 'error')
                 return redirect(url_for('user.profile'))
             try:
                 owner_user_id = int(current_user.id)
@@ -357,7 +355,7 @@ def profile():
                 session['last_api_token_plain'] = plain
                 ttl_days = current_app.config.get('API_TOKEN_TTL_DAYS', 30)
                 flash(
-                    f'API Token 已生成，有效期 {ttl_days} 天（仅展示一次，请立即复制保存）',
+                    f'旧版绑定码已生成，有效期 {ttl_days} 天。只显示这一次，请马上复制。',
                     'success',
                 )
             except OwnerInactiveError:
@@ -498,7 +496,7 @@ def profile():
             return redirect(url_for('user.profile'))
         if push_enabled and wx_uid_field_present and not wx_uid:
             push_enabled = False
-            flash('已关闭自动推送：需要先填写 WxPusher UID', 'warning')
+            flash('已关闭自动推送。请先填写微信提醒接收码（UID）。', 'warning')
 
         try:
             owner_user_id = int(current_user.id)
@@ -521,7 +519,7 @@ def profile():
                     and wx_uid != locked_wx_uid
                 ):
                     db.session.rollback()
-                    flash('新的 WxPusher UID 必须先完成所有权验证。', 'error')
+                    flash('请先验证新的微信提醒接收码（UID）属于你。', 'error')
                     return redirect(url_for('user.profile'))
                 effective_wx_uid = (
                     wx_uid if wx_uid_field_present else locked_wx_uid
@@ -531,7 +529,7 @@ def profile():
                     or not uid_is_verified
                 ):
                     db.session.rollback()
-                    flash('必须先验证 WxPusher UID 所有权才能开启推送。', 'error')
+                    flash('要开启自动推送，请先验证微信提醒接收码（UID）属于你。', 'error')
                     return redirect(url_for('user.profile'))
                 consent_is_current = _wxpusher_consent_is_current(
                     locked_user,
