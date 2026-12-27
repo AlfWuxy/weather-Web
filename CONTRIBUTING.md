@@ -124,7 +124,9 @@ Linux 首次安装可按 CI 追加 `--with-deps`。本地定位单个引擎时�
 
 ## 测试与验证
 
-完整本地验收使用 Python 3.12、Node.js 20 和 PATH 中可执行的 `redis-server`。测试会启动专用 Redis 子进程，用临时 Unix socket 通信并在用例结束时关闭。若缺少该命令，并发用例会跳过，`pytest -rs` 会列出原因。
+完整源码验收在 Linux 或 macOS 上进行。准备 Git、Bash、Python 3.12、Node.js 20 和 npm，确保 PATH 中有 `redis-server`、`rsync` 和 `sqlite3`。发布过滤测试需要真实的本地 rsync，缺少 sqlite3 命令行会跳过部分备份验证。Windows CI 单独检查启动器。
+
+并发测试会启动专用 Redis 子进程，用临时 Unix socket 通信并在用例结束时关闭。若缺少该命令，并发用例会跳过，`pytest -rs` 会列出原因。
 
 另有 Python 3.10 兼容任务，只安装 `requirements.txt`，通过 `scripts/deployment_security.sh` 中的 `rsync_release` 把检出内容复制到临时目录，再按部署使用的标记运行测试。复制和测试步骤不会连接部署服务器。Git 索引和 `.env.example` 只存在于源代码检出中，依赖它们的两项测试由 3.12 主任务执行。调整发布过滤时，在 `tests/test_sync_script.py` 同时验证排除项和必须保留的运行文件。
 
@@ -133,6 +135,8 @@ Linux 首次安装可按 CI 追加 `--with-deps`。本地定位单个引擎时�
 ```bash
 python -m pip install -r requirements-dev.txt
 redis-server --version
+rsync --version
+sqlite3 --version
 python3 scripts/repo_lint.py --ci
 python -m ruff check .
 python -m mypy
@@ -147,7 +151,7 @@ node --test tests/test_*.js
 
 日常开发可先按影响范围运行相关测试，页面或 API 的手动验证结果记入 PR。供应商联网诊断须显式运行 `python -m pytest -m network`，会使用本地配置的认证和供应商配额。Flask-Login 的弃用告警仅在上述命令中精确过滤。
 
-本地与 CI 共用 `pytest.ini`。解释器报告的资源告警及对象清理异常会使测试失败。静态文件响应可用 `with client.get(...) as response`。SQLite 连接的事务上下文只控制提交或回滚，关闭连接还需 `contextlib.closing`。Python 3.13 起，标准库 `sqlite3` 会警告未关闭的连接。CI 使用的 Python 3.12 不会报告这类连接泄漏。
+本地与 CI 共用 `pytest.ini`。解释器报告的资源告警及对象清理异常会使测试失败。静态文件响应可用 `with client.get(...) as response`。SQLite 连接的事务上下文只控制提交或回滚，关闭连接还需 `contextlib.closing`。Python 3.13 起，标准库 `sqlite3` 会警告未关闭的连接。CI 的 Python 3.10 和 3.12 任务均不会报告这类连接泄漏。修改连接生命周期时，另用 Python 3.13 或以上版本运行相关测试。
 
 ## 开工前检查
 
