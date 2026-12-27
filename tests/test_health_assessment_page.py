@@ -24,12 +24,13 @@ _DEFAULTS = {'outdoor_exposure': 'medium', 'symptom_level': 'none', 'hydration':
              'medication_adherence': 'good', 'sleep_quality': 'good'}
 
 
-class _ScreeningForm(HTMLParser):
+class _AssessmentPage(HTMLParser):
     def __init__(self, html):
         super().__init__()
         self.radios = []
         self.labels = {}
         self.prompts = []
+        self.text = []
         self.label_id = None
         self.in_legend = False
         self.in_form = False
@@ -55,10 +56,18 @@ class _ScreeningForm(HTMLParser):
             self.in_form = False
 
     def handle_data(self, data):
-        if self.label_id and data.strip():
-            self.labels[self.label_id] = data.strip()
-        elif self.in_legend and data.strip():
-            self.prompts.append(data.strip())
+        value = data.strip()
+        if not value:
+            return
+        self.text.append(value)
+        if self.label_id:
+            self.labels[self.label_id] = value
+        elif self.in_legend:
+            self.prompts.append(value)
+
+    @property
+    def weather_description(self):
+        return self.text[self.text.index('天气参考') + 1]
 
 
 def _qweather_payload():
@@ -110,7 +119,7 @@ def test_health_assessment_page_has_screening_controls(authenticated_client, db_
     html = response.get_data(as_text=True)
     assert '健康风险评估' in html
     assert '即时状态筛查' in html
-    form = _ScreeningForm(html)
+    form = _AssessmentPage(html)
     assert form.prompts == ['今日户外暴露情况', '当前不适症状', '今天的饮水情况', '近期服药规律性', '最近睡眠质量']
     assert [(radio['name'], radio['value']) for radio in form.radios] == [
         (name, value) for name, options in _OPTIONS.items() for value in options
@@ -138,7 +147,7 @@ def submit_screening(authenticated_client, db_session, monkeypatch):
 
 
 def test_each_rendered_choice_records_its_score_with_other_questions_skipped(authenticated_client, submit_screening):
-    form = _ScreeningForm(authenticated_client.get('/health-assessment').get_data(as_text=True))
+    form = _AssessmentPage(authenticated_client.get('/health-assessment').get_data(as_text=True))
     for radio in form.radios:
         name, value = radio['name'], radio['value']
         academic = submit_screening({name: value})
@@ -210,6 +219,8 @@ def test_health_assessment_post_persists_academic_payload(
     assert 'academic_profile' in explain_payload
 
     academic = explain_payload['academic_profile']
+    assert academic['weather']['weather_condition'] == '多云'
+    assert _AssessmentPage(html).weather_description == '多云'
     assert academic['component_scores']['即时健康筛查'] == 50.2
     assert 'risk_interval' in academic
     assert 'risk_probabilities' in academic
@@ -391,3 +402,64 @@ def test_legacy_assessment_without_matrix_does_not_render_false_low_bucket(
     assert '发生可能性：<strong>--</strong>' in html
     assert '综合位置 -- / 16' in html
     assert '影响程度：<strong>low</strong>' not in html
+
+
+def test_stored_weather_description_uses_only_the_assessment_snapshot(authenticated_client, db_session, monkeypatch):
+    def unexpected_weather(_location):
+        pytest.fail('历史评估页面不应读取当前天气')
+
+    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache', unexpected_weather)
+    user = User.query.filter_by(username='testuser').one()
+    record = HealthRiskAssessment(
+        user_id=user.id, risk_score=52, risk_level='中风险', recommendations='[]',
+        weather_condition=json.dumps({'weather_condition': '合成原始天气'}, ensure_ascii=False),
+    )
+    db_session.add(record)
+    missing = '本次评估未记录天气状况'
+    zero_measurements = {'academic_profile': {'weather': {'temperature': 0, 'humidity': 0}}}
+    cases = [
+        ({'academic_profile': {'weather': {'condition': '兼容字段小雨'}}}, '兼容字段小雨'),
+        ({'academic_profile': {'weather': {'weather_condition': ' 合成晴 ', 'condition': '合成阴'}}}, '合成晴'),
+        ({'academic_profile': {'weather': {'weather_condition': '未知', 'condition': '合成阴'}}}, '未知'),
+        ({'academic_profile': {'weather': {'weather_condition': '  ', 'condition': ' 合成阴 '}}}, '合成阴'),
+        ({'academic_profile': {'weather': {'weather_condition': False, 'condition': '合成小雨'}}}, '合成小雨'),
+        ({'academic_profile': {'weather': {'weather_condition': [], 'condition': True}}}, missing),
+        ({'academic_profile': {'weather': {'weather_condition': None, 'condition': '  '}}}, missing),
+        (zero_measurements, missing),
+        ({'academic_profile': {'weather': []}}, missing),
+        ({'academic_profile': {'weather': None}}, missing),
+        ({'academic_profile': None}, missing),
+        ({'academic_profile': ['受损数据']}, missing),
+        ({'explain': {}}, missing),
+        (['受损数据'], missing),
+        ('{"academic_profile":', missing),
+        (None, missing),
+    ]
+    for explain, expected in cases:
+        # 结构化样例按实际格式编码，截断的 JSON 与数据库空值原样写入。
+        record.explain = json.dumps(explain, ensure_ascii=False) if isinstance(explain, (dict, list)) else explain
+        db_session.commit()
+        response = authenticated_client.get('/health-assessment')
+        assert response.status_code == 200
+        page = _AssessmentPage(response.get_data(as_text=True))
+        assert page.weather_description == expected, explain
+        assert '合成原始天气' not in page.text
+        if explain is zero_measurements:
+            assert '温度 0°C / 湿度 0%' in page.text
+
+
+def test_guest_weather_description_reads_its_temporary_assessment(client, db_session, monkeypatch):
+    assert client.get('/guest').status_code == 302
+    assert client.get('/health-assessment').status_code == 200
+    with client.session_transaction() as session:
+        token = session['_csrf_token']
+    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache',
+                        lambda _location: ({**_qweather_payload(), 'weather_condition': '合成阵雨'}, False))
+    posted = client.post('/health-assessment', data={'csrf_token': token})
+    assert posted.status_code == 302
+    assert HealthRiskAssessment.query.count() == 0
+    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache',
+                        lambda _location: pytest.fail('游客查看已保存的评估不应再取天气'))
+    response = client.get('/health-assessment')
+    assert response.status_code == 200
+    assert _AssessmentPage(response.get_data(as_text=True)).weather_description == '合成阵雨'

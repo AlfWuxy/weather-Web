@@ -80,14 +80,19 @@
         </div>
 
         {% if assessment %}
-        {% set explain = assessment_explain if assessment_explain else {} %}
+        {% set academic = assessment_academic if assessment_academic is mapping else {} %}
         {% set recommendations = assessment.recommendations|from_json if assessment.recommendations else [] %}
-        {% set weather_ref = explain.get('academic_profile', {}).get('weather', {}) if explain else {} %}
-        {% set model_paths = assessment_academic.get('model_paths', []) if assessment_academic else [] %}
-        {% set fusion_breakdown = assessment_academic.get('fusion_breakdown', {}) if assessment_academic else {} %}
-        {% set risk_interval = assessment_academic.get('risk_interval', {}) if assessment_academic else {} %}
-        {% set matrix = assessment_academic.get('impact_likelihood', {}) if assessment_academic else {} %}
-        {% set community_context = assessment_academic.get('community_context', {}) if assessment_academic else {} %}
+        {% set saved_weather = academic.get('weather') %}
+        {% set weather_ref = saved_weather if saved_weather is mapping else {} %}
+        {% set condition = weather_ref.get('weather_condition') %}
+        {% if condition is not string or not condition|trim %}
+            {% set condition = weather_ref.get('condition') %}
+        {% endif %}
+        {% set model_paths = academic.get('model_paths', []) %}
+        {% set fusion_breakdown = academic.get('fusion_breakdown', {}) %}
+        {% set risk_interval = academic.get('risk_interval', {}) %}
+        {% set matrix = academic.get('impact_likelihood', {}) %}
+        {% set community_context = academic.get('community_context', {}) %}
         {% set health_context = {
             '最终分': assessment.risk_score|round(1) if assessment.risk_score is not none else '--',
             'A/B/C融合分': fusion_breakdown.get('path_fused_score', '--'),
@@ -112,7 +117,7 @@
                 <div class="card h-100 border-0 shadow-sm">
                     <div class="card-body">
                         <div class="text-muted small mb-2">天气参考</div>
-                        <div class="fw-semibold mb-2">{{ weather_ref.get('condition', '以最近一次可用天气为准') }}</div>
+                        <div class="fw-semibold mb-2">{{ condition|trim if condition is string and condition|trim else '本次评估未记录天气状况' }}</div>
                         <div class="text-muted small">
                             温度 {{ weather_ref.get('temperature', '--') }}°C / 湿度 {{ weather_ref.get('humidity', '--') }}%
                         </div>
