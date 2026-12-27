@@ -104,7 +104,8 @@ def test_dashboard_renders_temperature_and_registered_metric_widgets(client, db_
     ]
     positions = [body.index(text) for text in displayed]
     assert positions == sorted(positions)
-    assert '橙线 = 当前登记值定位' in body
+    assert '橙线是最近一次登记的数值，看不出前后变化。' in body
+    assert 'data-target="27.5" data-decimals="1"' in body
 
 
 def test_dashboard_forecast_uses_qweather_cards(client, db_session, monkeypatch):
@@ -348,7 +349,7 @@ def test_dashboard_missing_critical_qweather_fields_stays_unavailable_and_does_n
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '天气正在更新，风险等级暂不显示' in body
-    assert '附近避暑资源' in body
+    assert '已登记的避暑地点' in body
     assert '36.5' not in body
     assert '39°' not in body
     assert WeatherData.query.filter_by(date=today_local(), location='都昌').count() == 0
