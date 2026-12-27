@@ -208,6 +208,10 @@ test('1.1 登录页只保留微信登录并提供重试和公共天气回退', (
 
   assert.match(loginScript, /\btokenApi\b[\s\S]*\/mp\/api\/v1\/auth\/link-account/);
   assert.match(loginView, /网页绑定码/);
+  assert.match(loginView, /个人设置.*连接微信小程序.*8 位绑定码/);
+  assert.match(loginView, /自动尝试绑定.*绑定结果/);
+  assert.match(settingsView, /绑定网页账号/);
+  assert.doesNotMatch(loginView + settingsView, /自动消费|串联网页/);
   assert.doesNotMatch(loginScript, /\bonBind\s*\(|legacy_token|tokenInput|showTokenFallback/);
   assert.doesNotMatch(loginView, /备用登录码|password="true"|bindtap="(?:onBind|toggleTokenFallback|onClear)"/);
   assert.doesNotMatch(settingsView, /备用登录码/);

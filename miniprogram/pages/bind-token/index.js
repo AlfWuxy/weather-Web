@@ -21,7 +21,7 @@ function linkFailureMessage(error) {
   const messageMap = {
     account_link_temporarily_locked: '绑定尝试次数过多，请 10 分钟后再试。',
     target_already_linked: '这个网页账号已经绑定其他微信。',
-    source_account_has_data: '当前微信账号已有照护数据，需要人工确认后再合并。',
+    source_account_has_data: '当前微信账号已有照护资料，这次没有绑定。请联系管理员核实。',
   };
   return messageMap[code] || '绑定码无效、过期或网络异常，请回网页重新生成后重试。';
 }
@@ -126,7 +126,7 @@ Page({
   async linkAccountWithSession(sessionToken) {
     const code = String(this.data.linkCode || '').trim();
     if (!/^\d{8}$/.test(code)) {
-      this.setData({ linkHint: '请输入网页“个人设置”里显示的 8 位绑定码。' });
+      this.setData({ linkHint: '请在网页的“个人设置”里点“连接微信小程序”，生成 8 位绑定码后再输入。' });
       wx.showToast({ title: '请输入 8 位绑定码', icon: 'none' });
       return false;
     }
@@ -164,7 +164,7 @@ Page({
     try {
       const linked = await this.linkAccountWithSession(sessionToken);
       if (!linked || this._unloaded) return;
-      wx.showToast({ title: '账号已串联', icon: 'success' });
+      wx.showToast({ title: '账号已绑定', icon: 'success' });
       wx.reLaunch({ url: '/pages/elders/index' });
     } catch (error) {
       if (this._unloaded) return;
