@@ -80,16 +80,15 @@
         </div>
 
         {% if assessment %}
-        {% set recommendations = recommendation_texts(assessment.recommendations|from_json) %}
-        {% set weather_ref = assessment_academic.weather %}
-        {% set model_paths = assessment_academic.model_paths %}
-        {% set fusion_breakdown = assessment_academic.fusion_breakdown %}
+        {% set weather_ref = assessment.weather %}
+        {% set model_paths = assessment.model_paths %}
+        {% set fusion_breakdown = assessment.fusion_breakdown %}
         {% set has_total = 'contribution_total' in fusion_breakdown or 'final_score' in fusion_breakdown %}
-        {% set risk_interval = assessment_academic.risk_interval %}
-        {% set matrix = assessment_academic.impact_likelihood %}
-        {% set community_context = assessment_academic.community_context %}
+        {% set risk_interval = assessment.risk_interval %}
+        {% set matrix = assessment.impact_likelihood %}
+        {% set community_context = assessment.community_context %}
         {% set health_context = {
-            '最终分': assessment_score,
+            '最终分': assessment.risk_score,
             'A/B/C融合分': fusion_breakdown.get('path_fused_score', '--'),
             '慢病专项分': fusion_breakdown.get('chronic_overall_score', '--'),
             '区间下界': risk_interval.get('low', '--'),
@@ -103,7 +102,7 @@
                         <div class="text-muted small mb-2">风险等级 {{ metric_info('personal_health_score', health_context) }}</div>
                         <div class="display-6 fw-bold mb-2">{{ assessment.risk_level or '待评估' }}</div>
                         <div class="text-muted small">
-                            风险得分 {{ assessment_score }}
+                            风险得分 {{ assessment.risk_score }}
                         </div>
                     </div>
                 </div>
@@ -191,9 +190,9 @@
         <div class="card mt-3 border-0 shadow-sm">
             <div class="card-body">
                 <div class="fw-semibold mb-3">建议行动</div>
-                {% if recommendations %}
+                {% if assessment.recommendations %}
                 <ul class="mb-0 ps-3">
-                    {% for item in recommendations %}
+                    {% for item in assessment.recommendations %}
                     <li class="mb-2">{{ item }}</li>
                     {% endfor %}
                 </ul>

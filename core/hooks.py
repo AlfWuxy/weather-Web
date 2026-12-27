@@ -24,29 +24,12 @@ from core.weather import (
     get_user_location_value,
     normalize_location_name
 )
-from utils.parsers import safe_json_loads
+from utils.parsers import parse_display_json
 
 logger = logging.getLogger(__name__)
 
-MAX_JSON_BYTES = 10 * 1024
-MAX_JSON_DEPTH = 5
-_INVALID_TEMPLATE_JSON = object()
 # Windows 的 ctime 可能记录创建时间，恢复 mtime 后需要重读内容才能确认版本。
 _HAS_STAT_CHANGE_TIME = os.name == 'posix'
-
-
-def _exceeds_json_depth(value, max_depth, current_depth=1):
-    if current_depth > max_depth:
-        return True
-    if isinstance(value, dict):
-        for item in value.values():
-            if _exceeds_json_depth(item, max_depth, current_depth + 1):
-                return True
-    elif isinstance(value, list):
-        for item in value:
-            if _exceeds_json_depth(item, max_depth, current_depth + 1):
-                return True
-    return False
 
 
 def _valid_key_length(value):
@@ -171,27 +154,7 @@ def register_hooks(app):
 
     @app.template_filter('from_json')
     def from_json_filter(value):
-        """将JSON字符串转换为Python对象"""
-        if not value:
-            return []
-        try:
-            raw = value if isinstance(value, (str, bytes, bytearray)) else str(value)
-            size = len(raw.encode('utf-8')) if isinstance(raw, str) else len(raw)
-        except (TypeError, ValueError, RecursionError):
-            logger.warning("模板 JSON 编码无效")
-            return []
-        if size > MAX_JSON_BYTES:
-            logger.warning("模板 JSON 超过字节上限")
-            return []
-        # 单独标记解析失败，保留合法的 null、空对象和空数组。
-        parsed = safe_json_loads(raw, _INVALID_TEMPLATE_JSON)
-        if parsed is _INVALID_TEMPLATE_JSON:
-            logger.warning("模板 JSON 解析失败")
-            return []
-        if _exceeds_json_depth(parsed, MAX_JSON_DEPTH):
-            logger.warning("模板 JSON 超过深度上限")
-            return []
-        return parsed
+        return parse_display_json(value, logger=logger)
 
     static_versions = LRUCache(256)
 

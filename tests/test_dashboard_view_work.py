@@ -240,3 +240,38 @@ def test_guest_dashboard_reads_assessment_only_for_elder_actions(
     with app.app_context():
         assert client.get('/dashboard').status_code == 409
     assert days.call_count == model.call_count == 1
+
+
+@pytest.mark.parametrize('explain, recommendations, expected, absent', [
+    ({'actions': ['已存行动', {'title': '行动标题', 'detail': '行动内容'}, '第三条行动', '第四条行动']},
+     ['仅后备'], ['已存行动', '行动标题', '行动内容', '第三条行动'], ['仅后备', '第四条行动']),
+    ({'actions': '不要逐字显示'}, ['旧版文字', {'description': '说明'}, {'category': '分类'}, '第四条建议'],
+     ['旧版文字', '说明', '分类'], ['第四条建议']),
+    (['坏块'], [None, {'advice': '首选建议', 'description': '次选建议'}, 45, '旧版提示'],
+     ['首选建议', '旧版提示'], ['次选建议']),
+    ({'actions': [None, False, {'title': ' ', 'detail': '无标题内容'}, '有效行动']},
+     [{'advice': '仅后备'}], ['无标题内容', '有效行动'], ['仅后备']),
+    ({}, {'advice': '非数组建议'}, [], ['非数组建议']),
+    ({'actions': ['\ud800', {'title': '正常标题', 'detail': '\udfff'}]}, [], ['正常标题'], []),
+])
+def test_elder_saved_actions_prioritize_explanations_and_read_legacy_rows(
+        client, db_session, dashboard_weather, explain, recommendations, expected, absent):
+    owner = User(username='action-reader', password_hash='unused')
+    db_session.add(owner)
+    db_session.flush()
+    db_session.add(HealthRiskAssessment(
+        user_id=owner.id,
+        explain=json.dumps({'explain': explain}),
+        recommendations=json.dumps(recommendations),
+    ))
+    db_session.commit()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(owner.id)
+        session['_fresh'] = True
+    response = client.get('/elder-mode')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    action_list = html.split('class="yl-elder-action-list"', 1)[1].split('</section>', 1)[0]
+    positions = [action_list.index(label) for label in expected]
+    assert positions == sorted(positions)
+    assert all(label not in action_list for label in absent)

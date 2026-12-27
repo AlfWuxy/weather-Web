@@ -512,7 +512,7 @@ def test_assessment_weather_numbers_preserve_valid_display(authenticated_client,
 
 
 def test_assessment_get_only_decodes_the_saved_academic_input(authenticated_client, db_session, monkeypatch):
-    from services.user import profile_service
+    from services import assessment_summary
 
     explanation = json.dumps({'academic_profile': {'weather': {'weather_condition': '合成晴'}}}, ensure_ascii=False)
     diseases = '{"synthetic_marker":42}'
@@ -532,13 +532,17 @@ def test_assessment_get_only_decodes_the_saved_academic_input(authenticated_clie
         if template.name == 'health_assessment.html':
             contexts.append(context)
 
-    monkeypatch.setattr(profile_service, 'safe_json_loads', capture_decode)
+    monkeypatch.setattr(assessment_summary, 'safe_json_loads', capture_decode)
     with template_rendered.connected_to(capture_template, authenticated_client.application):
         response = authenticated_client.get('/health-assessment')
     assert response.status_code == 200
     assert decoded == [explanation]
     assert len(contexts) == 1
-    assert 'assessment_academic' in contexts[0]
+    view = contexts[0]['assessment']
+    assert view['weather']['weather_condition'] == '合成晴'
+    assert 'explain' not in view and 'disease_risks' not in view
+    assert view['recommendations'] == []
+    assert 'assessment_academic' not in contexts[0]
     assert {'assessment_explain', 'assessment_disease_risks'}.isdisjoint(contexts[0])
     db_session.refresh(record)
     assert (record.explain, record.disease_risks) == (explanation, diseases)
@@ -646,3 +650,19 @@ def test_saved_recommendations_keep_four_usable_items_and_bounded_decoding(rende
     start = page.text.index('建议行动') + 1
     assert page.text[start:start + 4] == ['旧版说明', '旧版文字', '首选建议', '旧版分类']
     assert '第五条建议' not in page.text
+
+
+def test_invalid_unicode_in_json_does_not_hide_valid_assessment_fields(authenticated_client, db_session):
+    user = User.query.filter_by(username='testuser').one()
+    weather = {'weather_condition': '\ud800', 'condition': '旧版有效天气'}
+    db_session.add(HealthRiskAssessment(
+        user_id=user.id, risk_level=' ', risk_score=0,
+        explain=json.dumps({'academic_profile': {'weather': weather}}),
+        recommendations=json.dumps(['\udfff', {'advice': '有效建议'}]),
+    ))
+    db_session.commit()
+    response = authenticated_client.get('/health-assessment')
+    assert response.status_code == 200
+    page = _AssessmentPage(response.get_data(as_text=True))
+    assert page.weather_description == '旧版有效天气'
+    assert '有效建议' in page.text and '待评估' in page.text

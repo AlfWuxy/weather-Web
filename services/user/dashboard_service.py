@@ -28,6 +28,7 @@ from core.db_models import (
     WeatherAlert,
     WeatherData
 )
+from services.assessment_summary import elder_summary
 from services.family_members import list_members_with_profiles
 from services.forecast_cards import build_forecast_cards, forecast_weather_context
 from services.forecast_service import get_forecast_service
@@ -345,18 +346,7 @@ def user_dashboard(force_elder=False):
         # 在预警和用药提醒提交后读取，避免渲染时再查一次过期的评估对象。
         if not is_guest:
             latest_assessment = HealthRiskAssessment.latest_for_user(current_user.id)
-        assessment_explain = {}
-        if latest_assessment and getattr(latest_assessment, 'explain', None):
-            assessment_explain = safe_json_loads(latest_assessment.explain, {})
-        elder_actions = []
-        explain_block = assessment_explain.get('explain') if isinstance(assessment_explain, dict) else None
-        if explain_block and explain_block.get('actions'):
-            elder_actions = explain_block.get('actions', [])
-        elif latest_assessment and latest_assessment.recommendations:
-            recs = safe_json_loads(latest_assessment.recommendations, [])
-            elder_actions = [r.get('advice') for r in recs if r.get('advice')]
-        elder_actions = elder_actions[:3]
-
+        assessment_risk_level, elder_actions = elder_summary(latest_assessment)
         emergency_contact = None
         if not is_guest:
             profiles = FamilyMemberProfile.query.join(FamilyMember).filter(
@@ -375,7 +365,7 @@ def user_dashboard(force_elder=False):
             'elder_dashboard.html',
             weather=weather if weather_available else None,
             weather_available=weather_available,
-            assessment_risk_level=getattr(latest_assessment, 'risk_level', None),
+            assessment_risk_level=assessment_risk_level,
             elder_actions=elder_actions,
             emergency_contact=emergency_contact,
             heat_result=heat_result,

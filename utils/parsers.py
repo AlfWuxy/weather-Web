@@ -185,6 +185,48 @@ def safe_json_loads(value, default=_DEFAULT_JSON_OBJECT):
         return {} if default is _DEFAULT_JSON_OBJECT else default
 
 
+_MAX_DISPLAY_JSON_BYTES = 10 * 1024
+_MAX_DISPLAY_JSON_DEPTH = 5
+_INVALID_TEMPLATE_JSON = object()
+
+
+def _exceeds_json_depth(value, max_depth, current_depth=1):
+    if current_depth > max_depth:
+        return True
+    if isinstance(value, dict):
+        for item in value.values():
+            if _exceeds_json_depth(item, max_depth, current_depth + 1):
+                return True
+    elif isinstance(value, list):
+        for item in value:
+            if _exceeds_json_depth(item, max_depth, current_depth + 1):
+                return True
+    return False
+
+
+def parse_display_json(value, *, logger):
+    """有大小和深度限制的展示字段解码。保留空值，失败时只记录错误种类。"""
+    if not value:
+        return []
+    try:
+        raw = value if isinstance(value, (str, bytes, bytearray)) else str(value)
+        size = len(raw.encode('utf-8')) if isinstance(raw, str) else len(raw)
+    except (TypeError, ValueError, RecursionError):
+        logger.warning("模板 JSON 编码无效")
+        return []
+    if size > _MAX_DISPLAY_JSON_BYTES:
+        logger.warning("模板 JSON 超过字节上限")
+        return []
+    # 单独标记解析失败，保留合法的 null、空对象和空数组。
+    parsed = safe_json_loads(raw, _INVALID_TEMPLATE_JSON)
+    if parsed is _INVALID_TEMPLATE_JSON:
+        logger.warning("模板 JSON 解析失败")
+        return []
+    if _exceeds_json_depth(parsed, _MAX_DISPLAY_JSON_DEPTH):
+        logger.warning("模板 JSON 超过深度上限")
+        return []
+    return parsed
+
 def compact_dict(data):
     """剔除空值字段"""
     if not isinstance(data, dict):
