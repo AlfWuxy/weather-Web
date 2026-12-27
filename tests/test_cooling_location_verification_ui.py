@@ -202,3 +202,40 @@ def test_location_verification_names_and_notes_are_escaped(location_candidates, 
     assert "location-note" in html
     assert "<img src=x" not in html
     assert '<script>alert("location-note")</script>' not in html
+
+
+@pytest.mark.parametrize("temperature", [-2.0, 27.5, 37.0])
+def test_temperature_is_not_an_outdoor_safety_verdict(client, db_session, monkeypatch, temperature):
+    from core.time_utils import utcnow
+
+    weather = {
+        "temperature": temperature,
+        "observed_at": utcnow().isoformat(),
+        "data_source": "QWeather",
+        "is_mock": False,
+    }
+    monkeypatch.setattr("services.public_service.get_weather_with_cache", lambda _: (weather, False))
+    page = client.get("/cooling").get_data(as_text=True)
+    assert f'<span class="num">{temperature}</span>' in page
+    assert "只看温度，判断不了出门安不安全" in page
+    assert "出门前还要看湿度、空气质量、天气预警和身体情况" in page
+    assert "天热时尽量挑凉快的时段出门" in page
+    assert "适合短时户外活动" not in page
+    assert "数据来源：QWeather" in page
+    assert "需要接送" not in page
+    assert 'name="code" value="closed"' not in page
+    assert "去之前，先打电话问问今天开不开门" in page
+    for key in ("coolingCommunity", "coolingResourceType"):
+        assert f'for="{key}"' in page and f'id="{key}"' in page
+
+
+@pytest.mark.parametrize("weather", [
+    {"temperature": 27.5},
+    {"temperature": 36.0, "is_demo": True, "data_source": "QWeather"},
+    {"temperature": float("nan"), "data_source": "Open-Meteo"},
+])
+def test_unverified_weather_never_drives_the_cooling_meter(client, db_session, monkeypatch, weather):
+    monkeypatch.setattr("services.public_service.get_weather_with_cache", lambda _: (weather, False))
+    response = client.get("/cooling")
+    assert response.status_code == 200
+    assert 'data-fx="thermometer"' not in response.get_data(as_text=True)

@@ -16,6 +16,7 @@ from core.extensions import db
 from core.security import hash_identifier
 from core.time_utils import utcnow, ensure_utc_aware
 from core.weather import get_weather_with_cache, normalize_location_name
+from core.weather_values import is_live_observation, weather_source_label
 from core.guest import GuestUser, guest_experience_error_response, is_guest_user
 from services.guest_experience import GuestExperienceError, delete_experience, get_experience
 from core.db_models import Community, CoolingResource, ShortCodeAttempt, User
@@ -26,7 +27,7 @@ from services.care_guidance import (
     personal_heat_levels,
 )
 from services.heat_action_service import HeatActionService
-from utils.parsers import parse_bool
+from utils.parsers import parse_bool, parse_finite_number
 from utils.validators import (
     validate_username,
     validate_password,
@@ -434,8 +435,8 @@ def render_cooling_resources_page(community, resource_type, has_ac_raw, is_acces
         logger.warning("避暑资源页天气读取失败，已隐藏室外温度计: %s", type(exc).__name__)
         cooling_weather = {}
     outdoor_temp = None
-    if cooling_weather and not cooling_weather.get('is_mock'):
-        outdoor_temp = cooling_weather.get('temperature')
+    if is_live_observation(cooling_weather):
+        outdoor_temp = parse_finite_number(cooling_weather.get('temperature'))
 
     query = CoolingResource.query.filter_by(is_active=True)
     if community:
@@ -503,6 +504,7 @@ def render_cooling_resources_page(community, resource_type, has_ac_raw, is_acces
         amap_security_js_code=amap_security_js_code,
         cooling_weather=cooling_weather,
         cooling_weather_location=weather_location,
+        cooling_weather_source=weather_source_label(cooling_weather),
         outdoor_temp=outdoor_temp
     )
 
