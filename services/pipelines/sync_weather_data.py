@@ -21,6 +21,7 @@ from services.care_guidance import assess_heat_weather, validate_action_weather 
 from services.pipelines.daily_risks import DailyRiskPlan  # noqa: E402
 from services.weather_observation import write_daily_observation  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
+from utils.parsers import parse_date  # noqa: E402
 
 CSV_RENAME_MAP = {
     '日期': 'date',
@@ -47,22 +48,31 @@ def _normalize_location(location, app):
     return location or default_city
 
 
-def _parse_date(value):
-    if isinstance(value, date):
-        return value
-    if isinstance(value, datetime):
-        return value.date()
-    if isinstance(value, str) and value:
-        try:
-            return datetime.strptime(value, '%Y-%m-%d').date()
-        except (TypeError, ValueError):
-            return None
-    return None
+def _parse_date(value, option):
+    """仅省略参数时返回空值；显式输入按日历日校验。"""
+    if value is None:
+        return None
+    # pandas.NaT 也继承 datetime，但不表示有效的日历日期。
+    if isinstance(value, date) and value is not pd.NaT:
+        return value.date() if isinstance(value, datetime) else value
+    parsed = parse_date(value) if isinstance(value, str) else None
+    if parsed is None:
+        raise ValueError(f'{option} 必须是有效日期（YYYY-MM-DD）')
+    return parsed
+
+
+def _date_bounds(start_date, end_date):
+    start = _parse_date(start_date, '--start-date')
+    end = _parse_date(end_date, '--end-date')
+    if start is not None and end is not None and start > end:
+        raise ValueError('--start-date 起始日期不能晚于 --end-date 结束日期')
+    return start, end
 
 
 def backfill_weather_from_csv(
     csv_path=None, location=None, overwrite=False, start_date=None, end_date=None, *, app=None,
 ):
+    start_date, end_date = _date_bounds(start_date, end_date)
     app = _pipeline_app(app)
     csv_path = Path(csv_path) if csv_path else DEFAULT_CSV_PATH
     if not csv_path.exists():
@@ -77,14 +87,10 @@ def backfill_weather_from_csv(
     df['date'] = pd.to_datetime(df['date'], errors='coerce').dt.date
     df = df[df['date'].notna()]
 
-    if start_date:
-        start_date = _parse_date(start_date)
-        if start_date:
-            df = df[df['date'] >= start_date]
-    if end_date:
-        end_date = _parse_date(end_date)
-        if end_date:
-            df = df[df['date'] <= end_date]
+    if start_date is not None:
+        df = df[df['date'] >= start_date]
+    if end_date is not None:
+        df = df[df['date'] <= end_date]
 
     df = df.drop_duplicates(subset=['date'])
     for col in ('temperature', 'temperature_max', 'temperature_min', 'humidity', 'wind_speed'):
@@ -132,9 +138,10 @@ def backfill_weather_from_csv(
 
 
 def sync_daily_weather(target_date=None, location=None, overwrite=True, *, app=None):
+    target_date = _parse_date(target_date, '--date')
     app = _pipeline_app(app)
-    target_date = _parse_date(target_date) or today_local()
     with app.app_context():
+        target_date = target_date or today_local()
         location = _normalize_location(location, app)
         weather_service = WeatherService()
         weather_data = weather_service.get_current_weather(location)
@@ -174,9 +181,10 @@ def sync_daily_weather(target_date=None, location=None, overwrite=True, *, app=N
 
 def sync_action_daily(target_date=None, community_code=None, overwrite=False, *, app=None):
     """Sync daily heat action status for all active pairs."""
+    target_date = _parse_date(target_date, '--date')
     app = _pipeline_app(app)
-    target_date = _parse_date(target_date) or today_local()
     with app.app_context():
+        target_date = target_date or today_local()
         query = db.session.query(Pair.id, Pair.community_code).filter(Pair.status == 'active')
         if community_code:
             query = query.filter(Pair.community_code == community_code)
@@ -254,6 +262,12 @@ def main():
     parser.add_argument('--start-date', dest='start_date', help='Start date (YYYY-MM-DD) for CSV import')
     parser.add_argument('--end-date', dest='end_date', help='End date (YYYY-MM-DD) for CSV import')
     args = parser.parse_args()
+    # 多任务可以在同一命令中运行，先校验全部日期再执行第一项。
+    try:
+        target_date = _parse_date(args.date_value, '--date')
+        start_date, end_date = _date_bounds(args.start_date, args.end_date)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     if not (args.backfill or args.daily or args.action_daily):
         parser.print_help()
@@ -265,15 +279,19 @@ def main():
             csv_path=args.csv_path,
             location=args.location,
             overwrite=args.overwrite,
-            start_date=args.start_date,
-            end_date=args.end_date,
+            start_date=start_date,
+            end_date=end_date,
             app=app,
         )
         print(f"CSV backfill: {result}")
 
+    if args.daily and args.action_daily and target_date is None:
+        # 从第一项实况任务开始固定归档日，跨过午夜仍使用同一天。
+        with app.app_context():
+            target_date = today_local()
     if args.daily:
         result = sync_daily_weather(
-            target_date=args.date_value,
+            target_date=target_date,
             location=args.location,
             overwrite=args.overwrite,
             app=app,
@@ -282,7 +300,7 @@ def main():
 
     if args.action_daily:
         result = sync_action_daily(
-            target_date=args.date_value,
+            target_date=target_date,
             community_code=args.community,
             overwrite=args.overwrite,
             app=app,

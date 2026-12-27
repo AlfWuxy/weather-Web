@@ -3,8 +3,10 @@
 
 import json
 import sqlite3
+import sys
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, timezone
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import event
@@ -341,6 +343,96 @@ def test_qweather_air_quality_invalid_payload_stays_unknown(monkeypatch, respons
     monkeypatch.setattr(weather_module, 'reserve_qweather_request', lambda _endpoint: True)
 
     assert service._get_qweather_air_quality('116.20,29.27') == {}
+
+
+@pytest.mark.parametrize(('operation', 'arguments'), [
+    (pipeline.sync_daily_weather, {'target_date': ''}),
+    (pipeline.sync_daily_weather, {'target_date': pipeline.pd.NaT}),
+    (pipeline.sync_action_daily, {'target_date': '2026-02-30'}),
+    (pipeline.backfill_weather_from_csv, {'start_date': 'synthetic-invalid'}),
+    (pipeline.backfill_weather_from_csv, {'end_date': ''}),
+    (pipeline.backfill_weather_from_csv, {'start_date': '2026-7-12', 'end_date': '2026-7-11'}),
+])
+def test_invalid_sync_dates_stop_before_app_start(monkeypatch, operation, arguments):
+    monkeypatch.setattr(pipeline, '_pipeline_app', lambda *_: pytest.fail('错误日期触发了应用初始化'))
+    with pytest.raises(ValueError, match='日期') as exc:
+        operation(**arguments)
+    assert all(str(value) not in str(exc.value) for value in arguments.values() if str(value))
+
+
+@pytest.mark.parametrize('options', [
+    ['--date', 'synthetic-private-date'],
+    ['--start-date', '2026-02-30'],
+    ['--end-date', ''],
+    ['--start-date', '2026-7-12', '--end-date', '2026-7-11'],
+])
+def test_combined_sync_rejects_bad_dates_before_first_task(monkeypatch, capsys, options):
+    monkeypatch.setattr(pipeline, '_pipeline_app', lambda *_: pytest.fail('组合命令已开始执行'))
+    monkeypatch.setattr(sys, 'argv', ['sync_weather_data', '--backfill', '--daily', '--action-daily', *options])
+    with pytest.raises(SystemExit) as exc:
+        pipeline.main()
+    assert exc.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert options[0] in output.err.splitlines()[-1]
+    assert all(value not in output.err for value in options[1::2] if value)
+
+
+def test_sync_date_inputs_keep_requested_calendar_day(app, db_session, monkeypatch):
+    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
+    for supplied, expected in (
+        (datetime(2024, 2, 29, 18, 30), date(2024, 2, 29)),
+        ('2099-7-1', date(2099, 7, 1)),
+    ):
+        assert pipeline.sync_daily_weather(supplied, '日期测试社区', app=app)['date'] == expected
+        assert pipeline.sync_action_daily(supplied, '日期测试社区', app=app)['date'] == expected
+    assert {row.date for row in WeatherData.query.all()} == {date(2024, 2, 29), date(2099, 7, 1)}
+
+
+def test_omitted_sync_date_uses_application_local_day(app, monkeypatch):
+    clock = Mock(wraps=datetime)
+    clock.now.side_effect = datetime(2026, 7, 11, 18, tzinfo=timezone.utc).astimezone
+    monkeypatch.setattr('core.time_utils.datetime', clock)
+    # 同一时刻，默认时区已是 12 日，应用配置的 UTC 仍是 11 日。
+    monkeypatch.setitem(app.config, 'APP_TIMEZONE', 'UTC')
+    _install_pipeline_weather(monkeypatch, pipeline, {})
+    with app.app_context():
+        db.create_all()
+    assert pipeline.sync_daily_weather(app=app)['date'] == date(2026, 7, 11)
+    assert pipeline.sync_action_daily(app=app)['date'] == date(2026, 7, 11)
+
+
+def test_combined_sync_keeps_one_day_across_midnight(app, db_session, owner, monkeypatch):
+    first, second = date(2026, 7, 11), date(2026, 7, 12)
+    clock = Mock(side_effect=[first, second])
+    monkeypatch.setattr(pipeline, 'today_local', clock)
+    monkeypatch.setattr('core.app.create_app', lambda **_: app)
+    _install_pipeline_weather(monkeypatch, pipeline, VALID_QWEATHER)
+    community = '跨日测试社区'
+    _create_pair(db_session, owner, '92000998', community=community)
+    db_session.commit()
+    monkeypatch.setattr(sys, 'argv', [
+        'sync_weather_data', '--daily', '--action-daily', '--location', community, '--community', community,
+    ])
+
+    pipeline.main()
+
+    clock.assert_called_once_with()
+    assert WeatherData.query.one().date == first
+    assert DailyStatus.query.one().status_date == first
+    assert CommunityDaily.query.one().date == first
+
+
+def test_csv_date_bounds_include_both_endpoints(app, db_session, monkeypatch):
+    frame = pipeline.pd.DataFrame(
+        [[f'2026-07-{day}', 28, 30, 26, 75, 2] for day in range(10, 14)],
+        columns=list(pipeline.CSV_RENAME_MAP),
+    )
+    monkeypatch.setattr(pipeline, 'DEFAULT_CSV_PATH', Mock(exists=lambda: True))
+    monkeypatch.setattr(pipeline.pd, 'read_csv', lambda _: frame.copy())
+    result = pipeline.backfill_weather_from_csv(start_date='2026-7-11', end_date=datetime(2026, 7, 12, 9), app=app)
+    assert result['created'] == result['rows'] == 2
+    assert {row.date for row in WeatherData.query.all()} == {date(2026, 7, 11), date(2026, 7, 12)}
 
 
 @pytest.mark.parametrize(
