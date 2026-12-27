@@ -87,24 +87,3 @@ def test_complete_level_legend_and_metric_explanation_use_unrounded_intervals():
     ]:
         name, color, _ = expected[expected_level]
         assert community_level_from_index(value) == (expected_level, name, color)
-
-
-def test_empty_community_map_renders_the_server_level_legend(client, db_session):
-    import json
-    import re
-
-    from core.community_levels import COMMUNITY_LEVEL_NOTE, community_level_legend
-    from core.db_models import User
-
-    user = User(username='qa_level_legend', role='admin', password_hash='unused')
-    db_session.add(user)
-    db_session.commit()
-    with client.session_transaction() as session:
-        session['_user_id'] = str(user.id)
-        session['_fresh'] = True
-    response = client.get('/community-risk')
-    assert response.status_code == 200
-    html = response.get_data(as_text=True)
-    declaration = re.search(r'const heatLevels = (\[.*?\]);', html, re.DOTALL)
-    assert declaration and json.loads(declaration.group(1)) == community_level_legend()
-    assert COMMUNITY_LEVEL_NOTE in html

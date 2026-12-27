@@ -5,7 +5,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
-const template = fs.readFileSync(path.join(root, 'templates/community_risk.html'), 'utf8');
+const pageScripts = ['community-risk-map.js', 'community-risk-charts.js', 'community-risk.js'].map(name => {
+    const filename = path.join(root, 'static/js', name);
+    return new vm.Script(fs.readFileSync(filename, 'utf8'), {filename});
+});
 // 与社区风险页服务端注入的 JSON 字段一致；行排名不会携带整份分档定义。
 const gradeMetadata = [
     ['最小', '#16a34a', '0 ≤ 指数 < 20'], ['轻微', '#84cc16', '20 ≤ 指数 < 40'],
@@ -46,15 +49,33 @@ class Element {
 
 function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata, scope = {}) {
     const nodes = new Map();
+    function createElement() {
+        const node = new Element();
+        node.replaceWith = replacement => {
+            if (nodes.get(node.id) === node) nodes.set(node.id, replacement);
+        };
+        node.remove = () => {
+            if (nodes.get(node.id) === node) nodes.delete(node.id);
+        };
+        return node;
+    }
     function element(id) {
         if (!nodes.has(id)) {
-            const node = new Element();
+            const node = createElement();
             node.id = id;
-            node.replaceWith = replacement => nodes.set(id, replacement);
             nodes.set(id, node);
         }
         return nodes.get(id);
     }
+    const configNode = element('community-risk-config');
+    configNode.type = scope.configType ?? 'application/json';
+    configNode.textContent = scope.configText ?? JSON.stringify({
+        coordinateEntries: Object.entries(scope.coords || {}), heatLevels: grades,
+        loginPath: scope.loginPath || '/login'
+    });
+    if (scope.missingConfig) configNode.remove();
+    const form = element('riskFilterForm');
+    form.elements = ['analysisDate', 'windowDays', 'diseaseFilter', 'layerSelect', 'refreshRiskMap'].map(element);
     element('layerSelect').value = 'risk_index';
     element('weatherUnavailableAlert').classList.add('d-none');
     const filter = element('diseaseFilter');
@@ -103,8 +124,11 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata, sc
     const sandbox = {
         URL, location: new URL('https://ui.invalid/community-risk'),
         document: {
-            createElement: () => new Element(),
-            getElementById(id) { return id === 'community-map-sdk' && sdkState === 'missing' ? null : element(id); },
+            createElement,
+            getElementById(id) {
+                if (id === 'community-risk-config') return nodes.get(id) || null;
+                return id === 'community-map-sdk' && sdkState === 'missing' ? null : element(id);
+            },
             querySelectorAll() { return [...nodes].filter(([id]) => id.startsWith('kpi')).map(([, node]) => node); }
         },
         console: { warn(...parts) { warnings.push(parts.map(String).join(' ')); } },
@@ -129,25 +153,16 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata, sc
             }
             this.canvas = canvas;
             this.config = config;
+            this.data = config.data;
             charts.add(this);
         }
         destroy() { charts.delete(this); }
     };
+    const initialGlobals = new Set(Object.keys(sandbox));
     const context = vm.createContext(sandbox);
-    const extraJs = template.split('{% block extra_js %}')[1];
-    for (const [, attrs, body] of extraJs.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)) {
-        if (attrs.includes('src=')) {
-            const local = attrs.match(/url_for\('static', filename='([^']+)'\)/);
-            if (local) vm.runInContext(fs.readFileSync(path.join(root, 'static', local[1]), 'utf8'), context);
-        } else {
-            const script = body.replace('{{ community_coords.items()|list|tojson }}', JSON.stringify(Object.entries(scope.coords || {})))
-                .replace('{{ community_risk_levels|tojson }}', JSON.stringify(grades))
-                .replace("{{ url_for('public.login')|tojson }}", '"/login"')
-                .replace('{{ amap_security_js_code|tojson }}', '""');
-            vm.runInContext(script, context);
-        }
-    }
-    if (sdkState === 'ready' || sdkState === 'draw-failure') complete();
+    for (const script of pageScripts) script.runInContext(context);
+    const pageGlobals = Object.keys(sandbox).filter(name => !initialGlobals.has(name));
+    if (sdkState === 'ready' || sdkState === 'draw-failure') complete?.();
     async function respond(response, index = 0) {
         const [resolve] = requests.splice(index, 1);
         assert.ok(resolve, '应当有一次社区风险请求待返回');
@@ -161,7 +176,10 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata, sc
         sandbox.AMap = sdk;
         element('community-map-sdk').fire('load');
     }
-    return { element, layers, centers, opened, requests, payloads, charts, warnings, respond, reply, sdkLoaded, mapReady: () => complete() };
+    return {
+        element, layers, centers, opened, requests, payloads, charts, warnings, respond, reply,
+        configNode, context, pageGlobals, sdkLoaded, mapReady: () => complete()
+    };
 }
 
 function layerBadges(view) {
@@ -482,6 +500,7 @@ test('天气撤回时清除统计、矩阵、优先行动、图表及本次计�
         assert.equal(view.element('kpi' + id).textContent, '--');
     }
     assert.equal(view.element('analysisMeta').textContent, '天气更新中');
+    assert.match(view.element('community-list').textContent, /社区排序将在天气更新后显示/);
     assert.equal(view.charts.size, 0);
     assert.ok(!view.element('managementSuggestions').children.includes(oldAdvice));
     assert.ok(!view.element('equityPriorityList').children.includes(oldPriority));
@@ -766,6 +785,81 @@ const scopedStart = {
     coords: { [rows[1].community]: [120, 31], [rows[2].community]: [119, 31] }
 };
 
+test('首屏配置消费后即离开文档，后续脚本只能访问无数据的工厂', async () => {
+    const view = page('ready', true, gradeMetadata, scopedStart);
+    await view.reply({success: true, rankings: rows});
+    assert.equal(view.context.document.getElementById('community-risk-config'), null);
+    assert.equal(view.configNode.textContent, '');
+    assert.deepEqual(view.pageGlobals.sort(), ['createCommunityRiskCharts', 'createCommunityRiskMap']);
+    assert.deepEqual(Array.from(vm.runInContext(
+        '[typeof communityCoords, typeof riskRows, typeof lastAccess, typeof heatLevels, typeof charts]', view.context
+    )), Array(5).fill('undefined'));
+});
+
+test('缺失或损坏的首屏配置清空筛选并固定提示刷新，点击和地图就绪都不发请求', () => {
+    const config = {coordinateEntries: Object.entries(scopedStart.coords), heatLevels: gradeMetadata, loginPath: '/login'};
+    for (const [name, invalid] of [
+        ['缺少节点', {missingConfig: true}], ['配置类型错误', {configType: 'text/plain'}],
+        ['JSON 截断', {configText: '{"损坏的配置原文":'}], ['缺少登录路径', {configText: JSON.stringify({...config, loginPath: null})}],
+        ['跨站登录路径', {configText: JSON.stringify({...config, loginPath: 'https://other.invalid/login'})}],
+        ['含查询串的登录路径', {configText: JSON.stringify({...config, loginPath: '/login?x=1'})}],
+        ['坐标容器无效', {configText: JSON.stringify({...config, coordinateEntries: {}})}],
+        ['坐标条目缺少值', {configText: JSON.stringify({...config, coordinateEntries: [['无效社区']]})}],
+        ['分档缺失', {configText: JSON.stringify({...config, heatLevels: []})}],
+        ['分档颜色无效', {configText: JSON.stringify({...config, heatLevels: gradeMetadata.map(grade => ({...grade, color: '非颜色'}))})}]
+    ]) {
+        const view = page('ready', true, gradeMetadata, {...scopedStart, ...invalid});
+        const form = view.element('riskFilterForm');
+        form.fire('submit');
+        view.element('layerSelect').fire('change');
+        view.sdkLoaded();
+        assert.equal(view.requests.length, 0, name);
+        assert.equal(view.layers.size, 0, name);
+        assert.equal(view.charts.size, 0, name);
+        assert.ok(form.elements.every(control => control.disabled), name);
+        const filter = view.element('diseaseFilter');
+        assert.equal(filter.value, '', name);
+        assert.deepEqual(filter.children.map(option => option.textContent), ['全部疾病'], name);
+        assert.equal(view.context.document.getElementById('community-risk-config'), null, name);
+        if (!invalid.missingConfig) assert.equal(view.configNode.textContent, '', name);
+        assert.equal(view.element('scopeReloadNotice').hidden, false, name);
+        assert.equal(view.element('analysisMeta').textContent, '请刷新页面', name);
+        const text = view.element('weatherUnavailableAlert').textContent + view.element('community-list').textContent;
+        assert.match(text, /请刷新页面/, name);
+        assert.doesNotMatch(text + view.warnings.join(' '), /旧范围病种|损坏的配置原文|无效社区|非颜色/, name);
+    }
+});
+
+test('页面使用首屏提供的登录路径识别同源重定向', async () => {
+    const view = page('ready', true, gradeMetadata, {loginPath: '/area/login'});
+    await view.reply({success: true, rankings: rows});
+    view.element('riskFilterForm').fire('submit');
+    await view.respond(httpResult(200, '登录页', loginRedirect));
+    assert.equal(view.layers.size, 4);
+    view.element('riskFilterForm').fire('submit');
+    await view.respond(httpResult(200, '登录页', {...loginRedirect, path: '/area/login?next=1'}));
+    assert.equal(view.element('analysisMeta').textContent, '请重新登录');
+    assert.equal(view.layers.size, 0);
+});
+
+test('点开高风险社区显示行动提示与窄屏弹窗，零概率和缺测分别显示', async () => {
+    const view = page();
+    await view.reply({success: true, rankings: [
+        {...rows[1], probability_exceed_baseline: 0}, {...rows[2], probability_exceed_baseline: null}
+    ]});
+    const [zero, missing] = view.element('community-list').children;
+    assert.match(zero.textContent, /P\(O\/E>1\) 0\.0%/);
+    assert.match(missing.textContent, /P\(O\/E>1\) 数据不足/);
+    const [first, second] = view.element('detailTableBody').children;
+    assert.equal(first.children[7].textContent, '0.0%');
+    assert.equal(second.children[7].textContent, '--');
+    zero.fire('click');
+    const popup = view.opened.at(-1);
+    assert.match(popup.html, /优先安排提醒和走访/);
+    assert.match(popup.html, /width:min\(300px,calc\(100vw - 72px\)\)/);
+    assert.doesNotMatch(popup.html, /min-width:300px/);
+});
+
 test('权限变化清除首屏筛选和坐标，旧条件在途成功只补发一次全类别请求', async () => {
     const view = page('ready', true, gradeMetadata, scopedStart);
     const form = view.element('riskFilterForm');
@@ -794,7 +888,6 @@ test('权限变化清除首屏筛选和坐标，旧条件在途成功只补发�
     assert.equal(filter.disabled, true);
     assert.equal(notice.hidden, false);
     assert.deepEqual([...view.layers].filter(s => s.options.content).map(s => [...s.options.position]), [[116.1, 29.1], [116.2, 29.2]]);
-    assert.match(template, /id="scopeReloadNotice"[\s\S]*?href="{{ url_for\('user\.community_risk'\) }}"/);
 });
 
 test('被撤回时在途请求未带病种可直接恢复，天气和社区资料缺失均保留原筛选', async () => {
@@ -900,6 +993,98 @@ test('图表构造中断不能遗留旧内容或覆盖新授权，同页其他�
     assert.equal(view.element('riskLevelChart').textContent, '');
     assert.equal(view.charts.size, 0);
     assert.doesNotMatch(view.warnings.join(' '), /内部图表标记/);
+});
+
+function useLocalChartJS(view, plugin) {
+    const filename = path.join(root, 'static/vendor/chartjs/chart.umd.min.js');
+    new vm.Script(fs.readFileSync(filename, 'utf8'), {filename}).runInContext(view.context);
+    const Chart = view.context.Chart;
+    for (const canvas of ['riskLevelChart', 'vulnScatterChart'].map(view.element)) {
+        canvas.width = 320;
+        canvas.height = 180;
+        // 本用例验证库的实例和数据生命周期，画布只提供所需的二维绘图接口。
+        const context = {canvas, measureText(value) { return {width: String(value).length * 6}; }};
+        for (const method of [
+            'arc', 'beginPath', 'clearRect', 'clip', 'closePath', 'fill', 'fillText', 'lineTo', 'moveTo',
+            'rect', 'resetTransform', 'restore', 'rotate', 'save', 'setLineDash', 'setTransform', 'stroke', 'translate'
+        ]) context[method] = () => {};
+        canvas.getContext = () => context;
+    }
+    view.context.Chart = class extends Chart {
+        constructor(context, config) {
+            config.platform = Chart.BasicPlatform;
+            config.options.responsive = false;
+            config.options.animation = false;
+            config.plugins = [plugin];
+            super(context, config);
+        }
+    };
+    return Chart;
+}
+
+test('Chart.js 初始化中断后，已登记的图表可释放并清空画布', async () => {
+    const view = page();
+    const canvases = ['riskLevelChart', 'vulnScatterChart'].map(view.element);
+    const registered = [];
+    const Chart = useLocalChartJS(view, {
+        id: 'syntheticInit',
+        beforeInit(chart) {
+            registered.push(Chart.getChart(chart.canvas));
+            throw new Error('合成初始化故障');
+        }
+    });
+    await view.reply({success: true, rankings: rows, summary: {total_communities: 3}});
+    assert.equal(registered.length, 2);
+    for (const [i, canvas] of canvases.entries()) {
+        assert.ok(registered[i]);
+        assert.ok(!Chart.getChart(canvas), '构造失败的画布仍有关联图表');
+        assert.notEqual(view.element(canvas.id), canvas);
+    }
+    assert.equal(view.element('kpiCommunities').textContent, '3');
+    assert.equal(view.layers.size, 4);
+});
+
+test('Chart.js 插件阻断散点图销毁时仍清除社区标签、点及画布', async () => {
+    const view = page();
+    const bar = view.element('riskLevelChart');
+    const scatter = view.element('vulnScatterChart');
+    let fail = true;
+    const Chart = useLocalChartJS(view, {
+        id: 'syntheticDestroy',
+        beforeDestroy(chart) {
+            if (fail && chart.canvas === scatter) throw new Error('合成清理故障');
+        }
+    });
+    // 此画布已归另一个实例使用，页面构造、撤权及重试均不能接管它。
+    const other = new view.context.Chart(bar.getContext('2d'), {
+        type: 'bar', data: {labels: ['独立图表'], datasets: [{data: [9]}]}, options: {}
+    });
+    try {
+        await view.reply({success: true, rankings: rows});
+        const chart = Chart.getChart(scatter);
+        const points = chart.data.datasets[0].data;
+        assert.equal(points[0].label, rows[1].community);
+        const point = chart.getDatasetMeta(0).data[0].getCenterPoint();
+        chart.tooltip.setActiveElements([{datasetIndex: 0, index: 0}], point);
+        assert.equal(chart.tooltip.dataPoints[0].raw.label, rows[1].community);
+        assert.match(chart.tooltip.body[0].lines[0], /SVI 85.0%，风险 73.0/);
+        view.element('riskFilterForm').fire('submit');
+        await view.respond(httpResult(403, deniedBody));
+        assert.ok(Chart.getChart(bar) === other);
+        assert.notEqual(other.options.plugins, false);
+        assert.equal(other.data.datasets[0].data[0], 9);
+        assert.ok(!Chart.getChart(scatter), '悬停过的旧画布仍可取到带社区名和分数的提示');
+        assert.equal(chart.data.datasets.length, 0);
+        assert.equal(chart.data.labels.length, 0);
+        assert.equal(points.length, 0);
+        assert.notEqual(view.element('vulnScatterChart'), scatter);
+        assert.equal(view.element('analysisMeta').textContent, '暂无查看权限');
+        assert.doesNotMatch(view.warnings.join(' '), /合成清理故障/);
+    } finally {
+        fail = false;
+        Chart.getChart(scatter)?.destroy();
+        Chart.getChart(bar)?.destroy();
+    }
 });
 
 test('较早的拒绝到达时不覆盖后续天气提示或留下没有请求的等待文字', async () => {
