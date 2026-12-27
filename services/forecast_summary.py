@@ -203,7 +203,7 @@ def _role_action_cards(forecasts, summary):
         {
             'priority': 'high' if high_days >= 2 else 'medium',
             'title': '社区资源调度',
-            'action': '根据高风险日分布，动态调整避暑点开放时段和宣传频次。'
+            'action': '根据高风险日分布，动态调整避暑地点开放时段和宣传频次。'
         },
         {
             'priority': 'medium',

@@ -92,9 +92,9 @@ ACTION_CARDS = {
         "doctor": [
             "当天电话联系名单内全部 75 岁以上独居老人",
             "对心脑血管、肾病、糖尿病患者核对用药与补水医嘱，限水患者不自行增加饮水量",
-            "确认最近避暑点开放时间",
+            "出发前问清附近的避暑地点今天几点开放",
         ],
-        "caregiver": ["每天至少两次查看老人（中午、傍晚）", "室温超过 32 °C 时陪同去阴凉处或避暑点"],
+        "caregiver": ["每天至少两次查看老人（中午、傍晚）", "室温超过 32 °C 时陪同去阴凉处或避暑地点"],
     },
     3: {
         "title": "当日上门巡访",
@@ -103,7 +103,7 @@ ACTION_CARDS = {
             "携带口服补液盐与电子体温计",
             "出现意识模糊、昏厥等疑似热射病表现，立即拨打 120 并降温；有汗也可能发生，不等待体温或出汗变化",
         ],
-        "caregiver": ["中午和夜间都要查看老人", "夜间室温高时安排去有空调的亲友家或避暑点"],
+        "caregiver": ["中午和夜里都联系一下老人", "夜间室温高时安排去有空调的亲友家或避暑地点"],
     },
     4: {
         "title": "应急响应",
@@ -724,7 +724,7 @@ def build_daily_payload(forecast: list[dict[str, Any]], prior_hot_days: int, vil
 
 
 def daily_payload_for_request():
-    """供路由调用：读取预报、村档案与避暑点，返回逐日工作台数据。"""
+    """供路由调用：读取预报、村档案与避暑地点，返回逐日工作台数据。"""
     from flask import current_app
 
     from core.db_models import Community, CoolingResource
