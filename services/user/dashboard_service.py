@@ -344,9 +344,13 @@ def user_dashboard(force_elder=False):
     if elder_mode:
         # 在预警和用药提醒提交后读取，避免渲染时再查一次过期的评估对象。
         if not is_guest:
-            latest_assessment = HealthRiskAssessment.query.filter_by(
-                user_id=current_user.id
-            ).order_by(HealthRiskAssessment.assessment_date.desc()).first()
+            latest_assessment = (
+                HealthRiskAssessment.query.filter_by(user_id=current_user.id)
+                .with_entities(HealthRiskAssessment.risk_level, HealthRiskAssessment.recommendations,
+                               HealthRiskAssessment.explain)
+                .order_by(HealthRiskAssessment.assessment_date.desc(), HealthRiskAssessment.id.asc())
+                .first()
+            )
         assessment_explain = {}
         if latest_assessment and getattr(latest_assessment, 'explain', None):
             assessment_explain = safe_json_loads(latest_assessment.explain, {})
@@ -376,18 +380,13 @@ def user_dashboard(force_elder=False):
         return render_template(
             'elder_dashboard.html',
             weather=weather if weather_available else None,
-            weather_source_city=weather_source_city,
-            weather_is_mock=weather_is_mock,
             weather_available=weather_available,
-            demo_mode=demo_mode,
-            assessment=latest_assessment,
-            assessment_explain=assessment_explain,
+            assessment_risk_level=getattr(latest_assessment, 'risk_level', None),
             elder_actions=elder_actions,
             emergency_contact=emergency_contact,
             heat_result=heat_result,
             heat_risk_label=heat_risk_label,
-            heat_actions=heat_actions,
-            is_guest=is_guest
+            heat_actions=heat_actions
         )
 
     alert_cards = [_dashboard_alert_card(alert) for alert in alerts]

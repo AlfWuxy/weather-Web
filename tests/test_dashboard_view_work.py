@@ -1,5 +1,5 @@
 """按普通主页和老人模式分别验证真实页面、查询和预报调用。"""
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
@@ -43,10 +43,30 @@ def dashboard_weather(app, monkeypatch):
     return fetch_days, model.generate_7day_forecast
 
 
+@pytest.fixture
+def dashboard_queries(db_session):
+    queries, assessment_fields = [], []
+
+    def record_query(conn, cursor, statement, parameters, context, executemany):
+        sql = ' '.join(statement.lower().split())
+        if sql.startswith('select '):
+            queries.append(sql)
+            if ' from health_risk_assessments ' in sql:
+                assessment_fields.append({column.name for column in context.compiled.statement.selected_columns})
+
+    engine = db_session.get_bind()
+    event.listen(engine, 'before_cursor_execute', record_query)
+    try:
+        yield queries, assessment_fields
+    finally:
+        event.remove(engine, 'before_cursor_execute', record_query)
+
+
 @pytest.mark.parametrize(('route', 'elder'), [
     ('/dashboard', False), ('/elder-mode', True), ('/dashboard?mode=elder', True),
 ])
-def test_dashboard_reads_for_selected_view_and_keeps_weather_actions(client, db_session, dashboard_weather, route, elder):
+def test_dashboard_reads_for_selected_view_and_keeps_weather_actions(
+        client, db_session, dashboard_weather, dashboard_queries, route, elder):
     user = User(username='view-fixture', password_hash='unused', role='user', has_chronic_disease=True)
     db_session.add(user)
     db_session.flush()
@@ -69,30 +89,24 @@ def test_dashboard_reads_for_selected_view_and_keeps_weather_actions(client, db_
         session['_user_id'] = str(user.id)
         session['_fresh'] = True
 
-    queries = []
-
-    def record_query(conn, cursor, statement, parameters, context, executemany):
-        if statement.lstrip().upper().startswith('SELECT'):
-            queries.append(' '.join(statement.lower().split()))
-
     def check_rendered_context(sender, template, context, **extra):
         assert 'reminders' not in context
+        if elder:
+            assert {'assessment', 'assessment_explain', 'demo_mode', 'weather_source_city',
+                    'weather_is_mock', 'is_guest'}.isdisjoint(context)
+            assert context['assessment_risk_level'] == '中风险'
+            assert context['weather'].weather_condition == '合成实况'
 
-    engine = db_session.get_bind()
-    event.listen(engine, 'before_cursor_execute', record_query)
-    try:
-        with template_rendered.connected_to(check_rendered_context, client.application):
-            response = client.get(route)
-    finally:
-        event.remove(engine, 'before_cursor_execute', record_query)
+    with template_rendered.connected_to(check_rendered_context, client.application):
+        response = client.get(route)
+    queries, assessment_fields = dashboard_queries
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     days, model = dashboard_weather
     assert days.call_count == model.call_count == (0 if elder else 1)
     assert not any(' from notifications ' in query for query in queries)
     # 同一次请求会写预警和用药提醒；提交后不应再刷新已读过的评估。
-    assessment_reads = sum(' from health_risk_assessments ' in query for query in queries)
-    assert assessment_reads == (1 if elder else 0)
+    assert assessment_fields == ([{'risk_level', 'recommendations', 'explain'}] if elder else [])
     if elder:
         assert '合成评估行动' in html and 'href="tel:0000"' in html
         assert '合成七日天气' not in html
@@ -108,7 +122,61 @@ def test_dashboard_reads_for_selected_view_and_keeps_weather_actions(client, db_
     assert WeatherAlert.query.filter_by(location='都昌').count() == 1
 
 
-def test_guest_dashboard_reads_assessment_only_for_elder_actions(app, client, db_session, dashboard_weather, monkeypatch):
+@pytest.mark.parametrize(('has_record', 'level', 'score', 'weather_ready', 'expected'), [
+    (False, None, None, True, '--'), (True, '合成后备等级', None, True, '合成后备等级'),
+    (True, '', None, True, ''), (True, None, None, True, '--'),
+    (True, '合成后备等级', 0, True, '0'), (True, '合成后备等级', None, False, '--'),
+], ids=['absent', 'saved', 'empty-level', 'null-level', 'zero-score', 'missing-weather'])
+def test_elder_assessment_fallback_requires_own_record_and_weather(
+        client, db_session, dashboard_weather, monkeypatch, has_record, level, score, weather_ready, expected):
+    import re
+
+    owner = User(username='elder-owner', password_hash='unused')
+    other = User(username='elder-other', password_hash='unused')
+    db_session.add_all([owner, other])
+    db_session.flush()
+    latest = datetime(2026, 1, 2)
+    if has_record:
+        # 后插入时间更早的记录，验证选用记录的评估时间。
+        db_session.add_all([
+            HealthRiskAssessment(user_id=owner.id, assessment_date=latest, risk_level=level,
+                                 recommendations='[{"advice":"合成既有建议"}]'),
+            HealthRiskAssessment(user_id=owner.id, assessment_date=latest - timedelta(days=1),
+                                 risk_level='合成旧等级', recommendations='[{"advice":"合成旧建议"}]'),
+            HealthRiskAssessment(user_id=owner.id, assessment_date=latest, risk_level='A同刻等级',
+                                 recommendations='[{"advice":"合成同刻后录建议"}]'),
+        ])
+    db_session.add(HealthRiskAssessment(user_id=other.id, assessment_date=latest + timedelta(days=1),
+                                        risk_level='其他账号的等级'))
+    db_session.flush()
+    # 合成覆盖索引按等级排列同刻记录，验证减少查询列不会改变选中的那条。
+    connection = db_session.connection()
+    connection.exec_driver_sql('CREATE INDEX ix_elder_fixture_cover ON health_risk_assessments '
+                               '(user_id, risk_level, assessment_date, recommendations, explain)')
+    connection.exec_driver_sql('CREATE INDEX ix_elder_fixture_user ON health_risk_assessments (user_id)')
+    connection.exec_driver_sql('ANALYZE health_risk_assessments')
+    db_session.commit()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(owner.id)
+        session['_fresh'] = True
+
+    # 有实况但当次评分缺失，才会走已存评估等级的后备显示。
+    heat = {'risk_score': score, 'risk_level': 'low', 'heat_index': 25, 'night_min': 22, 'consecutive_hot_days': 0}
+    monkeypatch.setattr(dashboard_service, 'assess_heat_weather', lambda *args: (heat, '低风险'))
+    if not weather_ready:
+        monkeypatch.setattr(dashboard_service, 'get_weather_with_cache', lambda location: ({}, False))
+
+    response = client.get('/elder-mode')
+    assert response.status_code == 200
+    html = response.get_data(as_text=True)
+    match = re.search(r'class="yl-elder-risk-card".*?<strong>\s*(.*?)\s*</strong>', html, re.S)
+    assert match and match.group(1) == expected
+    assert ('合成既有建议' in html) == (has_record and weather_ready)
+    assert all(text not in html for text in ('其他账号的等级', '合成旧建议', '合成同刻后录建议'))
+
+
+def test_guest_dashboard_reads_assessment_only_for_elder_actions(
+        app, client, dashboard_weather, dashboard_queries, monkeypatch):
     assert client.get('/guest').status_code == 302
     with client.session_transaction() as session:
         guest_id = session['_user_id']
@@ -124,6 +192,8 @@ def test_guest_dashboard_reads_assessment_only_for_elder_actions(app, client, db
     elder = client.get('/elder-mode')
     assert elder.status_code == 200 and '合成游客行动' in elder.get_data(as_text=True)
     guest_assessment.assert_called_once_with()
+    _, assessment_fields = dashboard_queries
+    assert not assessment_fields
     days, model = dashboard_weather
     assert days.call_count == model.call_count == 1
 
