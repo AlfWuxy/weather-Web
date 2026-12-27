@@ -24,6 +24,7 @@ from core.time_utils import today_local
 from core.usage import log_usage_event
 from core.weather import ensure_user_location_valid, get_weather_with_cache, is_qweather_online_weather
 from core.db_models import FamilyMember, FamilyMemberProfile, HealthDiary, MedicationReminder, WeatherData
+from services.family_members import list_members_with_profiles
 from utils.parsers import json_or_none, parse_date, parse_finite_number, parse_int, safe_json_loads
 from utils.validators import sanitize_input, validate_gender
 
@@ -138,25 +139,20 @@ def family_members():
     if request.method == 'POST':
         return _create_family_member_from_form(via='family_members')
 
-    members = FamilyMember.query.filter_by(user_id=current_user.id).order_by(FamilyMember.created_at.desc()).all()
-    member_ids = [m.id for m in members]
-    profiles = []
-    if member_ids:
-        profiles = FamilyMemberProfile.query.filter(FamilyMemberProfile.member_id.in_(member_ids)).all()
-    profile_map = {p.member_id: p for p in profiles}
-
     user_location = ensure_user_location_valid()
     weather = _family_weather(user_location)
     weather_available = weather is not None
 
     member_cards = []
     risk_counts = {'low': 0, 'medium': 0, 'high': 0}
+    relation_counts = {}
     completion_values = []
     chronic_count = 0
     alert_trigger_count = 0
 
-    for member in members:
-        profile = profile_map.get(member.id)
+    for member, profile in list_members_with_profiles(current_user.id):
+        relation = member.relation or '未填写'
+        relation_counts[relation] = relation_counts.get(relation, 0) + 1
         profile_ctx = profile_to_context(profile)
         diseases = safe_json_loads(member.chronic_diseases, [])
         if diseases:
@@ -204,11 +200,6 @@ def family_members():
                 continue
         filtered_cards.append(card)
 
-    relation_counts = {}
-    for member in members:
-        relation = member.relation or '未填写'
-        relation_counts[relation] = relation_counts.get(relation, 0) + 1
-
     avg_completion = int(round(sum(completion_values) / len(completion_values))) if completion_values else 0
     risk_chart_labels = ['低风险', '中风险', '高风险']
     risk_chart_values = [risk_counts['low'], risk_counts['medium'], risk_counts['high']]
@@ -217,7 +208,7 @@ def family_members():
         'family_members.html',
         members=filtered_cards,
         family_members=filtered_cards,
-        total_members=len(members),
+        total_members=len(member_cards),
         risk_counts=risk_counts,
         high_risk_count=risk_counts['high'],
         chronic_count=chronic_count,

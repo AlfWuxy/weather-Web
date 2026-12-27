@@ -28,6 +28,7 @@ from core.db_models import (
     WeatherAlert,
     WeatherData
 )
+from services.family_members import list_members_with_profiles
 from services.forecast_cards import build_forecast_cards, forecast_weather_context
 from services.forecast_service import get_forecast_service
 from services.weather_observation import apply_daily_observation, normalize_daily_weather
@@ -162,16 +163,6 @@ def _flat_metric_series(value, length=30):
 
 def _dashboard_metric_cards(user_id):
     """构造首页健康指标动效卡，只使用家庭成员画像中的已登记数值。"""
-    members = FamilyMember.query.filter_by(user_id=user_id).order_by(
-        FamilyMember.created_at.desc()
-    ).all()
-    if not members:
-        return []
-
-    profiles = FamilyMemberProfile.query.filter(
-        FamilyMemberProfile.member_id.in_([member.id for member in members])
-    ).all()
-    profile_map = {profile.member_id: profile for profile in profiles}
     cards = {}
 
     def add_card(key, member, value, display_value, band_min, band_max, label, unit, icon, color):
@@ -191,8 +182,7 @@ def _dashboard_metric_cards(user_id):
             'anomalies_json': json.dumps(anomaly_idx),
         }
 
-    for member in members:
-        profile = profile_map.get(member.id)
+    for member, profile in list_members_with_profiles(user_id):
         metrics = safe_json_loads(profile.metrics, {}) if profile and profile.metrics else {}
         if not isinstance(metrics, dict):
             continue

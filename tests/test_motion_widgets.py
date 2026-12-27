@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """首页与避暑页数据动效回归测试。"""
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from core.time_utils import today_local
@@ -47,17 +47,23 @@ def test_dashboard_renders_temperature_and_registered_metric_widgets(client, db_
     db_session.add(user)
     db_session.commit()
 
-    member = FamilyMember(user_id=user.id, name='父亲', relation='父亲', age=72)
-    db_session.add(member)
+    father = FamilyMember(user_id=user.id, name='父亲', created_at=datetime(2026, 1, 1))
+    mother = FamilyMember(user_id=user.id, name='母亲', created_at=datetime(2026, 1, 2))
+    sibling = FamilyMember(user_id=user.id, name='姐姐', created_at=datetime(2026, 1, 3))
+    newest = FamilyMember(user_id=user.id, name='无画像成员', created_at=datetime(2026, 1, 4))
+    db_session.add_all([father, mother, sibling, newest])
     db_session.flush()
-    db_session.add(FamilyMemberProfile(
-        member_id=member.id,
-        metrics=json.dumps({
-            'blood_pressure': '138/82',
-            'heart_rate': 78,
-            'blood_sugar': 6.2,
-        }, ensure_ascii=False)
-    ))
+    db_session.add_all([
+        FamilyMemberProfile(member_id=father.id, metrics=json.dumps({
+            'blood_pressure': '110/70', 'heart_rate': 65, 'blood_sugar': 6.2,
+        })),
+        FamilyMemberProfile(member_id=mother.id, metrics=json.dumps({
+            'blood_pressure': '122/78', 'heart_rate': 78,
+        })),
+        FamilyMemberProfile(member_id=sibling.id, metrics=json.dumps({
+            'blood_pressure': '138/82', 'heart_rate': '未登记',
+        })),
+    ])
     db_session.commit()
     _login_as(client, user.id)
     monkeypatch.setattr(
@@ -89,8 +95,14 @@ def test_dashboard_renders_temperature_and_registered_metric_widgets(client, db_
     assert 'data-fx="thermo-bar"' in body
     assert 'data-temp="27.5"' in body
     assert '已登记健康指标' in body
-    assert 'data-fx="sparkline"' in body
-    assert '父亲 · 当前登记' in body
+    assert body.count('data-fx="sparkline"') == 3
+    displayed = [
+        '姐姐 · 当前登记', '138/82 mmHg',
+        '母亲 · 当前登记', '78 bpm',
+        '父亲 · 当前登记', '6.2 mmol/L',
+    ]
+    positions = [body.index(text) for text in displayed]
+    assert positions == sorted(positions)
     assert '橙线 = 当前登记值定位' in body
 
 
