@@ -31,7 +31,7 @@ if __name__ == "__main__" and not __package__:
 from services.heat_risk_grid import (
     CELLS_GEOJSON_FILENAME, PROJECT_ROOT, WORKBENCH_FILENAME, file_sha256,
     gcj02_to_wgs84, haversine_km, load_workbench, locate_cell, locate_township,
-    static_asset_path, wgs84_to_gcj02 as wgs84_to_gcj02,
+    point_grid_risk, point_measurements, risk_level, static_asset_path, wgs84_to_gcj02 as wgs84_to_gcj02,
 )
 
 TOWNSHIPS_SOURCE_PATH = PROJECT_ROOT / "data/gis/duchang_townships_osm.geojson"
@@ -598,21 +598,21 @@ def classify_daily_hazard(
     return results
 
 
-def combine_daily_level(hazard_level: int | None, static_level: int | None) -> int | None:
-    """逐日风险矩阵：危险等级 × 静态风险等级。"""
-    if hazard_level is None:
-        return None
-    if not hazard_level:
-        return 0
+def combine_daily_level(hazard_level: int | float | None, static_level: int | float | None) -> int | None:
+    """组合合法等级。静态等级为 None 时，沿用县级危险等级。"""
+    hazard = risk_level(hazard_level)
     if static_level is None:
-        adjust = 0
-    elif static_level <= 1:
-        adjust = -1
-    elif static_level == 2:
-        adjust = 0
-    else:
-        adjust = 1
-    return max(1, min(4, hazard_level + adjust))
+        return hazard
+    level = risk_level(static_level)
+    if hazard is None or level is None:
+        return None
+    if hazard == 0:
+        return 0
+    if level <= 1:
+        return max(1, hazard - 1)
+    if level >= 3:
+        return min(4, hazard + 1)
+    return hazard
 
 
 def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = ()) -> list[dict[str, Any]]:
@@ -646,11 +646,7 @@ def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (
             "settlement_level": "unknown",
             "cell_id": cell_id,
             "township": locate_township(lon, lat, townships),
-            "static_score": fields["score"][i] if i is not None else None,
-            "static_level": fields["level"][i] if i is not None else None,
-            "risk_data_status": "available" if i is not None and fields["level"][i] is not None else "no_grid_data",
-            "hotspot": fields["gi_bin"][i] if i is not None else 0,
-            "facility_km": fields["facility_km"][i] if i is not None else None,
+            **point_grid_risk(fields, i),
             "population": getattr(profile, "population", None) if profile else None,
             "elderly_ratio": getattr(profile, "elderly_ratio", None) if profile else None,
         })
@@ -661,7 +657,7 @@ def rank_villages(villages: list[dict[str, Any]], day: dict[str, Any] | None, li
     """按当日风险、静态风险分、老人数排序，生成巡访优先清单。"""
     from services.heat_risk_poi_service import priority_exclusion_reason
 
-    hazard = day.get("level") if day else None
+    hazard = risk_level(day.get("level")) if day else None
     if hazard is None:
         return []
     ranked = []
@@ -669,19 +665,22 @@ def rank_villages(villages: list[dict[str, Any]], day: dict[str, Any] | None, li
         if priority_exclusion_reason(village) or village.get("priority_eligible") is False:
             continue
         daily = combine_daily_level(hazard, village.get("static_level"))
-        elderly = None
-        if village.get("population") and village.get("elderly_ratio") is not None:
-            elderly = round(village["population"] * village["elderly_ratio"])
+        measures = point_measurements(village)
+        population, ratio = measures.get("population"), measures.get("elderly_ratio")
+        # 保留原口径：人口为零时不推算老人数，正人口且比例为零时估算值为 0。
+        elderly = round(population * ratio) if population and ratio is not None else None
         reasons = []
-        if village.get("static_score") is not None:
-            reasons.append(f"静态风险分 {village['static_score']:.0f}")
-        if village.get("hotspot", 0) > 0:
+        if measures.get("static_score") is not None:
+            reasons.append(f"静态风险分 {measures['static_score']:.0f}")
+        if measures.get("hotspot") is not None and measures["hotspot"] > 0:
             reasons.append("位于统计显著热点")
         if elderly:
             reasons.append(f"约 {elderly} 位老人")
-        if village.get("facility_km") is not None and village["facility_km"] >= 3:
-            reasons.append(f"距可达性参考点 {village['facility_km']:.1f} km")
-        ranked.append({**village, "daily_level": daily, "elderly_estimate": elderly, "reasons": reasons})
+        if measures.get("facility_km") is not None and measures["facility_km"] >= 3:
+            reasons.append(f"距可达性参考点 {measures['facility_km']:.1f} km")
+        ranked.append({**village, **measures, "daily_level": daily, "elderly_estimate": elderly, "reasons": reasons})
+
+    # 缺测与已知零沿用原有平局规则；只在比较时使用相同键，返回值仍保留缺测。
     ranked.sort(key=lambda v: (
         -v["daily_level"],
         -(v.get("static_score") or 0),

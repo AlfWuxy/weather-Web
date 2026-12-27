@@ -173,6 +173,7 @@ def test_escalation_caps_at_level_four():
         (2, 1, 1), (2, 2, 2), (2, 4, 3),
         (3, 0, 2), (3, 3, 4),
         (4, 0, 3), (4, 4, 4), (4, None, 4),
+        (2.0, 0.0, 1), (0.0, 2.0, 0),
     ],
 )
 def test_daily_matrix(hazard, static, expected):
@@ -210,6 +211,40 @@ def test_rank_villages_orders_by_daily_then_static():
     assert [v["name"] for v in ranked] == ["丙", "乙", "甲"]
     assert [v["daily_level"] for v in ranked] == [3, 3, 1]
     assert ranked[0]["elderly_estimate"] == 80
+
+
+@pytest.mark.parametrize("invalid", [False, True, "2", 1.5, -1, 5, float("nan"), float("inf"), [], {}])
+def test_invalid_levels_do_not_rank_or_interrupt_valid_villages(invalid):
+    valid = {"name": "有效零级点", "static_level": 0.0, "static_score": 0}
+    bad = {"name": "坏等级点", "static_level": invalid, "static_score": 99}
+    ranked = rank_villages([bad, valid], {"level": 2.0})
+    assert [(row["name"], row["daily_level"]) for row in ranked] == [("有效零级点", 1)]
+    assert rank_villages([valid], {"level": invalid}) == []
+    assert combine_daily_level(invalid, 2) is None
+    assert combine_daily_level(0, invalid) is None
+    assert combine_daily_level(2, invalid) is None
+
+
+@pytest.mark.parametrize("unknown", [None, False, True, "2", "bad", float("nan"), float("inf"), {}])
+def test_ranking_keeps_verified_level_and_omits_unusable_measurements(unknown):
+    missing = {"name": "A", "static_level": 2, "static_score": unknown, "hotspot": unknown,
+               "facility_km": unknown, "population": 100, "elderly_ratio": unknown}
+    zero = {"name": "Z", "static_level": 2, "static_score": 0, "hotspot": 0,
+            "facility_km": 0, "population": 100, "elderly_ratio": 0}
+    incomplete, known = rank_villages([missing, zero], {"level": 2})
+    assert [incomplete["name"], known["name"]] == ["A", "Z"]
+    assert known["daily_level"] == incomplete["daily_level"] == 2
+    assert known["elderly_estimate"] == 0 and known["static_score"] == 0
+    assert incomplete["elderly_estimate"] is None and incomplete["reasons"] == []
+    assert all(incomplete[key] is None for key in ("static_score", "hotspot", "facility_km", "elderly_ratio"))
+
+
+def test_zero_population_is_recorded_without_an_elderly_estimate():
+    village = {"name": "未估算", "static_level": 1, "population": 0, "elderly_ratio": 0.5}
+    result, = rank_villages([village], {"level": 0})
+    assert result["population"] == 0
+    assert result["elderly_estimate"] is None
+    assert result["reasons"] == []
 
 
 # ---------------------------------------------------------------------------

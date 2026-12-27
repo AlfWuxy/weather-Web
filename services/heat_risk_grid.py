@@ -8,12 +8,18 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from utils.parsers import parse_finite_number
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CELLS_GEOJSON_FILENAME = "data/gis/duchang_heat_exposure_cells.geojson"
 WORKBENCH_FILENAME = "data/gis/duchang_heat_risk_workbench.json"
 EARTH_RADIUS_KM = 6371.0088
 _GCJ_A = 6378245.0
 _GCJ_EE = 0.00669342162296594323
+_POINT_MEASURE_LIMITS = {
+    "static_score": (0, 100), "hotspot": (-2, 2), "facility_km": (0, math.inf),
+    "population": (0, math.inf), "elderly_ratio": (0, 1),
+}
 
 
 def _gcj_delta(lon: float, lat: float) -> tuple[float, float]:
@@ -86,6 +92,57 @@ def _load_workbench(mtime: float) -> dict[str, Any]:
 def load_workbench() -> dict[str, Any]:
     path = static_asset_path(WORKBENCH_FILENAME)
     return _load_workbench(path.stat().st_mtime)
+
+
+def risk_level(value: object) -> int | None:
+    """只接受 JSON 数字中 0–4 的整数值，布尔值和数字字符串均不算等级。"""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value in range(5):
+        return int(value)
+    return None
+
+
+def is_scored_land(land: object, scored: object) -> bool:
+    """与页面一致，仅数值 1 表示陆地或已评分。"""
+    return risk_level(land) == 1 and risk_level(scored) == 1
+
+
+def point_measurements(point: dict[str, Any]) -> dict[str, Any]:
+    """保留点位已有的数值字段，非有限值、布尔、文本和越界值按缺测处理。"""
+    values = {}
+    for key, (minimum, maximum) in _POINT_MEASURE_LIMITS.items():
+        if key not in point:
+            continue
+        raw = point[key]
+        number = parse_finite_number(raw) if isinstance(raw, (int, float)) else None
+        valid = number is not None and minimum <= number <= maximum
+        if key == "hotspot":
+            valid = valid and number in range(-2, 3)
+        values[key] = raw if valid else None
+    return values
+
+
+def point_grid_risk(fields: dict[str, Any], index: int | None) -> dict[str, Any]:
+    """从匹配网格取出点位评分。等级无效时仍保留独立的地理距离。"""
+    def cell_value(column: str, absent: Any = None) -> Any:
+        if column not in fields:
+            return absent
+        values = fields[column]
+        if index is not None and isinstance(values, list) and 0 <= index < len(values):
+            return values[index]
+        return None
+
+    # 缺整列时兼容只提供等级的输入，已给出的掩码必须有本格的有效标志。
+    eligible = is_scored_land(cell_value("land", 1), cell_value("scored", 1))
+    level = risk_level(cell_value("level")) if eligible else None
+    return {
+        "static_level": level,
+        "risk_data_status": "available" if level is not None else "no_grid_data",
+        **point_measurements({
+            "static_score": cell_value("score") if level is not None else None,
+            "hotspot": cell_value("gi_bin") if level is not None else 0,
+            "facility_km": cell_value("facility_km"),
+        }),
+    }
 
 
 def _ring_relation(lon, lat, ring):

@@ -214,6 +214,72 @@ def test_missing_grid_is_not_ranked_as_low_risk():
     assert "网格数据缺失" in poi.priority_exclusion_reason(village)
 
 
+@pytest.mark.parametrize("mask", ["land", "scored"])
+@pytest.mark.parametrize("column", [[0], [False], [True], ["1"], [None], []])
+def test_explicit_grid_masks_override_stale_levels(mask, column):
+    fields = {"level": [2], "score": [50], "gi_bin": [1], "facility_km": [4], mask: column}
+    match = grid.point_grid_risk(fields, 0)
+    assert match["risk_data_status"] == "no_grid_data"
+    assert match["static_level"] is None and match["static_score"] is None
+    assert match["facility_km"] == 4
+    old = {"name": "旧点", "static_level": 2, mask: column[0] if column else None}
+    assert workbench.rank_villages([old], {"level": 2}) == []
+
+
+def test_malformed_optional_grid_measurements_do_not_hide_valid_level():
+    fields = {"land": [1], "scored": [1], "level": [2], "score": ["x"], "gi_bin": [None], "facility_km": ["bad"]}
+    point = grid.point_grid_risk(fields, 0)
+    assert point["static_level"] == 2 and point["risk_data_status"] == "available"
+    assert all(point[key] is None for key in ("static_score", "hotspot", "facility_km"))
+    ranked = workbench.rank_villages([{"name": "测试点", **point}], {"level": 2})
+    assert ranked[0]["daily_level"] == 2 and ranked[0]["reasons"] == []
+
+
+def test_legacy_and_catalog_keep_points_with_invalid_grid_levels(catalogs, monkeypatch, tmp_path):
+    # 同一份合成网格覆盖站内原有村点、导入聚落和缺少末行等级的旧数据。
+    levels = [0, 2.0, 5, False, "2", 1.5, None]
+    ids = [f"grid-{i}" for i in range(len(levels) + 1)]
+    fields = {"cell_id": ids, "level": levels, "score": [0, 50, 99, 99, 99, 99, 99, 99],
+              "gi_bin": [0, 1, 2, 2, 2, 2, 2, 2], "facility_km": [1] * len(ids)}
+    boundary = {"type": "Polygon", "coordinates": [[[0, 0], [9, 0], [9, 2], [0, 2], [0, 0]]]}
+    towns = [{"properties": {"name_zh": "合成乡"}, "geometry": boundary}]
+    data = {"cells": fields, "townships": {"features": towns}, "facilities": []}
+    monkeypatch.setattr(workbench, "load_workbench", lambda: data)
+    monkeypatch.setattr(poi, "_spatial_signature", lambda: (str(tmp_path),))
+    monkeypatch.setattr(poi, "_spatial_context", lambda _: (boundary, [("合成乡", (0, 0, 9, 2), boundary)], data))
+
+    def locate(lon, lat):
+        return ids[int(lon)]
+
+    monkeypatch.setattr(grid, "locate_cell", locate)
+    monkeypatch.setattr(workbench, "locate_cell", locate)
+    points = [{"lon_wgs84": i + 0.5, "lat_wgs84": 1} for i in range(len(ids))]
+    originals = workbench.village_points({
+        f"站内{i}": workbench.wgs84_to_gcj02(point["lon_wgs84"], point["lat_wgs84"])
+        for i, point in enumerate(points)
+    })
+    # 直接交给合并入口的旧点也可能带着已无法核验的历史分数。
+    originals.append(dict(originals[2], id="old:bad", name="旧输入", static_level="2",
+                          static_score=99, risk_data_status="available"))
+    catalogs([_feature(f"test:{i}", f"目录{i}", point) for i, point in enumerate(points)])
+    villages = poi.build_poi_payload(originals)["villages"]
+    assert len(villages) == 2 * len(ids) + 1
+    for point in villages:
+        i = ids.index(point["cell_id"])
+        assert point["lon_wgs84"] == pytest.approx(points[i]["lon_wgs84"], abs=1e-6)
+        assert point["township"] == "合成乡"
+        assert point["facility_km"] == 1
+        if i < 2:
+            assert (point["static_level"], point["static_score"]) == (levels[i], fields["score"][i])
+            assert point["risk_data_status"] == "available" and point["priority_eligible"]
+        else:
+            assert point["static_level"] is None and point["static_score"] is None
+            assert point["hotspot"] == 0
+            assert point["risk_data_status"] == "no_grid_data" and not point["priority_eligible"]
+            assert "网格数据缺失" in point["priority_exclusion_reason"]
+    assert sorted(p["daily_level"] for p in workbench.rank_villages(villages, {"level": 2})) == [1, 1, 2, 2]
+
+
 def test_suspected_duplicate_villages_remain_on_map_but_do_not_take_priority_slots(catalogs):
     point = _legacy()[0]
     catalogs([

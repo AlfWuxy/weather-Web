@@ -25,12 +25,18 @@ def stable_legacy_id(name):
     return "legacy-village:" + hashlib.sha256(str(name).encode("utf-8")).hexdigest()[:16]
 
 
+def _has_grid_risk(point):
+    return (point.get("risk_data_status") != "no_grid_data"
+            and grid.is_scored_land(point.get("land", 1), point.get("scored", 1))
+            and grid.risk_level(point.get("static_level")) is not None)
+
+
 def priority_exclusion_reason(village):
     """身份未核验或网格数据缺失时保留地图展示，暂不自动安排巡访。"""
     reasons = []
     if village.get("potential_duplicate"):
         reasons.append("疑似同名点身份或坐标待核验，暂不进入自动巡访排名")
-    if village.get("static_level") is None or village.get("risk_data_status") == "no_grid_data":
+    if not _has_grid_risk(village):
         reasons.append("网格数据缺失，仅供县级天气参考，暂不进入自动巡访排名")
     return "；".join(reasons) or None
 
@@ -97,11 +103,7 @@ def _match_point(lon, lat, signature):
         index = None
     return {
         "township": township, "cell_id": cell_id,
-        "static_score": fields["score"][index] if index is not None else None,
-        "static_level": fields["level"][index] if index is not None else None,
-        "hotspot": fields["gi_bin"][index] if index is not None else 0,
-        "facility_km": fields["facility_km"][index] if index is not None else None,
-        "risk_data_status": "available" if index is not None and fields["level"][index] is not None else "no_grid_data",
+        **grid.point_grid_risk(fields, index),
     }
 
 
@@ -350,6 +352,9 @@ def build_poi_payload(legacy_villages, cooling_rows=()):
             villages.append(dict(point))
     # 已收录真实医疗点的距离只作目录参考，不改变冻结的静态分与可达性分量。
     for village in villages:
+        village.update(grid.point_measurements(village))
+        if not _has_grid_risk(village):
+            village.update(static_level=None, static_score=None, hotspot=0, risk_data_status="no_grid_data")
         village["priority_exclusion_reason"] = priority_exclusion_reason(village)
         village["priority_eligible"] = village["priority_exclusion_reason"] is None
         village["nearest_medical_km"] = round(min(
