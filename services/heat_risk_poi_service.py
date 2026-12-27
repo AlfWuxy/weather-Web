@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import re
 from datetime import date, datetime, timedelta
@@ -41,12 +40,11 @@ def priority_exclusion_reason(village):
     return "；".join(reasons) or None
 
 
-def _stamp(path):
+def _catalog_stamp(path):
     try:
-        stat = path.stat()
-        return str(path), stat.st_mtime_ns, stat.st_size
+        return grid.file_stamp(path)
     except OSError:
-        return str(path), 0, 0
+        return None
 
 
 def _safe_url(value):
@@ -70,17 +68,12 @@ def _coordinates(values):
     return None
 
 
-def _spatial_signature():
-    return (_stamp(grid.static_asset_path(grid.CELLS_GEOJSON_FILENAME)),
-            _stamp(grid.static_asset_path(grid.WORKBENCH_FILENAME)))
-
-
 @lru_cache(maxsize=4)
 def _spatial_context(signature):
-    collection = json.loads(Path(signature[0][0]).read_text(encoding="utf-8"))
-    boundary = next(feature["geometry"] for feature in collection["features"]
-                    if feature["properties"].get("feature_type") == "study_boundary")
-    payload = grid.load_workbench()
+    boundary, _ = grid.cell_geometries(signature.geometry)
+    if boundary is None:
+        raise ValueError("网格文件缺少范围边界")
+    payload = grid.load_workbench(signature.workbench)
     townships = sorted(payload["townships"]["features"], key=lambda f: f["properties"]["name_zh"])
     return boundary, [(f["properties"]["name_zh"], grid.geometry_bounds(f["geometry"]), f["geometry"]) for f in townships], payload
 
@@ -95,7 +88,7 @@ def _match_point(lon, lat, signature):
         if west <= lon <= east and south <= lat <= north and grid.geometry_covers(lon, lat, geometry):
             township = name
             break
-    cell_id = grid.locate_cell(lon, lat)
+    cell_id = grid.locate_cell(lon, lat, signature.geometry)
     fields = payload["cells"]
     try:
         index = fields["cell_id"].index(cell_id)
@@ -108,9 +101,9 @@ def _match_point(lon, lat, signature):
 
 
 def _read_collection(stamp):
-    if not stamp[1]:
+    if stamp is None:
         return {"features": [], "sources": [], "coverage_note": "该类点位目录尚未提供"}
-    payload = json.loads(Path(stamp[0]).read_text(encoding="utf-8"))
+    payload = stamp.read_json()
     return payload if payload.get("type") == "FeatureCollection" else {"features": [], "sources": []}
 
 
@@ -265,7 +258,7 @@ def _static_catalog(settlement_stamp, resource_stamp, inventory_stamp, signature
                 "coverage_note": "；".join(str(c.get("coverage_note")) for c in catalogs if c.get("coverage_note")),
                 "verification_note": "收录不代表完整覆盖；公开列名不代表仍在营业，避暑候选点不代表已开放。",
                 "rejected_points": rejected}
-    inventory = json.loads(Path(inventory_stamp[0]).read_text(encoding="utf-8")) if inventory_stamp[1] else {}
+    inventory = inventory_stamp.read_json() if inventory_stamp else {}
     inventory_rows = inventory if isinstance(inventory, list) else inventory.get("records", inventory.get("items", []))
     townships = {name for name, _, _ in _spatial_context(signature)[1]}
     unmapped = [{**row, "source_township_name": row.get("township_name"),
@@ -296,7 +289,7 @@ def _valid_cooling_dates(verified_at, valid_until):
         return False
 
 
-def cooling_row_points(rows):
+def cooling_row_points(rows, *, signature=None):
     """后台资源仅接收明确坐标系及有效人工核验，不读取联系人或内部备注。"""
     from flask import current_app, has_app_context
 
@@ -323,7 +316,9 @@ def cooling_row_points(rows):
             coords = grid.gcj02_to_wgs84(*coords)
         elif crs not in {"WGS84", "WGS-84", "EPSG:4326"}:
             continue
-        match = _match_point(*coords, _spatial_signature())
+        if signature is None:
+            signature = grid.current_grid_files()
+        match = _match_point(*coords, signature)
         if match is None:
             continue
         result.append({**match, "id": f"cooling-db:{row.id}", "name": row.name, "kind": "cooling_verified",
@@ -337,12 +332,12 @@ def cooling_row_points(rows):
     return result
 
 
-def build_poi_payload(legacy_villages, cooling_rows=()):
+def build_poi_payload(legacy_villages, cooling_rows=(), *, files=None):
     """把静态目录和原16村合并；新聚落不继承仅按旧村名维护的人口档案。"""
 
-    signature = _spatial_signature()
+    signature = files or grid.current_grid_files()
     settlements, medical, cooling, unmapped, metadata = _static_catalog(
-        _stamp(SETTLEMENTS_PATH), _stamp(RESOURCES_PATH), _stamp(RESOURCE_INVENTORY_PATH), signature)
+        _catalog_stamp(SETTLEMENTS_PATH), _catalog_stamp(RESOURCES_PATH), _catalog_stamp(RESOURCE_INVENTORY_PATH), signature)
     villages = [dict(village) for village in legacy_villages]
     for point in settlements:
         match = next((i for i, legacy in enumerate(villages[:len(legacy_villages)]) if _same_place(legacy, point, 0.25)), None)
@@ -360,7 +355,7 @@ def build_poi_payload(legacy_villages, cooling_rows=()):
         village["nearest_medical_km"] = round(min(
             (grid.haversine_km(village["lon_wgs84"], village["lat_wgs84"], p["lon_wgs84"], p["lat_wgs84"]) for p in medical),
             default=math.inf), 2) if medical else None
-    verified, candidates = cooling_row_points(cooling_rows), []
+    verified, candidates = cooling_row_points(cooling_rows, signature=signature), []
     for resource in cooling:
         point = dict(resource)
         if point.get("kind") == "cooling_verified" and point.get("cooling_status") == "verified" and point.get("verification_status") in {"verified", "publicly_listed"} and _valid_cooling_dates(point.get("verified_at"), point.get("valid_until")):

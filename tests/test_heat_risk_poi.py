@@ -193,7 +193,7 @@ def _cooling_row(point, **overrides):
     return SimpleNamespace(**{**fields, **overrides})
 
 
-def test_cooling_rows_respect_crs_and_valid_verification():
+def test_cooling_rows_respect_crs_and_valid_verification(monkeypatch):
     from core.time_utils import utcnow
 
     point = _legacy()[0]
@@ -201,7 +201,16 @@ def test_cooling_rows_respect_crs_and_valid_verification():
     rows = [_cooling_row(point), _cooling_row(point, id=2, coordinate_system="GCJ-02", longitude=gcj[0], latitude=gcj[1]),
             _cooling_row(point, id=3, coordinate_system=None), _cooling_row(point, id=4, coordinate_source=None),
             _cooling_row(point, id=5, coordinate_verified_at=utcnow() - timedelta(days=366))]
+    signatures = []
+    spatial_signature = grid.current_grid_files
+
+    def record_signature():
+        signatures.append(spatial_signature())
+        return signatures[-1]
+
+    monkeypatch.setattr(grid, "current_grid_files", record_signature)
     actual = poi.cooling_row_points(rows)
+    assert len(signatures) == 1
     assert len(actual) == 2
     assert actual[0]["lon_wgs84"] == point["lon_wgs84"]
     assert abs(actual[1]["lon_wgs84"] - point["lon_wgs84"]) < 1e-6
@@ -244,11 +253,12 @@ def test_legacy_and_catalog_keep_points_with_invalid_grid_levels(catalogs, monke
     boundary = {"type": "Polygon", "coordinates": [[[0, 0], [9, 0], [9, 2], [0, 2], [0, 0]]]}
     towns = [{"properties": {"name_zh": "合成乡"}, "geometry": boundary}]
     data = {"cells": fields, "townships": {"features": towns}, "facilities": []}
-    monkeypatch.setattr(workbench, "load_workbench", lambda: data)
-    monkeypatch.setattr(poi, "_spatial_signature", lambda: (str(tmp_path),))
+    monkeypatch.setattr(workbench, "load_workbench", lambda source: data)
+    fake = grid.FileStamp(tmp_path, "synthetic")
+    monkeypatch.setattr(grid, "current_grid_files", lambda: grid.GridFiles(fake, fake))
     monkeypatch.setattr(poi, "_spatial_context", lambda _: (boundary, [("合成乡", (0, 0, 9, 2), boundary)], data))
 
-    def locate(lon, lat):
+    def locate(lon, lat, source):
         return ids[int(lon)]
 
     monkeypatch.setattr(grid, "locate_cell", locate)
@@ -257,7 +267,7 @@ def test_legacy_and_catalog_keep_points_with_invalid_grid_levels(catalogs, monke
     originals = workbench.village_points({
         f"站内{i}": workbench.wgs84_to_gcj02(point["lon_wgs84"], point["lat_wgs84"])
         for i, point in enumerate(points)
-    })
+    }, files=grid.current_grid_files())
     # 直接交给合并入口的旧点也可能带着已无法核验的历史分数。
     originals.append(dict(originals[2], id="old:bad", name="旧输入", static_level="2",
                           static_score=99, risk_data_status="available"))
@@ -374,7 +384,7 @@ def test_public_cooling_amap_coordinates_are_converted_and_inside_county():
         assert error_m < 0.02
         assert props["coordinate_conversion"]["mathematical_roundtrip_error_m"] == pytest.approx(error_m, abs=1e-6)
         assert "不代表" in props["coordinate_conversion"]["note"]
-        match = poi._match_point(*point, poi._spatial_signature())
+        match = poi._match_point(*point, grid.current_grid_files())
         assert match and match["township"] == props["township_name"]
         assert props["coordinate_evidence"]["region"] == "360428"
         assert props["coordinate_evidence"]["queried_at"].startswith("2026-09-27T")

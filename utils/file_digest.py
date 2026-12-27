@@ -3,6 +3,9 @@ import hashlib
 import os
 from typing import BinaryIO
 
+# Windows 的 ctime 可能记录创建时间，恢复 mtime 后需要重读内容才能确认版本。
+HAS_STAT_CHANGE_TIME = os.name == "posix"
+
 
 def stream_sha256(stream: BinaryIO) -> str:
     """从当前位置读到末尾；调用方持有文件并负责检查版本和关闭。"""

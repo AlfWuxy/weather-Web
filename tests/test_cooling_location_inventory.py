@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from services import heat_risk_grid as grid
 from services import heat_risk_poi_service as poi
 from services import heat_risk_workbench_service as workbench
 
@@ -274,7 +275,7 @@ def test_fifty_coordinate_sources_remain_gcj02_and_geometry_is_wgs84():
         assert props["coordinate_evidence"]["queried_at"].startswith("2026-09-27T")
         assert props["coordinate_precision"] == "approximate"
         assert "不是实地测量精度" in props["coordinate_conversion"]["note"]
-        assert poi._match_point(*coords, poi._spatial_signature()) is not None
+        assert poi._match_point(*coords, grid.current_grid_files()) is not None
 
 
 def test_cailing_county_point_survives_township_geometry_gap_without_moving():

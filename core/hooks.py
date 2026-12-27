@@ -23,13 +23,10 @@ from core.weather import (
     get_user_location_value,
     normalize_location_name
 )
-from utils.file_digest import file_revision, stream_sha256
+from utils.file_digest import HAS_STAT_CHANGE_TIME as _HAS_STAT_CHANGE_TIME, file_revision, stream_sha256
 from utils.parsers import parse_display_json
 
 logger = logging.getLogger(__name__)
-
-# Windows 的 ctime 可能记录创建时间，恢复 mtime 后需要重读内容才能确认版本。
-_HAS_STAT_CHANGE_TIME = os.name == 'posix'
 
 
 def _valid_key_length(value):

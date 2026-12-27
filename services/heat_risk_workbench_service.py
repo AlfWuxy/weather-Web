@@ -29,7 +29,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services.heat_risk_grid import (
-    CELLS_GEOJSON_FILENAME, PROJECT_ROOT, WORKBENCH_FILENAME, file_sha256,
+    CELLS_GEOJSON_FILENAME, PROJECT_ROOT, WORKBENCH_FILENAME, GridFiles, current_grid_files, file_sha256,
     gcj02_to_wgs84, haversine_km, load_workbench, locate_cell, locate_township,
     point_grid_risk, point_measurements, risk_level, static_asset_path, wgs84_to_gcj02 as wgs84_to_gcj02,
 )
@@ -615,11 +615,13 @@ def combine_daily_level(hazard_level: int | float | None, static_level: int | fl
     return hazard
 
 
-def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = ()) -> list[dict[str, Any]]:
+def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (), *,
+                   files: GridFiles | None = None) -> list[dict[str, Any]]:
     """把站内高德坐标（GCJ-02）村点换算为 WGS84，并挂接网格风险与村档案。"""
     from services.heat_risk_poi_service import stable_legacy_id
 
-    workbench = load_workbench()
+    files = files or current_grid_files()
+    workbench = load_workbench(files.workbench)
     fields = workbench["cells"]
     index = {cell_id: i for i, cell_id in enumerate(fields["cell_id"])}
     townships = workbench["townships"]["features"]
@@ -629,7 +631,7 @@ def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (
         if not coords or len(coords) != 2:
             continue
         lon, lat = gcj02_to_wgs84(float(coords[0]), float(coords[1]))
-        cell_id = locate_cell(lon, lat)
+        cell_id = locate_cell(lon, lat, files.geometry)
         i = index.get(cell_id) if cell_id else None
         profile = profiles.get(name)
         villages.append({
@@ -691,8 +693,8 @@ def rank_villages(villages: list[dict[str, Any]], day: dict[str, Any] | None, li
 
 
 def build_daily_payload(forecast: list[dict[str, Any]], prior_hot_days: int, villages, cooling, source: str,
-                        status: str = "ok", notice: str = ""):
-    workbench = load_workbench()
+                        status: str = "ok", notice: str = "", *, files: GridFiles | None = None):
+    workbench = load_workbench(files.workbench if files else None)
     threshold = workbench["metadata"]["daily"]["hot_night_tmin_c"]
     days = classify_daily_hazard(forecast, threshold, prior_hot_days)
     priority = []
@@ -740,9 +742,12 @@ def daily_payload_for_request():
         cooling_rows = CoolingResource.query.filter_by(is_active=True).all()
     except Exception:
         cooling_rows = []
-    villages = village_points(current_app.config.get("COMMUNITY_COORDS_GCJ") or {}, communities)
-    points = build_poi_payload(villages, cooling_rows)
-    payload = build_daily_payload(forecast, prior, points["villages"], points["cooling_resources"], source, status, notice)
+    # 请求中途发布新版时，村档案、点位目录和每日阈值仍读取同一批文件。
+    files = current_grid_files()
+    villages = village_points(current_app.config.get("COMMUNITY_COORDS_GCJ") or {}, communities, files=files)
+    points = build_poi_payload(villages, cooling_rows, files=files)
+    payload = build_daily_payload(forecast, prior, points["villages"], points["cooling_resources"],
+                                  source, status, notice, files=files)
     payload.update(points)
     return payload
 

@@ -4,10 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
+from utils.file_digest import HAS_STAT_CHANGE_TIME, file_revision, stream_sha256
 from utils.parsers import parse_finite_number
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -67,11 +69,38 @@ def haversine_km(lon_a: float, lat_a: float, lon_b: float, lat_b: float) -> floa
 # ---------------------------------------------------------------------------
 
 def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return stream_sha256(handle)
+
+
+CellPolygon = tuple[str, tuple[float, float, float, float], dict[str, Any]]
+
+
+class FileStamp(NamedTuple):
+    path: Path
+    revision: tuple[int, ...] | str
+
+    def read_json(self) -> Any:
+        """只缓存与版本匹配的内容，避免发布或回滚时将新数据记在旧键下。"""
+        with self.path.open("rb") as stream:
+            data = stream.read()
+            if isinstance(self.revision, str):
+                matches = hashlib.sha256(data).hexdigest() == self.revision
+            else:
+                matches = file_revision(os.fstat(stream.fileno())) == self.revision
+        if not matches:
+            raise OSError("读取时网格或点位文件已变更")
+        return json.loads(data.decode("utf-8"))
+
+
+class GridFiles(NamedTuple):
+    geometry: FileStamp
+    workbench: FileStamp
+
+
+def file_stamp(path: Path) -> FileStamp:
+    """点位、网格和工作台的缓存共同区分来源路径和发布版本。"""
+    return FileStamp(path, file_revision(path.stat()) if HAS_STAT_CHANGE_TIME else file_sha256(path))
 
 
 def geometry_bounds(geometry):
@@ -84,14 +113,18 @@ def static_asset_path(filename: str) -> Path:
     return PROJECT_ROOT / "static" / filename
 
 
+def current_grid_files() -> GridFiles:
+    return GridFiles(file_stamp(static_asset_path(CELLS_GEOJSON_FILENAME)),
+                     file_stamp(static_asset_path(WORKBENCH_FILENAME)))
+
+
 @lru_cache(maxsize=4)
-def _load_workbench(mtime: float) -> dict[str, Any]:
-    return json.loads(static_asset_path(WORKBENCH_FILENAME).read_text(encoding="utf-8"))
+def _load_workbench(source: FileStamp) -> dict[str, Any]:
+    return source.read_json()
 
 
-def load_workbench() -> dict[str, Any]:
-    path = static_asset_path(WORKBENCH_FILENAME)
-    return _load_workbench(path.stat().st_mtime)
+def load_workbench(source: FileStamp | None = None) -> dict[str, Any]:
+    return _load_workbench(source or file_stamp(static_asset_path(WORKBENCH_FILENAME)))
 
 
 def risk_level(value: object) -> int | None:
@@ -171,22 +204,27 @@ def geometry_covers(lon, lat, geometry):
 
 
 @lru_cache(maxsize=4)
-def _cell_polygons(mtime):
-    collection = json.loads(static_asset_path(CELLS_GEOJSON_FILENAME).read_text(encoding="utf-8"))
+def cell_geometries(source: FileStamp) -> tuple[dict[str, Any] | None, list[CellPolygon]]:
+    """县界与落格多边形来自同一次 GeoJSON 解析。"""
+    collection = source.read_json()
+    boundary = None
     cells = []
     for feature in collection["features"]:
-        if feature["properties"].get("feature_type") != "modis_cell":
+        kind = feature["properties"].get("feature_type")
+        if kind == "study_boundary" and boundary is None:
+            boundary = feature["geometry"]
+        if kind != "modis_cell":
             continue
         geometry = feature["geometry"]
         bounds = geometry_bounds(geometry)
         cells.append((feature["properties"]["cell_id"], bounds, geometry))
-    return sorted(cells, key=lambda cell: cell[0])
+    return boundary, sorted(cells, key=lambda cell: cell[0])
 
 
-def locate_cell(lon: float, lat: float) -> str | None:
+def locate_cell(lon: float, lat: float, source: FileStamp | None = None) -> str | None:
     """按发布网格实际多边形落格；共边点取字典序首格，范围外返回空。"""
-    path = static_asset_path(CELLS_GEOJSON_FILENAME)
-    for cell_id, (west, south, east, north), geometry in _cell_polygons(path.stat().st_mtime):
+    _, cells = cell_geometries(source or file_stamp(static_asset_path(CELLS_GEOJSON_FILENAME)))
+    for cell_id, (west, south, east, north), geometry in cells:
         if west - 1e-10 <= lon <= east + 1e-10 and south - 1e-10 <= lat <= north + 1e-10 and geometry_covers(lon, lat, geometry):
             return cell_id
     return None
