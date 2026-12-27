@@ -1,8 +1,13 @@
 """约束运行模块的显式依赖，包括函数体内的延迟导入。"""
 import ast
-import tomllib
+import sys
 
 import pytest
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 from scripts.architecture_graph import ROOT, RUNTIME, TOOLING, change_impact, cycle_edges, dependency_graph
 

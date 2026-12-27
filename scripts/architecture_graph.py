@@ -96,8 +96,9 @@ _JS_REQUIRE = r"""(?:(?:const|let|var)\s+(?P<binding>[\w$]+|\{[\w$,\s:]*\})\s*=\
     require\(\s*(?P<quote>['"])(?P<specifier>[^'"\\\r\n]+)(?P=quote)\s*\)"""
 _MINIPROGRAM_REQUIRE = re.compile(r'^[ \t]*' + _JS_REQUIRE, re.M | re.X)
 _JS_PART = r"""(?:'[\w./-]+'|"[\w./-]+")"""
+# 先消费完整注释和空白，再解析声明；后者失败时不回溯到注释内部。
+_NODE_PREFIX = re.compile(r"""(?:\s+|//[^\n]*|/\*[\s\S]*?\*/|(?:'use strict'|"use strict")\s*;)*""")
 _NODE_HEADER = re.compile(rf"""
-    (?:\s+ | //[^\n]* | /\*[\s\S]*?\*/ | (?:'use[ ]strict'|"use[ ]strict")\s*;)*+
     (?: {_JS_REQUIRE}
       | (?P<root>const\s+root\s*=\s*path\.(?:join|resolve)\(\s*__dirname\s*,\s*(?:'\.\.'|"\.\.")\s*\))
       | const\s+[\w$]+\s*=\s*(?P<json>JSON\.parse\(\s*)?(?P<reader>fs\.readFileSync|readFileSync)
@@ -139,7 +140,7 @@ def _node_dependencies(root, ui_files):
         source = path.read_text(encoding='utf-8')
         offset = 0
         # 仅收录连续的文件头声明，遇到其他 JS 语法即停止，不进入函数、示例字符串或注释。
-        while match := _NODE_HEADER.match(source, offset):
+        while match := _NODE_HEADER.match(source, _NODE_PREFIX.match(source, offset).end()):
             offset = match.end()
             target = None
             if specifier := match['specifier']:
