@@ -145,8 +145,8 @@ def health_assessment():
             _submit_assessment()
         except GuestExperienceError as exc:
             return guest_experience_error_response(exc)
-        except Exception:
-            logger.exception("健康风险评估失败")
+        except Exception as exc:
+            logger.error("健康风险评估失败: %s", type(exc).__name__)
             flash('评估过程出现异常，请稍后重试。', 'error')
 
         return redirect(url_for('user.health_assessment'))

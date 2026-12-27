@@ -54,7 +54,7 @@ def _save_profile_form(*, basic, push):
         flash('设置保存失败，请稍后重试。', 'error')
     else:
         if basic:
-            logger.info("用户更新个人信息: %s", current_user.username)
+            logger.info("用户更新个人信息")
             flash('个人信息更新成功', 'success')
         if disabled_without_uid:
             flash('已关闭自动推送：需要先填写 WxPusher UID', 'warning')
@@ -91,8 +91,8 @@ def profile():
                 plain = create_api_token(current_user.id, name=token_name)
                 session['last_api_token_plain'] = plain
                 flash('API Token 已生成（仅展示一次，请立即复制保存）', 'success')
-            except Exception:
-                logger.exception("API token create failed")
+            except Exception as exc:
+                logger.error("API token create failed: %s", type(exc).__name__)
                 flash('生成失败，请稍后重试。', 'error')
             return redirect(url_for('user.profile'))
 
