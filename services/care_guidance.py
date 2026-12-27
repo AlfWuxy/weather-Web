@@ -143,13 +143,19 @@ def assess_heat_weather(location, weather_data, target_date=None):
     return result, HEAT_RISK_LABELS.get(result['risk_level'], '低风险')
 
 
-def load_heat_risk(location):
-    """照护与社区请求需要在缺测或计算失败时继续展示中性行动入口。"""
-    weather, _ = get_weather_with_cache(location)
+def load_heat_risk(location, *, tolerate_cache_failure=False):
+    """缺测或计算失败时保留天气、留空风险。卡片可在读取缓存失败时返回空结果。"""
+    try:
+        weather, _ = get_weather_with_cache(location)
+    except Exception as exc:
+        if not tolerate_cache_failure:
+            raise
+        logger.warning("加载天气缓存失败，异常类型=%s", type(exc).__name__)
+        return None, None, None
     if heat_weather_available(weather):
         try:
             result, label = assess_heat_weather(location, weather)
             return weather, result, label
-        except Exception:
-            logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
+        except Exception as exc:
+            logger.warning("真实天气热风险计算失败，异常类型=%s", type(exc).__name__)
     return weather, None, None

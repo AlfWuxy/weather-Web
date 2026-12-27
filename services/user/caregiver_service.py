@@ -10,10 +10,7 @@ from core.db_models import Community, DailyStatus, Debrief, FamilyMember, Pair
 from core.extensions import db
 from core.guest import is_guest_user
 from core.time_utils import today_local, utcnow, local_datetime_to_utc
-from core.weather import (
-    get_weather_with_cache,
-    normalize_location_name,
-)
+from core.weather import normalize_location_name
 from core.usage import log_usage_event, pair_event_references
 from core.resource_budget import ResourceLimitError, setting
 from services.care_activity import (
@@ -28,9 +25,7 @@ from services.care_activity import (
     refresh_community_daily,
     relay_stage_rank,
 )
-from services.care_guidance import (
-    WEATHER_WAITING_LABEL, action_plan, assess_heat_weather, heat_weather_available, load_heat_risk,
-)
+from services.care_guidance import WEATHER_WAITING_LABEL, action_plan, load_heat_risk
 from services.pairing import (
     build_pair_action_link, build_pair_action_links, create_pair_link_record, create_pair_record,
     members_for_caregiver_pairs,
@@ -123,17 +118,8 @@ def _location_card_weather(code):
     }
     if not code:
         return waiting
-    try:
-        weather, _ = get_weather_with_cache(code)
-    except Exception as exc:
-        logger.warning("加载天气缓存失败，异常类型=%s", type(exc).__name__)
-        return waiting
-    if not heat_weather_available(weather):
-        return waiting
-    try:
-        heat_result, risk_label = assess_heat_weather(code, weather)
-    except Exception:
-        logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
+    weather, heat_result, risk_label = load_heat_risk(code, tolerate_cache_failure=True)
+    if risk_label is None:
         return waiting
 
     maximum, minimum = weather.get('temperature_max'), weather.get('temperature_min')

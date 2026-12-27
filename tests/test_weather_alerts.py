@@ -55,6 +55,7 @@ def test_usable_zero_still_triggers_large_temperature_range():
 ])
 def test_care_temperature_across_channels(monkeypatch, maximum, minimum, kind, label, push, humidity, listed):
     from blueprints import mp_api
+    from services import care_guidance
     from services.push.dispatch import _threshold_alert
     from services.user import caregiver_service
 
@@ -62,9 +63,9 @@ def test_care_temperature_across_channels(monkeypatch, maximum, minimum, kind, l
                'temperature_max': maximum, 'temperature_min': minimum}
     if humidity is not None:
         weather['humidity'] = humidity
-    for module in (mp_api, caregiver_service):
+    for module in (mp_api, care_guidance):
         monkeypatch.setattr(module, 'get_weather_with_cache', lambda code: (weather, False))
-    monkeypatch.setattr(caregiver_service, 'assess_heat_weather', lambda code, data: ({}, '低风险'))
+    monkeypatch.setattr(care_guidance, 'assess_heat_weather', lambda code, data: ({}, '低风险'))
 
     card = caregiver_service._location_card_weather('synthetic')
     today = mp_api._elder_today('synthetic')
@@ -73,6 +74,7 @@ def test_care_temperature_across_channels(monkeypatch, maximum, minimum, kind, l
     assert card['weather_available'] is available and card['alert_label'] == label
     assert card['alert_kind'] == (kind if available else None)
     if available:
+        assert (card['risk_label'], card['heat_result']) == ('低风险', {})
         assert (card['temperature_max'], card['temperature_min']) == (maximum, minimum)
     assert today['weather_available'] is listed
     assert today['trigger'] == (kind if listed else None)

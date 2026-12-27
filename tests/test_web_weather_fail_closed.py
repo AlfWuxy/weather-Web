@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """照护与社区 Web 链真实天气 fail-closed 回归测试。"""
 import json
+from unittest.mock import Mock, call
 
 import pytest
 
 from core.db_models import Community, DailyStatus, Pair, User
 from core.security import hash_short_code
 from core.time_utils import today_local, utcnow
+from services import care_guidance
+from services.user import caregiver_service
 
 
 MOCK_WEATHER = {
@@ -26,6 +29,12 @@ REAL_WEATHER = {
     'humidity': 70.0,
     'data_source': 'QWeather',
     'is_mock': False,
+}
+
+
+WAITING_CARD = {
+    'weather_available': False, 'risk_label': '天气更新中', 'heat_result': {},
+    'alert_kind': None, 'alert_label': '天气待更新', 'temperature_max': None, 'temperature_min': None,
 }
 
 
@@ -96,10 +105,8 @@ def test_caregiver_dashboard_does_not_calculate_mock_weather(
     _create_pair(db_session, user.id)
     _login_as(client, user.id)
     _patch_caregiver_location(monkeypatch)
-    monkeypatch.setattr(
-        'services.user.caregiver_service.get_weather_with_cache',
-        lambda _location: (dict(MOCK_WEATHER), False),
-    )
+    fetch = Mock(return_value=(dict(MOCK_WEATHER), False))
+    monkeypatch.setattr(care_guidance, 'get_weather_with_cache', fetch)
     monkeypatch.setattr(
         'services.care_guidance.HeatActionService.calculate_heat_risk',
         lambda *_args, **_kwargs: pytest.fail('mock 天气不应进入热风险计算'),
@@ -108,6 +115,7 @@ def test_caregiver_dashboard_does_not_calculate_mock_weather(
     response = client.get('/caregiver')
 
     assert response.status_code == 200
+    fetch.assert_called_once_with('101240201')
     body = response.get_data(as_text=True)
     assert '天气更新中' in body
     assert '风险等级暂不显示' in body
@@ -127,10 +135,8 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
     user = _create_user(db_session, 'caregiver_action_guard', 'caregiver')
     pair = _create_pair(db_session, user.id, short_code='27182818')
     _login_as(client, user.id)
-    monkeypatch.setattr(
-        'services.user.caregiver_service.get_weather_with_cache',
-        lambda _location: (dict(MOCK_WEATHER), False),
-    )
+    fetch = Mock(return_value=(dict(MOCK_WEATHER), False))
+    monkeypatch.setattr(care_guidance, 'get_weather_with_cache', fetch)
     monkeypatch.setattr(
         'services.care_guidance.get_consecutive_hot_days',
         lambda *_args, **_kwargs: pytest.fail('mock 天气不应读取连续高温天数'),
@@ -147,6 +153,7 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
     )
 
     assert response.status_code == 302
+    fetch.assert_called_once_with('都昌')
     status = DailyStatus.query.filter_by(
         pair_id=pair.id,
         status_date=today_local(),
@@ -215,10 +222,6 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
     _login_as(client, user.id)
     _patch_caregiver_location(monkeypatch)
     monkeypatch.setattr(
-        'services.user.caregiver_service.get_weather_with_cache',
-        lambda _location: (dict(REAL_WEATHER), False),
-    )
-    monkeypatch.setattr(
         'services.care_guidance.get_weather_with_cache',
         lambda _location: (dict(REAL_WEATHER), False),
     )
@@ -245,10 +248,7 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
 
 @pytest.mark.parametrize('url', ['/pairs', '/caregiver'])
 def test_caregiver_computes_weather_once_per_resolved_location(client, db_session, monkeypatch, url):
-    from collections import Counter
-
     from core.db_models import PairActionToken
-    from services.user import caregiver_service
 
     owner = _create_user(db_session, 'many-pairs', 'caregiver')
     for suffix, label in enumerate(['甲', '甲', '别名', '乙']):
@@ -259,15 +259,77 @@ def test_caregiver_computes_weather_once_per_resolved_location(client, db_sessio
     monkeypatch.setattr(caregiver_service, 'resolve_location', lambda label: {
         'location_code': 'code-b' if label == '乙' else 'code-a', 'display_name': label,
     })
-    assessments = Counter()
-    original = caregiver_service.assess_heat_weather
-
-    def assess(location, weather):
-        assessments[location] += 1
-        return original(location, weather)
-
-    monkeypatch.setattr(caregiver_service, 'assess_heat_weather', assess)
-    monkeypatch.setattr(caregiver_service, 'get_weather_with_cache', lambda _: (dict(REAL_WEATHER), True))
+    fetch = Mock(return_value=(dict(REAL_WEATHER), True))
+    assess = Mock(wraps=care_guidance.assess_heat_weather)
+    monkeypatch.setattr(care_guidance, 'get_weather_with_cache', fetch)
+    monkeypatch.setattr(care_guidance, 'assess_heat_weather', assess)
     assert client.get(url).status_code == 200
-    assert assessments == {'code-a': 1, 'code-b': 1}
+    for operation in (fetch, assess):
+        assert sorted(invocation.args[0] for invocation in operation.call_args_list) == ['code-a', 'code-b']
     assert len({token.pair_id for token in PairActionToken.query.all()}) == 4
+
+
+@pytest.mark.parametrize('entry', ['shared', 'card'])
+def test_assessment_failure_returns_waiting_and_logs_only_type(monkeypatch, caplog, entry):
+    location = 'synthetic-care-location-71'
+    weather = {**REAL_WEATHER, 'weather_condition': 'synthetic-care-condition-72'}
+    error = RuntimeError('synthetic-care-assessment-73')
+    error.__cause__ = ValueError(weather['weather_condition'])
+    fetch = Mock(return_value=(weather, False))
+    monkeypatch.setattr(care_guidance, 'get_weather_with_cache', fetch)
+    hot_days = Mock(side_effect=error)
+    monkeypatch.setattr(care_guidance, 'get_consecutive_hot_days', hot_days)
+
+    if entry == 'card':
+        assert caregiver_service._location_card_weather(location) == WAITING_CARD
+    else:
+        assert care_guidance.load_heat_risk(location) == (weather, None, None)
+    fetch.assert_called_once_with(location)
+    hot_days.assert_called_once_with(location, target_date=None, today_max=weather['temperature_max'])
+    for private in (location, str(error), weather['weather_condition']):
+        assert private not in caplog.text
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ('WARNING', '真实天气热风险计算失败，异常类型=RuntimeError'),
+    ]
+    assert not (caplog.records[0].exc_info or caplog.records[0].exc_text or caplog.records[0].stack_info)
+
+
+def test_card_waits_on_cache_failure_and_shared_loader_propagates(monkeypatch, caplog):
+    location = 'synthetic-care-location-74'
+    error = OSError('synthetic-care-cache-75')
+    fetch = Mock(side_effect=error)
+    monkeypatch.setattr(care_guidance, 'get_weather_with_cache', fetch)
+
+    assert caregiver_service._location_card_weather('') == WAITING_CARD
+    fetch.assert_not_called()
+    with pytest.raises(OSError) as raised:
+        care_guidance.load_heat_risk(location)
+    assert raised.value is error and not caplog.records
+    assert caregiver_service._location_card_weather(location) == WAITING_CARD
+    assert fetch.call_args_list == [call(location), call(location)]
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ('WARNING', '加载天气缓存失败，异常类型=OSError'),
+    ]
+    assert location not in caplog.text and str(error) not in caplog.text
+    assert not (caplog.records[0].exc_info or caplog.records[0].exc_text or caplog.records[0].stack_info)
+
+
+@pytest.mark.parametrize('load', [care_guidance.load_heat_risk, caregiver_service._location_card_weather],
+                         ids=['shared', 'card'])
+def test_weather_validator_exception_propagates_from_both_entries(monkeypatch, caplog, load):
+    weather = dict(REAL_WEATHER)
+    error = ValueError('synthetic-care-validator-76')
+    fetch = Mock(return_value=(weather, False))
+    validate = Mock(side_effect=error)
+    assess = Mock()
+    monkeypatch.setattr(care_guidance, 'get_weather_with_cache', fetch)
+    monkeypatch.setattr(care_guidance, 'is_qweather_online_weather', validate)
+    monkeypatch.setattr(care_guidance, 'assess_heat_weather', assess)
+
+    with pytest.raises(ValueError) as raised:
+        load('synthetic-care-location-77')
+    assert raised.value is error
+    fetch.assert_called_once_with('synthetic-care-location-77')
+    validate.assert_called_once_with(weather)
+    assess.assert_not_called()
+    assert not caplog.records

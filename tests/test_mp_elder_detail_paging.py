@@ -127,7 +127,7 @@ def test_web_cards_keep_inactive_pairs_and_hide_unowned_members(client, db_sessi
         session['_user_id'] = str(owner.id)
         session['_fresh'] = True
     monkeypatch.setattr('services.user.caregiver_service.resolve_location', elder_details['resolve'])
-    monkeypatch.setattr('services.user.caregiver_service.get_weather_with_cache', elder_details['weather'])
+    monkeypatch.setattr('services.care_guidance.get_weather_with_cache', elder_details['weather'])
     names = {}
 
     def collect_cards(sender, template, context, **extra):
