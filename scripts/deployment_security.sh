@@ -59,7 +59,8 @@ initialize_deploy_security() {
 
 remote_exec() { ssh "${SSH_ARGS[@]}" "$DEPLOY_LOGIN@$SERVER" "$1"; }
 
-upload_files() {
+# 同一份文件选择规则用于服务器上传和 CI 的本地发布副本。
+rsync_release() {
     rsync -avz --safe-links --exclude '__pycache__' --exclude '*.pyc' \
         --exclude 'instance' --exclude 'storage' --exclude 'logs' --exclude 'health_weather.db' \
         --exclude 'data/research/*.xlsx' --exclude 'data/research/*.xls' \
@@ -69,7 +70,11 @@ upload_files() {
         --exclude '/scripts/node_modules/' --exclude '.playwright-cli' --exclude '.vscode' --exclude '.DS_Store' \
         --exclude 'venv' --exclude '.venv*' --exclude '.env*' --exclude 'backups' \
         --exclude 'tmp' --exclude 'output' --exclude 'blueprints/tools 2.py' --exclude=/analysis/ \
-        -e "$SSH_RSYNC" "$LOCAL_DIR/" "$DEPLOY_LOGIN@$SERVER:$PROJECT_DIR/"
+        "$@"
+}
+
+upload_files() {
+    rsync_release -e "$SSH_RSYNC" "$LOCAL_DIR/" "$DEPLOY_LOGIN@$SERVER:$PROJECT_DIR/"
 }
 
 verify_deployment_boundary() {

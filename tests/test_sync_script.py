@@ -1,6 +1,9 @@
 """同步入口共用安全传输边界；进程失败测试见test_deployment_security。"""
 from pathlib import Path
 import subprocess
+
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -20,7 +23,8 @@ def test_shared_transport_keeps_failures_and_private_files_excluded():
     assert "send \"yes" not in content
 
 
-def test_upload_filters_development_files_and_keeps_runtime_assets(tmp_path):
+@pytest.mark.parametrize("mode", ["local", "upload"])
+def test_upload_filters_development_files_and_keeps_runtime_assets(tmp_path, mode):
     source, destination = tmp_path / "source", tmp_path / "release"
     destination.mkdir()
     target_only = destination / "existing-file"
@@ -40,6 +44,10 @@ def test_upload_filters_development_files_and_keeps_runtime_assets(tmp_path):
     # 执行部署使用的 upload_files，只把远端目的地替换成本地临时目录；所有过滤由真实 rsync 执行。
     command = r'''
         source "$1"
+        if [[ "$4" == local ]]; then
+            rsync_release "$2/" "$3/"
+            exit
+        fi
         LOCAL_DIR="$2" PROJECT_DIR="$3" SERVER=offline.invalid DEPLOY_LOGIN=fixture SSH_RSYNC=/bin/false
         rsync() {
             local args=("$@")
@@ -51,7 +59,7 @@ def test_upload_filters_development_files_and_keeps_runtime_assets(tmp_path):
         upload_files
     '''
     subprocess.run(["bash", "-c", command, "test", str(ROOT / "scripts/deployment_security.sh"),
-                    str(source), str(destination)], check=True, capture_output=True, text=True, timeout=20)
+                    str(source), str(destination), mode], check=True, capture_output=True, text=True, timeout=20)
     transferred = {path.relative_to(destination).as_posix() for path in destination.rglob("*") if path.is_file()}
     assert transferred == kept | {target_only.name}
     assert target_only.read_text(encoding="utf-8") == "keep"

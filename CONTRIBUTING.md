@@ -126,6 +126,8 @@ Linux 首次安装可按 CI 追加 `--with-deps`。本地定位单个引擎时�
 
 完整本地验收使用 Python 3.12、Node.js 20 和 PATH 中可执行的 `redis-server`。测试会启动专用 Redis 子进程，用临时 Unix socket 通信并在用例结束时关闭。若缺少该命令，并发用例会跳过，`pytest -rs` 会列出原因。
 
+另有 Python 3.10 兼容任务，只安装 `requirements.txt`，通过 `scripts/deployment_security.sh` 中的 `rsync_release` 把检出内容复制到临时目录，再按部署使用的标记运行测试。复制和测试步骤不会连接部署服务器。Git 索引和 `.env.example` 只存在于源代码检出中，依赖它们的两项测试由 3.12 主任务执行。调整发布过滤时，在 `tests/test_sync_script.py` 同时验证排除项和必须保留的运行文件。
+
 在 macOS 上可以先激活项目环境 `case-weather-py312`，再执行与 CI 相同的验收命令。
 
 ```bash
