@@ -20,6 +20,51 @@ def _create_user(db_session, username='tooluser', role='user'):
     return user
 
 
+@pytest.mark.parametrize('guest', [False, True], ids=['account', 'guest'])
+def test_forecast_skips_family_reads_and_ml_keeps_its_member_picker(client, db_session, monkeypatch, guest):
+    from sqlalchemy import event
+    from core.db_models import FamilyMember
+
+    owner = _create_user(db_session)
+    other = _create_user(db_session, username='other_tool_user')
+    db_session.add_all([
+        FamilyMember(user_id=owner.id, name='自有测试成员'),
+        FamilyMember(user_id=other.id, name='其他账户测试成员'),
+    ])
+    db_session.commit()
+    if guest:
+        assert client.get('/guest').status_code == 302
+    else:
+        _login_as(client, owner.id)
+    monkeypatch.setattr('blueprints.tools.get_qweather_forecast_with_cache',
+                        lambda location, days: ([], False, {}))
+
+    reads = []
+
+    def record_family_read(connection, cursor, statement, parameters, context, executemany):
+        sql = ' '.join(statement.lower().split())
+        if sql.startswith('select ') and 'family_members' in sql:
+            reads.append(sql)
+
+    engine = db_session.get_bind()
+    event.listen(engine, 'before_cursor_execute', record_family_read)
+    try:
+        forecast = client.get('/forecast-7day?location=都昌')
+        forecast_reads = reads.copy()
+        reads.clear()
+        prediction = client.get('/ml-prediction')
+    finally:
+        event.remove(engine, 'before_cursor_execute', record_family_read)
+
+    assert forecast.status_code == prediction.status_code == 200
+    assert '7 天天气正在更新' in forecast.get_data(as_text=True)
+    assert forecast_reads == []
+    assert len(reads) == (0 if guest else 1)
+    choices = prediction.get_data(as_text=True)
+    assert ('自有测试成员' in choices) == (not guest)
+    assert '其他账户测试成员' not in choices
+
+
 def test_forecast_page_loads_chartjs(client, db_session):
     user = _create_user(db_session, username='forecast_user')
     _login_as(client, user.id)

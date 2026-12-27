@@ -39,13 +39,6 @@ DISEASE_BREAKDOWN_LABELS = {
     'musculoskeletal': '骨关节风险',
 }
 
-def _tool_family_members():
-    """返回当前用户可选的家庭成员。"""
-    if getattr(current_user, 'role', None) == 'guest':
-        return []
-    return FamilyMember.query.filter_by(user_id=current_user.id).order_by(FamilyMember.created_at.desc()).all()
-
-
 def _selected_member(member_id):
     """按当前用户范围解析家庭成员。"""
     parsed_id = parse_int(member_id)
@@ -230,7 +223,11 @@ def _normalize_chronic_suggestions(items):
 @login_required
 def ml_prediction():
     """ML预测页面。"""
-    family_members = _tool_family_members()
+    family_members = []
+    if getattr(current_user, 'role', None) != 'guest':
+        family_members = FamilyMember.query.filter_by(user_id=current_user.id).order_by(
+            FamilyMember.created_at.desc()
+        ).all()
     current_location = ensure_user_location_valid()
     form_state = {
         'member_id': '',
@@ -348,7 +345,6 @@ def forecast_7day():
 
     return render_template(
         'forecast_7day.html',
-        family_members=_tool_family_members(),
         current_location=current_location,
         location_options=get_location_options(),
         forecast_days=forecast_days,
