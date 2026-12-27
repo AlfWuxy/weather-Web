@@ -341,6 +341,7 @@ CALCULATION_DEPENDENCIES = {
     'services.community_risk_inputs': set(),
     'services.exposure_analysis': {'services.analysis_statistics'},
     'services.forecast_summary': set(),
+    'services.ml_personal_risk': set(),
     'services.precipitation_nowcast': {'core.weather_values'},
     'services.weather_alerts': set(),
 }
