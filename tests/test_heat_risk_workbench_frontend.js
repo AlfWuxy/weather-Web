@@ -302,7 +302,7 @@ test('24乡镇只比较收录数，待定位机构不上图、不混入医疗计
     assert.match(h.ui.poiCoverageNote.textContent, /不是完整覆盖率/);
     assert.equal(h.state.poiById.size, 4);
     assert.match(h.ui.unmappedList.textContent, /官方列名医院.*坐标待核验，不上图、不计算距离/);
-    assert.match(h.ui.poiCounts.textContent, /0已发布避暑资源 · 暂未收录/);
+    assert.match(h.ui.poiCounts.textContent, /0已发布的避暑地点 · 暂未收录/);
     assert.match(h.ui.poiSources.textContent, /不等于现场核验日期/);
 });
 
@@ -343,7 +343,7 @@ test('候选场所即使有来源营业时间，也不可列为已开放避暑�
     h.applyDaily(poiPayload());
     h.selectPoi('candidate:one', {pan: false});
     assert.match(h.ui.poiDetails.textContent, /开放情况待核实/);
-    assert.match(h.ui.poiDetails.textContent, /尚不能作为已开放避暑点/);
+    assert.match(h.ui.poiDetails.textContent, /尚不能作为已开放的避暑地点/);
     assert.match(h.ui.poiDetails.textContent, /空调待核实/);
     assert.doesNotMatch(h.ui.poiDetails.textContent, /来源记录无空调/);
     assert.equal(h.state.daily.cooling_resources.length, 0);
@@ -499,7 +499,7 @@ test('坐标核验不代表开放，跨午夜断网后过期资源降为候选',
         cooling_status: 'verified', verification_status: 'verified', valid_until: '2026-09-27'}];
     h.applyDaily(data);
     h.selectPoi('cooling:verified', {pan: false});
-    assert.match(h.ui.poiDetails.textContent, /已发布避暑资源/);
+    assert.match(h.ui.poiDetails.textContent, /已发布的避暑地点/);
     assert.match(h.ui.poiDetails.textContent, /来源记录时段：08:00–18:00；当前开放情况待核实/);
     h.advance('2026-09-27T16:05:00Z');
     h.refreshAfterMidnight();
@@ -507,7 +507,7 @@ test('坐标核验不代表开放，跨午夜断网后过期资源降为候选',
     h.applyDaily(null);
     assert.equal(h.state.poiById.get('cooling:verified').kind, 'candidates');
     assert.match(h.ui.poiDetails.textContent, /核验已过期，已降为候选/);
-    assert.match(h.ui.poiCounts.textContent, /0已发布避暑资源 · 暂未收录/);
+    assert.match(h.ui.poiCounts.textContent, /0已发布的避暑地点 · 暂未收录/);
 });
 
 
@@ -561,7 +561,7 @@ test('候选详情分别呈现劳动者服务对象、历史风扇证据和当�
     assert.match(text, /坐标来源查询日期2026-09-27（资料查询，非现场核验）/);
     assert.match(text, /空调待核实/);
     assert.match(text, /当前开放情况待核实/);
-    assert.match(text, /尚不能作为已开放避暑点/);
+    assert.match(text, /尚不能作为已开放的避暑地点/);
     assert.match(text, /资料补充说明历史设施不代表当前运行/);
     assert.equal(text.split('劳动者服务点，公众进入条件待核实').length - 1, 1);
     const links = descendantNodes(h.ui.poiDetails).filter((node) => node.tagName === 'a');
@@ -640,12 +640,12 @@ test('地点已核验独立于开放和设施核验，旧候选使用边界不�
     assert.match(text, /空调未知/);
     assert.match(text, /无障碍未知/);
     assert.match(text, /地点已核验，开放时间与纳凉设施信息待补充/);
-    assert.doesNotMatch(text, /尚不能作为已开放避暑点/);
+    assert.doesNotMatch(text, /尚不能作为已开放的避暑地点/);
     assert.equal(h.state.poiById.get('candidate:one').kind, 'candidates');
     assert.equal(h.state.layers.cooling.items.length, 0);
     assert.match(h.state.poiMarkers.get('candidate:one').tooltip(), /地点已核验/);
     h.selectPoi('candidate:old', {pan: false});
-    assert.match(h.ui.poiDetails.textContent, /尚不能作为已开放避暑点/);
+    assert.match(h.ui.poiDetails.textContent, /尚不能作为已开放的避暑地点/);
     assert.doesNotMatch(h.ui.poiDetails.textContent, /地点已核验/);
 });
 
@@ -661,7 +661,7 @@ test('50处核验地点全部上候选层且能展开列表，不增加运营核
     h.applyDaily(data);
     assert.equal(h.state.layers.candidates.items.length, 50);
     assert.match(h.ui.poiCounts.textContent, /其中 50 地点已核验/);
-    assert.match(h.ui.poiCounts.textContent, /0已发布避暑资源/);
+    assert.match(h.ui.poiCounts.textContent, /0已发布的避暑地点/);
     assert.equal(h.state.layers.cooling.items.length, 0);
     assert.equal(h.ui.poiList.children.length, 20);
     assert.equal(h.ui.poiMore.hidden, false);
