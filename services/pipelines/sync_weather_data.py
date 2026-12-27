@@ -61,6 +61,14 @@ def _parse_date(value, option):
     return parsed
 
 
+def _cli_date(value):
+    try:
+        return _parse_date(value, '参数值')
+    except ValueError as exc:
+        # argparse 仅对专用异常使用此消息，普通 ValueError 会回显原始输入。
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def _date_bounds(start_date, end_date):
     start = _parse_date(start_date, '--start-date')
     end = _parse_date(end_date, '--end-date')
@@ -255,16 +263,16 @@ def main():
     parser.add_argument('--backfill', action='store_true', help='Import historical CSV data')
     parser.add_argument('--daily', action='store_true', help='Sync daily weather from API')
     parser.add_argument('--action-daily', action='store_true', help='Sync daily heat action status')
-    parser.add_argument('--date', dest='date_value', help='Target date (YYYY-MM-DD) for daily sync')
+    parser.add_argument('--date', dest='date_value', type=_cli_date, help='Target date (YYYY-MM-DD) for daily sync')
     parser.add_argument('--location', dest='location', help='Location label override')
     parser.add_argument('--community', dest='community', help='Community code override')
     parser.add_argument('--overwrite', action='store_true', help='Overwrite existing rows')
-    parser.add_argument('--start-date', dest='start_date', help='Start date (YYYY-MM-DD) for CSV import')
-    parser.add_argument('--end-date', dest='end_date', help='End date (YYYY-MM-DD) for CSV import')
+    parser.add_argument('--start-date', dest='start_date', type=_cli_date, help='Start date (YYYY-MM-DD) for CSV import')
+    parser.add_argument('--end-date', dest='end_date', type=_cli_date, help='End date (YYYY-MM-DD) for CSV import')
     args = parser.parse_args()
-    # 多任务可以在同一命令中运行，先校验全部日期再执行第一项。
+    # 单项日期已按出现顺序校验，组合任务先核对最后生效的起止范围。
+    target_date = args.date_value
     try:
-        target_date = _parse_date(args.date_value, '--date')
         start_date, end_date = _date_bounds(args.start_date, args.end_date)
     except ValueError as exc:
         parser.error(str(exc))

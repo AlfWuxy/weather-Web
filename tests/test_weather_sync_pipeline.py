@@ -362,6 +362,7 @@ def test_invalid_sync_dates_stop_before_app_start(monkeypatch, operation, argume
 
 @pytest.mark.parametrize('options', [
     ['--date', 'synthetic-private-date'],
+    ['--date', 'synthetic-private-date', '--date', '2026-7-11'],
     ['--start-date', '2026-02-30'],
     ['--end-date', ''],
     ['--start-date', '2026-7-12', '--end-date', '2026-7-11'],
@@ -376,6 +377,21 @@ def test_combined_sync_rejects_bad_dates_before_first_task(monkeypatch, capsys, 
     assert not output.out
     assert options[0] in output.err.splitlines()[-1]
     assert all(value not in output.err for value in options[1::2] if value)
+
+
+def test_combined_sync_uses_last_valid_dates(monkeypatch):
+    backfill, daily = Mock(), Mock()
+    monkeypatch.setattr(pipeline, '_pipeline_app', Mock())
+    monkeypatch.setattr(pipeline, 'backfill_weather_from_csv', backfill)
+    monkeypatch.setattr(pipeline, 'sync_daily_weather', daily)
+    monkeypatch.setattr(sys, 'argv', [
+        'sync_weather_data', '--backfill', '--daily', '--date', '2026-7-10', '--date', '2026-7-11',
+        '--start-date', '2026-7-13', '--end-date', '2026-7-12', '--start-date', '2026-7-11',
+    ])
+    pipeline.main()
+    assert daily.call_args.kwargs['target_date'] == date(2026, 7, 11)
+    assert backfill.call_args.kwargs['start_date'] == date(2026, 7, 11)
+    assert backfill.call_args.kwargs['end_date'] == date(2026, 7, 12)
 
 
 def test_sync_date_inputs_keep_requested_calendar_day(app, db_session, monkeypatch):
