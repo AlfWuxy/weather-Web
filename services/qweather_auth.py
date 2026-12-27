@@ -10,7 +10,7 @@ import os
 import stat
 import threading
 import time
-from enum import StrEnum
+from enum import Enum
 from pathlib import Path
 from typing import Mapping, Optional
 from urllib.parse import urlsplit
@@ -33,7 +33,7 @@ _TOKEN_CACHE = {
 }
 
 
-class _AuthCode(StrEnum):
+class _AuthCode(Enum):
     """和风认证模块可写入日志的固定诊断码。"""
 
     AUTH_MODE_INVALID = "qweather_auth_mode_invalid"
