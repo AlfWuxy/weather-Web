@@ -24,8 +24,11 @@ def _notification_daily_count(user_id):
     ).count()
 
 
-def create_notification(user_id, title, message, level='info', category='general', member_id=None, action_url=None, meta=None):
-    """创建站内通知（受Feature Flag控制）"""
+def create_notification(
+    user_id, title, message, level='info', category='general', member_id=None, action_url=None, meta=None,
+    *, raise_on_error=False,
+):
+    """关闭通知或已达配额时返回 None。选择上抛异常时，由调用方回滚并记录失败。"""
     if not current_app.config.get('FEATURE_NOTIFICATIONS'):
         return None
     if not user_id or isinstance(user_id, str):
@@ -34,6 +37,8 @@ def create_notification(user_id, title, message, level='info', category='general
     try:
         daily_count = _notification_daily_count(user_id)
     except Exception as exc:
+        if raise_on_error:
+            raise
         # Fail-closed：限额检查异常时不发送通知，避免异常期间无限制刷通知
         logger.warning("通知配额检查失败，已阻止发送: %s", type(exc).__name__)
         db.session.rollback()
@@ -55,6 +60,8 @@ def create_notification(user_id, title, message, level='info', category='general
         db.session.commit()
         return notification
     except Exception as exc:
+        if raise_on_error:
+            raise
         logger.warning("通知写入失败: %s", type(exc).__name__)
         db.session.rollback()
         return None

@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
 import json
 from html.parser import HTMLParser
+from unittest.mock import Mock
 
 import pytest
 from flask import template_rendered
+from sqlalchemy import event
 
-from core.db_models import Community, HealthRiskAssessment, MedicalRecord, User
+from core import notifications
+from core.db_models import Community, HealthRiskAssessment, MedicalRecord, Notification, User
 from core.time_utils import utcnow
 from services.health_risk_service import HealthRiskService
+from services.user import assessment_service
 from utils.parsers import safe_json_loads
 
 
@@ -189,8 +193,6 @@ def test_direct_service_screening_only_recognizes_option_codes():
 ])
 def test_assessment_commits_snapshot_before_notifying(
         app, authenticated_client, db_session, monkeypatch, enabled, streak, expected):
-    from services.user import assessment_service
-
     owner = User.query.filter_by(username='testuser').one()
     monkeypatch.setitem(app.config, 'FEATURE_NOTIFICATIONS', enabled)
     monkeypatch.setitem(app.config, 'NOTIFICATION_ESCALATION_DAYS', 3)
@@ -204,7 +206,6 @@ def test_assessment_commits_snapshot_before_notifying(
     monkeypatch.setattr(assessment_service, 'get_weather_with_cache', lambda _location: (weather, False))
     monkeypatch.setattr(HealthRiskService, 'assess_personal_weather_health_risk', lambda *_a, **_k: result)
     events = []
-    from sqlalchemy import event
 
     def after_commit(_session):
         events.append('commit')
@@ -229,6 +230,8 @@ def test_assessment_commits_snapshot_before_notifying(
         event.remove(session, 'after_commit', after_commit)
 
     assert response.status_code == 302
+    with authenticated_client.session_transaction() as client_session:
+        assert client_session['_flashes'] == [('success', '健康风险评估完成')]
     assert [name for name in events if name not in ('commit', 'streak')] == expected
     assert events[0] == 'commit'
     assert events.count('streak') == int(enabled)
@@ -243,6 +246,133 @@ def test_assessment_commits_snapshot_before_notifying(
     assert saved['triggered_rules'] == result['triggered_rules']
     assert saved['rule_version'] == '本次规则' and saved['academic_profile']['weather'] == result['weather']
     assert 'internal_only' not in record.explain
+
+
+@pytest.fixture
+def post_high_risk_assessment(app, authenticated_client, monkeypatch):
+    monkeypatch.setitem(app.config, 'FEATURE_NOTIFICATIONS', True)
+    monkeypatch.setattr(assessment_service, 'get_weather_with_cache', lambda _: (_qweather_payload(), False))
+    monkeypatch.setattr(HealthRiskService, 'assess_personal_weather_health_risk',
+                        lambda *_args, **_kwargs: {'risk_score': 88, 'risk_level': '高风险'})
+
+    def post():
+        response = authenticated_client.post('/health-assessment', data={'csrf_token': 'test-csrf-token'})
+        assert response.status_code == 302 and response.location == '/health-assessment'
+        with authenticated_client.session_transaction() as session:
+            return session['_flashes']
+
+    return post
+
+
+def test_rejected_assessment_commit_rolls_back_before_returning(
+        post_high_risk_assessment, db_session, monkeypatch, caplog, request):
+    # 即便断言发现请求遗漏回滚，测试登出仍需能使用会话。
+    request.addfinalizer(db_session.rollback)
+    db_session.connection().exec_driver_sql(
+        "CREATE TRIGGER reject_assessment BEFORE INSERT ON health_risk_assessments "
+        "BEGIN SELECT RAISE(ABORT, 'private-assessment-commit'); END"
+    )
+    db_session.commit()
+    notify = Mock()
+    monkeypatch.setattr(assessment_service, '_notify_after_commit', notify)
+
+    assert post_high_risk_assessment() == [('error', '评估过程出现异常，请稍后重试。')]
+    assert db_session.is_active
+    assert HealthRiskAssessment.query.count() == Notification.query.count() == 0
+    notify.assert_not_called()
+    assert ('ERROR', '健康风险评估失败: IntegrityError') in [
+        (record.levelname, record.getMessage()) for record in caplog.records
+    ]
+    assert 'private-assessment-commit' not in caplog.text
+
+
+def test_notification_error_preserves_assessment_and_committed_notification(
+        app, post_high_risk_assessment, db_session, monkeypatch, caplog):
+    owner_id = User.query.filter_by(username='testuser').one().id
+    notify = Mock(wraps=assessment_service.create_notification)
+    monkeypatch.setattr(assessment_service, 'create_notification', notify)
+
+    def fail_streak(user_id):
+        # 第一条通知已提交，之后这条已刷入数据库但未提交的通知需要回滚。
+        db_session.add(Notification(user_id=user_id, title='未提交的提醒'))
+        db_session.flush()
+        raise RuntimeError('private-assessment-notification')
+
+    streak = Mock(side_effect=fail_streak)
+    monkeypatch.setattr(assessment_service, 'get_high_risk_streak', streak)
+    flashes = post_high_risk_assessment()
+
+    with app.app_context():
+        assert HealthRiskAssessment.query.filter_by(user_id=owner_id).one().risk_score == 88
+        assert Notification.query.filter_by(user_id=owner_id).one().title == '健康风险偏高'
+    assert flashes == [('warning', '评估已保存，提醒处理未能全部确认。')]
+    assert Notification.query.filter_by(user_id=owner_id).one().title == '健康风险偏高'
+    notify.assert_called_once()
+    streak.assert_called_once_with(owner_id)
+    assert ('WARNING', '评估保存后提醒处理失败: RuntimeError') in [
+        (record.levelname, record.getMessage()) for record in caplog.records
+    ]
+    assert 'private-assessment-notification' not in caplog.text
+
+
+@pytest.mark.parametrize(('schema_change', 'error_type', 'checks', 'attempts', 'saved'), [
+    pytest.param("ALTER TABLE notifications RENAME COLUMN created_at TO unavailable_created_at",
+                 'OperationalError', 1, [], [], id='quota-query-fails'),
+    pytest.param("CREATE TRIGGER reject_notification BEFORE INSERT ON notifications "
+                 "BEGIN SELECT RAISE(ABORT, 'private-notification-insert'); END",
+                 'IntegrityError', 1, ['健康风险偏高'], [], id='first-insert-fails'),
+    pytest.param("CREATE TRIGGER reject_escalation BEFORE INSERT ON notifications WHEN NEW.level = 'danger' "
+                 "BEGIN SELECT RAISE(ABORT, 'private-notification-insert'); END",
+                 'IntegrityError', 2, ['健康风险偏高', '高风险持续提醒'], ['健康风险偏高'], id='second-insert-fails'),
+])
+def test_notification_database_failure_warns_after_saving_assessment(
+        app, post_high_risk_assessment, db_session, monkeypatch, caplog, schema_change, error_type, checks,
+        attempts, saved):
+    owner_id = User.query.filter_by(username='testuser').one().id
+    monkeypatch.setitem(app.config, 'NOTIFICATION_ESCALATION_DAYS', 1)
+    # 只修改用例专用的 SQLite。数据库按用例拒绝真实配额查询、首条通知或持续提醒的写入。
+    db_session.connection().exec_driver_sql(schema_change)
+    db_session.commit()
+    quota = Mock(wraps=notifications._notification_daily_count)
+    monkeypatch.setattr(notifications, '_notification_daily_count', quota)
+    rollback = Mock(wraps=db_session.rollback)
+    monkeypatch.setattr(db_session, 'rollback', rollback)
+    inserted = []
+
+    def before_insert(_mapper, _connection, row):
+        inserted.append(row.title)
+
+    event.listen(Notification, 'before_insert', before_insert)
+    try:
+        flashes = post_high_risk_assessment()
+    finally:
+        event.remove(Notification, 'before_insert', before_insert)
+
+    assert flashes == [('warning', '评估已保存，提醒处理未能全部确认。')]
+    assert db_session.is_active
+    rollback.assert_called_once_with()
+    assert quota.call_count == checks and inserted == attempts
+    with app.app_context():
+        assert HealthRiskAssessment.query.filter_by(user_id=owner_id).one().risk_score == 88
+        titles = db_session.query(Notification.title).filter_by(user_id=owner_id).order_by(Notification.id).all()
+        assert [row.title for row in titles] == saved
+    logs = [record for record in caplog.records if record.name in (notifications.__name__, assessment_service.__name__)]
+    assert [(record.levelname, record.getMessage()) for record in logs] == [
+        ('WARNING', f'评估保存后提醒处理失败: {error_type}')
+    ]
+    assert not (logs[0].exc_info or logs[0].exc_text or logs[0].stack_info)
+    assert 'private-notification-insert' not in caplog.text
+
+
+def test_notification_quota_preserves_successful_assessment(app, post_high_risk_assessment, db_session, monkeypatch):
+    monkeypatch.setitem(app.config, 'NOTIFICATION_MAX_DAILY', 1)
+    owner_id = User.query.filter_by(username='testuser').one().id
+    db_session.add(Notification(user_id=owner_id, title='当天已发送'))
+    db_session.commit()
+
+    assert post_high_risk_assessment() == [('success', '健康风险评估完成')]
+    assert HealthRiskAssessment.query.filter_by(user_id=owner_id).one().risk_score == 88
+    assert Notification.query.filter_by(user_id=owner_id).one().title == '当天已发送'
 
 
 def test_health_assessment_post_persists_academic_payload(

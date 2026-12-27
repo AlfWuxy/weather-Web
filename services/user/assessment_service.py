@@ -63,7 +63,8 @@ def _notify_after_commit(risk_level):
             message='今日天气对健康影响较大，建议减少外出并加强防护。',
             level='warning',
             category='risk',
-            action_url=url_for('user.health_assessment')
+            action_url=url_for('user.health_assessment'),
+            raise_on_error=True,
         )
     streak = get_high_risk_streak(current_user.id)
     threshold_days = current_app.config.get('NOTIFICATION_ESCALATION_DAYS', 3)
@@ -74,7 +75,8 @@ def _notify_after_commit(risk_level):
             message=f'已连续{streak}天高风险，建议联系家属或村医协助。',
             level='danger',
             category='risk',
-            action_url=url_for('user.health_assessment')
+            action_url=url_for('user.health_assessment'),
+            raise_on_error=True,
         )
 
 
@@ -135,8 +137,15 @@ def _submit_assessment():
         **fields,
     ))
     db.session.commit()
-    _notify_after_commit(fields['risk_level'])
-    flash('健康风险评估完成', 'success')
+    try:
+        _notify_after_commit(fields['risk_level'])
+    except Exception as exc:
+        # 已保存的评估和提醒各自提交，此处只回滚尚未提交的提醒事务。
+        db.session.rollback()
+        logger.warning("评估保存后提醒处理失败: %s", type(exc).__name__)
+        flash('评估已保存，提醒处理未能全部确认。', 'warning')
+    else:
+        flash('健康风险评估完成', 'success')
 
 
 def health_assessment():
@@ -146,6 +155,7 @@ def health_assessment():
         except GuestExperienceError as exc:
             return guest_experience_error_response(exc)
         except Exception as exc:
+            db.session.rollback()
             logger.error("健康风险评估失败: %s", type(exc).__name__)
             flash('评估过程出现异常，请稍后重试。', 'error')
 
