@@ -37,5 +37,9 @@ scripts/              部署与维护脚本
 
 工程分工、状态所有权和依赖图见[架构地图](docs/ARCHITECTURE.md)。每批迁移、兼容性验证和待决事项见[治理记录](docs/REFACTOR_PLAN.md)。
 
-如果你要启用 QWeather，请在本地 `.env` 中显式设置 `QWEATHER_KEY` 和 `QWEATHER_API_BASE`。公开仓库默认不再内置 QWeather Host；未配置时系统会走 Open-Meteo / 阈值规则兜底。
+## 天气来源与每日同步
+
+启用和风天气时，在本地 `.env` 中配置 `QWEATHER_API_BASE`，并按 [环境模板](.env.example) 选择 JWT 或 API Key 认证。一般实况和工作台预报可使用 Open-Meteo 备用源。
+
+[天气与热行动同步](docs/guides/heat_action_cron.txt) 只接受通过来源和必填字段校验的和风实况。缺测时跳过相应地点的写入。查看同步结果中的 `skipped` 和 `reason`，社区任务还需核对 `skipped_communities`。
 
