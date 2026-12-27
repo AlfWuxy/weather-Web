@@ -702,6 +702,8 @@ def test_debrief_no_implicit_help_and_optout_hides_older_answer(debrief_form, cl
     assert '这里不会发出求助' in body and '需要帮忙，请点“我需要帮忙”' in body
     assert 'aria-describedby="debriefHelp"' in body and 'aria-describedby="debriefPrivacy"' in body
     assert '允许这位家人查看我今天填的内容' in body
+    assert '新的查看设置才生效' in body
+    assert '已允许这位家人查看今天的回答' in body
     assert '不勾选也会保存回答' in body and '<textarea class="form-control" name="difficulty"' not in body
     assert 'id="answer-difficulty"' in body and 'value="天气不便"' in body
     status = DailyStatus.query.one()

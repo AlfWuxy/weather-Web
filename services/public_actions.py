@@ -544,7 +544,8 @@ def handle_action_debrief(token=None, focus_debrief=False):
     )
     refresh_community_daily(pair.community_code, status_date)
     message = ('回答已保存。这里不会发出求助。需要帮忙，请点“我需要帮忙”，并直接给家人打电话。'
-               if answers['question_3'] == '需要' else '事后记录已提交，谢谢。')
+               if answers['question_3'] == '需要' else '事后记录已保存。')
+    message += ('已允许这位家人查看今天的回答。' if optin else '这位家人在照护详情里看不到你今天的回答。')
     flash(message, 'success')
 
     status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
