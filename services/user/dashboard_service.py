@@ -315,19 +315,23 @@ def user_dashboard(force_elder=False):
         # 分钟缓存与当天归档可能来自不同观测，提醒只使用本次返回的实况。
         observed_weather = SimpleNamespace(**weather_data)
         now = utcnow()
-        reminders_query = MedicationReminder.query.filter_by(
-            user_id=current_user.id,
-            is_active=True
-        ).all()
+        reminders = (
+            db.session.query(MedicationReminder, FamilyMember.chronic_diseases)
+            .select_from(MedicationReminder)
+            .filter_by(user_id=current_user.id, is_active=True)
+            .outerjoin(FamilyMember, db.and_(
+                FamilyMember.id == MedicationReminder.member_id,
+                FamilyMember.user_id == MedicationReminder.user_id,
+            ))
+            .order_by(MedicationReminder.id.asc())
+            .all()
+        )
         updated = False
-        for reminder in reminders_query:
-            if reminder.member_id:
-                member = FamilyMember.query.filter_by(id=reminder.member_id, user_id=current_user.id).first()
-                if not member or not member.chronic_diseases:
-                    continue
-            else:
-                if not current_user.has_chronic_disease:
-                    continue
+        for reminder, member_diseases in reminders:
+            # 旧成员记录按保存的原始文本判断，例如字符串 '[]' 仍为真。
+            has_chronic_disease = bool(member_diseases) if reminder.member_id else current_user.has_chronic_disease
+            if not has_chronic_disease:
+                continue
             triggered, _ = reminder_triggered(reminder, observed_weather)
             if triggered:
                 last_notified = reminder.last_notified_at
