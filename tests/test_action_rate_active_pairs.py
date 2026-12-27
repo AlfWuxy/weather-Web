@@ -138,7 +138,7 @@ def test_refresh_reflects_escalation_after_an_active_pair_changes(db_session):
 
 
 def test_snapshot_queries_handle_more_people_than_sql_parameters(db_session):
-    import sqlite3
+    from sqlalchemy import event
     from services.care_activity import community_snapshot
 
     day = _seed_active_and_inactive_statuses(db_session)
@@ -146,12 +146,20 @@ def test_snapshot_queries_handle_more_people_than_sql_parameters(db_session):
     for number in range(24):
         _create_pair(db_session, owner.id, str(85000000 + number), 'active')
     db_session.commit()
-    connection = db_session.connection().connection.driver_connection
-    previous = connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 16)
+    # 直接观察交给驱动的绑定数量，兼容不能调整 SQLite 连接上限的解释器。
+    counts = []
+
+    def count_parameters(conn, cursor, statement, parameters, context, executemany):
+        for row in parameters if executemany else (parameters,):
+            counts.append(len(row))
+
+    connection = db_session.connection()
+    event.listen(connection, 'before_cursor_execute', count_parameters)
     try:
         assert community_snapshot('行动率测试社区', day)['total_people'] == 25
     finally:
-        connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+        event.remove(connection, 'before_cursor_execute', count_parameters)
+    assert counts and max(counts) <= 16
 
 
 def test_caregiver_can_read_pair_detail_and_community_snapshot(client, db_session):
