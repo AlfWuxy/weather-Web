@@ -233,7 +233,8 @@ async function assessment(page) {
     assert.deepEqual(answers, [['outdoor_exposure', 'medium'], ['hydration', 'good']]);
 
     // 浏览器可在历史导航时恢复选项而不触发 change。仅核对恢复后的实际选中情况。
-    await visit(page, '/profile');
+    // 仅验证原生后退恢复，不启动另一业务页的图片与接口加载。
+    await page.goto('about:blank');
     await page.goBack();
     await form.waitFor();
     await progress(await form.locator('.assess-opt:checked').count());
