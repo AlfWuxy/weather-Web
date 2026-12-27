@@ -1087,6 +1087,18 @@ async function careFeedback(page) {
     assert.equal(await button.getAttribute('aria-disabled'), 'true');
 }
 
+async function waitForImages(pending, timeout) {
+    const deadline = performance.now() + timeout;
+    while (pending.size) {
+        if (performance.now() >= deadline) {
+            const paths = [...pending].map(request => new URL(request.url()).pathname);
+            throw new Error('图片加载超时 ' + paths.join('、'));
+        }
+        // 等待期间的新请求也计入同一个截止时间。
+        await new Promise(resolve => setTimeout(resolve, 15));
+    }
+}
+
 async function inspect(browser, engine, width, height) {
     const problems = [];
     const touch = width < 992 || (width === 1024 && height === 768);
@@ -1095,7 +1107,8 @@ async function inspect(browser, engine, width, height) {
         ...(engine === 'firefox' ? {} : { isMobile: touch }), reducedMotion: 'no-preference',
     }, problems);
     const page = await context.newPage();
-    page.setDefaultTimeout(5000);
+    const timeout = 5000;
+    page.setDefaultTimeout(timeout);
     page.setDefaultNavigationTimeout(12000);
     page.on('pageerror', error => problems.push(error.message));
     page.on('console', message => {
@@ -1109,7 +1122,14 @@ async function inspect(browser, engine, width, height) {
         if (res.url() === riskAPI && res.status() === 503 && page.url() === origin + '/community-risk') return;
         if (res.status() >= 400) problems.push(res.status() + ' ' + new URL(res.url()).pathname);
     });
+    // 浏览器可能在 window.load 后继续取站点图标，document.images 不包含这些请求。
+    const pendingImages = new Set();
+    page.on('request', request => {
+        if (request.resourceType() === 'image') pendingImages.add(request);
+    });
+    page.on('requestfinished', request => pendingImages.delete(request));
     page.on('requestfailed', request => {
+        pendingImages.delete(request);
         const url = new URL(request.url());
         const error = request.failure()?.errorText || '资源加载失败';
         if (url.origin === origin) problems.push(error + ' ' + url.pathname);
@@ -1118,6 +1138,7 @@ async function inspect(browser, engine, width, height) {
         checks++;
         try {
             await action();
+            await waitForImages(pendingImages, timeout);
             assert.deepEqual(problems, [], '浏览器或资源错误');
             return true;
         } catch (error) {
