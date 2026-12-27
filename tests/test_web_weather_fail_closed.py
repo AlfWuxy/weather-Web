@@ -119,8 +119,8 @@ def test_caregiver_dashboard_does_not_calculate_mock_weather(
     assert '请另查当地的天气和预警' in body
     assert '复制短码和说明' in body
     assert 'data-weather-text=' not in body
-    assert '热风险：极高' not in body
-    assert '高温（39°C）' not in body
+    assert '高温风险等级：极高' not in body
+    assert '站内高温提醒（39°C）' not in body
     assert DailyStatus.query.filter_by(pair_id=pair.id).count() == 0
 
 
@@ -149,7 +149,6 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
         data={
             'csrf_token': 'test-csrf-token',
             'caregiver_actions': 'remind',
-            'caregiver_note': '已电话确认',
         },
         follow_redirects=False,
     )
@@ -161,7 +160,7 @@ def test_caregiver_action_log_keeps_risk_null_when_weather_is_mock(
     ).one()
     assert status.risk_level is None
     assert json.loads(status.caregiver_actions) == ['remind']
-    assert status.caregiver_note == '已电话确认'
+    assert status.caregiver_note is None
 
 
 def test_daily_risk_snapshot_requires_fresh_real_snapshot(monkeypatch):
@@ -332,11 +331,12 @@ def test_caregiver_detail_separates_elder_self_report_from_caregiver_form(
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '老人自报的今日行动' in body
+    assert '家人勾选做过的事' in body
     assert '少量多次喝水' in body
     assert '其他自护行动（旧版本记录）' in body
     assert 'sensitive_unknown_value' not in body
-    assert '照护人行动记录' in body
+    assert '家属今天做了什么' in body
+    assert '已电话提醒' not in body
     assert 'name="caregiver_actions" value="remind"' in body
     assert 'name="caregiver_actions" value="drink_water"' not in body
 
@@ -422,7 +422,7 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
 
     assert caregiver.status_code == 200
     caregiver_body = caregiver.get_data(as_text=True)
-    assert '热风险：极高' in caregiver_body
+    assert '高温风险等级：极高' in caregiver_body
     assert 'data-weather-text=' in caregiver_body
     assert '这份天气有效到北京时间' in caregiver_body
     assert '天气更新中' not in caregiver_body

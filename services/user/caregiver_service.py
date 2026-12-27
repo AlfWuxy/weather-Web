@@ -7,7 +7,8 @@ from datetime import datetime, timedelta
 from flask import abort, current_app, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user
 
-from core.db_models import Community, DailyStatus, Debrief, FamilyMember, Pair, PairLink
+from core.action_codes import HELP_NOTE_OPTIONS, visible_debrief
+from core.db_models import Community, DailyStatus, Debrief, FamilyMember, Pair
 from core.extensions import db
 from core.guest import is_guest_user
 from core.time_utils import (
@@ -300,6 +301,50 @@ def _build_active_pair_action_links(owner_user_id, pair_ids):
     return links
 
 
+def _care_time(value, *, same_day=None):
+    """显示实际本地时间。与记录日期不同时也显示日期，避免跨日误读。"""
+    local = utc_to_local_datetime(value)
+    if local is None:
+        return '暂无记录'
+    clock = local.strftime('%H:%M')
+    if same_day == local.date():
+        return clock
+    year = f'{local.year}年' if same_day is None or local.year != same_day.year else ''
+    return f'{year}{local.month}月{local.day}日 {clock}'
+
+
+def _care_timezone():
+    timezone = current_app.config.get('APP_TIMEZONE') or 'Asia/Shanghai'
+    return '北京时间' if timezone == 'Asia/Shanghai' else timezone
+
+
+def _care_form_actions(pair):
+    """只接受固定动作。旧页面或其他入口的备注不能进入照护记录。"""
+    allowed = {item['id'] for item in CARE_ACTION_OPTIONS}
+    actions = request.form.getlist('caregiver_actions')
+    if (request.files or set(request.form) - {'csrf_token', 'caregiver_actions', 'caregiver_note', 'short_code'}
+            or request.form.getlist('short_code') not in ([], [pair.short_code])
+            or any(request.form.getlist('caregiver_note'))
+            or len(actions) != len(set(actions)) or not set(actions) <= allowed):
+        return None
+    return actions
+
+
+# 按钮只记录下一步，不能暗示系统已经代为联系。
+_RELAY_BUTTONS = {
+    'none': '记下要联系家属',
+    'caregiver': '记下要联系备选联系人',
+    'backup': '记下要联系社区',
+    'community': '记下需要紧急帮助',
+}
+
+
+def _handoff_message(stage):
+    if stage == 'emergency':
+        return '已记下需要紧急帮助。请直接打电话求助，网页不会代拨。'
+    return f'已记下下一步要联系{RELAY_STAGE_LABELS[stage]}。请直接联系对方，确认谁能帮忙。'
+
+
 def _build_pair_management_context(caregiver_mode=False):
     created_pair = _load_created_pair()
     status_date = today_local()
@@ -419,24 +464,19 @@ def _build_pair_management_context(caregiver_mode=False):
             tmin = weather_data.get('temperature_min')
             if tmax is not None and float(tmax) >= 35:
                 alert_kind = 'heat'
-                alert_label = f'高温（{float(tmax):.0f}°C）'
+                alert_label = f'站内高温提醒（{float(tmax):.0f}°C）'
             elif tmin is not None and float(tmin) <= 5:
                 alert_kind = 'cold'
-                alert_label = f'寒潮（{float(tmin):.0f}°C）'
+                alert_label = f'站内低温提醒（{float(tmin):.0f}°C）'
             else:
-                alert_label = '暂无预警'
+                alert_label = '未触发站内高低温提醒'
 
         confirmed = is_effective_confirmation(status)
-        confirmed_at_local = (
-            utc_to_local_datetime(status.confirmed_at)
-            if confirmed
-            else None
-        )
         is_overdue = bool(now >= deadline and not confirmed)
         relay_stage = status.relay_stage if status else None
         relay_stage_label = None
         if relay_stage and relay_stage != 'none':
-            relay_stage_label = RELAY_STAGE_LABELS.get(relay_stage, relay_stage)
+            relay_stage_label = RELAY_STAGE_LABELS.get(relay_stage, '待核对')
         member = member_map.get(pair.member_id) if getattr(pair, 'member_id', None) else None
         action_link = action_links.get(pair.id)
         shareable = weather_available and resolved.get('provider') not in ('fallback', 'negative')
@@ -448,11 +488,7 @@ def _build_pair_management_context(caregiver_mode=False):
             'pair': pair,
             'status': status,
             'confirmed': confirmed,
-            'confirmed_at_local_display': (
-                confirmed_at_local.strftime('%H:%M')
-                if confirmed_at_local
-                else None
-            ),
+            'confirmed_at_local_display': _care_time(status.confirmed_at, same_day=status_date) if confirmed else None,
             'risk_label': risk_label,
             'heat_result': heat_result,
             'weather_available': weather_available,
@@ -482,16 +518,21 @@ def _build_pair_management_context(caregiver_mode=False):
         'created_action_link': created_action_link,
         'created_entry': _reminder_entry(created_pair, created_action_link) if created_pair else None,
         'pairs': pairs,
-        'pair_cards': pair_cards,
+        # 只调整当前页的展示顺序，不改变稳定分页和绑定归属。
+        'pair_cards': sorted(pair_cards, key=lambda card: not card['help_flag']),
         'status_map': status_map,
         'communities': communities,
         'family_members': family_members,
         'status_date': status_date,
+        'care_timezone': _care_timezone(),
+        'relay_buttons': _RELAY_BUTTONS,
+        'deadline_ms': int(deadline.timestamp() * 1000),
         'wxpusher_feature_enabled': wxpusher_feature_enabled,
         'push_channel_ready': push_channel_ready,
         'pair_page': page,
         'pair_has_more': has_more,
         'location_suggestions': _configured_location_suggestions(),
+        'pair_detail_endpoint': 'user.caregiver_pair_detail',
     }
 
     if caregiver_mode:
@@ -501,7 +542,6 @@ def _build_pair_management_context(caregiver_mode=False):
             'pair_escalate_requires_id': True,
             'pair_backup_action': url_for('user.caregiver_relay_backup'),
             'pair_backup_requires_id': True,
-            'pair_detail_endpoint': 'user.caregiver_pair_detail'
         })
 
     return context
@@ -512,7 +552,7 @@ def pair_management():
     if not _require_care_role():
         return redirect(url_for('user.user_dashboard'))
     if is_guest_user(current_user):
-        flash('游客模式无法创建绑定，请注册/登录正式账号', 'error')
+        flash('游客模式只能先看看。注册或登录家庭账号后，就能添加老人。', 'error')
         return redirect(url_for('user.user_dashboard'))
 
     if request.method == 'POST':
@@ -522,7 +562,7 @@ def pair_management():
             location_query = sanitize_input(request.form.get('community_code'), max_length=100)
         location_query = (location_query or '').strip()
         if not location_query:
-            flash('请填写老人所在地（支持任意中文地点）', 'error')
+            flash('请填写老人所在的县、市或乡镇。', 'error')
             return redirect(url_for('user.pair_management'))
 
         member_id = request.form.get('member_id')
@@ -557,7 +597,7 @@ def caregiver_dashboard():
     if not _require_care_role():
         return redirect(url_for('user.user_dashboard'))
     if is_guest_user(current_user):
-        flash('游客模式无法进入照护工作台', 'error')
+        flash('游客模式下请先体验家庭照护。', 'error')
         return redirect(url_for('user.user_dashboard'))
 
     return redirect(url_for('user.pair_management'))
@@ -568,7 +608,7 @@ def caregiver_pair_create():
     if not _require_care_role():
         return redirect(url_for('user.user_dashboard'))
     if is_guest_user(current_user):
-        flash('游客模式无法创建绑定', 'error')
+        flash('游客模式不能添加老人。', 'error')
         return redirect(url_for('user.user_dashboard'))
 
     location_query = sanitize_input(request.form.get('location_query'), max_length=200)
@@ -576,7 +616,7 @@ def caregiver_pair_create():
         location_query = sanitize_input(request.form.get('community_code'), max_length=100)
     location_query = (location_query or '').strip()
     if not location_query:
-        flash('请填写老人所在地（支持任意中文地点）', 'error')
+        flash('请填写老人所在的县、市或乡镇。', 'error')
         return redirect(url_for('user.pair_management'))
 
     member_id = request.form.get('member_id')
@@ -626,11 +666,19 @@ def caregiver_pair_detail(pair_id):
 
     status_date = today_local()
     status_today = DailyStatus.query.filter_by(pair_id=pair.id, status_date=status_date).first()
-    recent_statuses = DailyStatus.query.filter_by(pair_id=pair.id).order_by(
-        DailyStatus.status_date.desc()
-    ).limit(7).all()
+    recent_statuses = DailyStatus.query.filter(
+        DailyStatus.pair_id == pair.id,
+        DailyStatus.status_date.between(status_date - timedelta(days=6), status_date),
+    ).order_by(DailyStatus.status_date.desc()).all()
     recent_series = _build_recent_series(pair.id, days=7)
-    debrief_today = Debrief.query.filter_by(pair_id=pair.id, date=status_date).first()
+    debrief_today = None
+    own_active_pair = pair.status == 'active' and pair.caregiver_id == current_user.id
+    if own_active_pair and status_today and status_today.debrief_optin is True:
+        # 当日只取最后一次共享的答复。管理员不能凭角色读取其他家庭的答案。
+        record = Debrief.query.filter_by(
+            pair_id=pair.id, date=status_date, owner_user_id=pair.caregiver_id, origin_pair_id=pair.id,
+        ).order_by(Debrief.id.desc()).first()
+        debrief_today = visible_debrief(record, status_today)
     community_snapshot = _build_community_snapshot(pair.community_code, status_date)
     # 详情页只传关系编号，避免把私信短码和专属令牌留在模板页网址里。
     wechat_template_url = (
@@ -645,12 +693,9 @@ def caregiver_pair_detail(pair_id):
         if is_effective_confirmation(status_today)
         else []
     )
-    caregiver_note = status_today.caregiver_note if status_today else None
-    confirmed_at_local = (
-        utc_to_local_datetime(status_today.confirmed_at)
-        if is_effective_confirmation(status_today)
-        else None
-    )
+    help_note = None
+    if own_active_pair and status_today and status_today.help_flag and status_today.caregiver_note in HELP_NOTE_OPTIONS:
+        help_note = status_today.caregiver_note
 
     return render_template(
         'caregiver_pair_detail.html',
@@ -660,17 +705,20 @@ def caregiver_pair_detail(pair_id):
         recent_statuses=recent_statuses,
         recent_series=recent_series,
         debrief_today=debrief_today,
+        help_note=help_note,
+        care_timezone=_care_timezone(),
+        care_time=_care_time,
+        relay_labels=RELAY_STAGE_LABELS,
+        relay_buttons=_RELAY_BUTTONS,
         community_snapshot=community_snapshot,
         status_date=status_date,
         wechat_template_url=wechat_template_url,
         action_options=CARE_ACTION_OPTIONS,
         actions_today=actions_today,
         elder_actions_today=elder_actions_today,
-        caregiver_note=caregiver_note,
         confirmed_at_local_display=(
-            confirmed_at_local.strftime('%H:%M')
-            if confirmed_at_local
-            else None
+            _care_time(status_today.confirmed_at, same_day=status_date)
+            if is_effective_confirmation(status_today) else None
         ),
         is_effective_confirmation=is_effective_confirmation,
     )
@@ -689,11 +737,13 @@ def caregiver_action_log(pair_id):
     initial_pair = _active_pair_for_actor(pair_id, actor_user_id, actor_role)
     owner_user_id = int(initial_pair.caregiver_id)
     status_date = today_local()
+    actions = _care_form_actions(initial_pair)
+    if actions is None:
+        flash('没能保存。请只勾选页面上列出的事项。', 'error')
+        return redirect(url_for('user.caregiver_pair_detail', pair_id=pair_id))
+
     prepared_risk_snapshot = _load_daily_risk_snapshot()
 
-    allowed_actions = {item['id'] for item in CARE_ACTION_OPTIONS}
-    actions = [item for item in request.form.getlist('caregiver_actions') if item in allowed_actions]
-    note = sanitize_input(request.form.get('caregiver_note'), max_length=300)
     weather_waiting = False
     try:
         with owner_write_guard(owner_user_id):
@@ -710,7 +760,6 @@ def caregiver_action_log(pair_id):
                 risk_level=risk_label,
             )
             status.caregiver_actions = json_or_none(actions)
-            status.caregiver_note = note or None
             logged_pair_id = int(pair.id)
             logged_member_id = pair.member_id
             db.session.commit()
@@ -727,7 +776,7 @@ def caregiver_action_log(pair_id):
         return redirect(url_for('user.caregiver_pair_detail', pair_id=pair_id))
     usage_meta = {
         'caregiver_actions_count': len(actions),
-        'has_note': bool(note),
+        'has_note': False,
     }
     if prepared_risk_snapshot:
         usage_meta['snapshot_id'] = prepared_risk_snapshot['snapshot_id']
@@ -740,7 +789,7 @@ def caregiver_action_log(pair_id):
         meta=usage_meta,
     )
     if weather_waiting:
-        flash('行动记录已保存。天气更新后会补充今日风险。', 'warning')
+        flash('行动记录已保存。天气暂时查不到，请另查当地天气和预警。', 'warning')
     else:
         flash('行动记录已保存。', 'success')
     return redirect(url_for('user.caregiver_pair_detail', pair_id=logged_pair_id))
@@ -797,11 +846,11 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
     if not _require_care_role():
         return redirect(url_for('user.user_dashboard'))
     if is_guest_user(current_user):
-        flash('游客模式无法升级', 'error')
+        flash('游客模式不能记录下一步联系谁。', 'error')
         return redirect(url_for('user.user_dashboard'))
 
     if target_stage and target_stage not in RELAY_STAGE_ORDER:
-        flash('升级阶段无效', 'error')
+        flash('没有这个选项，请刷新后再试。', 'error')
         return redirect(redirect_url)
 
     actor_user_id = int(current_user.id)
@@ -827,38 +876,42 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
 
             stages = RELAY_STAGE_ORDER
             current_stage = status.relay_stage or 'none'
+            # 避免重复点击或跨日后按旧页面的文案记录了另一个步骤。旧客户端没有快照。
+            snapshot = request.form.getlist('relay_snapshot')
+            if snapshot and snapshot != [f'{status_date.isoformat()}:{current_stage}']:
+                flash('跟进记录已变化，请刷新页面，核对下一步要联系谁。', 'info')
+                return redirect(redirect_url)
             if target_stage:
                 if _relay_stage_rank(current_stage) >= _relay_stage_rank(target_stage):
-                    flash('已在更高阶段', 'info')
+                    message, category = '这一步已经记过了，请核对现在的跟进记录。', 'info'
                 else:
                     status.relay_stage = target_stage
-                    stage_label = RELAY_STAGE_LABELS.get(target_stage, target_stage)
-                    flash(f'已标记为{stage_label}', 'success')
+                    message, category = _handoff_message(target_stage), 'success'
             else:
                 try:
                     next_index = stages.index(current_stage) + 1
                 except ValueError:
                     next_index = 1
                 if next_index >= len(stages):
-                    flash('已是最高级别', 'info')
+                    message, category = '已经记到最后一步。需要紧急帮助，请直接打电话。', 'info'
                 else:
                     next_stage = stages[next_index]
                     status.relay_stage = next_stage
-                    stage_label = RELAY_STAGE_LABELS.get(next_stage, next_stage)
-                    flash(f'升级已记录（{stage_label}）', 'success')
+                    message, category = _handoff_message(next_stage), 'success'
             community_code = pair.community_code
             db.session.commit()
     except OwnerInactiveError:
         if actor_user_id == owner_user_id:
             flash('账号已失效，请重新登录。', 'error')
             return redirect(url_for('public.login'))
-        flash('照护关系所属账号已失效，无法升级。', 'error')
+        flash('账号已失效，不能记录下一步联系谁。', 'error')
         return redirect(redirect_url)
     except (OSError, RuntimeError, ValueError):
         db.session.rollback()
         logger.exception('升级链授权锁不可用，本次升级未保存')
-        flash('升级暂时无法保存，请稍后重试。', 'error')
+        flash('没能保存跟进记录，请稍后重试。', 'error')
         return redirect(redirect_url)
+    flash(message, category)
     _refresh_community_daily(community_code, status_date)
     return redirect(redirect_url)
 
@@ -869,7 +922,7 @@ def pair_escalate(pair_id):
 
 
 def pair_backup_contact(pair_id):
-    """标记已联系备选联系人"""
+    """记下下一步要联系备选联系人"""
     return _handle_pair_escalate(pair_id, url_for('user.pair_management'), target_stage=AUTO_ESCALATE_STAGE)
 
 

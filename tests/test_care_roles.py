@@ -100,6 +100,6 @@ def test_empty_care_workspace_hides_push_setup_warning_and_lists_locations(
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '提醒不会自动发到微信' not in body
-    assert '照护工作台 · 先为家人添加一个关注地点' in body
+    assert '第一次用？三步就能开始' in body
     for location in app.config['COMMUNITY_COORDS_GCJ']:
         assert f'value="{location}"' in body

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """照护端 confirmed_at 的 UTC 到应用时区显示回归测试。"""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -9,7 +9,6 @@ from flask import Flask
 from core import time_utils
 from core.db_models import DailyStatus, Pair, User
 from core.security import hash_short_code
-from core.time_utils import today_local
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -45,7 +44,7 @@ def _create_confirmed_pair(db_session, suffix, confirmed_at=FIXED_UTC_NAIVE):
     db_session.flush()
     db_session.add(DailyStatus(
         pair_id=pair.id,
-        status_date=today_local(),
+        status_date=date(2026, 8, 9),
         community_code='都昌',
         confirmed_at=confirmed_at,
         actions_done_count=1,
@@ -118,7 +117,7 @@ def test_utc_to_local_datetime_crosses_into_next_local_day():
     ('confirmed_at', 'expected_display'),
     (
         (FIXED_UTC_NAIVE, '12:00'),
-        (datetime(2026, 8, 9, 16, 30), '00:30'),
+        (datetime(2026, 8, 9, 16, 30), '8月10日 00:30'),
     ),
     ids=('same-local-day', 'next-local-day'),
 )
@@ -132,6 +131,7 @@ def test_caregiver_dashboard_displays_confirmed_at_in_app_timezone(
 ):
     """照护列表应把数据库 UTC 确认时间显示为 APP_TIMEZONE。"""
     app.config['APP_TIMEZONE'] = 'Asia/Shanghai'
+    monkeypatch.setattr('services.user.caregiver_service.today_local', lambda: date(2026, 8, 9))
     user, _pair = _create_confirmed_pair(
         db_session,
         1,
@@ -155,7 +155,7 @@ def test_caregiver_dashboard_displays_confirmed_at_in_app_timezone(
     ('confirmed_at', 'expected_display'),
     (
         (FIXED_UTC_NAIVE, '12:00'),
-        (datetime(2026, 8, 9, 16, 30), '00:30'),
+        (datetime(2026, 8, 9, 16, 30), '8月10日 00:30'),
     ),
     ids=('same-local-day', 'next-local-day'),
 )
@@ -163,11 +163,13 @@ def test_caregiver_pair_detail_displays_confirmed_at_in_app_timezone(
     app,
     client,
     db_session,
+    monkeypatch,
     confirmed_at,
     expected_display,
 ):
     """照护详情应把数据库 UTC 确认时间显示为 APP_TIMEZONE。"""
     app.config['APP_TIMEZONE'] = 'Asia/Shanghai'
+    monkeypatch.setattr('services.user.caregiver_service.today_local', lambda: date(2026, 8, 9))
     user, pair = _create_confirmed_pair(
         db_session,
         2,

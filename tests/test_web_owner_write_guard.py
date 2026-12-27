@@ -530,7 +530,6 @@ def test_caregiver_writes_accept_active_pair_and_reject_inactive_pair(
         f"/caregiver/pair/{active_pair.id}/action-log",
         data={
             "caregiver_actions": "remind",
-            "caregiver_note": "已联系",
             "csrf_token": "web-owner-write-csrf",
         },
         follow_redirects=False,
@@ -552,5 +551,5 @@ def test_caregiver_writes_accept_active_pair_and_reject_inactive_pair(
     assert inactive_status.relay_stage == "none"
     active_status = DailyStatus.query.filter_by(pair_id=active_pair.id).one()
     assert active_status.caregiver_actions == '["remind"]'
-    assert active_status.caregiver_note == "已联系"
+    assert active_status.caregiver_note is None
     assert active_status.relay_stage == "caregiver"
