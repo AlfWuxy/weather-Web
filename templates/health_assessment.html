@@ -2,21 +2,34 @@
 {% from "partials/metric_info.html" import metric_info with context %}
 {% block title %}健康评估 · 宜老天气通{% endblock %}
 
+{% block extra_css %}
+<style>
+    .assess-opt:checked + .assess-choice {
+        background-color: var(--yl-orange-action);
+        border-color: var(--yl-focus-ring);
+        color: var(--yl-ink);
+    }
+</style>
+{% endblock %}
+
 {% block content %}
 <div class="container" style="max-width:900px;">
     <section class="section-heading yl-fade-up">
         <span class="section-kicker"><i class="bi bi-clipboard-pulse"></i> 健康评估</span>
         <h2>健康风险评估</h2>
-        <p>5 项快速筛查,大约需要 2 分钟,帮你建立一份当天风险画像。</p>
+        <p>{{ questions|length }} 项快速筛查,大约需要 2 分钟,帮你建立一份当天风险画像。</p>
     </section>
 
     {# 进度条 #}
     <div class="yl-section yl-fade-up yl-fade-up-d1 mb-3" style="padding:16px 22px;">
         <div class="d-flex justify-content-between mb-2" style="font-size:.85rem;">
             <span class="text-muted">进度</span>
-            <span class="fw-semibold" id="progressTxt">0 / 5</span>
+            <span class="fw-semibold" id="progressTxt">0 / {{ questions|length }}</span>
         </div>
-        <div class="progress"><div class="progress-bar" id="progressBar" style="width:0%"></div></div>
+        <div class="progress">
+            <div class="progress-bar" id="progressBar" role="progressbar" aria-label="筛查进度"
+                 aria-valuemin="0" aria-valuemax="{{ questions|length }}" aria-valuenow="0" style="width:0%"></div>
+        </div>
     </div>
 
     <form method="POST" action="{{ url_for('user.health_assessment') }}" id="assessForm" class="yl-fade-up yl-fade-up-d2">
@@ -27,46 +40,27 @@
             提交后会结合当前天气生成行动参考。天气更新期间，请稍后再试。
         </div>
 
-        <style>
-            .assess-choice {
-                border-radius: 999px;
-            }
-            .assess-choice.active {
-                background: var(--yl-orange-500);
-                border-color: var(--yl-orange-500);
-                color: #fff;
-            }
-        </style>
-
         <div class="section-heading mb-3">
             <span class="section-kicker"><i class="bi bi-clipboard2-pulse"></i> 即时状态筛查 {{ metric_info('screening_score') }}</span>
-            <p>根据你今天的状态与近几天感受,快速完成这份筛查。</p>
+            <p>请按今天或近期的实际情况选择。每题都可跳过，未答项按该题默认档计算。</p>
         </div>
-
-        {% set questions = questions or [
-            {'id':'outdoor_exposure','text':'今日户外暴露情况','options':[('low','低,主要在室内'),('medium','中,约 1 到 3 小时'),('high','高,超过 3 小时')]},
-            {'id':'symptom_level','text':'当前不适症状','options':[('none','无明显不适'),('mild','轻微'),('moderate','中等'),('severe','明显或严重')]},
-            {'id':'hydration','text':'今天的饮水情况','options':[('good','充足'),('normal','一般'),('poor','不足')]},
-            {'id':'medication_adherence','text':'近期服药规律性','options':[('good','规律'),('partial','偶尔漏服'),('poor','经常漏服')]},
-            {'id':'sleep_quality','text':'最近睡眠质量','options':[('good','较好'),('fair','一般'),('poor','较差')]}
-        ] %}
 
         {% for q in questions %}
         <div class="card mb-3">
             <div class="card-body">
                 <div class="d-flex gap-3">
-                    <div class="fw-bold" style="color:var(--yl-orange-500); font-size:1.1rem;">{{ loop.index }}.</div>
-                    <div class="flex-grow-1">
-                        <div class="fw-semibold mb-3">{{ q.text }}</div>
+                    <div class="fw-bold" style="color:var(--yl-orange-500); font-size:1.1rem;" aria-hidden="true">{{ loop.index }}.</div>
+                    <fieldset class="flex-grow-1">
+                        <legend class="float-none w-auto fs-6 fw-semibold mb-3">{{ q.prompt }}</legend>
                         <div class="d-flex flex-wrap gap-2">
-                            {% for val, label in q.options %}
-                            <label class="btn btn-outline-secondary assess-choice">
-                                <input type="radio" name="{{ q.id }}" value="{{ val }}" class="d-none assess-opt">
-                                {{ label }}
-                            </label>
+                            {% for value, option in q.options.items() %}
+                            <input type="radio" name="{{ q.name }}" value="{{ value }}" class="btn-check assess-opt"
+                                   id="assess-{{ q.name }}-{{ value }}">
+                            <label class="btn btn-outline-secondary rounded-pill assess-choice"
+                                   for="assess-{{ q.name }}-{{ value }}">{{ option.label }}</label>
                             {% endfor %}
                         </div>
-                    </div>
+                    </fieldset>
                 </div>
             </div>
         </div>
@@ -268,30 +262,27 @@
         {% endif %}
     </section>
 </div>
+{% endblock %}
 
+{% block extra_js %}
 <script>
-(function(){
-    const total = {{ questions|length }};
-    function syncGroup(name) {
-        document.querySelectorAll(`.assess-opt[name="${name}"]`).forEach(input => {
-            const label = input.closest('label');
-            label.classList.toggle('active', input.checked);
-        });
+(function () {
+    const form = document.getElementById('assessForm');
+    const progress = document.getElementById('progressBar');
+    const text = document.getElementById('progressTxt');
+    const total = Number(progress.getAttribute('aria-valuemax'));
+    function updateProgress() {
+        const answered = form.querySelectorAll('.assess-opt:checked').length;
+        text.textContent = answered + ' / ' + total;
+        progress.style.width = (answered / total * 100) + '%';
+        progress.setAttribute('aria-valuenow', answered);
     }
-    function update() {
-        const done = new Set();
-        document.querySelectorAll('.assess-opt:checked').forEach(i => done.add(i.name));
-        const n = done.size;
-        document.getElementById('progressTxt').textContent = n + ' / ' + total;
-        document.getElementById('progressBar').style.width = (n / total * 100) + '%';
-    }
-    document.querySelectorAll('.assess-opt').forEach(input => {
-        input.addEventListener('change', () => {
-            syncGroup(input.name);
-            update();
-        });
-        syncGroup(input.name);
-    });
+    // 历史导航和原生重置可在事件派发后恢复选项，下一帧再读取浏览器中的实际状态。
+    const afterRestore = () => requestAnimationFrame(updateProgress);
+    form.addEventListener('change', updateProgress);
+    form.addEventListener('reset', afterRestore);
+    window.addEventListener('pageshow', afterRestore);
+    updateProgress();
 })();
 </script>
 {% endblock %}

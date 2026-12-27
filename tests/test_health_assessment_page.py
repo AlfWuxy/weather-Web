@@ -1,11 +1,64 @@
 # -*- coding: utf-8 -*-
 import json
+from html.parser import HTMLParser
 
 import pytest
 
 from core.db_models import Community, HealthRiskAssessment, MedicalRecord, User
 from core.time_utils import utcnow
+from services.health_risk_service import HealthRiskService
 from utils.parsers import safe_json_loads
+
+
+# 记录改动前各选项的文案及单独选中该项、其余四题跳过时的筛查分。
+_OPTIONS = {
+    'outdoor_exposure': {'low': ('低,主要在室内', 6), 'medium': ('中,约 1 到 3 小时', 11),
+                         'high': ('高,超过 3 小时', 17.25)},
+    'symptom_level': {'none': ('无明显不适', 11), 'mild': ('轻微', 21.5),
+                      'moderate': ('中等', 32), 'severe': ('明显或严重', 39.5)},
+    'hydration': {'good': ('充足', 8.75), 'normal': ('一般', 11), 'poor': ('不足', 15.05)},
+    'medication_adherence': {'good': ('规律', 11), 'partial': ('偶尔漏服', 15.4), 'poor': ('经常漏服', 20)},
+    'sleep_quality': {'good': ('较好', 11), 'fair': ('一般', 12.5), 'poor': ('较差', 14.5)},
+}
+_DEFAULTS = {'outdoor_exposure': 'medium', 'symptom_level': 'none', 'hydration': 'normal',
+             'medication_adherence': 'good', 'sleep_quality': 'good'}
+
+
+class _ScreeningForm(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.radios = []
+        self.labels = {}
+        self.prompts = []
+        self.label_id = None
+        self.in_legend = False
+        self.in_form = False
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == 'form':
+            self.in_form = attrs.get('id') == 'assessForm'
+        elif self.in_form and tag == 'input' and attrs.get('type') == 'radio':
+            self.radios.append(attrs)
+        elif self.in_form and tag == 'label':
+            self.label_id = attrs.get('for')
+        elif self.in_form and tag == 'legend':
+            self.in_legend = True
+
+    def handle_endtag(self, tag):
+        if tag == 'label':
+            self.label_id = None
+        elif tag == 'legend':
+            self.in_legend = False
+        elif tag == 'form':
+            self.in_form = False
+
+    def handle_data(self, data):
+        if self.label_id and data.strip():
+            self.labels[self.label_id] = data.strip()
+        elif self.in_legend and data.strip():
+            self.prompts.append(data.strip())
 
 
 def _qweather_payload():
@@ -57,15 +110,65 @@ def test_health_assessment_page_has_screening_controls(authenticated_client, db_
     html = response.get_data(as_text=True)
     assert '健康风险评估' in html
     assert '即时状态筛查' in html
-    assert 'name="outdoor_exposure"' in html
-    assert 'name="symptom_level"' in html
-    assert 'name="hydration"' in html
-    assert 'name="medication_adherence"' in html
-    assert 'name="sleep_quality"' in html
-    assert 'type="radio" name="outdoor_exposure"' in html
-    assert 'class="btn btn-outline-secondary assess-choice"' in html
-    assert 'function syncGroup(name)' in html
-    assert "style.background = 'var(--yl-orange-500)'" not in html
+    form = _ScreeningForm(html)
+    assert form.prompts == ['今日户外暴露情况', '当前不适症状', '今天的饮水情况', '近期服药规律性', '最近睡眠质量']
+    assert [(radio['name'], radio['value']) for radio in form.radios] == [
+        (name, value) for name, options in _OPTIONS.items() for value in options
+    ]
+    assert len({radio['id'] for radio in form.radios}) == len(form.radios)
+    for radio in form.radios:
+        assert {'checked', 'required', 'disabled', 'hidden'}.isdisjoint(radio)
+        assert 'd-none' not in radio['class'].split()
+        assert form.labels[radio['id']] == _OPTIONS[radio['name']][radio['value']][0]
+
+
+@pytest.fixture
+def submit_screening(authenticated_client, db_session, monkeypatch):
+    _seed_health_assessment_user(db_session)
+    monkeypatch.setattr('services.user.profile_service.get_weather_with_cache',
+                        lambda _location: (_qweather_payload(), False))
+
+    def submit(data):
+        response = authenticated_client.post('/health-assessment', data={**data, 'csrf_token': 'test-csrf-token'})
+        assert response.status_code == 302
+        record = HealthRiskAssessment.query.order_by(HealthRiskAssessment.id.desc()).first()
+        return json.loads(record.explain)['academic_profile']
+
+    return submit
+
+
+def test_each_rendered_choice_records_its_score_with_other_questions_skipped(authenticated_client, submit_screening):
+    form = _ScreeningForm(authenticated_client.get('/health-assessment').get_data(as_text=True))
+    for radio in form.radios:
+        name, value = radio['name'], radio['value']
+        academic = submit_screening({name: value})
+        assert academic['screening'] == {**_DEFAULTS, name: value}
+        assert academic['component_scores']['即时健康筛查'] == round(_OPTIONS[name][value][1], 1)
+    assert HealthRiskAssessment.query.count() == 16
+
+
+@pytest.mark.parametrize(('submitted', 'expected', 'score'), [
+    ({}, _DEFAULTS, 11),
+    ({'outdoor_exposure': 'future-code', 'hydration': '', 'old_field': 'poor'},
+     _DEFAULTS, 11),
+    ({'outdoor_exposure': '  HIGH  ', 'symptom_level': '<b>mild</b>', 'sleep_quality': 'fair'},
+     {**_DEFAULTS, 'outdoor_exposure': 'high', 'symptom_level': 'mild', 'sleep_quality': 'fair'}, 29.2),
+], ids=['skipped', 'unknown-and-legacy', 'form-cleaning'])
+def test_screening_post_records_only_normalized_answers(submit_screening, submitted, expected, score):
+    academic = submit_screening(submitted)
+    assert academic['screening'] == expected
+    assert academic['component_scores']['即时健康筛查'] == score
+
+
+def test_direct_service_screening_only_recognizes_option_codes():
+    service = HealthRiskService()
+    answers = service._normalize_screening({
+        'outdoor_exposure': '  HIGH  ', 'symptom_level': '<b>mild</b>', 'hydration': 7,
+        'medication_adherence': None, 'sleep_quality': ['poor'], 'old_field': 'severe',
+    })
+    assert answers == {**_DEFAULTS, 'outdoor_exposure': 'high'}
+    # 本方法的输入尚未归一时，原评分表对未知档位取各题最低分。
+    assert service._screening_score(dict.fromkeys(_DEFAULTS, 'unknown')) == 3.75
 
 
 def test_health_assessment_post_persists_academic_payload(
@@ -107,6 +210,7 @@ def test_health_assessment_post_persists_academic_payload(
     assert 'academic_profile' in explain_payload
 
     academic = explain_payload['academic_profile']
+    assert academic['component_scores']['即时健康筛查'] == 50.2
     assert 'risk_interval' in academic
     assert 'risk_probabilities' in academic
     assert 'cap_semantics' in academic
@@ -223,8 +327,6 @@ def test_health_assessment_post_waits_for_real_weather_without_side_effects(
 
 
 def test_community_context_marks_default_vi_and_unavailable_burden(db_session):
-    from services.health_risk_service import HealthRiskService
-
     db_session.add(Community(
         name='人口缺失社区',
         population=None,

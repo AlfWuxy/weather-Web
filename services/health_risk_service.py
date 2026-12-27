@@ -15,6 +15,7 @@ from datetime import timedelta
 from statistics import pstdev
 
 from core.db_models import Community, MedicalRecord
+from core.health_assessment import SCREENING_QUESTIONS
 from core.time_utils import utcnow
 from services.weather_alerts import identify_extreme_weather
 from utils.parsers import safe_json_loads
@@ -332,33 +333,20 @@ class HealthRiskService:
         }
 
     def _normalize_screening(self, screening):
-        mapping = {
-            'outdoor_exposure': ({'low', 'medium', 'high'}, 'medium'),
-            'symptom_level': ({'none', 'mild', 'moderate', 'severe'}, 'none'),
-            'hydration': ({'good', 'normal', 'poor'}, 'normal'),
-            'medication_adherence': ({'good', 'partial', 'poor'}, 'good'),
-            'sleep_quality': ({'good', 'fair', 'poor'}, 'good')
-        }
         data = {}
-        for key, pair in mapping.items():
-            allowed, default = pair
-            value = str(screening.get(key) or '').strip().lower()
-            data[key] = value if value in allowed else default
+        for question in SCREENING_QUESTIONS:
+            value = str(screening.get(question.name) or '').strip().lower()
+            data[question.name] = value if value in question.options else question.default
         return data
 
     def _screening_score(self, screening):
-        outdoor_map = {'low': 15.0, 'medium': 35.0, 'high': 60.0}
-        symptom_map = {'none': 0.0, 'mild': 35.0, 'moderate': 70.0, 'severe': 95.0}
-        hydration_map = {'good': 0.0, 'normal': 15.0, 'poor': 42.0}
-        adherence_map = {'good': 0.0, 'partial': 22.0, 'poor': 45.0}
-        sleep_map = {'good': 0.0, 'fair': 15.0, 'poor': 35.0}
-        score = (
-            0.30 * symptom_map.get(screening['symptom_level'], 0.0)
-            + 0.25 * outdoor_map.get(screening['outdoor_exposure'], 15.0)
-            + 0.15 * hydration_map.get(screening['hydration'], 0.0)
-            + 0.20 * adherence_map.get(screening['medication_adherence'], 0.0)
-            + 0.10 * sleep_map.get(screening['sleep_quality'], 0.0)
-        )
+        score = 0.0
+        for question in SCREENING_QUESTIONS:
+            option = question.options.get(screening[question.name])
+            if option is None:
+                # 直接调用本方法时，未知档位沿用原评分表最低分，正常评估已先补齐默认档。
+                option = min(question.options.values(), key=lambda choice: choice.points)
+            score += question.weight * option.points
         return self._clamp(score, 0.0, 100.0)
 
     def _calc_personal_susceptibility_score(self, profile):

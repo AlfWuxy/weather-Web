@@ -16,6 +16,7 @@ from core.guest import (
     get_guest_assessment, guest_experience_error_response, is_guest_user,
     update_guest_profile,
 )
+from core.health_assessment import SCREENING_QUESTIONS
 from services.guest_experience import GuestExperienceError, save_guest_assessment
 from core.notifications import create_notification
 from core.security import hash_identifier
@@ -98,18 +99,10 @@ def health_assessment():
                 'chronic_diseases': safe_json_loads(current_user.chronic_diseases, [])
             }
 
-            # 个人即时筛查（可选项）
-            def _select(name, allowed, default):
-                value = sanitize_input(request.form.get(name), max_length=20) or default
-                value = value.strip().lower()
-                return value if value in allowed else default
-
+            # 网页沿用原有的文本清理与长度限制；评分服务统一识别选项、补齐跳过的题目。
             screening = {
-                'outdoor_exposure': _select('outdoor_exposure', {'low', 'medium', 'high'}, 'medium'),
-                'symptom_level': _select('symptom_level', {'none', 'mild', 'moderate', 'severe'}, 'none'),
-                'hydration': _select('hydration', {'good', 'normal', 'poor'}, 'normal'),
-                'medication_adherence': _select('medication_adherence', {'good', 'partial', 'poor'}, 'good'),
-                'sleep_quality': _select('sleep_quality', {'good', 'fair', 'poor'}, 'good')
+                question.name: sanitize_input(request.form.get(question.name), max_length=20)
+                for question in SCREENING_QUESTIONS
             }
 
             risk_result = health_service.assess_personal_weather_health_risk(
@@ -228,6 +221,7 @@ def health_assessment():
 
     return render_template(
         'health_assessment.html',
+        questions=SCREENING_QUESTIONS,
         assessment=latest_assessment,
         assessment_explain=explain_data,
         assessment_disease_risks=disease_risks_data,
