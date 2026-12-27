@@ -4,7 +4,7 @@ import logging
 import math
 from datetime import datetime, timedelta
 
-from flask import current_app, flash, redirect, render_template, request, session, url_for
+from flask import abort, current_app, flash, redirect, render_template, request, session, url_for
 from flask_login import current_user
 
 from core.db_models import Community, DailyStatus, Debrief, FamilyMember, Pair, PairLink
@@ -28,6 +28,7 @@ from services.care_action_service import (
     get_or_create_daily_status,
     is_effective_confirmation,
 )
+from services.family_reminders import sharing_window
 from services.heat_action_service import HeatActionService
 from services.location_resolver import resolve_location
 from core.resource_budget import ResourceLimitError, setting
@@ -50,13 +51,12 @@ from ._common import (
     _create_pair_record,
     _relay_stage_rank,
     _require_roles,
-    _trusted_public_url,
 )
 from ._helpers import (
     _build_caregiver_message,
+    _reminder_entry,
     _build_community_snapshot,
     _build_recent_series,
-    _formal_miniprogram_action_handoff_lines,
     _refresh_community_daily
 )
 
@@ -122,21 +122,23 @@ def _heat_weather_available(weather_data):
     return True
 
 
-def _build_weather_waiting_message(pair, action_link):
-    """天气不可用时不生成风险结论或风险建议。"""
-    location = (pair.location_query or pair.community_code or '').strip()
-    lines = [
-        '【天气更新中】',
-        '风险等级暂不显示。',
-    ]
-    if location:
-        lines.append(f'地点：{location}')
-    if current_app.config.get('WECHAT_FORMAL_RUNTIME'):
-        lines.extend(_formal_miniprogram_action_handoff_lines())
-    else:
-        lines.append('仍可打开行动页完成安全确认或求助。')
-        lines.append(f'（可选）行动页：{action_link}  短码：{pair.short_code}')
-    return '\n'.join(lines)
+def _build_weather_waiting_message(pair, action_link, *, member=None, entry=None):
+    """天气缺失或到期时只转发联系说明。"""
+    return _build_caregiver_message(pair, action_link=action_link, member=member, entry=entry)
+
+
+def _reminder_content(pair, action_link, window, *, weather=None, member=None,
+                      alert_kind=None, risk_label=None, actions=()):
+    entry = _reminder_entry(pair, action_link)
+    neutral = _build_weather_waiting_message(pair, action_link, member=member, entry=entry)
+    message = neutral
+    if window and neutral:
+        message = _build_caregiver_message(
+            pair, alert_kind, weather, member, action_link, entry=entry,
+            window=window, risk_label=risk_label, actions=actions,
+        )
+    return {'reminder_message': message, 'neutral_message': neutral, 'reminder_entry': entry,
+            'weather_window': window if message else None}
 
 
 def _load_heat_risk(location):
@@ -437,16 +439,10 @@ def _build_pair_management_context(caregiver_mode=False):
             relay_stage_label = RELAY_STAGE_LABELS.get(relay_stage, relay_stage)
         member = member_map.get(pair.member_id) if getattr(pair, 'member_id', None) else None
         action_link = action_links.get(pair.id)
-        reminder_message = (
-            _build_caregiver_message(
-                pair,
-                alert_kind=alert_kind,
-                weather_data=weather_data,
-                member=member,
-                action_link=action_link
-            )
-            if weather_available
-            else _build_weather_waiting_message(pair, action_link)
+        shareable = weather_available and resolved.get('provider') not in ('fallback', 'negative')
+        reminder = _reminder_content(
+            pair, action_link, sharing_window(weather_data) if shareable else None,
+            weather=weather_data, member=member, alert_kind=alert_kind, risk_label=risk_label,
         )
         pair_cards.append({
             'pair': pair,
@@ -467,7 +463,7 @@ def _build_pair_management_context(caregiver_mode=False):
             'temperature_min': weather_data.get('temperature_min') if weather_available else None,
             'elder_name': (member.name if member else None),
             'action_link': action_link,
-            'reminder_message': reminder_message,
+            **reminder,
             'help_flag': bool(status and status.help_flag),
             'is_overdue': is_overdue,
             'relay_stage': relay_stage,
@@ -484,6 +480,7 @@ def _build_pair_management_context(caregiver_mode=False):
     context = {
         'created_pair': created_pair,
         'created_action_link': created_action_link,
+        'created_entry': _reminder_entry(created_pair, created_action_link) if created_pair else None,
         'pairs': pairs,
         'pair_cards': pair_cards,
         'status_map': status_map,
@@ -635,14 +632,11 @@ def caregiver_pair_detail(pair_id):
     recent_series = _build_recent_series(pair.id, days=7)
     debrief_today = Debrief.query.filter_by(pair_id=pair.id, date=status_date).first()
     community_snapshot = _build_community_snapshot(pair.community_code, status_date)
-    wechat_template_url = None
-    if action_link:
-        wechat_template_url = url_for(
-            'user.caregiver_wechat_template',
-            short_code=pair.short_code,
-            token=action_link.rsplit('/e/', 1)[-1].split('?', 1)[0] if '/e/' in action_link else None,
-            community_code=pair.community_code
-        )
+    # 详情页只传关系编号，避免把私信短码和专属令牌留在模板页网址里。
+    wechat_template_url = (
+        url_for('user.caregiver_wechat_template', pair_id=pair.id)
+        if pair.status == 'active' else None
+    )
     actions_today = safe_json_loads(status_today.caregiver_actions, []) if status_today else []
     if not isinstance(actions_today, list):
         actions_today = []
@@ -753,98 +747,49 @@ def caregiver_action_log(pair_id):
 
 
 def caregiver_wechat_template():
-    """照护人微信模板"""
+    """只用当前用户有权打开的记录重新生成提醒，不信任地址栏里的令牌、地点。"""
     if not _require_care_role():
         return redirect(url_for('user.user_dashboard'))
+    if is_guest_user(current_user):
+        return redirect(url_for('user.user_dashboard'))
 
-    short_code = sanitize_input(request.args.get('short_code'), max_length=12)
-    token = sanitize_input(request.args.get('token'), max_length=200)
-    community_code = sanitize_input(request.args.get('community_code'), max_length=100)
+    query = Pair.query.filter_by(status='active')
+    if getattr(current_user, 'role', None) != 'admin':
+        query = query.filter_by(caregiver_id=current_user.id)
+    if 'pair_id' in request.args:
+        pair_id = request.args.get('pair_id', type=int)
+        if pair_id is None or not 0 < pair_id < 2 ** 63:
+            abort(404)
+        query = query.filter_by(id=pair_id)
+    else:
+        # 兼容旧页面发出的短码地址，始终以有权限访问的关联记录为准。
+        code = request.args.get('short_code', '')
+        if not (code.isascii() and code.isdigit() and len(code) in (6, 8)):
+            abort(404)
+        query = query.filter_by(short_code=code)
+    pair = query.first_or_404()
     formal_action_handoff = bool(current_app.config.get('WECHAT_FORMAL_RUNTIME'))
-
-    if not formal_action_handoff and not token and short_code:
-        pair_query = Pair.query.filter_by(short_code=short_code, status='active')
-        if getattr(current_user, 'role', None) != 'admin':
-            pair_query = pair_query.filter_by(caregiver_id=current_user.id)
-        pair = pair_query.first()
-        if pair:
-            action_link = _build_active_pair_action_links(
-                int(pair.caregiver_id),
-                [pair.id],
-            ).get(pair.id)
-            if action_link:
-                token = (
-                    action_link.rsplit('/e/', 1)[-1].split('?', 1)[0]
-                    if '/e/' in action_link
-                    else None
-                )
-
-    if formal_action_handoff:
-        action_link = ''
-    elif token:
-        action_link = _trusted_public_url(
-            'public.elder_token_entry',
-            token=token,
-            short_code=short_code,
-        )
-    else:
-        action_link = _trusted_public_url(
-            'public.elder_entry',
-            short_code=short_code,
-        )
-
-    risk_label = None
-    actions = []
-    weather_data = None
-    weather_available = False
-    if community_code:
-        location = normalize_location_name(community_code)
-        weather_data, _heat_result, risk_label = _load_heat_risk(location)
-        weather_available = risk_label is not None
-        if weather_available:
-            actions = _action_plan(risk_label)
-
-    if weather_available:
-        message_lines = [
-            '【高温行动提醒】',
-        ]
-        if community_code:
-            message_lines.insert(1, f'社区：{community_code}')
-        message_lines.append(f'今日热风险：{risk_label}')
-        message_lines.append('行动建议（非医疗诊断/治疗）：')
-        for item in actions:
-            message_lines.append(f'- {item["title"]}：{item["detail"]}')
-        if formal_action_handoff:
-            message_lines.extend(_formal_miniprogram_action_handoff_lines())
-        else:
-            message_lines.extend([
-                f'行动链接：{action_link}',
-                f'短码：{short_code or "请填写"}',
-                '如需帮助请在页面内点击“我需要帮助”。',
-            ])
-    else:
-        message_lines = [
-            '【天气更新中】',
-            '风险等级暂不显示。',
-        ]
-        if formal_action_handoff:
-            message_lines.extend(_formal_miniprogram_action_handoff_lines())
-        else:
-            message_lines.extend([
-                '仍可打开行动页完成安全确认或求助。',
-                f'行动链接：{action_link}',
-                f'短码：{short_code or "请填写"}',
-            ])
-
+    action_link = None
+    if not formal_action_handoff:
+        action_link = _build_active_pair_action_links(int(pair.caregiver_id), [pair.id]).get(pair.id)
+        pair = query.first_or_404()
+    member = (FamilyMember.query.with_entities(FamilyMember.relation).filter_by(
+        id=pair.member_id, user_id=pair.caregiver_id).first()
+              if pair.member_id else None)
+    weather, risk_label = None, None
+    label = (pair.location_query or pair.community_code or '').strip()
+    resolved = resolve_location(label, user_id=current_user.id) if label else {}
+    location = resolved.get('location_code')
+    if location and resolved.get('provider') not in ('fallback', 'negative'):
+        weather, _, risk_label = _load_heat_risk(location)
+    window = sharing_window(weather) if risk_label is not None else None
+    reminder = _reminder_content(
+        pair, action_link, window, member=member, risk_label=risk_label,
+        actions=_action_plan(risk_label) if window else (),
+    )
     return render_template(
         'caregiver_wechat_template.html',
-        message='\n'.join(message_lines),
-        action_link=action_link,
-        short_code=short_code,
-        community_code=community_code,
-        weather=weather_data,
-        weather_available=weather_available,
-        formal_action_handoff=formal_action_handoff,
+        **reminder,
     )
 
 

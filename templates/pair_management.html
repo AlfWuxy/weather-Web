@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/reminder_fields.html" import validity %}
 {% from "partials/metric_info.html" import metric_info with context %}
 
 {% block title %}照护工作台 · 宜老天气通{% endblock %}
@@ -82,24 +83,30 @@
 
             {% if created_pair %}
                 <div class="card shadow-sm mt-4">
-                    <div class="card-header bg-success text-white">
-                        <h6 class="mb-0"><i class="bi bi-check-circle"></i> 已创建监测对象</h6>
+                    <div class="card-header">
+                        <h6 class="mb-0"><i class="bi bi-check-circle"></i> 已添加老人</h6>
                     </div>
                     <div class="card-body">
                         {% if config.get('WECHAT_FORMAL_RUNTIME') %}
-                        <div class="alert alert-info mb-0">
-                            请在微信搜索“宜老平安”，进入“宜老天气通”，再从“照护”选择家人完成行动。网页不会生成或展示家庭行动链接。
-                        </div>
+                        <p class="mb-0">在微信里搜索小程序“宜老平安”，进入“宜老天气通”。登录后点底部的“照护”，打开“家庭照护”，找到家人，再点“确认和求助”。</p>
                         {% else %}
+                        {% if created_entry.code %}
                         <div class="mb-2">
                             <div class="text-muted small">短码</div>
-                            <div class="fs-3 fw-bold">{{ created_pair.short_code }}</div>
+                            <div class="fs-3 fw-bold">{{ created_entry.code }}</div>
                         </div>
+                        {% endif %}
+                        {% if created_entry.link %}
                         <div class="mb-3">
-                            <div class="text-muted small">行动链接（需要时转发）</div>
-                            <input class="form-control" value="{{ created_action_link }}" readonly>
+                            <label class="form-label" for="createdActionLink">确认和求助的链接</label>
+                            <input class="form-control" id="createdActionLink" value="{{ created_entry.link }}" readonly>
                         </div>
-                        <div class="text-muted small">把行动链接发给家人后，可在这里继续查看是否已确认。</div>
+                        {% endif %}
+                        {% if created_entry.lines %}
+                        <p class="text-muted small mb-0">只发给这位老人，别发到群里。{% if not created_entry.link %}请让老人打开宜老天气通，点“确认和求助”，输入短码。{% endif %}</p>
+                        {% else %}
+                        <p class="mb-0">暂时没有可用的链接或短码。请直接联系老人。</p>
+                        {% endif %}
                         {% endif %}
                     </div>
                 </div>
@@ -153,7 +160,7 @@
                                             <div class="d-flex justify-content-between align-items-start">
                                                 <div>
                                                     {% if not config.get('WECHAT_FORMAL_RUNTIME') %}
-                                                        <div class="text-muted small">短码 {{ item.pair.short_code }}</div>
+                                                        {% if item.reminder_entry and item.reminder_entry.code %}<div class="text-muted small">短码 {{ item.reminder_entry.code }}</div>{% endif %}
                                                     {% endif %}
                                                     <div class="fs-5 fw-bold">{{ item.elder_name or '老人' }}</div>
                                                     <div class="text-muted small">地点 {{ item.location_display or item.pair.community_code }}</div>
@@ -175,7 +182,7 @@
                                                     {% else %}
                                                     <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small" role="status">
                                                         <strong>天气更新中</strong><br>
-                                                        风险等级暂不显示。{% if config.get('WECHAT_FORMAL_RUNTIME') %}仍可复制小程序操作说明并人工跟进。{% else %}仍可发送行动链接并记录确认结果。{% endif %}
+                                                        风险等级暂不显示。请另查当地的天气和预警。
                                                     </div>
                                                     {% endif %}
                                                 </div>
@@ -205,14 +212,20 @@
                                                 </div>
                                             {% endif %}
                                             <div class="d-flex flex-wrap gap-2 mt-3">
+                                                {% if item.reminder_message %}
                                                 <button class="btn btn-outline-primary btn-sm copy-reminder"
-                                                        type="button"
+                                                        type="button" id="copy-{{ item.pair.id }}"
+                                                        aria-describedby="pair-{{ item.pair.id }}-copy-status"
                                                         data-pair-id="{{ item.pair.id }}"
                                                         data-member-id="{{ item.pair.member_id or '' }}"
-                                                        data-alert-kind="{{ item.alert_kind or '' }}"
-                                                        data-message="{{ item.reminder_message | replace('\n', '\\n') | e }}">
-                                                    <i class="bi bi-clipboard"></i> {% if item.weather_available %}复制提醒话术{% elif config.get('WECHAT_FORMAL_RUNTIME') %}复制小程序操作说明{% else %}复制行动链接说明{% endif %}
+                                                        data-alert-kind="{{ item.alert_kind if item.weather_window and item.alert_kind else '' }}"
+                                                        aria-controls="reminder-{{ item.pair.id }}">
+                                                    <i class="bi bi-clipboard"></i> {{ item.reminder_entry.label if item.reminder_entry else '复制提醒的话' }}
                                                 </button>
+                                                <small class="d-block" id="pair-{{ item.pair.id }}-copy-status" role="status"></small>
+                                                {% else %}
+                                                <p role="status" class="mb-0">没有可用的链接或短码。请直接联系老人。</p>
+                                                {% endif %}
                                                 <button class="btn btn-outline-success btn-sm feedback-btn"
                                                         type="button"
                                                         data-kind="reminded"
@@ -251,6 +264,17 @@
                                                     </a>
                                                 {% endif %}
                                             </div>
+                                            {% if item.reminder_message %}
+                                            <p class="small text-muted my-2" id="window-{{ item.pair.id }}" role="status">{% if item.weather_available and not item.weather_window %}无法核对天气时间，只复制联系说明。{% endif %}</p>
+                                            <details id="reminder-{{ item.pair.id }}" class="small mt-2">
+                                                <summary>查看可复制原文</summary>
+                                                <textarea class="form-control mt-2" rows="5" aria-label="可复制原文"
+                                                          {{ validity(item.weather_window, item.reminder_message, item.reminder_entry,
+                                                                      'copy-' ~ item.pair.id, 'window-' ~ item.pair.id) }}
+                                                          readonly>{{ item.neutral_message|default(item.reminder_message) }}</textarea>
+                                                <p class="text-muted small mb-0">复制后请到微信里单独发给这位老人，别发到群里。</p>
+                                            </details>
+                                            {% endif %}
                                             {% if item.action_link %}
                                                 <div class="text-muted small mt-2">
                                                     行动入口：<a href="{{ item.action_link }}" target="_blank">打开短码页</a>
@@ -390,21 +414,37 @@ document.addEventListener('DOMContentLoaded', function () {
 
     document.querySelectorAll('.copy-reminder').forEach(btn => {
         btn.addEventListener('click', async () => {
-            const raw = btn.dataset.message || '';
-            const message = raw.replace(/\\n/g, '\n');
+            const details = document.getElementById(btn.getAttribute('aria-controls'));
+            const source = details && details.querySelector('textarea');
+            const status = document.getElementById(btn.getAttribute('aria-describedby'));
+            if (!status || btn.disabled) return;
+            if (!source) {
+                status.textContent = '无法读取原文，请刷新后重试。';
+                return;
+            }
+            btn.disabled = true;
             try {
-                const ok = window.CWClipboard && typeof window.CWClipboard.copyText === 'function'
-                    ? await window.CWClipboard.copyText(message)
-                    : false;
-                if (!ok) {
-                    throw new Error('copy_failed');
+                const result = window.CWClipboard && typeof window.CWClipboard.copySource === 'function'
+                    ? await window.CWClipboard.copySource(source) : 'failed';
+                if (result !== 'copied') {
+                    details.open = true;
+                    source.focus();
+                    source.select();
+                    status.textContent = result === 'expired'
+                        ? '复制时天气已过期。别发送刚才的内容，请重新复制。'
+                        : '没复制成功。请手动复制下方选中的原文。';
+                    btn.disabled = false;
+                    return;
                 }
                 const originalHtml = btn.innerHTML;
                 btn.classList.add('btn-success');
                 btn.textContent = '已复制';
+                status.textContent = '已复制。请到微信里单独发给这位老人，别发到群里。';
                 setTimeout(() => {
+                    btn.disabled = false;
                     btn.classList.remove('btn-success');
-                    btn.innerHTML = originalHtml;
+                    if (btn.dataset.retired === 'true') btn.textContent = source.dataset.neutralLabel;
+                    else btn.innerHTML = originalHtml;
                 }, 1200);
 
                 // 复制已成功时即刻反馈，埋点失败不影响复制结果。
@@ -417,7 +457,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     meta: { alert_kind: alertKind }
                 });
             } catch (err) {
-                alert('复制失败，请手动选择文本');
+                btn.disabled = false;
+                details.open = true;
+                status.textContent = '没复制成功。请手动复制下方原文。';
             }
         });
     });

@@ -103,7 +103,8 @@ def test_formal_forward_messages_remove_dead_web_link_and_short_code(app):
     for message in (caregiver, community, waiting):
         assert '宜老平安' in message
         assert '宜老天气通' in message
-        assert 'pages/actions/index' in message
+        assert '照护' in message and '确认和求助' in message
+        assert 'pages/actions/index' not in message
         assert 'https://yilaoweather.org/action' not in message
         assert '654321' not in message
         assert '短码' not in message
@@ -118,7 +119,12 @@ def test_web_only_forward_message_keeps_legacy_link_and_short_code(app):
         short_code='654321',
     )
     with app.app_context():
+        from core.security import hash_short_code
+
         app.config['WECHAT_FORMAL_RUNTIME'] = False
+        app.config['PUBLIC_BASE_URL'] = 'https://yilaoweather.org'
+        pair.status = 'active'
+        pair.short_code_hash = hash_short_code(pair.short_code)
         message = _build_caregiver_message(
             pair,
             action_link='https://yilaoweather.org/action?short_code=654321',
@@ -260,12 +266,18 @@ def test_mobile_touch_target_styles_cover_controls_without_expanding_body_links(
     assert 'body.elder-focus-page .site-footer nav a {' in elder_css
 
 
-def test_formal_wechat_template_uses_miniprogram_copy_label():
-    template = (
-        PROJECT_ROOT / 'templates/caregiver_wechat_template.html'
-    ).read_text(encoding='utf-8')
+def test_formal_wechat_template_uses_miniprogram_copy_label(app):
+    from flask import render_template
+    from services.user.caregiver_service import _reminder_content
 
-    assert 'elif formal_action_handoff %}复制小程序操作说明' in template
+    with app.test_request_context('/caregiver/wechat_template'):
+        app.config['WECHAT_FORMAL_RUNTIME'] = True
+        reminder = _reminder_content(SimpleNamespace(), None, None)
+        template = render_template('caregiver_wechat_template.html', **reminder)
+
+    assert '复制小程序操作说明' in template
+    assert '确认和求助' in reminder['reminder_message']
+    assert '短码' not in reminder['reminder_message']
 
 
 def test_cooling_first_frame_and_filters_are_truthful(client, db_session, monkeypatch):
