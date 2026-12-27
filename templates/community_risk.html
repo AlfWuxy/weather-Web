@@ -494,8 +494,7 @@
 {% endif %}
 <script src="{{ url_for('static', filename='js/community-risk-map.js') }}"></script>
 <script>
-let communities = {{ communities|tojson|safe }};
-let communityCoords = {{ community_coords|tojson|safe }};
+const communityCoords = new Map({{ community_coords.items()|list|tojson }});
 
 const riskNotice = document.getElementById('weatherUnavailableAlert');
 const diseaseFilter = document.getElementById('diseaseFilter');
@@ -569,31 +568,14 @@ function clearElement(element) {
     }
 }
 
-function getCoordForCommunity(name, row) {
-    // 坐标优先级：
-    // 1) 你原有的 community_coords（保持原坐标体系）
-    // 2) 页面初始化 communities（已按原逻辑映射）
-    // 3) 后端动态返回坐标（仅兜底）
-    if (name && communityCoords[name] && communityCoords[name].length === 2) {
-        return [toNumber(communityCoords[name][0], null), toNumber(communityCoords[name][1], null)];
-    }
-
-    const match = communities.find(item => item.name === name);
-    if (match) {
-        const lng = toNumber(match.longitude, null);
-        const lat = toNumber(match.latitude, null);
-        if (lng !== null && lat !== null) {
-            return [lng, lat];
-        }
-    }
-
-    const rowLng = toNumber(row && row.longitude, null);
-    const rowLat = toNumber(row && row.latitude, null);
-    if (rowLng !== null && rowLat !== null) {
-        return [rowLng, rowLat];
-    }
-
-    return null;
+function getCoordForCommunity(row) {
+    // 显式配置的无效坐标仍保持缺测，不能回退到另一套坐标系。
+    const coords = communityCoords.has(row.community)
+        ? communityCoords.get(row.community) : [row.longitude, row.latitude];
+    if (!Array.isArray(coords) || coords.length !== 2) return null;
+    const [lon, lat] = coords.map(value => toNumber(value));
+    if (lon === null || lat === null || Math.abs(lon) > 180 || Math.abs(lat) > 90) return null;
+    return [lon, lat];
 }
 
 const missingLayer = { color: '#94a3b8', label: '数据不足' };
@@ -745,8 +727,8 @@ function buildInfoWindowHtml(row, style, layerKey) {
 }
 
 function describeRiskMapPoint(row, layerKey) {
-    const coords = getCoordForCommunity(row.community, row);
-    if (!row.community || !coords || !coords.every(Number.isFinite)) return null;
+    const coords = getCoordForCommunity(row);
+    if (!row.community || !coords) return null;
 
     const style = getLayerStyle(row, layerKey);
     const shortName = safeText(row.community, '').slice(0, 4);
@@ -1193,8 +1175,7 @@ function withdrawAccess(requestId, statusText, alertText, rankingText) {
     // 首屏病种和坐标属于最初的权限范围。即便更新的请求已经成功，也不能复用它们。
     const hadInitialScope = !diseaseFilter.disabled;
     if (hadInitialScope) {
-        communities = [];
-        communityCoords = {};
+        communityCoords.clear();
         diseaseFilter.replaceChildren(diseaseFilter.children[0]);
         diseaseFilter.value = '';
         diseaseFilter.disabled = true;

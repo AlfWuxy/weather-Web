@@ -140,8 +140,7 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata, sc
             const local = attrs.match(/url_for\('static', filename='([^']+)'\)/);
             if (local) vm.runInContext(fs.readFileSync(path.join(root, 'static', local[1]), 'utf8'), context);
         } else {
-            const script = body.replace('{{ communities|tojson|safe }}', JSON.stringify(scope.communities || []))
-                .replace('{{ community_coords|tojson|safe }}', JSON.stringify(scope.coords || {}))
+            const script = body.replace('{{ community_coords.items()|list|tojson }}', JSON.stringify(Object.entries(scope.coords || {})))
                 .replace('{{ community_risk_levels|tojson }}', JSON.stringify(grades))
                 .replace("{{ url_for('public.login')|tojson }}", '"/login"')
                 .replace('{{ amap_security_js_code|tojson }}', '""');
@@ -764,8 +763,7 @@ for (const [name, response, beforeFailure] of [
 
 const scopedStart = {
     diseases: ['旧范围病种'], selected: '旧范围病种',
-    coords: { [rows[1].community]: [120, 31] },
-    communities: [{name: rows[2].community, longitude: 119, latitude: 31}]
+    coords: { [rows[1].community]: [120, 31], [rows[2].community]: [119, 31] }
 };
 
 test('权限变化清除首屏筛选和坐标，旧条件在途成功只补发一次全类别请求', async () => {
@@ -918,4 +916,46 @@ test('较早的拒绝到达时不覆盖后续天气提示或留下没有请求�
         assert.doesNotMatch(view.element('community-list').textContent, /等待更新排名/);
         if (weather) assert.equal(view.element('analysisMeta').textContent, '天气更新中');
     }
+});
+
+
+test('不完整的配置坐标不绘点，缺少档案坐标时仍可使用授权排名的整对坐标', async () => {
+    const view = page('ready', false, gradeMetadata, {coords: {
+        [rows[0].community]: [0, 0], [rows[1].community]: [null, 30.3]
+    }});
+    await view.reply({success: true, rankings: rows});
+    assert.deepEqual([...view.layers].filter(shape => shape.options.content).map(
+        shape => [...shape.options.position]
+    ), [[0, 0], [116.2, 29.2]]);
+    assert.equal(view.element('community-list').children.length, 3);
+});
+
+test('社区名与内置属性同名时按原名取点，重新授权后只使用新坐标', async () => {
+    const names = ['__proto__', 'constructor', 'toString'];
+    const rankings = names.map((community, i) => ({community, longitude: 117 + i, latitude: 30}));
+    const coords = Object.fromEntries(names.map((name, i) => [name, [110 + i, 31]]));
+    const view = page('ready', false, gradeMetadata, {coords});
+    const points = () => [...view.layers].filter(shape => shape.options.content).map(
+        shape => [...shape.options.position]
+    );
+    await view.reply({success: true, rankings});
+    assert.deepEqual(points(), Object.values(coords));
+    view.element('riskFilterForm').fire('submit');
+    await view.respond(httpResult(403, deniedBody));
+    assert.deepEqual(points(), []);
+    view.element('riskFilterForm').fire('submit');
+    await view.reply({success: true, rankings});
+    assert.deepEqual(points(), [[117, 30], [118, 30], [119, 30]]);
+});
+
+test('排名保留越界点但不把它们发送到地图，边界坐标仍然有效', async () => {
+    const view = page('ready');
+    const rankings = [[181, 32], [116, -91], [-180, -90], [180, 90]].map(
+        ([longitude, latitude], i) => ({community: '社区' + i, longitude, latitude})
+    );
+    await view.reply({success: true, rankings});
+    assert.equal(view.element('community-list').children.length, rankings.length);
+    assert.deepEqual([...view.layers].filter(shape => shape.options.content).map(
+        shape => [...shape.options.position]
+    ), [[-180, -90], [180, 90]]);
 });

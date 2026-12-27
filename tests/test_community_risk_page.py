@@ -256,3 +256,53 @@ def test_all_unmatched_records_keep_historical_component_unavailable(
             + row['risk_weights']['svi'] * row['svi_percentile']
         )
         assert abs(recomputed - row['risk_index']) <= 0.2
+
+
+def test_map_sends_only_authorized_coordinates_and_never_embeds_full_profiles(client, app, db_session):
+    from flask import template_rendered
+    from core.db_models import User
+
+    user = User(username='map-scope', password_hash='unused', role='community', authorized_community='甲')
+    db_session.add_all([
+        user,
+        Community(name='甲', longitude=116.1, latitude=29.1, population=239487, location='unused-profile-location'),
+        Community(name='乙', longitude=116.2, latitude=29.2),
+        Community(name='丙', longitude=0, latitude=0),
+        Community(name='丁', latitude=29.4),
+        Community(name='戊', longitude=116.5, latitude=29.5),
+        Community(name='己', longitude=116.6, latitude=29.6),
+        Community(name='庚', longitude=116.7, latitude=29.7),
+        Community(name='辛', longitude=-181, latitude=32),
+        Community(name='__proto__', longitude=180, latitude=90),
+    ])
+    db_session.commit()
+    app.config['COMMUNITY_COORDS_GCJ'] = {
+        '甲': [118.1, 30.1], '乙': [118.2, 30.2], '戊': [None, 30.3], '己': [80], '庚': [181, 32], '缺档': [118.0, 30.0],
+    }
+    with client.session_transaction() as session:
+        session['_user_id'] = str(user.id)
+        session['_fresh'] = True
+    contexts = []
+
+    def capture(sender, template, context, **extra):
+        contexts.append(context)
+
+    def read_coordinates():
+        with template_rendered.connected_to(capture, app):
+            response = client.get('/community-risk')
+        assert response.status_code == 200
+        body = response.get_data(as_text=True)
+        assert 'unused-profile-location' not in body and '239487' not in body
+        return contexts[-1]['community_coords']
+
+    assert read_coordinates() == {'甲': [118.1, 30.1]}
+    user.authorized_community = '缺档'
+    db_session.commit()
+    assert read_coordinates() == {}
+    user.role = 'admin'
+    db_session.commit()
+    # 配置坐标优先。损坏的已配置点禁止替换，档案坐标不全才交给 API 行处理。
+    assert read_coordinates() == {
+        '甲': [118.1, 30.1], '乙': [118.2, 30.2], '丙': [0, 0], '__proto__': [180, 90],
+        '戊': None, '己': None, '庚': None, '辛': None,
+    }

@@ -15,6 +15,7 @@ from services.care_activity import (
     relay_stage_rank,
 )
 from services.care_guidance import HEAT_RISK_LABELS, WEATHER_WAITING_LABEL, action_plan, load_heat_risk
+from utils.parsers import parse_finite_number
 from utils.validators import sanitize_input
 
 from ._common import (
@@ -316,19 +317,35 @@ def community_announce():
     )
 
 
+def _map_coordinates(point):
+    """整对校验，显式配置有误时保留缺测，避免混用坐标来源。"""
+    if not isinstance(point, (tuple, list)) or len(point) != 2:
+        return None
+    lon, lat = map(parse_finite_number, point)
+    if lon is None or lat is None or not (-180 <= lon <= 180 and -90 <= lat <= 90):
+        return None
+    return [lon, lat]
+
+
 def community_risk():
     """社区风险地图"""
     from core.community_access import patient_community_scope
     community_scope = patient_community_scope()
     if community_scope == ():
         return render_template('community_access_denied.html'), 403
-    coords_map = current_app.config.get('COMMUNITY_COORDS_GCJ', {})
-    communities_query = Community.query
+    coords_map = current_app.config.get('COMMUNITY_COORDS_GCJ') or {}
+    communities_query = Community.query.with_entities(Community.name, Community.longitude, Community.latitude)
     disease_query = MedicalRecord.query.with_entities(MedicalRecord.disease_category)
     if community_scope is not None:
         communities_query = communities_query.filter(Community.name.in_(community_scope))
         disease_query = disease_query.filter(MedicalRecord.community.in_(community_scope))
-    communities = communities_query.all()
+    # 以获准的档案为清单。配置优先，档案缺一轴时由后续已授权的排名提供整对坐标。
+    coordinates = {}
+    for name, longitude, latitude in communities_query:
+        if name in coords_map:
+            coordinates[name] = _map_coordinates(coords_map[name])
+        elif longitude is not None and latitude is not None:
+            coordinates[name] = _map_coordinates((longitude, latitude))
     disease_options = [
         row[0] for row in (
             disease_query
@@ -339,31 +356,10 @@ def community_risk():
         ) if row[0]
     ]
 
-    # 转换为字典列表，避免JSON序列化错误
-    communities_data = []
-    for comm in communities:
-        coords = coords_map.get(comm.name)
-        if coords and len(coords) == 2:
-            longitude, latitude = coords[0], coords[1]
-        else:
-            longitude, latitude = comm.longitude, comm.latitude
-        communities_data.append({
-            'id': comm.id,
-            'name': comm.name,
-            'location': comm.location,
-            'latitude': latitude,
-            'longitude': longitude,
-            'population': comm.population,
-            'elderly_ratio': comm.elderly_ratio,
-            'chronic_disease_ratio': comm.chronic_disease_ratio,
-            'vulnerability_index': comm.vulnerability_index,
-            'risk_level': comm.risk_level
-        })
     return render_template('community_risk.html',
-                           communities=communities_data,
                            community_risk_levels=community_level_legend(),
                            community_risk_level_note=COMMUNITY_LEVEL_NOTE,
-                           community_coords=coords_map,
+                           community_coords=coordinates,
                            disease_options=disease_options,
                            default_analysis_date=today_local().isoformat(),
                            default_window_days=30)
