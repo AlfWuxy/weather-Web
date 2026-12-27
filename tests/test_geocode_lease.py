@@ -12,7 +12,7 @@ from core.db_models import LocationCache
 from core.extensions import db
 from core.time_utils import utcnow
 from services import location_resolver
-from tests.test_resource_security import FakeGeocode
+from tests.geocode_response import FakeGeocode
 
 
 DEFAULT_CODE = '116.00,29.00'

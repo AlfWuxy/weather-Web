@@ -15,11 +15,13 @@ fi
 
 VENV_PY="${VENV_PY:-python}"
 
-TARGET_DATE="${1:-}"
-
 ARGS=("--daily" "--action-daily")
-if [ -n "$TARGET_DATE" ]; then
-  ARGS+=("--date" "$TARGET_DATE")
+if [ "$#" -gt 1 ]; then
+  echo "用法: weather_sync.sh [YYYY-MM-DD]" >&2
+  exit 2
+elif [ "$#" -eq 1 ]; then
+  # 只有省略参数才使用今天，显式空值交给 Python 入口一并校验。
+  ARGS+=("--date" "$1")
 fi
 
 cd "$ROOT_DIR"

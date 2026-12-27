@@ -6,7 +6,7 @@ from flask import current_app, g, request
 from flask_login import current_user
 
 from core.client_ip import client_ip_context
-from core.client_ip import client_ip as _get_client_ip  # 历史导入入口
+from core.client_ip import client_ip as _get_client_ip  # noqa: F401  历史导入入口
 from core.extensions import db
 from core.db_models import AuditLog
 from core.guest import is_guest_user

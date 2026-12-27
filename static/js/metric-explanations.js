@@ -9,8 +9,8 @@
     let catalog = {};
     try {
         catalog = JSON.parse(catalogNode.textContent || '{}');
-    } catch (error) {
-        console.warn('指标解释目录解析失败', error);
+    } catch {
+        console.warn('指标解释目录解析失败');
         return;
     }
 
@@ -28,8 +28,8 @@
         try {
             const context = JSON.parse(button.dataset.metricContext);
             return context && typeof context === 'object' ? context : null;
-        } catch (error) {
-            console.warn('本次指标输入解析失败', error);
+        } catch {
+            console.warn('本次指标输入解析失败');
             return null;
         }
     }

@@ -11,110 +11,16 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 PROJECT_DIR="${PROJECT_DIR:-$ROOT_DIR}"
 ENV_FILE="${ENV_FILE:-$PROJECT_DIR/.env}"
 BACKUP_DIR="${BACKUP_DIR:-$PROJECT_DIR/backups}"
-DEFAULT_DB_FILE="${DEFAULT_DB_FILE:-$PROJECT_DIR/instance/health_weather.db}"
-DB_FILE="$DEFAULT_DB_FILE"
 DATE="$(date +%Y%m%d_%H%M%S)"
 BACKUP_FILE="$BACKUP_DIR/health_weather_$DATE.db"
 
-trim_whitespace() {
-    local value="${1:-}"
-    value="${value#"${value%%[![:space:]]*}"}"
-    value="${value%"${value##*[![:space:]]}"}"
-    printf '%s' "$value"
-}
-
-normalize_env_value() {
-    local value
-    local remainder
-    value="$(trim_whitespace "${1:-}")"
-
-    case "$value" in
-        \"*)
-            value="${value#\"}"
-            [[ "$value" == *\"* ]] || return 1
-            remainder="${value#*\"}"
-            value="${value%%\"*}"
-            ;;
-        \'*)
-            value="${value#\'}"
-            [[ "$value" == *\'* ]] || return 1
-            remainder="${value#*\'}"
-            value="${value%%\'*}"
-            ;;
-        *)
-            value="${value%%#*}"
-            remainder=""
-            ;;
-    esac
-
-    remainder="$(trim_whitespace "$remainder")"
-    if [ -n "$remainder" ] && [[ "$remainder" != \#* ]]; then
-        return 1
+parse_sqlite_path() (
+    # URI 只经环境传入，避免把连接凭证放进进程参数。
+    if [ "$#" -gt 0 ]; then
+        export DATABASE_URI="$1"
     fi
-    trim_whitespace "$value"
-}
-
-load_database_uri() {
-    local line
-    local key
-    local value
-
-    # 显式环境变量优先于配置文件。
-    if [ -n "${DATABASE_URI:-}" ]; then
-        return 0
-    fi
-    [ -f "$ENV_FILE" ] || return 1
-
-    while IFS= read -r line || [ -n "$line" ]; do
-        line="$(trim_whitespace "$line")"
-        case "$line" in
-            ''|\#*) continue ;;
-        esac
-        [[ "$line" == *=* ]] || continue
-        key="$(trim_whitespace "${line%%=*}")"
-        [ "$key" = "DATABASE_URI" ] || continue
-        if ! value="$(normalize_env_value "${line#*=}")"; then
-            echo "DATABASE_URI 格式无效: 引号或行尾内容不完整" >&2
-            return 2
-        fi
-        if [ -z "$value" ]; then
-            echo "DATABASE_URI 已配置但值为空" >&2
-            return 2
-        fi
-        DATABASE_URI="$value"
-        return 0
-    done < "$ENV_FILE"
-    return 1
-}
-
-parse_sqlite_path() {
-    local uri
-    local path=""
-    uri="$(trim_whitespace "${1:-}")"
-
-    case "$uri" in
-        sqlite+pysqlite:///*) path="${uri#sqlite+pysqlite:///}" ;;
-        sqlite:///*) path="${uri#sqlite:///}" ;;
-        *)
-            echo "仅支持 sqlite 或 sqlite+pysqlite DATABASE_URI" >&2
-            return 2
-            ;;
-    esac
-
-    path="${path%%\?*}"
-    if [ -z "$path" ] || [ "$path" = ":memory:" ]; then
-        echo "DATABASE_URI 未指向可备份的 SQLite 文件" >&2
-        return 2
-    fi
-    if [[ "$path" != /* ]]; then
-        if [[ "$path" == */* || "$path" == *\\* ]]; then
-            path="$PROJECT_DIR/$path"
-        else
-            path="$PROJECT_DIR/instance/$path"
-        fi
-    fi
-    printf '%s\n' "$path"
-}
+    python3 -B "$SCRIPT_DIR/sqlite_path.py" "$PROJECT_DIR" "$ENV_FILE" "${DEFAULT_DB_FILE:-}"
+)
 
 protect_backup_directory() {
     # 执行账号必须拥有整个备份树；已有不安全权限会在写入前纠正。
@@ -127,9 +33,7 @@ usage() {
 
 main() {
     local if_present=0
-    local load_status=0
-    local parse_status=0
-    local parsed_path=""
+    local DB_FILE
 
     while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -147,19 +51,7 @@ main() {
         shift
     done
 
-    if load_database_uri; then
-        if parsed_path="$(parse_sqlite_path "$DATABASE_URI")"; then
-            DB_FILE="$parsed_path"
-        else
-            parse_status=$?
-            return "$parse_status"
-        fi
-    else
-        load_status=$?
-        if [ "$load_status" -ne 1 ]; then
-            return "$load_status"
-        fi
-    fi
+    DB_FILE="$(parse_sqlite_path)" || return $?
 
     if [ -e "$BACKUP_DIR" ] || [ -L "$BACKUP_DIR" ]; then
         protect_backup_directory

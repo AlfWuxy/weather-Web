@@ -21,7 +21,12 @@ MAX_STATE_BYTES = 32 * 1024
 MAX_MEMBERS = 3
 MAX_DIARIES = 20
 MAX_MEDICATIONS = 10
-ACTIONS = ('drink_water', 'rest', 'contact')
+ACTION_OPTIONS = (
+    ('drink_water', '补水'),
+    ('rest', '休息'),
+    ('contact', '联系家人'),
+)
+ACTIONS = tuple(code for code, _ in ACTION_OPTIONS)
 _NAMESPACE = '{guest-experience:v1}'
 _EXTENSION_KEY = 'guest_experience_store'
 _BACKEND_LOCK = threading.Lock()

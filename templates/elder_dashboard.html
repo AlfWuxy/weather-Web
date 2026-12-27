@@ -47,8 +47,8 @@
             <strong>
                 {% if risk_score is not none %}
                     {{ risk_score|round(0) }}
-                {% elif assessment and weather_available %}
-                    {{ assessment.risk_level }}
+                {% elif weather_available and assessment_risk_level is not none %}
+                    {{ assessment_risk_level }}
                 {% else %}
                     --
                 {% endif %}

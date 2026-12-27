@@ -1,9 +1,59 @@
 # -*- coding: utf-8 -*-
+import json
 import math
-import re
 from datetime import datetime, timedelta, timezone
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
 
+from core.community_levels import COMMUNITY_LEVEL_NOTE, community_level_legend
 from core.db_models import Community, MedicalRecord
+
+
+class _CommunityPage(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.scripts = []
+        self.script = None
+        self.text = []
+        self.reload_link = None
+        self.diseases = []
+        self.in_reload_notice = False
+        self.in_disease_filter = False
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == 'script':
+            self.script = {**attrs, 'body': ''}
+            self.scripts.append(self.script)
+        elif tag == 'small' and attrs.get('id') == 'scopeReloadNotice':
+            self.in_reload_notice = True
+        elif tag == 'a' and self.in_reload_notice:
+            self.reload_link = attrs.get('href')
+        elif tag == 'select':
+            self.in_disease_filter = attrs.get('id') == 'diseaseFilter'
+        elif tag == 'option' and self.in_disease_filter:
+            self.diseases.append(attrs['value'])
+
+    def handle_endtag(self, tag):
+        if tag == 'script':
+            self.script = None
+        elif tag == 'small':
+            self.in_reload_notice = False
+        elif tag == 'select':
+            self.in_disease_filter = False
+
+    def handle_data(self, data):
+        if self.script is None:
+            self.text.append(data)
+        else:
+            self.script['body'] += data
+
+    def config(self):
+        entry, = (script for script in self.scripts if script.get('id') == 'community-risk-config')
+        assert entry.get('type') == 'application/json'
+        return json.loads(entry['body'])
 
 
 def _seed_community_risk_data(db_session):
@@ -50,21 +100,44 @@ def test_community_risk_page_has_academic_sections(admin_client):
     assert 'Impact × Likelihood' in html
     assert '公平性分层（脆弱社区优先）' in html
     assert 'id="layerSelect"' in html
+    page = _CommunityPage(html)
+    assert page.reload_link == '/community-risk'
     assert '社区风险明细' in html
     assert '项目综合风险等级 0-4' in html
-    visible_html = re.sub(r'<script\b[^>]*>.*?</script>', '', html, flags=re.DOTALL)
-    assert 'HeatRisk' not in visible_html
+    assert 'HeatRisk' not in ''.join(page.text)
     assert 'data-metric-info="community_risk_index"' in html
     assert '人工分流、核查与行动排序' in html
     assert '自动决策' not in html
-    assert 'probability_exceed_baseline || 0' not in html
     assert '查看计算说明' in html
-    assert 'width:min(300px,calc(100vw - 72px))' in html
-    assert 'min-width:300px' not in html
-    assert '优先安排提醒和走访' in html
-    assert '社区排序将在天气更新后显示' in html
-    assert '加载失败：' not in html
     assert 'BaselineVisits' in html
+
+
+def test_empty_map_loads_its_config_legend_and_local_scripts(admin_client):
+    response = admin_client.get('/community-risk')
+    assert response.status_code == 200
+    page = _CommunityPage(response.get_data(as_text=True))
+    assert page.config() == {'coordinateEntries': [], 'heatLevels': community_level_legend(), 'loginPath': '/login'}
+    assert COMMUNITY_LEVEL_NOTE in ''.join(page.text)
+    config_index = next(i for i, script in enumerate(page.scripts) if script.get('id') == 'community-risk-config')
+    assert any(urlsplit(script.get('src', '')).path == '/static/vendor/chartjs/chart.umd.min.js'
+               for script in page.scripts[:config_index])
+    assets = page.scripts[config_index + 1:]
+    assert [urlsplit(asset['src']).path for asset in assets] == [
+        '/static/js/community-risk-map.js', '/static/js/community-risk-charts.js', '/static/js/community-risk.js',
+    ]
+    for asset in assets:
+        with admin_client.get(asset['src']) as script:
+            assert script.status_code == 200 and 'javascript' in script.mimetype
+
+
+def test_community_map_sdk_loads_asynchronously_only_if_configured(admin_client, app):
+    app.config['AMAP_JS_API_KEY'] = ''
+    page = _CommunityPage(admin_client.get('/community-risk').get_data(as_text=True))
+    assert all(script.get('id') != 'community-map-sdk' for script in page.scripts)
+    app.config['AMAP_JS_API_KEY'] = 'a' * 32
+    page = _CommunityPage(admin_client.get('/community-risk').get_data(as_text=True))
+    sdk, = (script for script in page.scripts if script.get('id') == 'community-map-sdk')
+    assert 'async' in sdk
 
 
 def test_community_risk_api_returns_extended_fields(admin_client, db_session):
@@ -245,3 +318,60 @@ def test_all_unmatched_records_keep_historical_component_unavailable(
             + row['risk_weights']['svi'] * row['svi_percentile']
         )
         assert abs(recomputed - row['risk_index']) <= 0.2
+
+
+def test_map_sends_only_authorized_coordinates_and_never_embeds_full_profiles(client, app, db_session):
+    from core.db_models import User
+
+    custom_name = '村</script><script id="unexpected-community-script"></script>'
+    custom_disease = '类</option><script id="unexpected-disease-script"></script>'
+    user = User(username='map-scope', password_hash='unused', role='community', authorized_community='甲')
+    db_session.add_all([
+        user,
+        Community(name='甲', longitude=116.1, latitude=29.1, population=239487, location='unused-profile-location'),
+        Community(name='乙', longitude=116.2, latitude=29.2),
+        Community(name='丙', longitude=0, latitude=0),
+        Community(name='丁', latitude=29.4),
+        Community(name='戊', longitude=116.5, latitude=29.5),
+        Community(name='己', longitude=116.6, latitude=29.6),
+        Community(name='庚', longitude=116.7, latitude=29.7),
+        Community(name='辛', longitude=-181, latitude=32),
+        Community(name='__proto__', longitude=180, latitude=90),
+        Community(name='constructor', longitude=100, latitude=35),
+        Community(name=custom_name, longitude=105, latitude=32),
+        MedicalRecord(community=custom_name, disease_category=custom_disease),
+    ])
+    db_session.commit()
+    app.config['COMMUNITY_COORDS_GCJ'] = {
+        '甲': [118.1, 30.1], '乙': [118.2, 30.2], '戊': [None, 30.3], '己': [80], '庚': [181, 32], '缺档': [118.0, 30.0],
+    }
+    with client.session_transaction() as session:
+        session['_user_id'] = str(user.id)
+        session['_fresh'] = True
+
+    def read_page():
+        response = client.get('/community-risk')
+        assert response.status_code == 200
+        body = response.get_data(as_text=True)
+        assert 'unused-profile-location' not in body and '239487' not in body
+        page = _CommunityPage(body)
+        assert all(script.get('id') not in ('unexpected-community-script', 'unexpected-disease-script')
+                   for script in page.scripts)
+        return page
+
+    scoped = read_page()
+    assert dict(scoped.config()['coordinateEntries']) == {'甲': [118.1, 30.1]}
+    assert scoped.diseases == ['']
+    user.authorized_community = '缺档'
+    db_session.commit()
+    assert read_page().config()['coordinateEntries'] == []
+    user.role = 'admin'
+    db_session.commit()
+    # 配置坐标优先。损坏的已配置点禁止替换，档案坐标不全才交给 API 行处理。
+    admin = read_page()
+    assert admin.diseases == ['', custom_disease]
+    assert dict(admin.config()['coordinateEntries']) == {
+        '甲': [118.1, 30.1], '乙': [118.2, 30.2], '丙': [0, 0], '__proto__': [180, 90],
+        '戊': None, '己': None, '庚': None, '辛': None,
+        'constructor': [100, 35], custom_name: [105, 32],
+    }

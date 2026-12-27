@@ -14,9 +14,6 @@ PersonalRisk = DLNMRR × Chronic-layer Age Amplifier × Comorbidity Amplifier
 触发条件（可审计）→ 建议模板（可版本化）
 """
 import math
-import pandas as pd
-import numpy as np
-from datetime import datetime, timedelta
 import json
 
 
@@ -437,7 +434,8 @@ class ChronicRiskService:
             'cold_wave_days': weather_data.get('cold_wave_days', 0)
         }
         
-        recommendations = self._generate_recommendations(context, risks)
+        matched_rules, safe_context = self._evaluate_triggered_rules(context)
+        recommendations = self._generate_recommendations(matched_rules, safe_context)
         if vital_adjustment['recommendations']:
             existing_advice = {
                 item.get('advice')
@@ -455,7 +453,7 @@ class ChronicRiskService:
                     'applicable_diseases': ['cardiovascular', 'general']
                 })
                 existing_advice.add(advice)
-        explain, triggered_rules = self.build_explain(context, recommendations)
+        explain, triggered_rules = self._explain_triggered_rules(matched_rules, safe_context, recommendations)
         
         # 确定总体风险等级
         overall_rr = max(r['personal_rr'] for r in risks.values()) if risks else 1.0
@@ -545,7 +543,7 @@ class ChronicRiskService:
         }
 
     def _evaluate_triggered_rules(self, context):
-        """评估触发规则"""
+        """评估触发条件，按优先级排序，同级保留规则库顺序。"""
         triggered_rules = []
         safe_context = self._build_safe_context(context)
 
@@ -557,18 +555,14 @@ class ChronicRiskService:
             except Exception:
                 continue
 
-        return triggered_rules, safe_context
-    
-    def _generate_recommendations(self, context, risks):
-        """生成个性化建议"""
-        recommendations = []
-        triggered_rules, safe_context = self._evaluate_triggered_rules(context)
-        
-        # 按优先级排序
         priority_order = {'urgent': 0, 'high': 1, 'medium': 2, 'low': 3}
         triggered_rules.sort(key=lambda x: priority_order.get(x[1].get('priority', 'low'), 99))
-        
-        # 生成建议
+        return triggered_rules, safe_context
+
+    @staticmethod
+    def _generate_recommendations(triggered_rules, safe_context):
+        """从已排序的规则生成个性化建议。"""
+        recommendations = []
         seen_categories = set()
         for rule_id, rule in triggered_rules:
             category = rule.get('category', '健康建议')
@@ -606,8 +600,11 @@ class ChronicRiskService:
     def build_explain(self, context, actions_source=None):
         """生成可解释输出"""
         triggered_rules, safe_context = self._evaluate_triggered_rules(context)
-        triggered_rules.sort(key=lambda x: {'urgent': 0, 'high': 1, 'medium': 2, 'low': 3}.get(x[1].get('priority', 'low'), 99))
+        return self._explain_triggered_rules(triggered_rules, safe_context, actions_source)
 
+    @staticmethod
+    def _explain_triggered_rules(triggered_rules, safe_context, actions_source):
+        """解释保留所有触发规则，包括与其他建议同类的规则。"""
         triggered_output = []
         reasons = []
         now_str = utcnow().isoformat()

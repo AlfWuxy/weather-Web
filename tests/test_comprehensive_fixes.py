@@ -59,8 +59,48 @@ def test_utcnow_naive_returns_naive():
 
 def test_from_json_filter_size_limit(app):
     filter_fn = app.jinja_env.filters['from_json']
-    payload = json.dumps({'data': 'a' * (10 * 1024 + 1)})
-    assert filter_fn(payload) == []
+    # 引号占两个字节，其余字符每个占两个 UTF-8 字节。
+    text = 'é' * ((10 * 1024 - 2) // 2)
+    payload = json.dumps(text, ensure_ascii=False)
+    assert len(payload.encode('utf-8')) == 10 * 1024
+    assert filter_fn(payload) == text
+    assert filter_fn(payload + ' ') == []
+
+
+def test_from_json_filter_preserves_values_and_input_types(app, caplog):
+    filter_fn = app.jinja_env.filters['from_json']
+    for raw, expected in (
+        (None, []), (0, []), ('null', None), ('false', False),
+        ('0', 0), ('""', ''), ('[]', []), ('{}', {}),
+        (b'[1]', [1]), (bytearray(b'{"k": 2}'), {'k': 2}),
+        (7, 7),
+    ):
+        result = filter_fn(raw)
+        assert result == expected and type(result) is type(expected)
+    assert not caplog.records
+
+
+@pytest.mark.parametrize('raw', [
+    '{"SYNTHETIC_FIELD":',
+    b'SYNTHETIC_FIELD' + bytes([255]),
+    'SYNTHETIC_FIELD' + chr(0xD800),
+])
+def test_from_json_filter_invalid_input_never_logs_field(app, caplog, raw):
+    assert app.jinja_env.filters['from_json'](raw) == []
+    assert any(record.name == 'core.hooks' for record in caplog.records)
+    assert 'SYNTHETIC_FIELD' not in caplog.text
+
+
+@pytest.mark.parametrize('error', [ValueError, RecursionError])
+def test_from_json_filter_keeps_decoder_details_out_of_logs(app, caplog, error):
+    from unittest.mock import patch
+
+    # 模拟解码器携带字段内容的异常，避免依赖解释器的递归上限。
+    with patch('json.loads', side_effect=error('SYNTHETIC_DECODER_DETAIL')):
+        assert app.jinja_env.filters['from_json']('"SYNTHETIC_FIELD"') == []
+    assert any(record.name == 'core.hooks' for record in caplog.records)
+    assert 'SYNTHETIC_FIELD' not in caplog.text
+    assert 'SYNTHETIC_DECODER_DETAIL' not in caplog.text
 
 
 def test_from_json_filter_depth_limit(app):
@@ -262,6 +302,72 @@ def test_validate_production_config_missing_pepper(tmp_path):
         _reload_config()
 
 
+@pytest.fixture
+def unbound_app():
+    """只检查配置，无需创建数据库引擎或安装对应驱动。"""
+    from flask import Flask
+
+    return Flask(__name__)
+
+
+def test_configure_app_binds_the_database_uri_it_validates(unbound_app, monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from core import config
+
+    db_file = tmp_path / 'selected' / 'weather.db'
+    selected_uri = f'sqlite:///{db_file}'
+    resolver = Mock(side_effect=[selected_uri, 'sqlite:///:memory:'])
+    monkeypatch.setattr(config, 'resolve_database_uri', resolver)
+    config.configure_app(unbound_app, unbound_app.logger)
+
+    resolver.assert_called_once_with()
+    assert unbound_app.config['SQLALCHEMY_DATABASE_URI'] == selected_uri
+    assert db_file.parent.is_dir() and not db_file.exists()
+
+
+def test_configure_app_replaces_engine_options_when_database_changes(unbound_app, monkeypatch):
+    from core import config
+
+    unbound_app.config.update(
+        SQLALCHEMY_DATABASE_URI='sqlite:///old.db',
+        SQLALCHEMY_ENGINE_OPTIONS={'pool_size': 1},
+    )
+    monkeypatch.setenv('SQLALCHEMY_ENGINE_OPTIONS', '{"pool_size": 2}')
+    uri = 'postgresql://db.invalid/synthetic'
+    monkeypatch.setenv('DATABASE_URI', uri)
+    config.configure_app(unbound_app, unbound_app.logger)
+    assert unbound_app.config['SQLALCHEMY_DATABASE_URI'] == uri
+    assert unbound_app.config['SQLALCHEMY_ENGINE_OPTIONS'] == {
+        'pool_pre_ping': True, 'pool_size': 10, 'max_overflow': 20, 'pool_recycle': 3600,
+    }
+
+    sqlite_uri = 'sqlite+pysqlite:///:memory:'
+    monkeypatch.setenv('DATABASE_URI', sqlite_uri)
+    config.configure_app(unbound_app, unbound_app.logger)
+    assert unbound_app.config['SQLALCHEMY_DATABASE_URI'] == sqlite_uri
+    assert 'SQLALCHEMY_ENGINE_OPTIONS' not in unbound_app.config
+
+
+@pytest.mark.parametrize(('secret', 'pepper', 'message'), [
+    ('', '', 'SECRET_KEY 未设置'),
+    ('k' * 40, '', 'PAIR_TOKEN_PEPPER 未设置'),
+    ('k' * 40, 'p' * 40, '禁止使用 memory://'),
+])
+def test_configure_app_rejects_invalid_environment_before_database_lookup(
+    unbound_app, monkeypatch, secret, pepper, message
+):
+    from core import config
+
+    monkeypatch.setenv('DEBUG', 'false')
+    monkeypatch.setenv('SECRET_KEY', secret)
+    monkeypatch.setenv('PAIR_TOKEN_PEPPER', pepper)
+    monkeypatch.setenv('RATE_LIMIT_STORAGE_URI', 'memory://')
+    monkeypatch.setattr(config, 'resolve_database_uri', lambda: pytest.fail('无效配置先触发了数据库查找'))
+    with pytest.raises(RuntimeError, match=message):
+        config.configure_app(unbound_app, unbound_app.logger)
+
+
 def test_sqlalchemy_engine_options_sqlite(tmp_path):
     original = _set_env({
         'DATABASE_URI': f"sqlite:///{tmp_path/'engine.db'}",
@@ -303,7 +409,7 @@ def test_validate_production_config_accepts_redis_rate_limit(tmp_path):
     })
     try:
         config = _reload_config()
-        config.validate_production_config()
+        assert config.validate_production_config() is None
     finally:
         _restore_env(original)
         _reload_config()
@@ -387,6 +493,7 @@ def _unexpected_public_env_keys(text):
     return unexpected
 
 
+@pytest.mark.source_checkout
 def test_public_environment_example_uses_placeholders():
     from dotenv import dotenv_values
 

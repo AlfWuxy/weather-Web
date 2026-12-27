@@ -147,22 +147,14 @@ def test_failed_fallback_cooldown_and_recovery_without_redis(production_forecast
     assert len(entries) == 7 and status == "fallback"
 
 
-def test_failure_cooldown_redis_and_midnight(production_forecasts, db_session, monkeypatch):
+def test_failure_cooldown_redis_and_midnight(production_forecasts, db_session, monkeypatch, isolated_redis_client):
     from core import redis_cache
     from core.db_models import ForecastCache
     from core.time_utils import today_local
 
-    calls, stored = [], {}
-
-    class Redis:
-        def get(self, key):
-            return stored.get(key)
-
-        def setex(self, key, ttl, payload):
-            assert ttl == 60
-            stored[key] = payload
-
-    monkeypatch.setattr(redis_cache, "get_client", lambda: Redis())
+    calls, cache = [], isolated_redis_client
+    key = "weather:heat-workbench-openmeteo:都昌县:7"
+    monkeypatch.setattr(redis_cache, "get_client", lambda: cache)
     monkeypatch.setattr(forecast_service, "_fetch_openmeteo", lambda location: calls.append(location) or [])
     assert forecast_service.get_openmeteo_forecast_with_cache("都昌县") == []
     db_session.query(ForecastCache).delete()
@@ -171,10 +163,10 @@ def test_failure_cooldown_redis_and_midnight(production_forecasts, db_session, m
     assert len(calls) == 1
 
     # Redis TTL 尚未到期，但日期已变，失败标记也不得阻止新一天重试。
-    for key in stored:
-        payload = json.loads(stored[key])
-        payload["unavailable_on"] = (today_local() - timedelta(days=1)).isoformat()
-        stored[key] = json.dumps(payload)
+    assert 0 < cache.ttl(key) <= 60
+    payload = json.loads(cache.get(key))
+    payload["unavailable_on"] = (today_local() - timedelta(days=1)).isoformat()
+    cache.setex(key, 60, json.dumps(payload))
     assert forecast_service.get_openmeteo_forecast_with_cache("都昌县") == []
     assert len(calls) == 2
 

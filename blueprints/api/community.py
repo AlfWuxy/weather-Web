@@ -68,7 +68,7 @@ def community_risk_map_v2():
             try:
                 weather_data, _ = get_weather_with_cache(city)
             except (ValueError, TypeError, RuntimeError, OSError) as exc:
-                logger.warning("Community risk map weather unavailable: %s", exc)
+                logger.warning("Community risk map weather unavailable: %s", type(exc).__name__)
                 weather_data = {}
 
         invalid_weather_response = validate_risk_weather(weather_data, 'community_risk_map_v2')

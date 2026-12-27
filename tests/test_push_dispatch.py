@@ -1,4 +1,9 @@
 # -*- coding: utf-8 -*-
+import json
+import logging
+
+import pytest
+import requests
 
 
 def test_dispatch_alerts_dedupes_success(app, db_session, monkeypatch):
@@ -259,3 +264,64 @@ def test_dispatch_minimizes_identity_data_sent_to_third_party(app, db_session, m
         assert "不应外发的姓名" not in captured["content"]
         assert "都昌某路123号" not in captured["content"]
         assert "地点：所在地区" in captured["content"]
+
+
+@pytest.mark.parametrize('failure,reason', [
+    ('array', 'invalid_response'), ('transport', 'transport_error'), ('rejection', 'provider_rejected'),
+])
+def test_batch_continues_and_retries_only_failed_recipient(app, db_session, monkeypatch, caplog, failure, reason):
+    from core.db_models import AlertDelivery, Pair, UsageEvent, User, WeatherAlert
+    from services.push import dispatch, wxpusher
+
+    private = 'WX_SYNTHETIC_TOKEN-合成地址'
+    app.config.update(WXPUSHER_APP_TOKEN='synthetic-token', WXPUSHER_API_BASE='https://push.example.invalid/api')
+    users = [User(username=f'batch-{i}', password_hash='unused', push_enabled=True, wxpusher_uid=f'UID_{i}')
+             for i in (1, 2)]
+    db_session.add_all(users)
+    db_session.flush()
+    pairs = [Pair(caregiver_id=user.id, community_code='测试社区', elder_code=f'elder-{user.id}',
+                  short_code=f'code-{user.id}') for user in users]
+    db_session.add_all(pairs)
+    db_session.commit()
+    recipients = {user.wxpusher_uid: (user.id, pair.id) for user, pair in zip(users, pairs)}
+    _stub_dispatch_weather(monkeypatch, dispatch)
+    monkeypatch.setattr(dispatch, 'resolve_location', lambda *args, **kwargs: {
+        'provider': 'map', 'location_code': '101240215', 'display_name': '测试社区',
+    })
+    calls = []
+
+    def post(endpoint, **kwargs):
+        uid, = kwargs['json']['uids']
+        calls.append(uid)
+        if len(calls) == 1:
+            if failure == 'transport':
+                raise requests.ConnectionError(private)
+            body = [private] if failure == 'array' else {'code': 4001, 'msg': private}
+        else:
+            body = {'code': 1000, 'msg': private, 'data': [{'messageId': 1, 'uid': uid}]}
+        result = requests.Response()
+        result.status_code = 200
+        result._content = json.dumps(body).encode()
+        return result
+
+    monkeypatch.setattr(wxpusher.requests, 'post', post)
+    with caplog.at_level(logging.DEBUG):
+        first = dispatch.dispatch_alerts()
+        assert first == {'pairs': 2, 'locations': 1, 'alerts': 1, 'deliveries': 2, 'sent': 1, 'failed': 1}
+        failed_uid, sent_uid = calls
+        assert failed_uid != sent_uid
+        retry = dispatch.dispatch_alerts()
+        deduped = dispatch.dispatch_alerts()
+    assert (retry['deliveries'], retry['sent'], retry['failed'], deduped['deliveries']) == (1, 1, 0, 0)
+    assert calls == [failed_uid, sent_uid, failed_uid]
+    deliveries = AlertDelivery.query.order_by(AlertDelivery.id).all()
+    assert [(row.status, row.error) for row in deliveries] == [('failed', reason), ('sent', None), ('sent', None)]
+    assert [(row.user_id, row.pair_id) for row in deliveries] == [recipients[uid] for uid in calls]
+    events = UsageEvent.query.order_by(UsageEvent.id).all()
+    assert [(row.event_type, row.source) for row in events] == [
+        ('push_failed', 'cron'), ('push_sent', 'cron'), ('push_sent', 'cron'),
+    ]
+    assert [(row.user_id, row.pair_id) for row in events] == [recipients[uid] for uid in calls]
+    assert private not in caplog.text
+    for row in [*deliveries, *events, WeatherAlert.query.one()]:
+        assert private not in repr([getattr(row, col.key) for col in row.__table__.columns])

@@ -1,15 +1,14 @@
 # -*- coding: utf-8 -*-
 """工作台专用预报：验证真实来源、日期与温度，并缓存备用源。"""
 
-import json
 import logging
-import math
 from datetime import datetime, timedelta
 
 import requests
 from flask import current_app
 
-from core import redis_cache
+from core.weather_cache import WeatherCacheEntry
+from core.weather_values import forecast_extremes
 from core.time_utils import ensure_utc_aware, today_local, utcnow
 
 logger = logging.getLogger(__name__)
@@ -31,21 +30,16 @@ def validated_forecast(entries, source, start_date=None, days=7, demo=False):
         dates = [entry[key] for key in ("forecast_date", "date") if entry.get(key) is not None]
         if not dates or any(str(value) != expected_date for value in dates):
             return []
-        try:
-            # 布尔值不能作为温度；缺失或非有限值必须保持未知。
-            if any(isinstance(entry.get(key), bool) for key in ("temperature_max", "temperature_min")):
-                return []
-            high, low = float(entry["temperature_max"]), float(entry["temperature_min"])
-        except (KeyError, TypeError, ValueError):
+        temperatures = forecast_extremes(entry)
+        if temperatures is None:
             return []
-        if not math.isfinite(high) or not math.isfinite(low) or high < low:
-            return []
+        high, low = temperatures
         result.append({**entry, "forecast_date": expected_date, "temperature_max": high, "temperature_min": low})
     return result
 
 
 def _fetch_openmeteo(location):
-    """只读真实逐日预报，不沿用通用预报链路里的缺温默认值。"""
+    """工作台单独取七日极值，不参与多供应商融合。"""
     from core.weather import get_weather_fetcher
 
     fetcher = get_weather_fetcher()
@@ -96,41 +90,19 @@ def _failure_cooldown_active(payload, now):
 
 def get_openmeteo_forecast_with_cache(location):
     """独立缓存备用源；TTL 有效也必须再次检查日期，不复用跨午夜预报。"""
-    from core.db_models import ForecastCache
-    from core.extensions import db
-
     ttl_minutes = current_app.config.get("FORECAST_CACHE_TTL_MINUTES", 20)
-    cache_location = f"heat-workbench-openmeteo:{location}"
-    redis_key = f"weather:{cache_location}:7"
-    redis_client = redis_cache.get_client()
+    cache = WeatherCacheEntry(location, days=7, source="Open-Meteo")
     now = utcnow()
-    cached = redis_cache.read_json(redis_client, redis_key, [])
-    if _failure_cooldown_active(cached, now):
-        return []
-    forecast = validated_forecast(cached, "Open-Meteo")
-    if forecast:
-        return forecast
-    cache = None
-    try:
-        cache = ForecastCache.query.filter_by(location=cache_location, days=7).order_by(
-            ForecastCache.fetched_at.desc(), ForecastCache.id.desc()
-        ).first()
-        if cache and cache.fetched_at and not cache.is_mock:
-            cached = json.loads(cache.payload)
-            if _failure_cooldown_active(cached, now):
-                return []
-            age = now - ensure_utc_aware(cache.fetched_at)
-            if timedelta(0) <= age <= timedelta(minutes=ttl_minutes):
-                forecast = validated_forecast(cached, "Open-Meteo")
-                if forecast:
-                    return forecast
-    except Exception as exc:
-        logger.warning("工作台备用预报缓存读取失败: %s", exc)
-        db.session.rollback()
+    for cached in cache.candidates(ttl_minutes, allow_expired=_failure_cooldown_active, clock=utcnow):
+        if _failure_cooldown_active(cached, now):
+            return []
+        forecast = validated_forecast(cached, "Open-Meteo")
+        if forecast:
+            return forecast
     try:
         forecast = validated_forecast(_fetch_openmeteo(location), "Open-Meteo")
     except Exception as exc:
-        logger.warning("工作台备用预报不可用: %s", exc)
+        logger.warning("工作台备用预报不可用: %s", type(exc).__name__)
         forecast = []
     now = utcnow()
     # 异常、空结果和无效温度均进入同一冷却，不将失败伪装成有效预报。
@@ -139,24 +111,15 @@ def get_openmeteo_forecast_with_cache(location):
         "retry_after": (now + timedelta(seconds=FAILURE_COOLDOWN_SECONDS)).isoformat(),
     }
     ttl_seconds = max(int(ttl_minutes * 60), 60) if forecast else FAILURE_COOLDOWN_SECONDS
-    try:
-        redis_cache.write_json(redis_client, redis_key, ttl_seconds, cache_payload)
-        if cache is None:
-            cache = ForecastCache(location=cache_location, days=7)
-            db.session.add(cache)
-        cache.payload = json.dumps(cache_payload, ensure_ascii=False)
-        cache.fetched_at = now
-        cache.is_mock = False
-        db.session.commit()
-    except Exception as exc:
-        logger.warning("工作台备用预报缓存写入失败: %s", exc)
-        db.session.rollback()
+    cache.publish(cache_payload, now, ttl_seconds)
     return forecast
 
 
 def get_workbench_forecast(location):
     """主源与备用源均不合格时返回空预报，演示入口独立标注。"""
-    from core.weather import get_demo_forecast_data, get_qweather_forecast_with_cache, is_demo_mode
+    from core.weather import (
+        get_demo_forecast_data, get_qweather_forecast_with_cache, is_current_qweather_response, is_demo_mode,
+    )
 
     if is_demo_mode():
         forecast = validated_forecast(get_demo_forecast_data(7), "Demo", demo=True)
@@ -165,14 +128,9 @@ def get_workbench_forecast(location):
     else:
         try:
             primary, _, meta = get_qweather_forecast_with_cache(location, days=7)
-            meta = meta or {}
-            expired = bool(meta.get("stale"))
-            if meta.get("expires_at"):
-                expires_at = datetime.fromisoformat(str(meta["expires_at"]).replace("Z", "+00:00"))
-                expired = expired or ensure_utc_aware(expires_at) <= utcnow()
-            forecast = [] if expired else validated_forecast(primary, "QWeather")
+            forecast = validated_forecast(primary, "QWeather") if is_current_qweather_response(meta or {}) else []
         except Exception as exc:
-            logger.warning("工作台主预报不可用: %s", exc)
+            logger.warning("工作台主预报不可用: %s", type(exc).__name__)
             forecast = []
         if forecast:
             return forecast, "ok", "和风天气 7 天预报", ""

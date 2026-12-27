@@ -21,7 +21,8 @@ from .community_service import (
     community_risk,
     community_wechat
 )
-from .profile_service import health_assessment, profile, update_location
+from .assessment_service import health_assessment
+from .profile_service import profile, update_location
 
 __all__ = [
     'user_dashboard',

@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
 
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
+from flask import Flask
 
 
 @pytest.fixture(autouse=True)
-def isolate_warning_cache(monkeypatch):
+def isolate_warning_backends(monkeypatch):
     from services import warning_service
 
-    warning_service._LOCAL_WARNING_CACHE.clear()
     monkeypatch.setattr(warning_service, "get_qweather_redis_client", lambda: None)
     monkeypatch.setattr(warning_service, "reserve_qweather_request", lambda _endpoint: True)
 
@@ -159,3 +163,177 @@ def test_warning_auth_failure_does_not_use_budget_or_network(app, monkeypatch):
         assert warning_service.get_qweather_warnings("116.20,29.27") == []
 
     assert budget_calls == []
+
+
+def _warning_app(name):
+    app = Flask(name)
+    app.config.update(
+        QWEATHER_AUTH_MODE='api_key', QWEATHER_KEY='test-key',
+        QWEATHER_API_BASE='https://example.com/v7', QWEATHER_CANONICAL_LOCATION='都昌',
+    )
+    return app
+
+
+@pytest.fixture
+def warning_requests(monkeypatch):
+    from services import warning_service
+
+    calls = []
+
+    def fetch(url, **kwargs):
+        calls.append(kwargs['params']['location'])
+        item = {'title': f'预警{len(calls)}', 'zones': [{'name': '北山'}]}
+        return SimpleNamespace(status_code=200, json=lambda: {'code': '200', 'warning': [item]})
+
+    monkeypatch.setattr(warning_service.requests, 'get', fetch)
+    return calls
+
+
+def test_two_apps_cache_county_warnings_independently(warning_requests):
+    from services.warning_service import get_qweather_warnings
+
+    first_app = _warning_app('first')
+    second_app = _warning_app('second')
+    with first_app.app_context():
+        assert get_qweather_warnings('第一村')[0]['title'] == '预警1'
+    with second_app.app_context():
+        assert get_qweather_warnings('另一村')[0]['title'] == '预警2'
+        assert get_qweather_warnings('第三村')[0]['title'] == '预警2'
+    with first_app.app_context():
+        assert get_qweather_warnings('另一村')[0]['title'] == '预警1'
+    assert warning_requests == ['都昌', '都昌']
+
+
+def test_fetch_and_cache_hits_return_independent_nested_warnings(warning_requests):
+    from services.warning_service import get_qweather_warnings
+
+    with _warning_app('copies').app_context():
+        first = get_qweather_warnings('村庄')
+        first[0]['raw']['zones'][0]['name'] = '调用方修改'
+        first.append({'title': '本地添加'})
+        hit = get_qweather_warnings('村庄')
+        assert len(hit) == 1
+        assert hit[0]['raw']['zones'] == [{'name': '北山'}]
+        hit[0]['title'] = '另一次修改'
+        hit[0]['raw']['zones'].clear()
+        fresh_hit = get_qweather_warnings('村庄')
+        assert fresh_hit[0]['title'] == '预警1'
+        assert fresh_hit[0]['raw']['zones'] == [{'name': '北山'}]
+    assert warning_requests == ['都昌']
+
+
+def test_without_app_context_cannot_read_or_overwrite_an_apps_cache(warning_requests):
+    from services import warning_service
+
+    app = _warning_app('standalone')
+    with app.app_context():
+        expected = warning_service.get_qweather_warnings('村庄')
+    assert warning_service.get_qweather_warnings('村庄') == []
+    assert warning_service._get_cached_warnings('都昌') is warning_service._CACHE_MISS
+    warning_service._set_cached_warnings('都昌', [])
+    with app.app_context():
+        assert warning_service.get_qweather_warnings('村庄') == expected
+    assert warning_requests == ['都昌']
+
+
+def test_local_cache_uses_monotonic_expiry_and_evicts_at_128_entries(monkeypatch):
+    from services import warning_service
+
+    now = 0
+    monkeypatch.setattr(warning_service, 'time', SimpleNamespace(monotonic=lambda: now))
+    app = _warning_app('limits')
+    app.config['QWEATHER_WARNING_CACHE_TTL_MINUTES'] = 1
+    with app.app_context():
+        warning_service._set_cached_warnings('县', [])
+        now = 599
+        assert warning_service._get_cached_warnings('县') == []
+        now = 600
+        assert warning_service._get_cached_warnings('县') is warning_service._CACHE_MISS
+        for index in range(129):
+            now += 1
+            warning_service._set_cached_warnings(str(index), [])
+        assert warning_service._get_cached_warnings('0') is warning_service._CACHE_MISS
+        assert warning_service._get_cached_warnings('1') == []
+        assert warning_service._get_cached_warnings('128') == []
+
+
+@pytest.mark.parametrize('invalid', [[None], [{'title': '部分预警'}, 7], {'warning': []}])
+def test_invalid_redis_warning_list_falls_back_to_provider_then_local(monkeypatch, warning_requests, invalid):
+    from services import warning_service
+
+    client = Mock()
+    client.get.return_value = json.dumps(invalid)
+    monkeypatch.setattr(warning_service, 'get_qweather_redis_client', lambda: client)
+    reserve = Mock(return_value=True)
+    monkeypatch.setattr(warning_service, 'reserve_qweather_request', reserve)
+    with _warning_app('redis-invalid').app_context():
+        result = warning_service.get_qweather_warnings('村庄')
+        assert result[0]['title'] == '预警1'
+        assert warning_service.get_qweather_warnings('村庄') == result
+    assert warning_requests == ['都昌']
+    reserve.assert_called_once_with('warning_now')
+    client.setex.assert_called_once_with('weather:qweather_warnings:都昌', 1800, json.dumps(result, ensure_ascii=False))
+
+
+@pytest.mark.parametrize('expected', [[], [{'title': '缓存预警'}]])
+def test_valid_redis_warning_list_hits_without_using_budget(monkeypatch, warning_requests, expected):
+    from services import warning_service
+
+    client = Mock()
+    client.get.return_value = json.dumps(expected)
+    monkeypatch.setattr(warning_service, 'get_qweather_redis_client', lambda: client)
+    reserve = Mock(return_value=False)
+    monkeypatch.setattr(warning_service, 'reserve_qweather_request', reserve)
+    with _warning_app('redis-hit').app_context():
+        assert warning_service.get_qweather_warnings('村庄') == expected
+    assert warning_requests == []
+    reserve.assert_not_called()
+    client.get.assert_called_once_with('weather:qweather_warnings:都昌')
+    client.setex.assert_not_called()
+
+
+@pytest.mark.parametrize('fields', [
+    {'warning': [None, 42]},
+    {'warning': {}}, {'warning': False}, {'warning': 0}, {'warning': ''},
+    {'warnings': {}}, {'warnings': False}, {'warnings': 0}, {'warnings': ''},
+    {'warning': [], 'warnings': False}, {'warning': {}, 'warnings': None},
+])
+def test_malformed_provider_fields_do_not_cache_a_false_no_warning(monkeypatch, fields):
+    from services import warning_service
+
+    client = Mock()
+    client.get.return_value = None
+    monkeypatch.setattr(warning_service, 'get_qweather_redis_client', lambda: client)
+    fetch = Mock(side_effect=[
+        SimpleNamespace(status_code=200, json=lambda: {'code': '200', **fields}),
+        SimpleNamespace(status_code=200, json=lambda: {'code': '200', 'warning': [{'title': '新预警'}]}),
+    ])
+    monkeypatch.setattr(warning_service.requests, 'get', fetch)
+    with _warning_app('malformed-response').app_context():
+        assert warning_service.get_qweather_warnings('村庄') == []
+        client.setex.assert_not_called()
+        assert warning_service.get_qweather_warnings('村庄')[0]['title'] == '新预警'
+    assert fetch.call_count == 2
+    assert client.setex.call_count == 1
+
+
+@pytest.mark.parametrize(('fields', 'titles'), [
+    ({}, []),
+    ({'warning': None}, []),
+    ({'warnings': None}, []),
+    ({'warning': [], 'warnings': None}, []),
+    ({'warnings': []}, []),
+    ({'warning': [], 'warnings': [{'title': '兼容字段预警'}]}, ['兼容字段预警']),
+    ({'warning': False, 'warnings': [{'title': '兼容字段预警'}]}, ['兼容字段预警']),
+    ({'warning': [{'title': '首选'}], 'warnings': [{'title': '次选'}]}, ['首选']),
+])
+def test_provider_warning_alias_retains_cache_behavior(monkeypatch, fields, titles):
+    from services import warning_service
+
+    fetch = Mock(return_value=SimpleNamespace(status_code=200, json=lambda: {'code': '200', **fields}))
+    monkeypatch.setattr(warning_service.requests, 'get', fetch)
+    with _warning_app('alias-response').app_context():
+        result = warning_service.get_qweather_warnings('第一村')
+        assert [item['title'] for item in result] == titles
+        assert warning_service.get_qweather_warnings('第二村') == result
+    assert fetch.call_count == 1

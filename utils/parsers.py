@@ -3,11 +3,11 @@
 数据解析工具 - 从 app.py 和 services 提取
 
 统一的解析函数，消除重复代码。
-所有函数保持原有行为不变。
 """
 import json
 import math
 from datetime import datetime
+from typing import overload
 
 
 def parse_int(value, default=None):
@@ -40,15 +40,23 @@ def parse_float(value, default=None):
         return default
 
 
-def parse_finite_number(value: float | str | None) -> float | None:
-    """解析必填测量值。JSON 布尔量不能充当 0 或 1。"""
+@overload
+def parse_finite_number(value: float | str | None, default: float) -> float: ...
+
+
+@overload
+def parse_finite_number(value: float | str | None, default: float | None = None) -> float | None: ...
+
+
+def parse_finite_number(value: float | str | None, default: float | None = None) -> float | None:
+    """解析有限测量值，失败时保留调用方指定的缺测语义。JSON 布尔量不能充当 0 或 1。"""
     if value is None or isinstance(value, bool):
-        return None
+        return default
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
-        return None
-    return number if math.isfinite(number) else None
+        return default
+    return number if math.isfinite(number) else default
 
 
 def parse_bool(value, default=False):
@@ -166,17 +174,58 @@ def get_age_group_name(age):
     return names[group] if 0 <= group < len(names) else '未知'
 
 
-def safe_json_loads(value, default=None):
-    """安全解析JSON"""
-    if default is None:
-        default = {}
-    if not value:
-        return default
+_DEFAULT_JSON_OBJECT = object()
+
+
+def safe_json_loads(value, default=_DEFAULT_JSON_OBJECT):
+    """省略默认值时沿用空字典。显式传入 None 可区分解析失败与合法空集合。"""
     try:
         return json.loads(value)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return default
+    except (TypeError, ValueError, RecursionError):
+        return {} if default is _DEFAULT_JSON_OBJECT else default
 
+
+_MAX_DISPLAY_JSON_BYTES = 10 * 1024
+_MAX_DISPLAY_JSON_DEPTH = 5
+_INVALID_TEMPLATE_JSON = object()
+
+
+def _exceeds_json_depth(value, max_depth, current_depth=1):
+    if current_depth > max_depth:
+        return True
+    if isinstance(value, dict):
+        for item in value.values():
+            if _exceeds_json_depth(item, max_depth, current_depth + 1):
+                return True
+    elif isinstance(value, list):
+        for item in value:
+            if _exceeds_json_depth(item, max_depth, current_depth + 1):
+                return True
+    return False
+
+
+def parse_display_json(value, *, logger):
+    """有大小和深度限制的展示字段解码。保留空值，失败时只记录错误种类。"""
+    if not value:
+        return []
+    try:
+        raw = value if isinstance(value, (str, bytes, bytearray)) else str(value)
+        size = len(raw.encode('utf-8')) if isinstance(raw, str) else len(raw)
+    except (TypeError, ValueError, RecursionError):
+        logger.warning("模板 JSON 编码无效")
+        return []
+    if size > _MAX_DISPLAY_JSON_BYTES:
+        logger.warning("模板 JSON 超过字节上限")
+        return []
+    # 单独标记解析失败，保留合法的 null、空对象和空数组。
+    parsed = safe_json_loads(raw, _INVALID_TEMPLATE_JSON)
+    if parsed is _INVALID_TEMPLATE_JSON:
+        logger.warning("模板 JSON 解析失败")
+        return []
+    if _exceeds_json_depth(parsed, _MAX_DISPLAY_JSON_DEPTH):
+        logger.warning("模板 JSON 超过深度上限")
+        return []
+    return parsed
 
 def compact_dict(data):
     """剔除空值字段"""

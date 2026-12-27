@@ -267,8 +267,8 @@ def handle_login(next_url):
         redis_client = None
         try:
             redis_client = redis_cache.get_client()
-        except Exception:
-            logger.warning("Redis 客户端初始化失败，登录锁定将回退数据库兜底", exc_info=True)
+        except Exception as exc:
+            logger.warning("Redis 客户端初始化失败，登录锁定将回退数据库兜底: %s", type(exc).__name__)
 
         if redis_client:
             try:
@@ -276,36 +276,36 @@ def handle_login(next_url):
                 if fail_count >= max_failures:
                     ttl = redis_client.ttl(lockout_key)
                     remaining = max(ttl, 0)
-                    logger.warning("账户被锁定(redis): %s (剩余%ds)", username, remaining)
+                    logger.warning("账户被锁定(redis)")
                     flash(f'登录失败次数过多，请 {remaining // 60 + 1} 分钟后再试', 'error')
                     return render_template('login.html', next=next_url)
-            except Exception:
-                logger.warning("Redis 锁定检查失败，回退数据库兜底", exc_info=True)
+            except Exception as exc:
+                logger.warning("Redis 锁定检查失败，回退数据库兜底: %s", type(exc).__name__)
                 redis_client = None
 
         if not redis_client:
             try:
                 db_locked, db_remaining = _get_login_lock_state_from_db(normalized_username, max_failures, lockout_seconds)
                 if db_locked:
-                    logger.warning("账户被锁定(db): %s (剩余%ds)", username, db_remaining)
+                    logger.warning("账户被锁定(db)")
                     flash(f'登录失败次数过多，请 {db_remaining // 60 + 1} 分钟后再试', 'error')
                     return render_template('login.html', next=next_url)
-            except Exception:
-                logger.warning("数据库锁定检查失败", exc_info=True)
+            except Exception as exc:
+                logger.warning("数据库锁定检查失败: %s", type(exc).__name__)
 
         if user and user.check_password(password):
             # 登录成功，清除失败计数
             if redis_client:
                 try:
                     redis_client.delete(lockout_key)
-                except Exception:
-                    logger.warning("Redis 清除失败计数失败，回退数据库兜底", exc_info=True)
+                except Exception as exc:
+                    logger.warning("Redis 清除失败计数失败，回退数据库兜底: %s", type(exc).__name__)
                     redis_client = None
             if not redis_client:
                 try:
                     _clear_login_failures_db(normalized_username)
-                except Exception:
-                    logger.warning("数据库清除失败计数失败", exc_info=True)
+                except Exception as exc:
+                    logger.warning("数据库清除失败计数失败: %s", type(exc).__name__)
             _clear_identity_scoped_session()
             login_user(
                 user,
@@ -314,7 +314,7 @@ def handle_login(next_url):
             )
             user.last_login = utcnow()
             db.session.commit()
-            logger.info("用户登录成功: %s", username)
+            logger.info("用户登录成功")
 
             safe_next = _safe_next_url(next_url)
             if safe_next:
@@ -335,16 +335,16 @@ def handle_login(next_url):
                 pipe.incr(lockout_key)
                 pipe.expire(lockout_key, lockout_seconds)
                 pipe.execute()
-            except Exception:
-                logger.warning("Redis 递增失败计数失败，回退数据库兜底", exc_info=True)
+            except Exception as exc:
+                logger.warning("Redis 递增失败计数失败，回退数据库兜底: %s", type(exc).__name__)
                 redis_client = None
         if not redis_client:
             try:
                 _record_login_failure_db(normalized_username, max_failures, lockout_seconds)
-            except Exception:
-                logger.warning("数据库递增失败计数失败", exc_info=True)
+            except Exception as exc:
+                logger.warning("数据库递增失败计数失败: %s", type(exc).__name__)
 
-        logger.warning("登录失败: %s", username)
+        logger.warning("登录失败")
         flash('用户名或密码错误', 'error')
 
     return render_template('login.html', next=next_url)
@@ -415,7 +415,7 @@ def handle_register():
         _clear_identity_scoped_session()
         if is_guest_user(current_user):
             logout_user()
-        logger.info("新用户注册: %s", username)
+        logger.info("新用户注册")
         flash('注册成功，请登录', 'success')
         return redirect(url_for('public.login'))
 
@@ -431,7 +431,7 @@ def render_cooling_resources_page(community, resource_type, has_ac_raw, is_acces
     try:
         cooling_weather, _ = get_weather_with_cache(weather_location)
     except Exception as exc:
-        logger.warning("避暑资源页天气读取失败，已隐藏室外温度计: %s", exc)
+        logger.warning("避暑资源页天气读取失败，已隐藏室外温度计: %s", type(exc).__name__)
         cooling_weather = {}
     outdoor_temp = None
     if cooling_weather and not cooling_weather.get('is_mock'):

@@ -2,7 +2,6 @@
 """
 测试脚本 - 验证所有新服务模块
 """
-import json
 import sys
 from pathlib import Path
 

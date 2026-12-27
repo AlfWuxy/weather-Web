@@ -9,14 +9,15 @@
       <input
         placeholder="粘贴 Web 生成的 Token"
         value="{{tokenInput}}"
+        disabled="{{busy}}"
         bindinput="onInput"
         style="border: 1px solid #e5e7eb; border-radius: 10px; padding: 10px 12px; background: #fff;"
       />
     </view>
 
     <view style="display:flex; gap: 10px; margin-top: 14px;">
-      <button class="btn-primary" style="flex:1;" bindtap="onBind">绑定并进入</button>
-      <button class="btn-outline" style="flex:1;" bindtap="onClear">清空并解除绑定</button>
+      <button class="btn-primary" style="flex:1;" disabled="{{busy}}" bindtap="onBind">绑定并进入</button>
+      <button class="btn-outline" style="flex:1;" disabled="{{busy}}" bindtap="onClear">清空并解除绑定</button>
     </view>
 
     <view class="muted" style="margin-top: 10px; font-size: 12px;">

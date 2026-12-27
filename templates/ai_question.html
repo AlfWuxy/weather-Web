@@ -11,7 +11,8 @@
                     <i class="bi bi-chat-dots display-5 text-primary"></i>
                     <h3 class="mt-3">随时询问天气和行动建议</h3>
                     <p class="text-muted mb-4">点击 AI 助手，可查询天气信息和通用行动建议。身体明显不适时请及时就医。</p>
-                    <button class="btn btn-primary" id="openAiChat">
+                    <button type="button" class="btn btn-primary" id="openAiChat"
+                            aria-controls="ai-chat-window" aria-haspopup="dialog">
                         <i class="bi bi-robot"></i> 打开AI助手
                     </button>
                 </div>
@@ -19,14 +20,4 @@
         </div>
     </div>
 </div>
-
-{% block extra_js %}
-<script>
-document.getElementById('openAiChat').addEventListener('click', function() {
-    if (window.AIChat && typeof window.AIChat.open === 'function') {
-        window.AIChat.open();
-    }
-});
-</script>
-{% endblock %}
 {% endblock %}

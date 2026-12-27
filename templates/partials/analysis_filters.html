@@ -1,0 +1,75 @@
+{% macro _date_range() -%}
+<div class="col-xl-2 col-md-4">
+    <label class="form-label">开始日期</label>
+    <input type="date" class="form-control" name="start_date" value="{{ start_date }}">
+</div>
+<div class="col-xl-2 col-md-4">
+    <label class="form-label">结束日期</label>
+    <input type="date" class="form-control" name="end_date" value="{{ end_date }}">
+</div>
+{%- endmacro %}
+
+{% macro _category(name, label, options, selected) -%}
+<div class="col-xl-2 col-md-4">
+    <label class="form-label">{{ label }}</label>
+    <select class="form-select" name="{{ name }}">
+        <option value="">全部</option>
+        {% for option in options %}
+            <option value="{{ option }}"{% if option == selected %} selected{% endif %}>{{ option }}</option>
+        {% endfor %}
+    </select>
+</div>
+{%- endmacro %}
+
+{% macro exposure_fields(include_community) -%}
+{{ _date_range() }}
+{% if include_community %}
+    {{ _category('community', '社区', communities|map(attribute='name'), community_filter) }}
+{% endif %}
+{{ _category('disease', '疾病分类', diseases, disease_filter) }}
+<div class="col-xl-2 col-md-4">
+    <label class="form-label">人群分层</label>
+    <select class="form-select" name="stratum">
+        {% for value, label in stratum_labels.items() %}
+            <option value="{{ value }}"{% if value == stratum %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+    </select>
+</div>
+{%- endmacro %}
+
+{% macro alert_scope() -%}
+{{ _date_range() }}
+<div class="col-xl-2 col-md-4">
+    <label class="form-label">地点检索</label>
+    <input type="text" class="form-control" name="location" value="{{ location_filter }}" placeholder="支持模糊匹配">
+</div>
+{{ _category('alert_type', '预警类型', alert_type_options, alert_type_filter) }}
+{{ _category('alert_level', '预警等级', alert_level_options, alert_level_filter) }}
+{%- endmacro %}
+
+{% macro alert_verification() -%}
+<div class="col-xl-2 col-md-4">
+    <label class="form-label">核验窗口(天)</label>
+    <select class="form-select" name="follow_days">
+        {% for option in follow_days_options %}
+            <option value="{{ option }}"{% if follow_days == option %} selected{% endif %}>{{ option }}</option>
+        {% endfor %}
+    </select>
+</div>
+<div class="col-xl-2 col-md-4">
+    <label class="form-label">阈值分位</label>
+    <select class="form-select" name="threshold_q">
+        {% for option in threshold_q_options %}
+            <option value="{{ option }}"{% if threshold_q == option %} selected{% endif %}>P{{ (option * 100)|round(0)|int }}</option>
+        {% endfor %}
+    </select>
+</div>
+<div class="col-xl-2 col-md-4">
+    <label class="form-label">最小样本天</label>
+    <select class="form-select" name="min_days">
+        {% for option in min_days_options %}
+            <option value="{{ option }}"{% if min_days == option %} selected{% endif %}>{{ option }}</option>
+        {% endfor %}
+    </select>
+</div>
+{%- endmacro %}

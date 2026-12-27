@@ -17,7 +17,11 @@ function loadPage(pageName, failure) {
   };
   const request = { api: async (options) => {
     calls.push(['api', options]);
-    if (failure) throw new Error(failure);
+    if (failure) {
+      const error = new Error(failure);
+      if (failure === 'unauthorized') error.statusCode = 401;
+      throw error;
+    }
   } };
   const context = { wx, require: pageDependencies(wx, request), Page: (value) => { page = value; } };
   vm.runInNewContext(source, context);

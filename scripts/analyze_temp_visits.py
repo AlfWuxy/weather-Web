@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """分析温度-门诊量分布"""
 import pandas as pd
-import numpy as np
 from pathlib import Path
 
 # 加载数据

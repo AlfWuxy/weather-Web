@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import io
 import json
 import math
 from datetime import date, datetime, timedelta, timezone
@@ -29,9 +31,9 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from services.heat_risk_grid import (
-    CELLS_GEOJSON_FILENAME, PROJECT_ROOT, WORKBENCH_FILENAME, file_sha256,
-    gcj02_to_wgs84, haversine_km, load_workbench, locate_cell, locate_township,
-    static_asset_path, wgs84_to_gcj02,
+    CELLS_GEOJSON_FILENAME, PROJECT_ROOT, WORKBENCH_FILENAME, GridFiles, current_grid_files,
+    gcj02_to_wgs84, haversine_km, index_cell_ids, load_workbench, locate_township,
+    match_grid_cell, point_measurements, risk_level, static_asset_path, wgs84_to_gcj02 as wgs84_to_gcj02,
 )
 
 TOWNSHIPS_SOURCE_PATH = PROJECT_ROOT / "data/gis/duchang_townships_osm.geojson"
@@ -245,14 +247,14 @@ def _benjamini_hochberg(p_values, q):
     return significant
 
 
-def _read_climate_thresholds(path: Path) -> dict[str, Any]:
+def _read_climate_thresholds(data: bytes) -> dict[str, Any]:
     """从都昌逐日气象计算热夜阈值（全年日最低气温第 95 百分位）。"""
     import numpy as np
 
     tmin_column = "2米最低气温 (多源融合)(°C)"
     tmax_column = "2米最高气温 (多源融合)(°C)"
     tmins, tmaxs, dates = [], [], []
-    with path.open(newline="", encoding="utf-8") as handle:
+    with io.StringIO(data.decode("utf-8"), newline="") as handle:
         for row in csv.DictReader(handle):
             try:
                 tmins.append(float(row[tmin_column]))
@@ -290,11 +292,18 @@ def build_workbench_data(
     import numpy as np
     from scipy.stats import norm, rankdata
 
-    collection = json.loads(cells_path.read_text(encoding="utf-8"))
-    township_collection = json.loads(townships_path.read_text(encoding="utf-8"))
+    # 计算和指纹共用同一份输入，避免构建期间文件替换后记入其他版本的摘要。
+    cells_bytes = cells_path.read_bytes()
+    towns_bytes = townships_path.read_bytes()
+    collection = json.loads(cells_bytes.decode("utf-8"))
+    township_collection = json.loads(towns_bytes.decode("utf-8"))
     townships = township_collection["features"]
     cells = [f for f in collection["features"] if f["properties"]["feature_type"] == "modis_cell"]
     props = [f["properties"] for f in cells]
+    cell_ids = [p.get("cell_id") for p in props]
+    if not index_cell_ids(cell_ids):
+        raise ValueError("网格 ID 缺失、重复或无效")
+    climate_bytes = climate_path.read_bytes()
     n = len(cells)
 
     def column(key):
@@ -376,7 +385,7 @@ def build_workbench_data(
         return [fill] * n
 
     fields = {
-        "cell_id": [p["cell_id"] for p in props],
+        "cell_id": cell_ids,
         "township": township_index.tolist(),
         "township_method": township_method.tolist(),
         "land": land.astype(int).tolist(),
@@ -489,7 +498,7 @@ def build_workbench_data(
             "assignment": "网格中心点落入 OSM 乡镇多边形；落在多边形缝隙时取最近乡镇驻地",
         },
         "daily": {
-            **_read_climate_thresholds(climate_path),
+            **_read_climate_thresholds(climate_bytes),
             "hazard_levels": HAZARD_LEVELS,
             "escalation": "当日最低气温达到热夜阈值，或已连续 ≥ 3 天最高气温 ≥ 35 °C 时，危险等级上调一级（最高 4 级）",
             "matrix": "危险等级为 0 时当日风险为 0；否则按静态风险等级调整：静态 0–1 级 −1，2 级不变，3–4 级 +1，结果限定在 1–4 级",
@@ -497,9 +506,12 @@ def build_workbench_data(
         "action_cards": ACTION_CARDS,
         "sources": SOURCE_NOTES,
         "input_fingerprints": [
-            {"logical_name": Path(CELLS_GEOJSON_FILENAME).name, "sha256": file_sha256(cells_path)},
-            {"logical_name": townships_path.name, "sha256": file_sha256(townships_path)},
-            {"logical_name": climate_path.name, "sha256": file_sha256(climate_path)},
+            {"logical_name": name, "sha256": hashlib.sha256(content).hexdigest()}
+            for name, content in (
+                (Path(CELLS_GEOJSON_FILENAME).name, cells_bytes),
+                (townships_path.name, towns_bytes),
+                (climate_path.name, climate_bytes),
+            )
         ],
     }
 
@@ -598,30 +610,30 @@ def classify_daily_hazard(
     return results
 
 
-def combine_daily_level(hazard_level: int | None, static_level: int | None) -> int | None:
-    """逐日风险矩阵：危险等级 × 静态风险等级。"""
-    if hazard_level is None:
-        return None
-    if not hazard_level:
-        return 0
+def combine_daily_level(hazard_level: int | float | None, static_level: int | float | None) -> int | None:
+    """组合合法等级。静态等级为 None 时，沿用县级危险等级。"""
+    hazard = risk_level(hazard_level)
     if static_level is None:
-        adjust = 0
-    elif static_level <= 1:
-        adjust = -1
-    elif static_level == 2:
-        adjust = 0
-    else:
-        adjust = 1
-    return max(1, min(4, hazard_level + adjust))
+        return hazard
+    level = risk_level(static_level)
+    if hazard is None or level is None:
+        return None
+    if hazard == 0:
+        return 0
+    if level <= 1:
+        return max(1, hazard - 1)
+    if level >= 3:
+        return min(4, hazard + 1)
+    return hazard
 
 
-def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = ()) -> list[dict[str, Any]]:
+def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (), *,
+                   files: GridFiles | None = None) -> list[dict[str, Any]]:
     """把站内高德坐标（GCJ-02）村点换算为 WGS84，并挂接网格风险与村档案。"""
     from services.heat_risk_poi_service import stable_legacy_id
 
-    workbench = load_workbench()
-    fields = workbench["cells"]
-    index = {cell_id: i for i, cell_id in enumerate(fields["cell_id"])}
+    files = files or current_grid_files()
+    workbench = load_workbench(files.workbench)
     townships = workbench["townships"]["features"]
     profiles = {getattr(row, "name", None): row for row in community_rows}
     villages = []
@@ -629,8 +641,6 @@ def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (
         if not coords or len(coords) != 2:
             continue
         lon, lat = gcj02_to_wgs84(float(coords[0]), float(coords[1]))
-        cell_id = locate_cell(lon, lat)
-        i = index.get(cell_id) if cell_id else None
         profile = profiles.get(name)
         villages.append({
             "id": stable_legacy_id(name),
@@ -644,13 +654,8 @@ def village_points(coords_gcj: dict[str, Any], community_rows: Iterable[Any] = (
             "source_label": "站内原有村点",
             "verification_status": "pending",
             "settlement_level": "unknown",
-            "cell_id": cell_id,
+            **match_grid_cell(lon, lat, files),
             "township": locate_township(lon, lat, townships),
-            "static_score": fields["score"][i] if i is not None else None,
-            "static_level": fields["level"][i] if i is not None else None,
-            "risk_data_status": "available" if i is not None and fields["level"][i] is not None else "no_grid_data",
-            "hotspot": fields["gi_bin"][i] if i is not None else 0,
-            "facility_km": fields["facility_km"][i] if i is not None else None,
             "population": getattr(profile, "population", None) if profile else None,
             "elderly_ratio": getattr(profile, "elderly_ratio", None) if profile else None,
         })
@@ -661,7 +666,7 @@ def rank_villages(villages: list[dict[str, Any]], day: dict[str, Any] | None, li
     """按当日风险、静态风险分、老人数排序，生成巡访优先清单。"""
     from services.heat_risk_poi_service import priority_exclusion_reason
 
-    hazard = day.get("level") if day else None
+    hazard = risk_level(day.get("level")) if day else None
     if hazard is None:
         return []
     ranked = []
@@ -669,19 +674,22 @@ def rank_villages(villages: list[dict[str, Any]], day: dict[str, Any] | None, li
         if priority_exclusion_reason(village) or village.get("priority_eligible") is False:
             continue
         daily = combine_daily_level(hazard, village.get("static_level"))
-        elderly = None
-        if village.get("population") and village.get("elderly_ratio") is not None:
-            elderly = round(village["population"] * village["elderly_ratio"])
+        measures = point_measurements(village)
+        population, ratio = measures.get("population"), measures.get("elderly_ratio")
+        # 保留原口径：人口为零时不推算老人数，正人口且比例为零时估算值为 0。
+        elderly = round(population * ratio) if population and ratio is not None else None
         reasons = []
-        if village.get("static_score") is not None:
-            reasons.append(f"静态风险分 {village['static_score']:.0f}")
-        if village.get("hotspot", 0) > 0:
+        if measures.get("static_score") is not None:
+            reasons.append(f"静态风险分 {measures['static_score']:.0f}")
+        if measures.get("hotspot") is not None and measures["hotspot"] > 0:
             reasons.append("位于统计显著热点")
         if elderly:
             reasons.append(f"约 {elderly} 位老人")
-        if village.get("facility_km") is not None and village["facility_km"] >= 3:
-            reasons.append(f"距可达性参考点 {village['facility_km']:.1f} km")
-        ranked.append({**village, "daily_level": daily, "elderly_estimate": elderly, "reasons": reasons})
+        if measures.get("facility_km") is not None and measures["facility_km"] >= 3:
+            reasons.append(f"距可达性参考点 {measures['facility_km']:.1f} km")
+        ranked.append({**village, **measures, "daily_level": daily, "elderly_estimate": elderly, "reasons": reasons})
+
+    # 缺测与已知零沿用原有平局规则；只在比较时使用相同键，返回值仍保留缺测。
     ranked.sort(key=lambda v: (
         -v["daily_level"],
         -(v.get("static_score") or 0),
@@ -692,8 +700,8 @@ def rank_villages(villages: list[dict[str, Any]], day: dict[str, Any] | None, li
 
 
 def build_daily_payload(forecast: list[dict[str, Any]], prior_hot_days: int, villages, cooling, source: str,
-                        status: str = "ok", notice: str = ""):
-    workbench = load_workbench()
+                        status: str = "ok", notice: str = "", *, files: GridFiles | None = None):
+    workbench = load_workbench(files.workbench if files else None)
     threshold = workbench["metadata"]["daily"]["hot_night_tmin_c"]
     days = classify_daily_hazard(forecast, threshold, prior_hot_days)
     priority = []
@@ -741,9 +749,12 @@ def daily_payload_for_request():
         cooling_rows = CoolingResource.query.filter_by(is_active=True).all()
     except Exception:
         cooling_rows = []
-    villages = village_points(current_app.config.get("COMMUNITY_COORDS_GCJ") or {}, communities)
-    points = build_poi_payload(villages, cooling_rows)
-    payload = build_daily_payload(forecast, prior, points["villages"], points["cooling_resources"], source, status, notice)
+    # 请求中途发布新版时，村档案、点位目录和每日阈值仍读取同一批文件。
+    files = current_grid_files()
+    villages = village_points(current_app.config.get("COMMUNITY_COORDS_GCJ") or {}, communities, files=files)
+    points = build_poi_payload(villages, cooling_rows, files=files)
+    payload = build_daily_payload(forecast, prior, points["villages"], points["cooling_resources"],
+                                  source, status, notice, files=files)
     payload.update(points)
     return payload
 
@@ -751,16 +762,6 @@ def daily_payload_for_request():
 # ---------------------------------------------------------------------------
 # 页面
 # ---------------------------------------------------------------------------
-
-def _versioned_static(filename: str) -> str:
-    from flask import url_for
-
-    try:
-        version = int(static_asset_path(filename).stat().st_mtime)
-    except OSError:
-        return url_for("static", filename=filename)
-    return url_for("static", filename=filename, v=version)
-
 
 def gis_ui_mode(request_args, config) -> str:
     """回滚开关：HEAT_EXPOSURE_GIS_UI=legacy 或 ?ui=legacy 显示旧版页面。"""
@@ -778,10 +779,12 @@ def render_heat_risk_workbench():
 
     return render_template(
         "heat_risk_workbench.html",
-        gis_data_url=_versioned_static(CELLS_GEOJSON_FILENAME),
-        workbench_data_url=_versioned_static(WORKBENCH_FILENAME),
-        workbench_js_url=_versioned_static("js/heat-risk-workbench.js"),
-        workbench_css_url=_versioned_static("css/heat-risk-workbench.css"),
+        gis_data_url=url_for("static", filename=CELLS_GEOJSON_FILENAME),
+        workbench_data_url=url_for("static", filename=WORKBENCH_FILENAME),
+        daily_levels=[
+            [combine_daily_level(hazard["level"], risk["level"]) for risk in RISK_LEVELS]
+            for hazard in HAZARD_LEVELS
+        ],
         daily_url=url_for("user.heat_exposure_gis_daily"),
         default_cell_id=DEFAULT_CELL_ID,
         tianditu_key=current_app.config.get("TIANDITU_TK") or "",

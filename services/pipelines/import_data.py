@@ -17,10 +17,9 @@ if str(ROOT_DIR) not in sys.path:
 DATA_PATH = ROOT_DIR / 'data' / 'research' / '数据.xlsx'
 
 from core.app import create_app  # noqa: E402
-from core.db_models import MedicalRecord, Community, WeatherData  # noqa: E402
+from core.db_models import MedicalRecord, Community  # noqa: E402
 from core.extensions import db  # noqa: E402
-from core.time_utils import local_datetime_to_utc, today_local  # noqa: E402
-from services.weather_alerts import identify_extreme_weather  # noqa: E402
+from core.time_utils import local_datetime_to_utc  # noqa: E402
 
 app = create_app(register_blueprints=False)
 
@@ -409,63 +408,6 @@ def import_communities():
         print("=" * 80)
         print(f"成功创建 {len(communities_data)} 个社区（数据来自真实病历统计）")
 
-def import_sample_weather_data():
-    """导入示例天气数据"""
-    with app.app_context():
-        # 清空现有天气数据
-        WeatherData.query.delete()
-        
-        communities = Community.query.all()
-        today = today_local()
-        
-        
-        # 为每个社区生成最近7天的天气数据
-        from datetime import timedelta
-        
-        for i in range(7):
-            date = today - timedelta(days=i)
-            
-            for community in communities:
-                # 生成随机天气数据
-                temp = random.uniform(10, 25)
-                humidity = random.uniform(40, 80)
-                aqi = random.randint(30, 150)
-                
-                weather_data = {
-                    'temperature': temp,
-                    'temperature_max': temp + random.uniform(2, 5),
-                    'temperature_min': temp - random.uniform(2, 5),
-                    'humidity': humidity,
-                    'pressure': random.uniform(1000, 1020),
-                    'weather_condition': random.choice(['晴', '多云', '阴', '小雨']),
-                    'wind_speed': random.uniform(1, 8),
-                    'pm25': aqi / 2,
-                    'aqi': aqi
-                }
-                
-                # 检测是否极端天气
-                extreme_result = identify_extreme_weather(weather_data)
-                
-                weather = WeatherData(
-                    date=date,
-                    location=community.name,
-                    temperature=weather_data['temperature'],
-                    temperature_max=weather_data['temperature_max'],
-                    temperature_min=weather_data['temperature_min'],
-                    humidity=weather_data['humidity'],
-                    pressure=weather_data['pressure'],
-                    weather_condition=weather_data['weather_condition'],
-                    wind_speed=weather_data['wind_speed'],
-                    pm25=weather_data['pm25'],
-                    aqi=weather_data['aqi'],
-                    is_extreme=extreme_result['is_extreme'],
-                    extreme_type='、'.join([c['type'] for c in extreme_result['conditions']]) if extreme_result['is_extreme'] else None
-                )
-                
-                db.session.add(weather)
-        
-        db.session.commit()
-        print(f"成功导入天气数据")
 
 if __name__ == '__main__':
     print("=" * 80)
@@ -488,10 +430,6 @@ if __name__ == '__main__':
     # 步骤3：从病历数据自动统计创建社区数据
     print("\n3. 从病历数据自动创建社区...")
     import_communities()
-    
-    # 步骤4：导入天气数据
-    print("\n4. 导入天气数据...")
-    import_sample_weather_data()
     
     print("\n" + "=" * 80)
     print("数据导入完成！")

@@ -4,16 +4,18 @@
 from flask import current_app, flash, redirect, render_template, request, url_for
 from flask_login import current_user
 
-from core.db_models import Community, CommunityDaily, CoolingResource, DailyStatus, Debrief, MedicalRecord, Pair
+from core.community_levels import COMMUNITY_LEVEL_NOTE, community_level_legend
+from core.db_models import Community, CoolingResource, DailyStatus, Debrief, MedicalRecord, Pair
 from core.time_utils import now_local, today_local
 from core.weather import normalize_location_name
 from services.care_activity import (
     AUTO_ESCALATE_STAGE,
-    auto_escalate_overdue_statuses,
     community_snapshot,
+    dashboard_activity,
     relay_stage_rank,
 )
 from services.care_guidance import HEAT_RISK_LABELS, WEATHER_WAITING_LABEL, action_plan, load_heat_risk
+from utils.parsers import parse_finite_number
 from utils.validators import sanitize_input
 
 from ._common import (
@@ -46,29 +48,9 @@ def community_dashboard():
         communities = Community.query.filter_by(name=community_code).all()
 
     community_codes = [comm.name for comm in communities]
-    statuses_by_comm = {code: [] for code in community_codes}
-    community_daily_by_comm = {code: None for code in community_codes}
+    activity = dashboard_activity(community_codes, status_date)
     resources_by_comm = {code: [] for code in community_codes}
     if community_codes:
-        statuses = DailyStatus.query.join(
-            Pair,
-            Pair.id == DailyStatus.pair_id,
-        ).filter(
-            DailyStatus.community_code.in_(community_codes),
-            DailyStatus.status_date == status_date,
-            Pair.status == 'active',
-        ).all()
-        auto_escalate_overdue_statuses(statuses, status_date)
-        for status in statuses:
-            statuses_by_comm.setdefault(status.community_code, []).append(status)
-
-        community_dailies = CommunityDaily.query.filter(
-            CommunityDaily.community_code.in_(community_codes),
-            CommunityDaily.date == status_date
-        ).all()
-        for record in community_dailies:
-            community_daily_by_comm[record.community_code] = record
-
         resources = CoolingResource.query.filter(
             CoolingResource.community_code.in_(community_codes),
             CoolingResource.is_active == True
@@ -78,13 +60,7 @@ def community_dashboard():
 
     snapshots = []
     for comm in communities:
-        statuses = statuses_by_comm.get(comm.name, [])
-        snapshot = community_snapshot(
-            comm.name,
-            status_date,
-            record=community_daily_by_comm.get(comm.name),
-            statuses=statuses
-        )
+        statuses, snapshot = activity[comm.name]
         risk_statuses = [
             status for status in statuses
             if status.risk_level in HEAT_RISK_LABELS.values()
@@ -119,6 +95,8 @@ def community_dashboard():
             'confirmed_total': confirmed_total,
             'help_count': help_count,
             'escalation_count': escalation_count,
+            # 工作台沿用登记社区求助数，详情页则取当前成员的求助数。
+            'rate_counts': {**snapshot['rate_counts'], 'help': help_count},
             'help_rate': round(help_rate, 4),
             'flag_count': escalation_count,
             'risk_label': risk_label,
@@ -241,11 +219,6 @@ def community_wechat(community_code):
     location = normalize_location_name(community_code)
     _weather_data, _heat_result, risk_label = load_heat_risk(location)
     weather_available = risk_label is not None
-    actions = action_plan(risk_label) if weather_available else []
-    resources = CoolingResource.query.filter_by(
-        community_code=community_code,
-        is_active=True
-    ).all()
 
     message_lines = []
     if weather_available:
@@ -255,14 +228,21 @@ def community_wechat(community_code):
             f'今日热风险：{risk_label}',
             '行动建议（非医疗诊断/治疗）：'
         ]
-        for item in actions:
+        for item in action_plan(risk_label):
             message_lines.append(f'- {item["title"]}：{item["detail"]}')
+        # 固定原社区索引按主键返回的次序，避免新增索引改变微信里展示的前三处。
+        resources = (
+            CoolingResource.query.filter_by(community_code=community_code, is_active=True)
+            .with_entities(CoolingResource.name, CoolingResource.address_hint)
+            .order_by(CoolingResource.id.asc())
+            .limit(3).all()
+        )
         if resources:
             message_lines.append('附近避暑点可参考：')
-            for item in resources[:3]:
-                name_line = f'- {item.name}'
-                if item.address_hint:
-                    name_line += f'（{item.address_hint}）'
+            for name, address_hint in resources:
+                name_line = f'- {name}'
+                if address_hint:
+                    name_line += f'（{address_hint}）'
                 message_lines.append(name_line)
         message_lines.append('如需帮助请联系社区服务人员。')
 
@@ -270,10 +250,7 @@ def community_wechat(community_code):
         'community_wechat.html',
         message='\n'.join(message_lines),
         community_code=community_code,
-        risk_label=risk_label if weather_available else WEATHER_WAITING_LABEL,
-        weather_available=weather_available,
-        actions=actions,
-        resources=resources
+        weather_available=weather_available
     )
 
 
@@ -339,19 +316,35 @@ def community_announce():
     )
 
 
+def _map_coordinates(point):
+    """整对校验，显式配置有误时保留缺测，避免混用坐标来源。"""
+    if not isinstance(point, (tuple, list)) or len(point) != 2:
+        return None
+    lon, lat = map(parse_finite_number, point)
+    if lon is None or lat is None or not (-180 <= lon <= 180 and -90 <= lat <= 90):
+        return None
+    return [lon, lat]
+
+
 def community_risk():
     """社区风险地图"""
     from core.community_access import patient_community_scope
     community_scope = patient_community_scope()
     if community_scope == ():
         return render_template('community_access_denied.html'), 403
-    coords_map = current_app.config.get('COMMUNITY_COORDS_GCJ', {})
-    communities_query = Community.query
+    coords_map = current_app.config.get('COMMUNITY_COORDS_GCJ') or {}
+    communities_query = Community.query.with_entities(Community.name, Community.longitude, Community.latitude)
     disease_query = MedicalRecord.query.with_entities(MedicalRecord.disease_category)
     if community_scope is not None:
         communities_query = communities_query.filter(Community.name.in_(community_scope))
         disease_query = disease_query.filter(MedicalRecord.community.in_(community_scope))
-    communities = communities_query.all()
+    # 以获准的档案为清单。配置优先，档案缺一轴时由后续已授权的排名提供整对坐标。
+    coordinates = {}
+    for name, longitude, latitude in communities_query:
+        if name in coords_map:
+            coordinates[name] = _map_coordinates(coords_map[name])
+        elif longitude is not None and latitude is not None:
+            coordinates[name] = _map_coordinates((longitude, latitude))
     disease_options = [
         row[0] for row in (
             disease_query
@@ -362,29 +355,10 @@ def community_risk():
         ) if row[0]
     ]
 
-    # 转换为字典列表，避免JSON序列化错误
-    communities_data = []
-    for comm in communities:
-        coords = coords_map.get(comm.name)
-        if coords and len(coords) == 2:
-            longitude, latitude = coords[0], coords[1]
-        else:
-            longitude, latitude = comm.longitude, comm.latitude
-        communities_data.append({
-            'id': comm.id,
-            'name': comm.name,
-            'location': comm.location,
-            'latitude': latitude,
-            'longitude': longitude,
-            'population': comm.population,
-            'elderly_ratio': comm.elderly_ratio,
-            'chronic_disease_ratio': comm.chronic_disease_ratio,
-            'vulnerability_index': comm.vulnerability_index,
-            'risk_level': comm.risk_level
-        })
     return render_template('community_risk.html',
-                           communities=communities_data,
-                           community_coords=coords_map,
+                           community_risk_levels=community_level_legend(),
+                           community_risk_level_note=COMMUNITY_LEVEL_NOTE,
+                           community_coords=coordinates,
                            disease_options=disease_options,
                            default_analysis_date=today_local().isoformat(),
                            default_window_days=30)

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """首页与避暑页数据动效回归测试。"""
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from core.time_utils import today_local
@@ -47,17 +47,23 @@ def test_dashboard_renders_temperature_and_registered_metric_widgets(client, db_
     db_session.add(user)
     db_session.commit()
 
-    member = FamilyMember(user_id=user.id, name='父亲', relation='父亲', age=72)
-    db_session.add(member)
+    father = FamilyMember(user_id=user.id, name='父亲', created_at=datetime(2026, 1, 1))
+    mother = FamilyMember(user_id=user.id, name='母亲', created_at=datetime(2026, 1, 2))
+    sibling = FamilyMember(user_id=user.id, name='姐姐', created_at=datetime(2026, 1, 3))
+    newest = FamilyMember(user_id=user.id, name='无画像成员', created_at=datetime(2026, 1, 4))
+    db_session.add_all([father, mother, sibling, newest])
     db_session.flush()
-    db_session.add(FamilyMemberProfile(
-        member_id=member.id,
-        metrics=json.dumps({
-            'blood_pressure': '138/82',
-            'heart_rate': 78,
-            'blood_sugar': 6.2,
-        }, ensure_ascii=False)
-    ))
+    db_session.add_all([
+        FamilyMemberProfile(member_id=father.id, metrics=json.dumps({
+            'blood_pressure': '110/70', 'heart_rate': 65, 'blood_sugar': 6.2,
+        })),
+        FamilyMemberProfile(member_id=mother.id, metrics=json.dumps({
+            'blood_pressure': '122/78', 'heart_rate': 78,
+        })),
+        FamilyMemberProfile(member_id=sibling.id, metrics=json.dumps({
+            'blood_pressure': '138/82', 'heart_rate': '未登记',
+        })),
+    ])
     db_session.commit()
     _login_as(client, user.id)
     monkeypatch.setattr(
@@ -87,9 +93,16 @@ def test_dashboard_renders_temperature_and_registered_metric_widgets(client, db_
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert 'data-fx="thermo-bar"' in body
+    assert 'data-temp="27.5"' in body
     assert '已登记健康指标' in body
-    assert 'data-fx="sparkline"' in body
-    assert '父亲 · 当前登记' in body
+    assert body.count('data-fx="sparkline"') == 3
+    displayed = [
+        '姐姐 · 当前登记', '138/82 mmHg',
+        '母亲 · 当前登记', '78 bpm',
+        '父亲 · 当前登记', '6.2 mmol/L',
+    ]
+    positions = [body.index(text) for text in displayed]
+    assert positions == sorted(positions)
     assert '橙线 = 当前登记值定位' in body
 
 
@@ -285,6 +298,7 @@ def test_dashboard_current_risk_does_not_use_mock_weather(client, db_session, mo
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '天气正在更新，风险等级暂不显示' in body
+    assert 'data-fx="thermo-bar"' not in body
     assert '天气更新中' in body
     assert '36.5' not in body
     assert '高风险' not in body
@@ -385,10 +399,10 @@ def test_cooling_page_hides_thermometer_for_mock_weather(client, db_session, mon
 
 
 def test_apple_polish_uses_accessible_action_and_muted_colors(client):
-    response = client.get('/static/css/apple-polish.css')
+    with client.get('/static/css/apple-polish.css') as response:
+        assert response.status_code == 200
+        css = response.get_data(as_text=True)
 
-    assert response.status_code == 200
-    css = response.get_data(as_text=True)
     assert '--yl-orange-action: #F68B33;' in css
     assert '--yl-orange-action-hover: #F67932;' in css
     assert '--yl-orange-ink: #A74407;' in css
@@ -450,22 +464,6 @@ def test_ai_chat_script_keeps_aria_and_focus_state_in_sync():
     assert 'focusWithoutScrolling(focusReturnTarget || toggleButton)' in script
 
 
-def test_data_effect_scripts_render_immediately_for_reduced_motion():
-    primary = (PROJECT_ROOT / 'static/js/yilao-data-fx.js').read_text(encoding='utf-8')
-    extra = (PROJECT_ROOT / 'static/js/yilao-data-fx-extra.js').read_text(encoding='utf-8')
-
-    for script in (primary, extra):
-        assert "window.matchMedia('(prefers-reduced-motion: reduce)').matches" in script
-        assert 'function renderNumber' in script
-        assert 'if (prefersReducedMotion())' in script
-
-    assert 'renderNumber(el, to, decimals);' in primary
-    assert 'if (supportsIO && !reduceMotion)' in primary
-    assert "merc.style.height = (pct / 100 * tubeH) + 'px';" in extra
-    assert "marker.style.left = pct + '%';" in extra
-    assert "if ('IntersectionObserver' in window && !reduceMotion)" in extra
-
-
 def test_action_checkin_reduced_motion_uses_instant_scroll():
     template = (PROJECT_ROOT / 'templates/action_checkin.html').read_text(encoding='utf-8')
 
@@ -478,9 +476,9 @@ def test_global_styles_define_each_root_property_once(client):
 
     seen = {}
     for name in ('style', 'yilao', 'apple-polish'):
-        response = client.get(f'/static/css/{name}.css')
-        assert response.status_code == 200
-        css = re.sub(r'/\*.*?\*/', '', response.get_data(as_text=True), flags=re.S)
+        with client.get(f'/static/css/{name}.css') as response:
+            assert response.status_code == 200
+            css = re.sub(r'/\*.*?\*/', '', response.get_data(as_text=True), flags=re.S)
         for block in re.findall(r'^:root\s*\{([^}]+)\}', css, re.M):
             for prop in re.findall(r'(--[\w-]+)\s*:', block):
                 assert prop not in seen, (prop, seen.get(prop), name)

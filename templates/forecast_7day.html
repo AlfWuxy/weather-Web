@@ -53,57 +53,20 @@
                     <div style="font-size:1rem; font-weight:600;">{{ d.temp_high }}° / {{ d.temp_low }}°</div>
                     <div class="text-muted" style="font-size:.78rem;">{{ d.condition }}</div>
                     <div class="mt-2">
-                        {% set forecast_context = {
-                            '限幅前评分': d.composite_pre_clip_score if d.composite_pre_clip_score is not none else '--',
-                            '最终评分': d.composite_final_score if d.composite_final_score is not none else '--',
-                            '协同加分': d.composite_synergy_bonus if d.composite_synergy_bonus is not none else '--',
-                            '热分项': d.risk_components.heat if d.risk_components.heat is not none else '--',
-                            'PM2.5分项': d.risk_components.pm25 if d.risk_components.pm25 is not none else '--',
-                            '湿度分项': d.risk_components.humidity if d.risk_components.humidity is not none else '--',
-                            '热夜分项': d.risk_components.hot_night if d.risk_components.hot_night is not none else '--',
-                            'PM2.5实际使用': ((d.pm25_used|string) ~ ' μg/m³') if d.pm25_used is not none else '--',
-                            'PM2.5来源': ('未来日直接值' if d.pm25_source == 'direct' else '当前实况复用（非未来预报）' if d.pm25_source == 'current_observation_reuse' else '未来日AQI×0.65代理' if d.pm25_source == 'aqi_proxy' else '当前实况AQI×0.65代理' if d.pm25_source == 'current_observation_aqi_proxy' else '默认AQI 50代理' if d.pm25_source == 'default_aqi_50' else '--'),
-                            'AQI代理输入': d.pm25_aqi_used if d.pm25_source in ['aqi_proxy', 'current_observation_aqi_proxy', 'default_aqi_50'] and d.pm25_aqi_used is not none else '--',
-                            '湿度实际使用': ((d.humidity_used|string) ~ '%' ~ ('（插补）' if d.humidity_imputed else '（直接）')) if d.humidity_used is not none else '--',
-                            '夜间最低温实际使用': ((d.temp_min_used|string) ~ '°C' ~ ('（插补）' if d.temp_min_imputed else '（直接）')) if d.temp_min_used is not none else '--'
-                        } %}
                         <span class="badge risk-badge {% if d.risk_level=='high' %}bg-danger-subtle{% elif d.risk_level=='mid' %}bg-warning-subtle{% elif d.risk_level=='low' %}bg-success-subtle{% else %}bg-secondary-subtle{% endif %}"
                               data-detail="温度 {{ d.temp_high }}°/{{ d.temp_low }}° · {{ d.condition }}">
                             {% if d.risk_available %}风险 {{ d.risk_score }}{% else %}风险待计算{% endif %}
                         </span>
-                        {{ metric_info('forecast_exposure_score', forecast_context) }}
+                        {{ metric_info('forecast_exposure_score', d.exposure_context) }}
                     </div>
                     {% if d.probability_high_visits is not none or d.predictability_score is not none %}
                     <div class="text-muted mt-2" style="font-size:.72rem; line-height:1.45;">
                         {% if d.probability_high_visits is not none %}
-                            {% set visit_context = {
-                                '本日概率': (d.probability_high_visits|round(1)|string) ~ '%',
-                                '概率所用原始门诊量': d.visit_raw_point_estimate if d.visit_raw_point_estimate is not none else '--',
-                                '页面门诊量': d.visit_point_estimate if d.visit_point_estimate is not none else '--',
-                                '温度RR': d.visit_rr if d.visit_rr is not none else '--',
-                                '季节基线': d.visit_baseline if d.visit_baseline is not none else '--',
-                                '星期系数': d.visit_dow_factor if d.visit_dow_factor is not none else '--',
-                                '历史P90阈值': d.visit_threshold_p90 if d.visit_threshold_p90 is not none else '--',
-                                '概率标准差': d.visit_std_estimate if d.visit_std_estimate is not none else '--',
-                                '概率路径': ('正态近似' if d.visit_probability_method == 'normal_approximation' else '10%回退' if d.visit_probability_method == 'fallback_0.1' else '--'),
-                                '页面限幅': ('是，上限 ' ~ (d.visit_guardrail_cap|string) if d.visit_guardrail_applied else '否' if d.visit_guardrail_applied is not none else '--')
-                            } %}
-                            就诊负担升高 {{ d.probability_high_visits|round(1) }}% {{ metric_info('forecast_visit_probability', visit_context) }}
+                            {% set guardrail = ('是，上限 ' ~ d.visit_guardrail_cap) if d.visit_guardrail_applied else '否' if d.visit_guardrail_applied is not none else '--' %}
+                            就诊负担升高 {{ d.probability_high_visits|round(1) }}% {{ metric_info('forecast_visit_probability', dict(d.visit_context, 页面限幅=guardrail)) }}
                         {% endif %}
                         {% if d.predictability_score is not none %}
-                            {% set predictability_context = {
-                                '本日评分': d.predictability_score|round(1),
-                                '等级': d.predictability_label or '--',
-                                '计算分支': ('上游外部分数' if d.predictability_branch == 'external' else '本地推导公式' if d.predictability_branch == 'derived' else '--'),
-                                '限幅前分数': d.predictability_raw_score if d.predictability_raw_score is not none else '--',
-                                '外部分数输入': d.predictability_external_score if d.predictability_external_score is not none else '--',
-                                '模型温差': d.predictability_model_spread if d.predictability_model_spread is not none else '--',
-                                '提前天数': d.predictability_lead_day if d.predictability_lead_day is not none else '--',
-                                '模型数量': d.predictability_model_count if d.predictability_model_count is not none else '--',
-                                '提前期惩罚': d.predictability_lead_penalty if d.predictability_lead_penalty is not none else '--',
-                                '多模型奖励': d.predictability_model_bonus if d.predictability_model_bonus is not none else '--'
-                            } %}
-                            <br>预报可信度 {{ d.predictability_score|round(0) }} {{ metric_info('forecast_predictability', predictability_context) }}
+                            <br>预报可信度 {{ d.predictability_score|round(0) }} {{ metric_info('forecast_predictability', d.predictability_context) }}
                         {% endif %}
                     </div>
                     {% endif %}

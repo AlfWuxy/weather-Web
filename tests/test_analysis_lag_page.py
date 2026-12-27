@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 from datetime import date, datetime, timedelta, timezone
 
+import pytest
+from flask import template_rendered
+
 from core.db_models import Community, MedicalRecord, WeatherData
 
 
@@ -55,20 +58,26 @@ def test_lag_page_get_shows_new_controls(admin_client):
 def test_lag_page_post_renders_academic_sections(admin_client, db_session):
     _seed_lag_data(db_session)
 
-    response = admin_client.post(
-        '/analysis/lag',
-        data={
-            'start_date': '2025-10-10',
-            'end_date': '2025-12-20',
-            'community': '滞后社区',
-            'disease': '呼吸系统',
-            'stratum': 'all',
-            'max_lag': '14',
-            'min_days': '3',
-            'csrf_token': 'test-csrf-token'
-        },
-        follow_redirects=True
-    )
+    report = {}
+
+    def capture(sender, template, context, **extra):
+        report.update(context)
+
+    with template_rendered.connected_to(capture, admin_client.application):
+        response = admin_client.post(
+            '/analysis/lag',
+            data={
+                'start_date': '2025-10-10',
+                'end_date': '2025-12-20',
+                'community': '滞后社区',
+                'disease': '呼吸系统',
+                'stratum': 'all',
+                'max_lag': '14',
+                'min_days': '3',
+                'csrf_token': 'test-csrf-token'
+            },
+            follow_redirects=True
+        )
 
     assert response.status_code == 200
     html = response.get_data(as_text=True)
@@ -76,3 +85,14 @@ def test_lag_page_post_renders_academic_sections(admin_client, db_session):
     assert 'Lag Slices（热暴露/冷暴露 RR）' in html
     assert '累计窗口效应（0~k 天平均温度）' in html
     assert '事件语义映射（CAP）' in html
+
+    summary = report['data_summary']
+    assert (summary['total_days'], summary['total_visits'], summary['overall_baseline']) == (72, 144, 2)
+    assert (summary['peak_type'], summary['peak_lag']) == ('热暴露', 0)
+    assert summary['peak_rr'] == pytest.approx(1.8216318785578747)
+    lag = report['lag_results'][2]
+    assert lag['corr'] == pytest.approx(0.6967416425108153)
+    assert lag['heat_rr'] == pytest.approx(1.7854928704277744)
+    assert [(item['window'], item['sample_days']) for item in report['cumulative_results']] == [
+        (0, 72), (3, 72), (7, 72), (14, 67),
+    ]

@@ -46,13 +46,13 @@ def handle_api_exception(
 ):
     """Handle API exceptions with consistent logging and responses."""
     active_logger = log or logger
-    active_logger.exception(context_msg)
 
     if include_details is None:
         include_details = current_app.config.get("DEBUG", False)
 
     default_status, message = classify_exception(exc)
     status = status_code or default_status
+    active_logger.error("%s (%s, HTTP %s)", context_msg, type(exc).__name__, status)
 
     payload = {
         "success": False,

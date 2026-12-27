@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """分析数据，为训练预测模型做准备"""
 import pandas as pd
-import numpy as np
-from collections import Counter
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[2]

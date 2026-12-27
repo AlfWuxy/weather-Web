@@ -129,7 +129,6 @@
     </section>
     {% else %}
     {% set profile = state.profile %}
-    {% set actions = action_options|default([('drink_water', '补水'), ('rest', '休息'), ('contact', '联系家人')], true) %}
 
     {% if active_view == 'overview' %}
     <section class="guest-intro guest-panel" aria-labelledby="intro-title">
@@ -221,7 +220,7 @@
     <div class="guest-workspace">
         <section class="guest-panel" aria-labelledby="checkin-title"><h2 id="checkin-title">试着记下一次行动</h2><p>选择示例家人，勾选想要演示的行动。提交后可体验家属确认。</p>
             {% if state.members %}
-            <form method="post" action="{{ url_for('guest_experience.page', view='checkin') }}">{{ form_tokens('checkin') }}<div class="guest-form-grid"><div class="guest-field-wide">{{ member_select('checkin-member') }}</div><fieldset class="guest-field-wide"><legend class="form-label">本次演示行动</legend><div class="guest-action-options">{% for value, label in actions %}<div class="guest-choice"><input id="checkin-action-{{ value }}" name="actions" type="checkbox" class="form-check-input" value="{{ value }}"><label for="checkin-action-{{ value }}">{{ label }}</label></div>{% endfor %}</div><p class="guest-field-hint">至少选择一项。重新提交会替换这位家人上一次的演示行动，并等待重新确认。</p></fieldset></div><div class="guest-form-actions"><button class="btn btn-primary" type="submit">记录演示行动</button></div></form>
+            <form method="post" action="{{ url_for('guest_experience.page', view='checkin') }}">{{ form_tokens('checkin') }}<div class="guest-form-grid"><div class="guest-field-wide">{{ member_select('checkin-member') }}</div><fieldset class="guest-field-wide"><legend class="form-label">本次演示行动</legend><div class="guest-action-options">{% for value, label in action_options %}<div class="guest-choice"><input id="checkin-action-{{ value }}" name="actions" type="checkbox" class="form-check-input" value="{{ value }}"><label for="checkin-action-{{ value }}">{{ label }}</label></div>{% endfor %}</div><p class="guest-field-hint">至少选择一项。重新提交会替换这位家人上一次的演示行动，并等待重新确认。</p></fieldset></div><div class="guest-form-actions"><button class="btn btn-primary" type="submit">记录演示行动</button></div></form>
             {% else %}<div class="guest-empty"><h3>先添加一位示例家人</h3><p>有了记录对象，才能开始行动打卡。</p><a class="btn btn-outline-primary" href="{{ url_for('guest_experience.page', view='family') }}">添加示例家人</a></div>{% endif %}
         </section>
         <aside class="guest-panel guest-side-note"><span class="guest-note-icon"><i class="bi bi-chat-heart" aria-hidden="true"></i></span><h2>确认，让关心有回应</h2><p>打卡表示记录了一次行动；家属确认是另一个步骤。你可以在下面切换到家属视角，体验这两个状态的区别。</p><p class="guest-field-hint">“联系家人”仅记录演示选项，不会拨打电话或发消息。</p></aside>
@@ -231,7 +230,7 @@
         {% set checkin = state.checkins.get(member.id) %}
         <article class="guest-panel guest-review-card"><div class="guest-card-heading"><span class="guest-avatar guest-avatar-small" aria-hidden="true">{{ member.name[:1] }}</span><div><h3>{{ member.name }}</h3><p>{{ member.relationship }}</p></div></div>
             {% if checkin and checkin.actions %}
-            <ul class="guest-action-list">{% for value, label in actions %}{% if value in checkin.actions %}<li><i class="bi bi-check2" aria-hidden="true"></i> {{ label }}</li>{% endif %}{% endfor %}</ul>
+            <ul class="guest-action-list">{% for value, label in action_options %}{% if value in checkin.actions %}<li><i class="bi bi-check2" aria-hidden="true"></i> {{ label }}</li>{% endif %}{% endfor %}</ul>
             {% if checkin.reviewed %}<span class="guest-status guest-status-reviewed"><i class="bi bi-check2-all" aria-hidden="true"></i> 演示已确认</span><p class="guest-field-hint">已完成这次演示的家属确认。</p>
             {% else %}<span class="guest-status guest-status-recorded">演示已记录 · 待家属确认</span><form method="post" action="{{ url_for('guest_experience.page', view='checkin') }}">{{ form_tokens('review') }}<input type="hidden" name="member_id" value="{{ member.id }}"><button class="btn btn-outline-primary" type="submit">演示确认 {{ member.name }} 的记录</button></form>{% endif %}
             {% else %}<span class="guest-status">尚无演示行动</span><p>先在上方记录一次行动，就能在这里体验确认。</p>{% endif %}

@@ -8,7 +8,8 @@ from pathlib import Path
 def main():
     root = Path(__file__).resolve().parents[1]
     return subprocess.run([
-        sys.executable, '-m', 'pytest', '-q',
+        # 发布目录没有 .git 和 .env.example，源码专用契约由检出环境的默认 CI 执行。
+        sys.executable, '-m', 'pytest', '-q', '-m', 'not manual and not network and not source_checkout',
         'tests/test_comprehensive_fixes.py',
         'tests/test_security_fixes.py::test_timezone_aware_utcnow',
         'tests/test_security_fixes.py::test_timezone_model_default',

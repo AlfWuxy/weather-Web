@@ -46,5 +46,8 @@ else:
               or os.path.basename(sys.argv[0]) in {'alembic', 'alembic.exe', 'alembic-script.py'})
     if config.config_file_name and is_cli:
         fileConfig(config.config_file_name, disable_existing_loggers=False)
-    with create_app(register_blueprints=False).app_context():
-        run_migrations(db.engine)
+    # 临时应用先退出上下文并释放会话，再关闭它自己的连接池。
+    with ExitStack() as cleanup, create_app(register_blueprints=False).app_context():
+        engine = db.engine
+        cleanup.callback(engine.dispose)
+        run_migrations(engine)
