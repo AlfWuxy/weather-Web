@@ -648,7 +648,7 @@ def test_sync_action_daily_aggregates_active_pairs_and_backup_escalation(
     assert record.confirm_rate == 0.5
     assert record.escalation_rate == 0.5
     assert sum(json.loads(record.risk_distribution).values()) == 2
-    assert record.outreach_summary == '已有1个家庭进入升级链，优先安排社区跟进。'
+    assert record.outreach_summary == '1 组有求助记录。1 组标为需要跟进。请先核对联系情况。'
 
 
 @pytest.mark.parametrize(('size', 'max_reads'), [(4, 2), (1001, 4)])

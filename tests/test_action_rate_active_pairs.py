@@ -83,6 +83,7 @@ def test_snapshot_excludes_inactive_pair_from_all_action_rate_numerators(db_sess
     assert snapshot['help_rate'] == 0
     assert snapshot['flag_count'] == 0
     assert snapshot['outreach_summary'] == '旧聚合记录'
+    assert snapshot['contact_summary'] == '还有 1 组没有提交确认。'
     assert snapshot['risk_distribution']['极高'] == 1
 
 
