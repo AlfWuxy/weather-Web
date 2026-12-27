@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <title>找不到这个页面 · 宜老天气通</title>
+    {% for filename in ['vendor/bootstrap/bootstrap.min.css', 'css/yilao.css', 'css/apple-polish.css'] %}
+    <link rel="stylesheet" href="{{ url_for('static', filename=filename) }}">
+    {% endfor %}
+</head>
+<body>
+    <main class="container py-5">
+        <div class="row justify-content-center">
+            <section class="col-md-8 col-lg-6 text-center" aria-labelledby="notFoundTitle">
+                <p class="text-muted">宜老天气通 · 404</p>
+                <h1 class="h3" id="notFoundTitle">找不到这个页面</h1>
+                <p class="mt-3 mb-0">可能是链接打错了，或者页面已经换了地方。</p>
+                <div class="d-flex flex-column flex-sm-row justify-content-center gap-2 mt-4">
+                    <a class="btn btn-primary btn-lg" href="{{ url_for('public.public_risk') }}">看今天的天气风险</a>
+                    <a class="btn btn-outline-secondary btn-lg" href="{{ url_for('public.index') }}">回首页</a>
+                </div>
+            </section>
+        </div>
+    </main>
+</body>
+</html>
