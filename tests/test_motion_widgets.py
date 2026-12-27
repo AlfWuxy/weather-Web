@@ -356,7 +356,8 @@ def test_dashboard_missing_critical_qweather_fields_stays_unavailable_and_does_n
     assert elder_response.status_code == 200
     elder_body = elder_response.get_data(as_text=True)
     assert '天气更新中' in elder_body
-    assert '补水、通风并避免暴晒' in elder_body
+    assert '暂时查不到可靠的天气。请另外看当地天气和预警。' in elder_body
+    assert '出门前再看看当地天气和预警。不舒服时及时联系家人。' in elder_body
     assert '36.5' not in elder_body
 
 

@@ -64,9 +64,9 @@ def debrief_form(request, client, db_session, monkeypatch):
 def test_debrief_accepts_each_displayed_option_and_empty_fields(debrief_form, client, optin):
     pair, path, base = debrief_form
     fields = [
-        ('question_1', '今天行动完成度', ('完成', '部分完成', '未完成')),
-        ('question_2', '主要支持来源', ('家人', '邻里', '社区服务', '无')),
-        ('question_3', '是否需要更多支持', ('需要', '不需要', '不确定')),
+        ('question_1', '今天做得怎么样？', ('完成', '部分完成', '未完成')),
+        ('question_2', '主要是谁帮了你？', ('家人', '邻里', '社区服务', '无')),
+        ('question_3', '还需要更多帮忙吗？', ('需要', '不需要', '不确定')),
     ]
     cases = [
         ('完成', '家人', '需要'), ('部分完成', '邻里', '不需要'), ('未完成', '社区服务', '不确定'),
@@ -74,11 +74,17 @@ def test_debrief_accepts_each_displayed_option_and_empty_fields(debrief_form, cl
     ]
     for number, values in enumerate(cases, 1):
         answers = {name: value for (name, _, _), value in zip(fields, values) if value is not None}
+        if not any(answers.values()):
+            answers['difficulty'] = '往返不便'
         response = client.post(path, data={**base, **answers, 'debrief_optin': optin})
         assert response.status_code == 200
         if number == 1:
+            body = response.get_data(as_text=True)
+            assert '这里不会发出求助' in body and '不会自动通知家人' in body
+            assert 'debriefSection.scrollIntoView' not in body
             blocks = re.findall(
-                r'<label class="form-label">([^<]+)</label>\s*<select class="form-select" name="(question_\d)">(.*?)</select>',
+                r'<label class="form-label" for="answer-question_\d">([^<]+)</label>\s*'
+                r'<select class="form-select" name="(question_\d)" id="answer-\2"[^>]*>(.*?)</select>',
                 response.get_data(as_text=True), re.S,
             )
             assert [(name, label) for label, name, _ in blocks] == [(name, label) for name, label, _ in fields]
@@ -113,6 +119,9 @@ def test_debrief_rejects_invalid_options_before_any_write(debrief_form, client, 
         ('question_1', ['合成未列选项']), ('question_2', ['完成']), ('question_3', ['家人']),
         ('question_1', ['完成 ']), ('question_2', ['家人' + '合成' * 160]),
         ('question_3', ['需要', '需要']), ('question_1', ['', '完成']),
+        ('difficulty', ['未核实文本']), ('difficulty', ['天气不便', '天气不便']),
+        ('difficulty', [(BytesIO(b'synthetic'), 'fixture.txt')]), ('notes', ['未核实文本']),
+        ('debrief_optin', ['1', '0']), ('debrief_optin', ['yes']),
         ('question_2', ['邻里', '合成未列选项']), ('question_3', [(BytesIO(b'synthetic'), 'fixture.txt')]),
     ]
     writes = []
@@ -125,17 +134,17 @@ def test_debrief_rejects_invalid_options_before_any_write(debrief_form, client, 
     event.listen(engine, 'before_cursor_execute', record_write)
     try:
         for name, values in invalid:
-            data = MultiDict({**base, 'debrief_optin': optin, 'difficulty': '合成未列选项'})
+            data = MultiDict({**base, 'debrief_optin': optin, 'difficulty': '天气不便'})
             data.setlist(name, values)
             response = client.post(path, data=data, follow_redirects=True)
             assert [hop.status_code for hop in response.history] == [302]
-            assert '复盘选项无效，请重新输入短码或打开原行动链接。' in response.get_data(as_text=True)
+            assert '事后记录没有保存。请重新打开页面，至少选一项再提交。' in response.get_data(as_text=True)
             assert '合成未列选项' not in response.get_data(as_text=True)
         # 绑定失败先返回原有绑定提示，不展示复盘校验结果。
         response = client.post(path, data={**base, 'short_code': '00000000', 'question_1': '合成未列选项'},
                                follow_redirects=True)
         assert '短码无效或已失效' in response.get_data(as_text=True)
-        assert '复盘选项无效' not in response.get_data(as_text=True)
+        assert '事后记录没有保存' not in response.get_data(as_text=True)
     finally:
         event.remove(engine, 'before_cursor_execute', record_write)
     assert writes == []
@@ -577,13 +586,14 @@ def test_token_debrief_checks_binding_and_respects_feedback_optin(app, client):
     action = "/e/right-debrief-token"
     response = client.get(action + "/debrief?short_code=33445566")
     assert response.status_code == 200
+    assert 'debriefSection.scrollIntoView' in response.get_data(as_text=True)
     for suffix in ("/checkin", "/help", "/debrief"):
         assert f'action="{action}{suffix}"' in response.get_data(as_text=True)
     with client.session_transaction() as state:
         csrf = state['_csrf_token']
     for optin in ('0', '1', '1'):
         response = client.post(action + '/debrief', data={
-            'short_code': '33445566', 'csrf_token': csrf, 'debrief_optin': optin,
+            'short_code': '33445566', 'csrf_token': csrf, 'debrief_optin': optin, 'question_2': '邻里',
         })
         assert response.status_code == 200
     with app.app_context():
@@ -678,3 +688,38 @@ def test_session_pair_must_match_submitted_short_code(app, client):
     with app.app_context():
         assert DailyStatus.query.filter_by(pair_id=pair_a_id, status_date=today_local()).first() is None
         assert DailyStatus.query.filter_by(pair_id=pair_b_id, status_date=today_local()).first() is None
+
+
+def test_debrief_no_implicit_help_and_optout_hides_older_answer(debrief_form, client):
+    from core.action_codes import visible_debrief
+
+    pair, path, base = debrief_form
+    assert client.post(path, data=base).status_code == 302
+    assert Debrief.query.count() == 0
+    shared = client.post(path, data={**base, 'question_3': '需要', 'debrief_optin': '1'})
+    assert shared.status_code == 200
+    body = shared.get_data(as_text=True)
+    assert '这里不会发出求助' in body and '需要帮忙，请点“我需要帮忙”' in body
+    assert 'aria-describedby="debriefHelp"' in body and 'aria-describedby="debriefPrivacy"' in body
+    assert '允许这位家人查看我今天填的内容' in body
+    assert '不勾选也会保存回答' in body and '<textarea class="form-control" name="difficulty"' not in body
+    assert 'id="answer-difficulty"' in body and 'value="天气不便"' in body
+    status = DailyStatus.query.one()
+    visible = Debrief.query.filter_by(pair_id=pair.id).one()
+    assert visible_debrief(visible, status)['question_3'] == '需要'
+    assert not status.help_flag and not status.confirmed_at
+    assert client.post(path, data={**base, 'question_2': '无'}).status_code == 200
+    assert not DailyStatus.query.one().debrief_optin
+    assert Debrief.query.filter_by(pair_id=pair.id).one().question_3 == '需要'
+    assert visible_debrief(visible, status) is None
+    assert Debrief.query.filter_by(pair_id=None).one().question_2 == '无'
+    assert UsageEvent.query.filter_by(event_type='help_flagged').count() == 0
+
+
+def test_lookup_explains_short_code_and_private_scope(client):
+    page = client.get('/elder')
+    assert page.status_code == 200
+    body = page.get_data(as_text=True)
+    assert '确认和求助' in body and '短码和链接都别转发' in body
+    assert 'for="shortCode"' in body and 'id="shortCode"' in body and 'inputmode="numeric"' in body
+    assert '8 位数字' in body and '打开大字版' in body

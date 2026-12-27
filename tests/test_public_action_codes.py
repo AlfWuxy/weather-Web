@@ -40,7 +40,11 @@ def confirm_form(request, client, db_session, monkeypatch):
 def test_empty_checkin_when_weather_is_missing(confirm_form, client):
     pair, path, form = confirm_form
     response = client.post(path, data=form)
-    assert response.status_code == 200 and '安全确认' in response.get_data(as_text=True)
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert '已提交今天的确认' in body and '这次没有勾选做过的事' in body
+    assert '我很安全' not in body and '我做到一项' not in body
+    assert '今天没有要勾的项目' in body and '提交今天的确认' in body
     row = DailyStatus.query.one()
     assert (row.pair_id, row.actions_done_count, row.risk_level) == (pair.id, 0, None)
     assert row.confirmed_at is not None and CommunityDaily.query.one().confirm_rate == 1
@@ -126,3 +130,15 @@ def test_invalid_selection_preserves_pair_status_token_and_events(confirm_form, 
         assert row.actions_done_count == 2 and row.help_flag and row.confirmed_at is not None
     else:
         assert row is None
+
+
+def test_help_can_be_requested_without_confirming_or_promising_delivery(confirm_form, client):
+    _, path, form = confirm_form
+    posted = client.post(path.replace('/confirm', '/help').replace('/checkin', '/help'), data=form)
+    assert posted.status_code == 200
+    body = posted.get_data(as_text=True)
+    assert 'href="#ask-for-help"' in body and 'id="ask-for-help"' in body and '我需要帮忙' in body
+    assert '求助已记下' in body and '家人有没有看到，请直接打电话确认' in body
+    assert '照护人将收到' not in body and '家人那边会看到' not in body
+    assert not DailyStatus.query.one().confirmed_at and DailyStatus.query.one().help_flag
+    assert UsageEvent.query.filter_by(event_type='checkin_confirmed').count() == 0

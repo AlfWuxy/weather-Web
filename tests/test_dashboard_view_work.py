@@ -126,7 +126,7 @@ def test_dashboard_reads_for_selected_view_and_keeps_weather_actions(
 
 @pytest.mark.parametrize(('has_record', 'level', 'score', 'weather_ready', 'expected'), [
     (False, None, None, True, '--'), (True, '合成后备等级', None, True, '合成后备等级'),
-    (True, '', None, True, ''), (True, None, None, True, '--'),
+    (True, '', None, True, '--'), (True, None, None, True, '--'),
     (True, '合成后备等级', 0, True, '0'), (True, '合成后备等级', None, False, '--'),
 ], ids=['absent', 'saved', 'empty-level', 'null-level', 'zero-score', 'missing-weather'])
 def test_elder_assessment_fallback_requires_own_record_and_weather(
@@ -173,6 +173,8 @@ def test_elder_assessment_fallback_requires_own_record_and_weather(
     html = response.get_data(as_text=True)
     match = re.search(r'class="yl-elder-risk-card".*?<strong>\s*(.*?)\s*</strong>', html, re.S)
     assert match and match.group(1) == expected
+    assert ('上次保存的个人评估' in html) == (expected == '合成后备等级')
+    assert ('今天的天气分数暂时查不到' in html) == (expected == '合成后备等级')
     assert ('合成既有建议' in html) == (has_record and weather_ready)
     assert all(text not in html for text in ('其他账号的等级', '合成旧建议', '合成同刻后录建议'))
 

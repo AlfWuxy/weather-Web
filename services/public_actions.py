@@ -5,6 +5,7 @@ from flask import current_app, flash, redirect, render_template, request, sessio
 from flask_login import current_user
 
 from core.constants import PAIR_SESSION_ID_KEY, PAIR_SESSION_CODE_KEY, PAIR_TOKEN_SESSION_KEY
+from core.action_codes import DEBRIEF_QUESTIONS, debrief_answers
 from core.extensions import db
 from core.security import (
     hash_identifier,
@@ -37,14 +38,6 @@ from services.heat_action_service import HeatActionService
 from utils.audit_log import log_security_event
 from utils.database import atomic_transaction
 from utils.validators import sanitize_input
-
-
-DEBRIEF_QUESTIONS = (
-    ('question_1', '今天行动完成度', ('完成', '部分完成', '未完成')),
-    ('question_2', '主要支持来源', ('家人', '邻里', '社区服务', '无')),
-    ('question_3', '是否需要更多支持', ('需要', '不需要', '不确定')),
-)
-
 
 def _short_code_guard_config():
     max_failures = current_app.config.get('SHORT_CODE_FAIL_MAX', 5)
@@ -133,7 +126,7 @@ def _resolve_pair(short_code, token):
     if pair:
         action_token_valid = bool(token) and _validate_pair_action_token(pair, short_code, token)
         if not _pair_short_code_is_valid(pair) and not action_token_valid:
-            return None, '短码已过期，请联系照护人重新生成'
+            return None, '短码已过期，请让家人重新发一个'
         if token and not action_token_valid and not _validate_pair_token_binding(pair, short_code, token):
             return None, '绑定令牌不匹配'
         return pair, None
@@ -145,10 +138,10 @@ def _resolve_pair(short_code, token):
     if link.expires_at and ensure_utc_aware(link.expires_at) < utcnow():
         with atomic_transaction():
             link.status = 'expired'
-        return None, '短码已过期，请联系照护人重新生成'
+        return None, '短码已过期，请让家人重新发一个'
     # 防止重复赎回
     if link.redeemed_at:
-        return None, '短码已被赎回，无法重复使用'
+        return None, '这个短码已经用过了，请让家人重新发一个'
     if not token:
         return None, '需要绑定令牌'
     if not verify_pair_token(token, link.token_hash):
@@ -271,7 +264,8 @@ def _render_action_page(
         help_action=help_action,
         debrief_action=debrief_action,
         debrief_questions=DEBRIEF_QUESTIONS,
-        focus_debrief=focus_debrief
+        # 只在首次打开时定位表单，提交后保留页首的保存结果和求助提示。
+        focus_debrief=focus_debrief and request.method == 'GET'
     )
 
 
@@ -321,7 +315,7 @@ def handle_action_lookup(token=None, entry_action=None):
                 flash('尝试次数过多，请稍后再试。', 'error')
             else:
                 if error in ('需要绑定令牌', '绑定令牌不匹配'):
-                    flash('短码或令牌无效，请联系照护人确认。', 'error')
+                    flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 else:
                     flash(error, 'error')
             return render_template(
@@ -426,7 +420,7 @@ def _submitted_pair(token):
         return None, token, redirect(url_for('public.action_check'))
 
     if (token or request.path.startswith('/e/')) and not _validate_pair_token_binding(pair, short_code, token):
-        flash('短码或令牌无效，请联系照护人确认。', 'error')
+        flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
         return None, token, redirect(url_for('public.action_check'))
     return pair, token, None
 
@@ -440,7 +434,7 @@ def handle_action_confirm(token=None):
     actions_done = request.form.getlist('actions_done')
     if 'actions_done' in request.files or not valid_action_selection(actions_done):
         db.session.rollback()
-        flash('行动选项无效，请重新输入短码或打开原行动链接。', 'error')
+        flash('行动选项无效，请重新输入短码或打开家人发来的链接。', 'error')
         return redirect(url_for('public.action_check'))
     action_count = len(actions_done)
     status_date = today_local()
@@ -459,7 +453,7 @@ def handle_action_confirm(token=None):
         meta={'actions_done_count': action_count},
     )
     refresh_community_daily(pair.community_code, status_date)
-    flash('已记录今日确认。', 'success')
+    flash('已提交今天的确认。', 'success')
     return _render_action_page(
         pair,
         status,
@@ -494,7 +488,7 @@ def handle_action_help(token=None):
         meta={'relay_stage': status.relay_stage},
     )
     refresh_community_daily(pair.community_code, status_date)
-    flash('已记录求助，照护人将收到提醒。', 'success')
+    flash('求助已记下。请直接给家人打电话，别等网页回复。', 'success')
     return _render_action_page(
         pair,
         status,
@@ -508,32 +502,18 @@ def handle_action_help(token=None):
     )
 
 
-def _debrief_answers():
-    answers = {}
-    for name, _, options in DEBRIEF_QUESTIONS:
-        values = request.form.getlist(name)
-        if len(values) > 1 or name in request.files:
-            return None
-        value = values[0] if values else ''
-        if value and value not in options:
-            return None
-        answers[name] = value or None
-    return answers
-
-
 def handle_action_debrief(token=None, focus_debrief=False):
     # 绑定核验可能暂记首次令牌使用时间；合法答案与其同一事务提交。
     with db.session.no_autoflush:
         pair, token, failure = _submitted_pair(token)
     if failure is not None:
         return failure
-    answers = _debrief_answers()
+    answers = debrief_answers(request.form, request.files)
     if answers is None:
         db.session.rollback()
-        flash('复盘选项无效，请重新输入短码或打开原行动链接。', 'error')
+        flash('事后记录没有保存。请重新打开页面，至少选一项再提交。', 'error')
         return redirect(url_for('public.action_check'))
     status_date = today_local()
-    difficulty = sanitize_input(request.form.get('difficulty'), max_length=500)
     optin = request.form.get('debrief_optin') == '1'
 
     if optin:
@@ -551,7 +531,6 @@ def handle_action_debrief(token=None, focus_debrief=False):
 
     for name, value in answers.items():
         setattr(debrief, name, value)
-    debrief.difficulty = difficulty
 
     status, _ = get_or_create_daily_status(pair, status_date)
     status.debrief_optin = optin
@@ -561,10 +540,12 @@ def handle_action_debrief(token=None, focus_debrief=False):
         'feedback_submitted',
         **event_refs,
         source='web',
-        meta={'optin': bool(optin), 'difficulty_len': len(difficulty or '')},
+        meta={'optin': bool(optin), 'difficulty_len': len(answers['difficulty'] or '')},
     )
     refresh_community_daily(pair.community_code, status_date)
-    flash('复盘已提交，感谢反馈。', 'success')
+    message = ('回答已保存。这里不会发出求助。需要帮忙，请点“我需要帮忙”，并直接给家人打电话。'
+               if answers['question_3'] == '需要' else '事后记录已提交，谢谢。')
+    flash(message, 'success')
 
     status, actions, resources, weather_data, heat_result, risk_label, risk_reasons = _build_action_context(
         pair, status_date
