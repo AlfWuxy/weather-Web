@@ -154,6 +154,21 @@ class HealthRiskAssessment(db.Model):
     recommendations = db.Column(db.Text)  # 健康建议
     explain = db.Column(db.Text)  # JSON格式：可解释输出
 
+    @classmethod
+    def latest_for_user(cls, user_id, *, include_score_and_date=False):
+        """只读本人最近一次评估的展示字段，同刻以较小 ID 为准。"""
+        if user_id is None:
+            return None
+        columns = (cls.risk_level, cls.recommendations, cls.explain)
+        if include_score_and_date:
+            columns += (cls.risk_score, cls.assessment_date)
+        return (
+            cls.query.filter_by(user_id=user_id)
+            .with_entities(*columns)
+            .order_by(cls.assessment_date.desc(), cls.id.asc())
+            .first()
+        )
+
 
 class WeatherAlert(db.Model):
     """天气预警记录"""

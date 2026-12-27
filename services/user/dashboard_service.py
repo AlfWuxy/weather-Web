@@ -344,13 +344,7 @@ def user_dashboard(force_elder=False):
     if elder_mode:
         # 在预警和用药提醒提交后读取，避免渲染时再查一次过期的评估对象。
         if not is_guest:
-            latest_assessment = (
-                HealthRiskAssessment.query.filter_by(user_id=current_user.id)
-                .with_entities(HealthRiskAssessment.risk_level, HealthRiskAssessment.recommendations,
-                               HealthRiskAssessment.explain)
-                .order_by(HealthRiskAssessment.assessment_date.desc(), HealthRiskAssessment.id.asc())
-                .first()
-            )
+            latest_assessment = HealthRiskAssessment.latest_for_user(current_user.id)
         assessment_explain = {}
         if latest_assessment and getattr(latest_assessment, 'explain', None):
             assessment_explain = safe_json_loads(latest_assessment.explain, {})

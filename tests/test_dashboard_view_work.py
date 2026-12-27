@@ -1,4 +1,5 @@
 """按普通主页和老人模式分别验证真实页面、查询和预报调用。"""
+import json
 from datetime import datetime, timedelta
 from unittest.mock import Mock
 
@@ -173,6 +174,43 @@ def test_elder_assessment_fallback_requires_own_record_and_weather(
     assert match and match.group(1) == expected
     assert ('合成既有建议' in html) == (has_record and weather_ready)
     assert all(text not in html for text in ('其他账号的等级', '合成旧建议', '合成同刻后录建议'))
+
+
+def test_assessment_pages_agree_on_ties_and_only_read_display_fields(
+        client, db_session, dashboard_weather, dashboard_queries):
+    owner = User(username='reading-owner', password_hash='unused')
+    other = User(username='reading-other', password_hash='unused')
+    db_session.add_all([owner, other])
+    db_session.flush()
+    latest = datetime(2026, 1, 2)
+    for user, date, label in [
+        (owner, latest, '合成首条'), (owner, latest, 'A合成同刻后录'),
+        (owner, latest - timedelta(days=1), '合成旧记录'),
+        (other, latest + timedelta(days=1), '合成他人记录'),
+    ]:
+        db_session.add(HealthRiskAssessment(
+            user_id=user.id, assessment_date=date, risk_level=label, risk_score=0,
+            recommendations=json.dumps([{'advice': label}]),
+        ))
+    db_session.connection().exec_driver_sql(
+        'CREATE INDEX ix_tied_assessment ON health_risk_assessments '
+        '(user_id, assessment_date DESC, id DESC)'
+    )
+    db_session.commit()
+    with client.session_transaction() as session:
+        session['_user_id'] = str(owner.id)
+        session['_fresh'] = True
+
+    for route in ('/elder-mode', '/health-assessment'):
+        response = client.get(route)
+        assert response.status_code == 200
+        html = response.get_data(as_text=True)
+        assert '合成首条' in html
+        assert all(label not in html for label in ('合成同刻后录', '合成旧记录', '合成他人记录'))
+
+    _, reads = dashboard_queries
+    shared = {'risk_level', 'recommendations', 'explain'}
+    assert reads == [shared, shared | {'risk_score', 'assessment_date'}]
 
 
 def test_guest_dashboard_reads_assessment_only_for_elder_actions(

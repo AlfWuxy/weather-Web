@@ -302,9 +302,7 @@ def health_assessment():
         except GuestExperienceError as exc:
             return guest_experience_error_response(exc)
     else:
-        latest_assessment = HealthRiskAssessment.query.filter_by(
-            user_id=current_user.id
-        ).order_by(HealthRiskAssessment.assessment_date.desc()).first()
+        latest_assessment = HealthRiskAssessment.latest_for_user(current_user.id, include_score_and_date=True)
     return render_template(
         'health_assessment.html',
         questions=SCREENING_QUESTIONS,
