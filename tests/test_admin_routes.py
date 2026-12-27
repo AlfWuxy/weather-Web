@@ -357,7 +357,7 @@ def test_pilot_dashboard_renders_for_admin(client, db_session):
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '试点数据看板' in body
-    assert '微信小程序有效照护漏斗' in body
+    assert '微信小程序的登录、建档和行动记录' in body
     assert '家庭分享来源登录后有效启用率' in body
     assert '直接访问来源登录后有效启用率' in body
     assert '不代表分享卡打开率、分享落地人数或落地到登录转化率' in body
@@ -415,8 +415,8 @@ def test_pilot_dashboard_excludes_configured_test_users(client, db_session):
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert '已启用，配置 2 个，本窗口排除 1 个' in ' '.join(body.split())
-    assert '来源未知占比：0.0%' in ' '.join(body.split())
+    assert '共识别 2 个，这段时间排除 1 个' in ' '.join(body.split())
+    assert '来源未知占比：暂无可计算的记录' in ' '.join(body.split())
     assert '第二周行动留存：<strong>0 / 0</strong>' in body
 
 
@@ -425,7 +425,7 @@ def test_pilot_dashboard_suppresses_private_and_small_location_groups(
     db_session,
 ):
     """地区卡片只展示达到隐私阈值的社区编码，并排除测试账号。"""
-    from core.db_models import Pair, User
+    from core.db_models import Community, Pair, User
 
     admin = User(username='admin_pilot_location_privacy', role='admin')
     admin.set_password('testpass')
@@ -435,6 +435,10 @@ def test_pilot_dashboard_suppresses_private_and_small_location_groups(
         user.set_password('testpass')
         users.append(user)
     db_session.add_all([admin, *users])
+    for i, name in enumerate(('safe-community', 'small-community', 'test-only-community')):
+        db_session.add(Community(name=name))
+        db_session.add(User(username=f'community-operator-{i}', role='community',
+                            authorized_community=name, password_hash='unused'))
     db_session.flush()
 
     pairs = []
@@ -474,11 +478,12 @@ def test_pilot_dashboard_suppresses_private_and_small_location_groups(
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert 'safe-community' in body
+    # 已登记社区也会出现在全站地点选择器中，只有表格里的名称代表群体统计。
+    assert '<td>safe-community</td>' in body
     assert 'private-address' not in body
-    assert 'small-community' not in body
-    assert 'test-only-community' not in body
-    assert '至少 3 个家庭的社区编码' in ' '.join(body.split())
+    assert '<td>small-community</td>' not in body
+    assert '<td>test-only-community</td>' not in body
+    assert '至少有 3 组有效照护关系的社区' in ' '.join(body.split())
 
 
 def test_pilot_dashboard_separates_uncertain_clicks_and_reviews_delivery(
@@ -523,7 +528,7 @@ def test_pilot_dashboard_separates_uncertain_clicks_and_reviews_delivery(
         delivery_token='admin-uncertain-click',
         sent_at=now,
         clicked_at=now,
-        error='timeout',
+        error='timeout: private-address-do-not-display',
     )
     db_session.add_all([sent, uncertain])
     db_session.commit()
@@ -534,6 +539,7 @@ def test_pilot_dashboard_separates_uncertain_clicks_and_reviews_delivery(
     assert response.status_code == 200
     body = response.get_data(as_text=True)
     assert '推送人工复核队列' in body
+    assert 'private-address-do-not-display' not in body
     assert '另有 1 次不明确投递主动确认待复核' in body
     assert '100.0%' in body
 
@@ -1016,6 +1022,6 @@ def test_pilot_dashboard_and_export_cap_raw_event_window_at_30_days(
     exported = client.get('/analysis/pilot/export.csv?days=365')
 
     assert dashboard.status_code == 200
-    assert '统计口径：最近 30 天' in dashboard.get_data(as_text=True)
+    assert '最近 30 天的操作和推送记录' in dashboard.get_data(as_text=True)
     assert '>90天<' not in dashboard.get_data(as_text=True)
     assert 'pilot_events_last_30d.csv' in exported.headers['Content-Disposition']

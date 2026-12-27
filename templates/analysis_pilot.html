@@ -2,18 +2,23 @@
 
 {% block title %}试点数据看板 - 宜老天气通{% endblock %}
 
+{% macro rate(value, total) -%}
+  {%- if total -%}{{ (value * 100) | round(1) }}%{%- else -%}暂无可计算的记录{%- endif -%}
+{%- endmacro %}
 {% block content %}
 <div class="container my-4">
   <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
     <div>
       <h2 class="mb-1"><i class="bi bi-bar-chart-line"></i> 试点数据看板</h2>
-      <div class="text-muted small">统计口径：最近 {{ days }} 天</div>
+      <div class="text-muted small">最近 {{ days }} 天的操作和推送记录</div>
+      <div class="text-muted small">已排除测试账号和测试照护关系。同一账号下无法区分的测试和日常记录也不计入。</div>
+      <div class="text-muted small" id="pilot-export-scope">文件只按北京时间的日期、操作和来源统计次数，不含账号、照护关系编号或回答。</div>
     </div>
     <div class="d-flex flex-wrap gap-2">
-      <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('analysis.pilot_export_csv', days=days) }}">
-        <i class="bi bi-download"></i> 导出 CSV
+      <a class="btn btn-outline-secondary btn-sm" aria-describedby="pilot-export-scope" href="{{ url_for('analysis.pilot_export_csv', days=days) }}">
+        <i class="bi bi-download"></i> 导出统计表（CSV）
       </a>
-      <div class="btn-group btn-group-sm" role="group" aria-label="range">
+      <div class="btn-group btn-group-sm" role="group" aria-label="选择统计天数">
         <a class="btn btn-outline-primary {% if days == 7 %}active{% endif %}" href="{{ url_for('analysis.pilot_dashboard', days=7) }}">7天</a>
         <a class="btn btn-outline-primary {% if days == 30 %}active{% endif %}" href="{{ url_for('analysis.pilot_dashboard', days=30) }}">30天</a>
       </div>
@@ -22,49 +27,49 @@
 
   <div class="card shadow-sm mt-3">
     <div class="card-header bg-light d-flex flex-wrap justify-content-between gap-2">
-      <strong>微信小程序有效照护漏斗</strong>
-      <span class="text-muted small">D0 至 D6；本卡最长回看 30 天原始事件</span>
+      <strong>微信小程序的登录、建档和行动记录</strong>
+      <span class="text-muted small">首次登录当天算第 1 天，最多查看最近 30 天的记录。</span>
     </div>
     <div class="card-body">
       <div class="row g-3">
         <div class="col-md-3">
-          <div class="text-muted small">窗口内首次登录</div>
+          <div class="text-muted small">这段时间首次登录的账号</div>
           <div class="fs-4 fw-bold">{{ miniprogram_metrics.cohort_login_users }}</div>
-          <div class="text-muted small">完整 7 日观察：{{ miniprogram_metrics.activation_eligible_users }}</div>
+          <div class="text-muted small">已满 7 天的账号数 {{ miniprogram_metrics.activation_eligible_users }}</div>
         </div>
         <div class="col-md-3">
-          <div class="text-muted small">7 日内创建家人档案</div>
+          <div class="text-muted small">7 天内创建家人档案</div>
           <div class="fs-4 fw-bold">{{ miniprogram_metrics.profile_created_users }}</div>
-          <div class="text-muted small">{{ (miniprogram_metrics.profile_creation_rate * 100) | round(1) }}%</div>
+          <div class="text-muted small">{{ rate(miniprogram_metrics.profile_creation_rate, miniprogram_metrics.activation_eligible_users) }}</div>
         </div>
         <div class="col-md-3">
-          <div class="text-muted small">7 日有效启用</div>
+          <div class="text-muted small">7 天内建档并记录过已做的事</div>
           <div class="fs-4 fw-bold">{{ miniprogram_metrics.activated_users }}</div>
-          <div class="text-muted small">{{ (miniprogram_metrics.activation_rate * 100) | round(1) }}%</div>
+          <div class="text-muted small">{{ rate(miniprogram_metrics.activation_rate, miniprogram_metrics.activation_eligible_users) }}</div>
         </div>
         <div class="col-md-3">
           <div class="text-muted small">第二周行动留存</div>
           <div class="fs-4 fw-bold">{{ miniprogram_metrics.retained_users }}</div>
-          <div class="text-muted small">成熟样本：{{ miniprogram_metrics.retention_eligible_users }}</div>
+          <div class="text-muted small">已满 15 天的账号数 {{ miniprogram_metrics.retention_eligible_users }}</div>
         </div>
       </div>
       <hr>
       <div class="d-flex flex-wrap justify-content-between gap-2 mb-3">
         <span class="text-muted small">
-          来源未知占比：{{ (miniprogram_metrics.unknown_source_share * 100) | round(1) }}%
+          来源未知占比：{{ rate(miniprogram_metrics.unknown_source_share, miniprogram_metrics.cohort_login_users) }}
           （{{ miniprogram_metrics.unknown_source_login_users }} / {{ miniprogram_metrics.cohort_login_users }}）
         </span>
         <span class="small {% if miniprogram_metrics.test_account_exclusion_enabled %}text-success{% else %}text-warning{% endif %}">
-          测试账号排除：
+          测试账号及有测试照护关系的账号
           {% if miniprogram_metrics.test_account_exclusion_enabled %}
-            已启用，配置 {{ miniprogram_metrics.configured_test_account_ids }} 个，本窗口排除 {{ miniprogram_metrics.excluded_test_account_users }} 个
+            共识别 {{ miniprogram_metrics.configured_test_account_ids }} 个，这段时间排除 {{ miniprogram_metrics.excluded_test_account_users }} 个
           {% else %}
-            未配置
+            未识别到这类账号
           {% endif %}
         </span>
       </div>
       <div class="alert alert-light border small py-2" role="note">
-        来源启用率从首次登录开始计算，不代表分享卡打开率、分享落地人数或落地到登录转化率。
+        首次登录起 7 天内，建了家人档案且至少记录过一件已做的事，算作启用。启用率只计算能观察满 7 天的账号。这个比例不代表分享卡打开率、分享落地人数或落地到登录转化率。
       </div>
       <div class="table-responsive">
         <table class="table table-sm align-middle mb-0">
@@ -72,12 +77,12 @@
             <tr>
               <th>首次来源</th>
               <th class="text-end">登录</th>
-              <th class="text-end">D7 成熟分母</th>
+              <th class="text-end">可观察满 7 天的账号</th>
               <th class="text-end">7 日启用</th>
-              <th class="text-end">D7 登录后启用率</th>
-              <th class="text-end">D15 成熟分母</th>
+              <th class="text-end">7 天内启用率</th>
+              <th class="text-end">可观察满 15 天的账号</th>
               <th class="text-end">第二周留存</th>
-              <th class="text-end">D15 留存率</th>
+              <th class="text-end">第二周留存率</th>
             </tr>
           </thead>
           <tbody>
@@ -91,10 +96,10 @@
               <td class="text-end">{{ row.login_users }}</td>
               <td class="text-end">{{ row.d7_mature_users }}</td>
               <td class="text-end">{{ row.activated_users }}</td>
-              <td class="text-end">{{ (row.activation_rate * 100) | round(1) }}%</td>
+              <td class="text-end">{{ rate(row.activation_rate, row.d7_mature_users) }}</td>
               <td class="text-end">{{ row.d15_mature_users }}</td>
               <td class="text-end">{{ row.retained_users }}</td>
-              <td class="text-end">{{ (row.retention_rate * 100) | round(1) }}%</td>
+              <td class="text-end">{{ rate(row.retention_rate, row.d15_mature_users) }}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -102,15 +107,15 @@
       </div>
       <div class="d-flex flex-wrap justify-content-between gap-2 mt-3">
         <span>第二周行动留存：<strong>{{ miniprogram_metrics.retained_users }} / {{ miniprogram_metrics.retention_eligible_users }}</strong></span>
-        <span class="text-muted">{{ (miniprogram_metrics.week2_retention_rate * 100) | round(1) }}%</span>
+        <span class="text-muted">{{ rate(miniprogram_metrics.week2_retention_rate, miniprogram_metrics.retention_eligible_users) }}</span>
       </div>
     </div>
   </div>
 
   <div class="card shadow-sm mt-3">
     <div class="card-header bg-light d-flex flex-wrap justify-content-between gap-2">
-      <strong>首次有效行动周 cohort</strong>
-      <span class="text-muted small">仅展示聚合人数；D15 成熟后计算第二周留存</span>
+      <strong>按首次记录已做事项的周次查看</strong>
+      <span class="text-muted small">从首次记录做过的事算起，满 15 天后再统计有多少账号在 8 至 14 天后再次记录。</span>
     </div>
     <div class="card-body">
       {% if miniprogram_metrics.weekly_action_cohorts %}
@@ -120,7 +125,7 @@
             <tr>
               <th>行动周</th>
               <th class="text-end">有效启用</th>
-              <th class="text-end">D15 成熟分母</th>
+              <th class="text-end">可观察满 15 天的账号</th>
               <th class="text-end">第二周留存</th>
               <th class="text-end">留存率</th>
               <th>来源构成（直接 / 家庭 / 未知）</th>
@@ -133,7 +138,7 @@
               <td class="text-end">{{ row.activated_users }}</td>
               <td class="text-end">{{ row.d15_mature_users }}</td>
               <td class="text-end">{{ row.retained_users }}</td>
-              <td class="text-end">{{ (row.retention_rate * 100) | round(1) }}%</td>
+              <td class="text-end">{{ rate(row.retention_rate, row.d15_mature_users) }}</td>
               <td>
                 {{ row.sources.direct.activated_users }} /
                 {{ row.sources.family_share.activated_users }} /
@@ -145,7 +150,7 @@
         </table>
       </div>
       {% else %}
-      <div class="text-muted">当前窗口尚无已完成有效启用的成熟 cohort。</div>
+      <div class="text-muted">这段时间内还没有符合条件的账号。</div>
       {% endif %}
     </div>
   </div>
@@ -154,18 +159,19 @@
     <div class="col-md-3">
       <div class="card shadow-sm h-100">
         <div class="card-body">
-          <div class="text-muted small">监测对象（Pairs）</div>
+          <div class="text-muted small">当前有效的照护关系数</div>
           <div class="fs-3 fw-bold">{{ pairs_total }}</div>
-          <div class="text-muted small">已关联老人档案：{{ elders_total }}</div>
+          <div class="text-muted small">其中 {{ elders_total }} 组已关联家人档案</div>
         </div>
       </div>
     </div>
     <div class="col-md-3">
       <div class="card shadow-sm h-100">
         <div class="card-body">
-          <div class="text-muted small">活跃照护者</div>
+          <div class="text-muted small">近 7 天有记录的账号数</div>
           <div class="fs-3 fw-bold">{{ active_7d }}</div>
-          <div class="text-muted small">近30天活跃：{{ active_30d }}</div>
+          <div class="text-muted small">近 30 天有记录的账号数 {{ active_30d }}</div>
+          <div class="text-muted small">包括系统推送记录，不能据此判断本人是否打开了页面。</div>
         </div>
       </div>
     </div>
@@ -183,7 +189,7 @@
       <div class="card shadow-sm h-100">
         <div class="card-body">
           <div class="text-muted small">主动确认率</div>
-          <div class="fs-3 fw-bold">{{ (push_ctr * 100) | round(1) }}%</div>
+          <div class="fs-3 fw-bold">{{ rate(push_ctr, push_sent) }}</div>
           <div class="text-muted small">主动确认 {{ push_clicked }} / 确认送达 {{ push_sent }}</div>
           {% if push_uncertain_clicked %}<div class="text-warning small">另有 {{ push_uncertain_clicked }} 次不明确投递主动确认待复核</div>{% endif %}
         </div>
@@ -217,15 +223,15 @@
             {% for delivery in review_deliveries %}
             <tr>
               <td>#{{ delivery.id }}</td>
-              <td><code>{{ delivery.status }}</code></td>
+              <td>{{ {'failed': '发送失败', 'uncertain': '是否送达待核实', 'sending': '发送中'}.get(delivery.status, '状态待核实') }}</td>
               <td>{{ delivery.attempt_count or 1 }}</td>
               <td>{{ delivery.sent_at or '待记录' }}</td>
               <td>{% if delivery.clicked_at %}已主动确认{% else %}未确认{% endif %}</td>
               <td>
                 {% if delivery.review_action %}
-                  {{ delivery.review_action }} · {{ delivery.reviewed_at or '' }}
+                  {{ {'confirm_sent': '已确认送达', 'confirm_failed': '已确认未送达', 'allow_retry': '已允许重试'}.get(delivery.review_action, '请核实记录') }} · {{ delivery.reviewed_at or '' }}
                 {% else %}
-                  {{ (delivery.error or '等待调度结果') | truncate(80) }}
+                  请先核实这条提醒是否送达。
                 {% endif %}
               </td>
               <td class="text-end">
@@ -273,7 +279,7 @@
     <div class="col-md-4">
       <div class="card shadow-sm h-100">
         <div class="card-header bg-light">
-          <strong>提醒话术</strong>
+          <strong>提醒的话</strong>
         </div>
         <div class="card-body">
           <div class="d-flex justify-content-between">
@@ -284,7 +290,7 @@
             <div class="text-muted">复制账号数</div>
             <div class="fw-semibold">{{ template_users }}</div>
           </div>
-          <div class="text-muted small mt-2">口径：事件埋点 `template_copy`</div>
+          <div class="text-muted small mt-2">这里只统计复制操作，无法知道消息是否发出。</div>
         </div>
       </div>
     </div>
@@ -298,21 +304,21 @@
             <div class="text-muted">提交次数</div>
             <div class="fw-semibold">{{ feedback_count }}</div>
           </div>
-          <div class="text-muted small mt-2">口径：事件埋点 `feedback_submitted`</div>
+          <div class="text-muted small mt-2">同一个账号提交多次，会分别计数。</div>
         </div>
       </div>
     </div>
     <div class="col-md-4">
       <div class="card shadow-sm h-100">
         <div class="card-header bg-light">
-          <strong>公众号联动</strong>
+          <strong>公众号入口</strong>
         </div>
         <div class="card-body">
           <div class="d-flex justify-content-between">
-            <div class="text-muted">落地页打开</div>
+            <div class="text-muted">页面打开次数</div>
             <div class="fw-semibold">{{ wxoa_land }}</div>
           </div>
-          <div class="text-muted small mt-2">口径：事件埋点 `wxoa_land`</div>
+          <div class="text-muted small mt-2">同一个人打开多次，会分别计数。</div>
         </div>
       </div>
     </div>
@@ -320,8 +326,8 @@
 
   <div class="card shadow-sm mt-3">
     <div class="card-header bg-light">
-      <strong>社区覆盖（Top 20）</strong>
-      <span class="text-muted small">仅展示至少 {{ location_min_count }} 个家庭的社区编码</span>
+      <strong>各社区的照护关系数（前 20 个）</strong>
+      <span class="text-muted small">只显示已登记、有管理授权且至少有 {{ location_min_count }} 组有效照护关系的社区。</span>
     </div>
     <div class="card-body">
       {% if location_coverage %}
@@ -329,8 +335,8 @@
           <table class="table table-sm align-middle mb-0">
             <thead>
               <tr>
-                <th>地点</th>
-                <th class="text-end">数量</th>
+                <th>社区</th>
+                <th class="text-end">有效照护关系数</th>
               </tr>
             </thead>
             <tbody>
@@ -344,7 +350,7 @@
           </table>
         </div>
       {% else %}
-        <div class="text-muted">当前没有达到 {{ location_min_count }} 个家庭隐私阈值的社区。</div>
+        <div class="text-muted">目前没有符合条件的社区。</div>
       {% endif %}
     </div>
   </div>

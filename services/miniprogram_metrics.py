@@ -274,7 +274,7 @@ def compute_miniprogram_metrics(
     }
 
 
-def load_miniprogram_metrics(start_ts, *, as_of=None, excluded_user_ids=None):
+def load_miniprogram_metrics(start_ts, *, as_of=None, excluded_user_ids=None, event_query=None):
     """加载最长 30 天的首次登录 cohort 与行为事件。"""
     reference_time = ensure_utc_aware(as_of or utcnow())
     requested_start = ensure_utc_aware(start_ts)
@@ -304,7 +304,8 @@ def load_miniprogram_metrics(start_ts, *, as_of=None, excluded_user_ids=None):
             excluded_user_ids=excluded,
         )
 
-    events = UsageEvent.query.filter(
+    # 试点看板传入已排除测试关系的查询，旧版关联记录也要遵守同一范围。
+    events = (UsageEvent.query if event_query is None else event_query).filter(
         UsageEvent.user_id.in_(cohort_user_ids),
         UsageEvent.source == 'miniprogram',
         UsageEvent.event_type.in_(METRIC_EVENT_TYPES),

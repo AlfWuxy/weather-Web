@@ -35,6 +35,7 @@ from services.push.dispatch import (
     normalize_delivery_attempt_count,
 )
 from utils.parsers import parse_date
+from services.pilot_reporting import PilotScope, UnverifiedPilotData, pilot_counts
 from utils.csv_export import spreadsheet_cell
 from utils.validators import sanitize_input
 
@@ -3255,51 +3256,30 @@ def pilot_dashboard():
     start_ts = now - timedelta(days=days)
     start_7d = now - timedelta(days=7)
     start_30d = now - timedelta(days=30)
-    excluded_test_user_ids = {
-        int(value)
-        for value in str(current_app.config.get('ANALYTICS_TEST_USER_IDS', '')).replace(',', ' ').split()
-        if value.isdigit()
-    }
+    try:
+        scope = PilotScope()
+    except UnverifiedPilotData:
+        return '暂时无法统计，请核对测试账号设置。', 409, {'Cache-Control': 'private, no-store'}
+
     miniprogram_metrics = load_miniprogram_metrics(
         start_ts,
         as_of=now,
-        excluded_user_ids=excluded_test_user_ids,
+        excluded_user_ids=scope.metric_exclusions,
+        event_query=scope.events,
     )
 
-    pair_query = Pair.query.filter(Pair.status == 'active')
-    if excluded_test_user_ids:
-        pair_query = pair_query.filter(db.or_(
-            Pair.caregiver_id.is_(None),
-            Pair.caregiver_id.notin_(excluded_test_user_ids),
-        ))
-    pairs_total = pair_query.count()
-    elders_total = pair_query.filter(Pair.member_id.isnot(None)).count()
+    pairs_total = scope.pairs.count()
+    elders_total = scope.pairs.filter(Pair.member_id.isnot(None)).count()
 
-    # 活跃 caregiver：近N天有 usage_events
-    active_7d_query = db.session.query(db.func.count(db.func.distinct(UsageEvent.user_id))).filter(
-        UsageEvent.user_id.isnot(None),
-        UsageEvent.created_at >= start_7d
-    )
-    active_30d_query = db.session.query(db.func.count(db.func.distinct(UsageEvent.user_id))).filter(
-        UsageEvent.user_id.isnot(None),
-        UsageEvent.created_at >= start_30d
-    )
-    if excluded_test_user_ids:
-        active_7d_query = active_7d_query.filter(
-            UsageEvent.user_id.notin_(excluded_test_user_ids)
-        )
-        active_30d_query = active_30d_query.filter(
-            UsageEvent.user_id.notin_(excluded_test_user_ids)
-        )
-    active_7d = active_7d_query.scalar() or 0
-    active_30d = active_30d_query.scalar() or 0
+    def active_accounts(start):
+        return scope.usage_since(start, now).with_entities(UsageEvent.user_id).filter(
+            UsageEvent.user_id.isnot(None)
+        ).distinct().count()
 
-    # CTR 只比较确认 sent 的投递与点击，uncertain 点击单独展示并等待复核。
-    delivery_query = AlertDelivery.query.filter(AlertDelivery.sent_at >= start_ts)
-    if excluded_test_user_ids:
-        delivery_query = delivery_query.filter(
-            AlertDelivery.user_id.notin_(excluded_test_user_ids)
-        )
+    active_7d = active_accounts(start_7d)
+    active_30d = active_accounts(start_30d)
+
+    delivery_query = scope.deliveries.filter(AlertDelivery.sent_at.between(start_ts, now))
     sent = delivery_query.filter(AlertDelivery.status == 'sent').count()
     failed = delivery_query.filter(AlertDelivery.status == 'failed').count()
     uncertain = delivery_query.filter(AlertDelivery.status == 'uncertain').count()
@@ -3321,57 +3301,17 @@ def pilot_dashboard():
         AlertDelivery.id.desc(),
     ).limit(50).all()
 
-    usage_filter = []
-    if excluded_test_user_ids:
-        usage_filter.append(db.or_(
-            UsageEvent.user_id.is_(None),
-            UsageEvent.user_id.notin_(excluded_test_user_ids),
-        ))
-    template_copy = UsageEvent.query.filter(
-        UsageEvent.created_at >= start_ts,
-        UsageEvent.event_type == 'template_copy',
-        *usage_filter,
-    ).count()
-    template_users = db.session.query(db.func.count(db.func.distinct(UsageEvent.user_id))).filter(
-        UsageEvent.created_at >= start_ts,
-        UsageEvent.event_type == 'template_copy',
-        UsageEvent.user_id.isnot(None),
-        *usage_filter,
-    ).scalar() or 0
+    usage = scope.usage_since(start_ts, now)
+    copies = usage.filter(UsageEvent.event_type == 'template_copy')
+    template_copy = copies.count()
+    template_users = copies.with_entities(UsageEvent.user_id).filter(
+        UsageEvent.user_id.isnot(None)
+    ).distinct().count()
+    feedback_count = usage.filter(UsageEvent.event_type == 'feedback_submitted').count()
+    wxoa_land = usage.filter(UsageEvent.event_type == 'wxoa_land').count()
 
-    feedback_count = UsageEvent.query.filter(
-        UsageEvent.created_at >= start_ts,
-        UsageEvent.event_type == 'feedback_submitted',
-        *usage_filter,
-    ).count()
-
-    wxoa_land = UsageEvent.query.filter(
-        UsageEvent.created_at >= start_ts,
-        UsageEvent.event_type == 'wxoa_land',
-        *usage_filter,
-    ).count()
-
-    # 地区卡片只展示社区编码的聚合结果，避免把自由输入地址带进运营看板。
-    location_min_count = max(
-        3,
-        int(current_app.config.get('ANALYTICS_MIN_LOCATION_COUNT', 3) or 3),
-    )
-    location_expr = Pair.community_code.label('location')
-    cnt_expr = db.func.count(Pair.id).label('cnt')
-    location_query = db.session.query(
-        location_expr,
-        cnt_expr
-    ).filter(
-        Pair.status == 'active'
-    )
-    if excluded_test_user_ids:
-        location_query = location_query.filter(
-            Pair.caregiver_id.notin_(excluded_test_user_ids)
-        )
-    location_rows = location_query.group_by(location_expr).having(
-        cnt_expr >= location_min_count
-    ).order_by(cnt_expr.desc(), location_expr.asc()).limit(20).all()
-    location_coverage = [{'location': r[0] or '', 'count': int(r[1] or 0)} for r in location_rows]
+    location_min_count = max(3, int(current_app.config.get('ANALYTICS_MIN_LOCATION_COUNT', 3) or 3))
+    location_coverage = scope.location_coverage(location_min_count)
 
     return render_template(
         'analysis_pilot.html',
@@ -3514,54 +3454,28 @@ def pilot_export_csv():
 
     days = request.args.get('days', default=30, type=int)
     days = max(1, min(days, 30))
-    start_ts = utcnow() - timedelta(days=days)
-    excluded_test_user_ids = {
-        int(value)
-        for value in str(
-            current_app.config.get('ANALYTICS_TEST_USER_IDS', '')
-        ).replace(',', ' ').split()
-        if value.isdigit()
-    }
-
-    event_query = UsageEvent.query.filter(
-        UsageEvent.created_at >= start_ts
-    )
-    if excluded_test_user_ids:
-        event_query = event_query.filter(
-            db.or_(
-                UsageEvent.user_id.is_(None),
-                UsageEvent.user_id.notin_(excluded_test_user_ids),
-            )
-        )
-
-    buckets = defaultdict(int)
-    events = event_query.order_by(
-        UsageEvent.created_at.asc(),
-        UsageEvent.id.asc(),
-    ).all()
-    for event in events:
-        local_date = utc_to_local_date(event.created_at)
-        if local_date is None:
-            continue
-        buckets[(
-            local_date.isoformat(),
-            event.event_type or '',
-            event.source or 'unknown',
-        )] += 1
+    now = utcnow()
+    try:
+        rows = pilot_counts(PilotScope(), now - timedelta(days=days), now)
+    except UnverifiedPilotData:
+        return '没有生成文件。请管理员核实记录和导出设置后重试。', 409, {'Cache-Control': 'private, no-store'}
 
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(['local_date', 'event_type', 'source', 'event_count'])
-    for (local_date, event_type, source), count in sorted(buckets.items()):
-        writer.writerow([spreadsheet_cell(value) for value in [local_date, event_type, source, count]])
+    for row in rows:
+        writer.writerow([spreadsheet_cell(value) for value in row])
 
-    data = out.getvalue().encode('utf-8-sig')  # Excel-friendly
-    return send_file(
-        io.BytesIO(data),
+    response = send_file(
+        io.BytesIO(out.getvalue().encode('utf-8-sig')),
         mimetype='text/csv',
         as_attachment=True,
         download_name=f'pilot_events_last_{days}d.csv',
+        conditional=False,
+        etag=False,
     )
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 @bp.route('/analysis/model-quality', endpoint='model_quality')
