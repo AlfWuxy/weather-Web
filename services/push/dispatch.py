@@ -19,8 +19,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from flask import has_app_context
 
-from core.config import app_setting
-
 from core.db_models import AlertDelivery, FamilyMember, FamilyMemberProfile, Pair, User, WeatherAlert
 from core.extensions import db
 from core.time_utils import utcnow
@@ -29,6 +27,7 @@ from core.weather import get_weather_with_cache, is_qweather_online_weather
 from services.location_resolver import resolve_location
 from services.warning_service import get_qweather_warnings
 from services.weather_alerts import CARE_COLD_C, CARE_HEAT_C, care_temperature_trigger
+from services.reminder_links import public_link
 from services.push.wxpusher import send as wxpusher_send
 
 logger = logging.getLogger(__name__)
@@ -45,10 +44,7 @@ def _generate_delivery_token() -> str:
 
 
 def _build_tracking_url(delivery_token: str) -> str:
-    base = (app_setting("PUBLIC_BASE_URL") or "").strip()
-    if not base:
-        return ""
-    return f"{base.rstrip('/')}/t/{delivery_token}"
+    return public_link(f"/t/{delivery_token}")
 
 
 def _warning_severity_rank(level: str) -> int:
