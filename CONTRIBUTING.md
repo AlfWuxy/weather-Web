@@ -99,12 +99,14 @@ docs: 补充仓库开发流程说明
 在[架构地图](docs/ARCHITECTURE.md)定位业务规则和状态的所有者。在仓库根目录运行以下命令，可从改动文件反查直接调用者、间接依赖它的页面与测试。
 
 ```bash
+mkdir -p build/architecture
+python scripts/architecture_graph.py --html > build/architecture/index.html
 python scripts/architecture_graph.py --impact services/public_actions.py
 python scripts/architecture_graph.py --impact templates/partials/heat_adjust.html
 python -m pytest -q tests/test_architecture.py
 ```
 
-同批改动的多个文件可一起传给 `--impact`。图覆盖可解析的 Python 导入、页面文件引用和 Shell 的字面量 `exec … -m 模块`。Node 测试使用虚拟机动态装入脚本，前端改动可直接运行 `node --test tests/test_*.js`。子进程、包初始化和动态拼接的文件需另查。涉及动态注册、HTTP、数据库、定时任务或小程序请求时，沿架构地图找到真实入口，补相应的行为对照。并行修改同一个契约时，先约定字段、权限、缺失值和负责迁移的调用者，在同一次提交中完成替换。
+打开 `build/architecture/index.html` 可离线搜索文件、上游调用方和相关测试。该文件从当前检出的源码生成，改动后重新生成，勿提交。`--impact` 可同时接收多个路径。图覆盖显式 Python 导入、页面文件、Shell 入口和 Node 文件头中的字面量引用。确认具体边界时再跑行为测试，前端使用 `node --test tests/test_*.js`。子进程、包初始化和动态拼接的文件需另查。涉及动态注册、HTTP、数据库、定时任务或小程序请求时，沿架构地图找到真实入口，补相应的行为对照。并行修改同一个契约时，先约定字段、权限、缺失值和负责迁移的调用者，在同一次提交中完成替换。
 
 ## 浏览器验收
 

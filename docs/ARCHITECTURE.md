@@ -18,15 +18,21 @@ flowchart LR
     Care & Weather --> DB[(SQLAlchemy / SQLite)]
     Care --> Links[配对归属与行动链接] --> DB
     Care & API --> Trigger[日极值提醒]
-    Jobs --> Push[按地点组织推送] --> Trigger
+    Jobs --> Push[按地点组织推送] --> Dispatch[预警选择与推送去重] --> Delivery[WxPusher]
+    Dispatch -->|优先| Official[官方预警]
+    Dispatch -->|后备| Trigger
     Push --> DB & Providers
     Cache & ProviderAPI --> Redis[(可选 Redis)]
     Jobs[CLI / pipelines] --> Weather & DB
     APIWeb & API --> Usage[core.usage 客户端事件] --> DB
     Factory & Maintenance[备份 / 管理员维护] --> Paths[core.database_paths 文件定位]
-    Push --> Dispatch[预警与推送去重] --> Delivery[WxPusher]
     Risk --> Assets[版本化模型 / GIS 静态数据]
     Risk --> Ranking[社区排名] --> History[历史负担与热点]
+    Views --> User[services.user 公开入口]
+    User --> Assessment[个人自评] --> Risk
+    Assessment --> Snapshot[正式评估 / 游客快照]
+    Snapshot --> Summary[展示字段解码] --> Result[自评详情 / 老人行动]
+    Views --> Admin[后台日期及权限] --> Aggregates[病例聚合和社区目录] --> DB
     Views --> Reports[预警筛选与本地日投影] --> DB
     Reports --> Samples[就诊样本与单条预警]
     Views --> Accuracy[准确率与校准] --> Evaluation[按基线核验] --> Samples
@@ -80,6 +86,18 @@ flowchart LR
 | 浏览器交互和设计 | `templates/base.html` 决定样式加载顺序，`templates/partials/heat_adjust.html`、`static/js/heat-adjust.js` 与 `static/js/clipboard.js` 分别拥有阈值和复制交互 | 全局变量按 CSS 最终级联值维护。老人模式、页面覆盖、浏览器授权失败和埋点分别有各自语义 |
 
 表中未带目录的社区模块位于 `services/`，分析视图位于 `blueprints/`。并行改动可以按表中业务行分工。跨入口改字段时，先在权威实现和对应契约测试定好取值、单位、空值与访问范围，再迁移页面、API 和定时任务。
+
+## 用户页面的分工
+
+`blueprints/user.py` 负责 URL、登录与限流。角色、游客写入、配对归属和社区授权由页面服务及其助手核对。`services/user/__init__.py` 组装公开调用。旧的 `services/user_service.py` 继续导出同一批函数。外部模块通过包入口调用，各页面可以依赖包内的下划线助手，不直接导入另一个页面服务。跨页面规则归对应的下层模块。
+
+| 改动位置（`services/user/`） | 负责的状态和主要接口 | 先验证的行为 |
+| --- | --- | --- |
+| `dashboard_service.py` | 普通、游客和老人视图按需读取；`family_members.first_emergency_contact` 限定本人家庭，`assessment_summary.elder_summary` 挑选最多三条行动 | `test_dashboard_view_work.py` 校验游客、缺项、同户多位联系人与旧索引顺序 |
+| `assessment_service.py` | 自评表单、结果快照和提交后的提醒。正式记录按 `HealthRiskAssessment.latest_for_user` 读取，游客按体验版本写入。`assessment_summary.assessment_summary` 解码历史详情 | `test_health_assessment_page.py` 核对实际作答、缺失字段、提交失败、达到限额和部分提醒已写入 |
+| `profile_service.py` | 个人资料、推送偏好、令牌与地点。按表单选择保存范围 | `test_profile_push_preferences.py`、`test_user_log_privacy.py` |
+| `caregiver_service.py` | 配对、卡片、行动和转述。`care_guidance.load_heat_risk` 只为卡片容忍缓存读取异常，校验错误不归作缓存故障 | `test_web_weather_fail_closed.py`、`test_pair_action_link_loading.py` |
+| `community_service.py` | 社区范围、详情、微信提醒、公告与风险地图。地点、社区统计、可见范围分别从下层服务取得 | `test_community_wechat.py`、`test_caregiver_daily.py` 和地图测试 |
 
 ## 并行改动的交界处
 
@@ -196,7 +214,27 @@ flowchart LR
 | 单条与逐日核验保留各自分母 | 同日多条预警逐条计数，重叠随访在同一基线下逐日去重。最少有效天数只数有记录日。达标后按完整窗口计算分位数，无记录日计零。日期轴与已被预警覆盖的事件数由 `daily_trend` 提供，两个模板共用 `static/js/alert-trend.js` |
 | 配对每日登记由业务操作决定提交 | `care_activity.find_daily_status` 只查询。首次写入记录配对当时的社区。照护入口按需读取天气，公开行动可以用已有风险补空。已有状态的社区不随转出日后的配对改写。作业重算与页面登记的写入条件不同 |
 | 首页和家庭列表共用有序的成员与可空画像 | `services/family_members.py` 用账号约束左连接，无画像成员仍在列表。按创建时间倒序，同刻按成员 ID 升序，防止新增索引改变首页各指标首次找到的值。首页与列表各自决定如何展示缺项 |
-| 即时自评只维护一份题目 | `core/health_assessment.py` 定义顺序、表单名、允许码、默认值、分数和权重。`profile_service` 只读这组表单字段，`health_risk_service` 规范化后评分。页面的已答数只取实际选中项，跳过题目沿用既有评分默认值。新增选项须同时通过真实表单提交与分数回归 |
+| 即时自评只维护一份题目 | `core/health_assessment.py` 定义顺序、表单名、允许码、默认值、分数和权重。`services/user/assessment_service.py` 读取这组表单字段，`health_risk_service` 规范化后评分。页面的已答数只取实际选中项，跳过题目沿用既有评分默认值。新增选项须同时通过真实表单提交与分数回归 |
+
+### 读取、提交和失败处理
+
+| 决策 | 理由与保留的行为 |
+| --- | --- |
+| 每日登记只在写入边界解决竞争 | `care_activity.get_or_create_daily_status` 以配对和日期为键。SQLite 与 PostgreSQL 冲突时重读已存在的行，其他方言仍普通插入。首写保留社区快照，已知风险只补空。两个并发请求仍可能各取一次天气。业务入口负责提交和成功提示 |
+| 先提交评估，再处理提醒 | 正式评估和各条提醒可分别提交。评估入口要求通知服务向上报告存储故障，回滚未提交部分并提示已保存，避免重复提交。关闭通知或达到限额属于正常跳过。其他调用方遇故障仍由通知服务回滚并返回 `None` |
+| 家庭排序与紧急联系各自保留语义 | 画像列表按成员登记时间排序。老人页保留原本人关联查询，损坏记录跳过，姓名和号码取同一份画像。只投影号码可能让数据库改用覆盖索引，改变首个号码。浏览器端本机联系人是另一个数据源 |
+| 统计范围由报表服务决定 | `services/admin_statistics.py` 提供 `dashboard_statistics`、`record_statistics`。后台蓝图负责鉴权和日期解析。跨社区图只用日期窗口，排除社区为 `NULL` 的记录，保留空字符串和未登记社区。明细图另按所选社区筛选，病种总数只排除病种为 `NULL` 的行。下拉选项和风险图复用一次社区目录查询 |
+| 日照换算共用一份规则 | `core/weather_values.py` 的 `sunshine_seconds` 按显式秒、显式小时、旧小时的顺序选首个非 `None` 字段。格式无效时直接取当前入口的默认值。接口拒绝所选小时值超过 24 的输入。模型直调把超限显式小时截到一天，对超限旧值使用实例填充值。传入模型的历史特征名 `sunshine_hours` 仍表示秒，组包时同时提供优先级更高的显式秒字段 |
+| 模型与诊断分别控制可见字段 | 受支持的旧训练配置可以缺少可选项。`ml_prediction_service` 先验证已有字段，再发布加载状态；状态保留运行版本及预期版本，不返回失败路径。登录、评估、后台图表和地图诊断不展开表单或原始异常。真实业务审计与权限判断仍独立执行 |
+| 地图视图使用同一份业务结果 | 社区页由 `community-risk.js` 组织加载，`community-risk-map.js` 和 `community-risk-charts.js` 分别管理地图和图表。工作台用 `heat_risk_workbench_service.combine_daily_level` 生成 5×5 等级表，随 HTML 一次交付。空间图层和巡访排序遵循同一计算。地图库缺席仍展示列表，矩阵损坏时停止初始化 |
+
+### 三种评估的责任边界
+
+| 模块 | 负责的规则 | 不随迁移改变的口径 |
+| --- | --- | --- |
+| `services/personal_risk_levels.py` | `personal_risk_levels` 从个人融合分、三条路径原分和筛查分生成等级、概率、区间、CAP 语义和行动矩阵 | 慢病分参与融合，不参与三条路径的离散度。使用原分分档，显示时才舍入。先确定紧急度，调整确定性后再算矩阵。个人和社区矩阵阈值保持独立 |
+| `services/ml_personal_risk.py` | `interpret_personal_risk` 解读按天气调整后的分类排序。`ml_prediction_service` 负责特征、模型加载、排序、慢病解释适配和社区加权 | 个人分档 40/70，社区分档 40/60。个人建议只读前三个类别，社区仍按年龄分层。不能用这个分数替换自评结果 |
+| `services/dlnm_priors.py` | 文献参数和分段 RR 计算。`dlnm_risk_service` 管训练、校准状态和选择曲线所需的上下文 | 已训练模型在温度分箱稀疏或局部曲线需要回退时使用实例先验。有效校准档走独立插值。整模型未训练时保留标记为 `untrained_fallback` 的简化公式。保留分位点等号和冷、热两端不同的分段方式 |
 
 ### 重建工程地图
 
@@ -206,12 +244,17 @@ flowchart LR
 mkdir -p build/architecture
 python scripts/architecture_graph.py --impact services/weather_observation.py
 python scripts/architecture_graph.py --impact core/database_paths.py
+python scripts/architecture_graph.py --html > build/architecture/index.html
 python scripts/architecture_graph.py --dot > build/architecture/runtime.dot
 python scripts/architecture_graph.py --all --ui --dot > build/architecture/all.dot
 python -m flask --app core.app:create_app routes --sort endpoint > build/architecture/routes.txt
 ```
 
 `tests/test_architecture.py` 检查运行模块的循环、已审查的反向导入、缓存表归属及离线边界。在线模块不得直接导入 `services.pipelines` 下的作业。多个入口共用的业务代码放在相应服务中。扫描普通导入时涵盖函数体内的延迟导入。对 `runpy.run_module`，仅识别模块级无别名导入及首个位置参数为普通仓内模块名字面量的调用。遇同名绑定跳过，动态字符串和运行时选择的路径需另查。
+
+`--html` 和 `--impact` 自动覆盖运行模块、页面和工具。离线页面可按文件或模块搜索，沿依赖和调用方追踪受影响的测试。图只描述显式引用，不能判定包属性访问、运行时注入或真实流量。未打包测试目录中的同级导入也纳入检查，测试文件间不直接导入用例。
+
+`scripts/check_responsive_ui.cjs` 组织引擎、视口和角色。`scripts/ui/` 下的 `page.cjs` 管通用操作，`navigation.cjs`、`chat.cjs`、`health-pages.cjs`、`risk-pages.cjs`、`heat-exposure-gis.cjs` 各管一组交互。`tests/test_architecture_scripts.py` 要求巡检脚本可达且无环。Node 依赖扫描仅识别连续文件头中支持的字面量 `require` 和本地文件读取，不遍历安装目录或推断动态路径。
 
 模板图连接 Python 中字面量的 `render_template`、Jinja 的继承和引用、`url_for('static', filename=字面量)`。首页按数据拼接的生活场景插图由 `templates/index.html` 与 `static/illustrations/lifestyle/` 配套，Leaflet 自带 CSS 按相对路径加载同目录下的 `images/`。小程序清单连接页面文件，JS 字面量 `require` 连接请求、配置和绑定模块。HTTP、插件、运行时选取的来源和数据文件可从入口表、路由清单与对应契约测试追踪。
 
