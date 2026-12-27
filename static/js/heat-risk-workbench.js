@@ -108,6 +108,7 @@
         facilities: [],
         boundary: null,
         daily: null,
+        sourceVillages: [],
         dayIndex: 0,
         layer: 'score',
         overlays: {hotspot: true, townships: true, villages: true, references: false, medical: true, candidates: true, cooling: true},
@@ -142,6 +143,10 @@
     // ------------------------------------------------------------------
     function isNum(value) {
         return typeof value === 'number' && Number.isFinite(value);
+    }
+
+    function isRiskScore(value) {
+        return isNum(value) && value >= 0 && value <= 100;
     }
 
     function fmt(value, digits) {
@@ -1566,7 +1571,7 @@
         const reasons = dayReasons(day).length ? `（${dayReasons(day).join('，')}）` : '';
         if (!day.level) {
             const score = top?.static_score;
-            const summary = isNum(score) && score >= 0 && score <= 100
+            const summary = isRiskScore(score)
                 ? `静态风险最高的已收录聚落点：${top.name}（综合分 ${fmt(score, 0)}）。` : '';
             ui.lede.textContent = `${demoPrefix()}${when}都昌无高温（最高 ${fmt(day.temperature_max, 0)} °C），按常规随访。${summary}`;
             return;
@@ -1794,17 +1799,61 @@
         if (unavailable && state.layer === 'daily') setLayer('score');
     }
 
+    function verifiedVillageData(villages, priority) {
+        const copies = villages.concat(priority.flatMap(day => Array.isArray(day?.villages) ? day.villages : []));
+        const bindings = new Map();
+        for (const point of copies) {
+            if (!point || !Object.prototype.hasOwnProperty.call(point, 'cell_id')) continue;
+            const id = poiId(point, 'villages');
+            const cell = state.cells[state.cellById.get(point.cell_id)];
+            const sameCell = !bindings.has(id) || bindings.get(id) === cell;
+            bindings.set(id, cell?.land && cell.scored && sameCell ? cell : null);
+        }
+
+        // 同一村的目录和逐日榜必须与同一格相符。旧精简记录可以省略标识和可选分数。
+        for (const point of copies) {
+            if (!point) continue;
+            const id = poiId(point, 'villages');
+            const cell = bindings.get(id);
+            if (!cell) continue;
+            const hasLevel = Object.prototype.hasOwnProperty.call(point, 'static_level');
+            if (point.risk_data_status === 'no_grid_data' || (hasLevel && point.static_level !== cell.level)
+                || (isRiskScore(cell.score) && isRiskScore(point.static_score) && point.static_score !== cell.score)) {
+                bindings.set(id, null);
+            }
+        }
+
+        function checked(point) {
+            if (!point || bindings.get(poiId(point, 'villages')) !== null) return point;
+            const result = {...point, risk_data_status: 'no_grid_data', priority_eligible: false, static_level: null, static_score: null};
+            delete result.daily_level;
+            delete result.reasons;
+            delete result.hotspot;
+            return result;
+        }
+        return {
+            villages: villages.map(checked),
+            priority: priority.map(day => Array.isArray(day?.villages) ? {...day, villages: day.villages.map(checked)} : day),
+        };
+    }
+
     function applyDaily(daily) {
         // 即使无预报也保留村点、避暑点；请求失败时保留已载入的静态资源。
         const previous = state.daily;
         const payload = daily && typeof daily === 'object' ? daily : {
             forecast_status: 'unavailable', forecast_notice: '天气预报请求失败，请稍后重试。'
         };
+        const hasCatalog = Array.isArray(payload.villages);
+        if (hasCatalog) state.sourceVillages = payload.villages;
+        const priority = Array.isArray(payload.priority) ? payload.priority : [];
+        // 新榜可重新核对先前的原始目录。请求失败或没有新村点记录时，沿用上次的展示状态。
+        const villageData = hasCatalog || priority.some(day => Array.isArray(day?.villages) && day.villages.length)
+            ? verifiedVillageData(state.sourceVillages, priority)
+            : {villages: previous ? previous.villages : [], priority};
         state.daily = {
             ...payload,
             days: Array.isArray(payload.days) ? payload.days.map((day) => day && typeof day === 'object' ? day : {}) : [],
-            priority: Array.isArray(payload.priority) ? payload.priority : [],
-            villages: Array.isArray(payload.villages) ? payload.villages : (previous ? previous.villages : []),
+            ...villageData,
             cooling_resources: Array.isArray(payload.cooling_resources) ? payload.cooling_resources : (previous ? previous.cooling_resources : []),
             medical_pois: Array.isArray(payload.medical_pois) ? payload.medical_pois : (previous ? previous.medical_pois : []),
             cooling_candidates: Array.isArray(payload.cooling_candidates) ? payload.cooling_candidates : (previous ? previous.cooling_candidates : []),

@@ -450,6 +450,7 @@ function poiPayload() {
     const towns = workbench.townships.features.slice(0, 2).map((town) => town.properties.name_zh);
     const scored = workbench.cells.scored.findIndex(Boolean);
     const village = {...data.villages[0], name: '同名村', township: towns[0], cell_id: workbench.cells.cell_id[scored],
+        static_level: workbench.cells.level[scored], static_score: workbench.cells.score[scored],
         population: null, elderly_ratio: null, source_url: 'https://www.geonames.org/123', source_label: 'GeoNames',
         coordinate_precision: 'approximate', settlement_level: 'unknown', verification_status: 'unverified',
         source_updated_at: '2021-06-01', potential_duplicate: false};
@@ -568,6 +569,102 @@ test('村点无网格数据时不伪造0级，实际机构无网格时清除旧�
     assert.equal(h.ui.score.textContent, '—');
 });
 
+test('目录或榜单与本地格矛盾时只撤下该村评分和旧榜理由', async () => {
+    for (const [catalogChanges, rankChanges, land, scored] of [
+        [{cell_id: null}, {}, 1, 1], [{}, {cell_id: '不存在'}, 1, 1],
+        [{static_level: 4}, {}, 1, 1], [{}, {static_score: 65.4}, 1, 1],
+        [{}, {cell_id: 'B', static_level: 1, static_score: 0}, 1, 1],
+        [{}, {}, 0, 1], [{}, {}, 1, 0],
+    ]) {
+        const fixture = twoCellGrid(['A', 'B'], ['A', 'B']);
+        Object.assign(fixture.scores.cells, {land: [land, 1], scored: [scored, 1], score: [65.1, 0]});
+        const h = await page('', fixture);
+        addMarkerLayer(h);
+        const data = payload({day: {level: 2}});
+        const target = {...data.villages[0], name: '异常村', cell_id: 'A', static_score: 65.1};
+        delete target.reasons;
+        const good = {...target, id: 'good', name: '正常村', cell_id: 'B', static_level: 1, static_score: 0};
+        data.villages = [{...target, ...catalogChanges}, good];
+        data.priority[0].villages = [{...target, reasons: ['旧榜热点理由'], ...rankChanges}, good];
+        data.priority[0].village_ids = [target.id, good.id];
+        h.applyDaily(data);
+        assert.equal(h.currentHazard(), 2);
+        assert.equal(h.state.daily.cooling_resources.length, 1);
+        assert.deepEqual(Array.from(h.priorityForDay(), v => v.id), [good.id]);
+        assert.match(h.ui.lede.textContent, /正常村/);
+        assert.match(h.state.poiMarkers.get(target.id).tooltip(), /网格数据缺失/);
+        h.selectPoi(target.id, {pan: false});
+        assert.equal(h.state.selected, -1);
+        assert.equal(h.ui.score.textContent, '—');
+        assert.equal(h.ui.dailyChip.textContent, unknown);
+        assert.match(h.ui.poiDetails.textContent, /异常村.*仅供县级天气参考/);
+        h.window.print();
+        assert.doesNotMatch(h.ui.priorityList.textContent + h.ui.printSheet.textContent, /异常村|旧榜热点理由/);
+    }
+});
+
+test('只有旧榜单时仍按原顺序使用省略网格标识的村、真实零分和缺分的已绑定村', async () => {
+    const fixture = twoCellGrid(['A', 'B'], ['A', 'B']);
+    fixture.scores.cells.score[1] = 0;
+    const h = await page('', fixture);
+    const data = payload({day: {level: 2}});
+    const compact = data.villages[0];
+    const zero = {...compact, id: 'zero', cell_id: 'B', static_level: 1, static_score: 0};
+    delete data.villages;
+    data.priority[0].villages = [
+        {...zero, id: 'bad', cell_id: null, reasons: ['旧榜理由']}, compact, zero,
+        {...zero, id: 'unknown-score', static_score: null},
+    ];
+    h.applyDaily(data);
+    assert.deepEqual(Array.from(h.priorityForDay(), v => [v.id, v.static_score]),
+        [[compact.id, 65], ['zero', 0], ['unknown-score', null]]);
+    assert.doesNotMatch(h.ui.priorityList.textContent, /旧榜理由/);
+});
+
+test('目录和榜单可以互补，同格的简短引用不必重复等级与分数', async () => {
+    const h = await page('', twoCellGrid(['A', 'B'], ['A', 'B']));
+    for (const gradeInCatalog of [true, false]) {
+        const data = payload({day: {level: 2}});
+        const {id, name, lon_wgs84, lat_wgs84} = data.villages[0];
+        const ref = {id, cell_id: 'A'};
+        const grade = {static_level: 3, static_score: 70};
+        data.villages = [{...ref, name, lon_wgs84, lat_wgs84, ...(gradeInCatalog ? grade : {})}];
+        data.priority[0].villages = [{...ref, ...(gradeInCatalog ? {} : grade)}];
+        h.applyDaily(data);
+        assert.deepEqual(Array.from(h.priorityForDay(), v => [v.id, v.daily_level, v.static_score]), [[id, 3, 70]]);
+    }
+});
+
+test('跨日仅回新榜可用原始目录恢复村点，断网和空榜期间保留降级', async () => {
+    const h = await page('', twoCellGrid(['A', 'B'], ['A', 'B']));
+    const first = payload({day: {level: 2}});
+    const village = {...first.villages[0], cell_id: 'A', static_score: 70};
+    first.villages = [village];
+    first.priority[0].villages = [{...village, static_score: 71}];
+    h.requests[0].resolve({ok: true, json: async () => first});
+    await flush();
+    assert.equal(h.state.daily.villages[0].static_level, null);
+
+    for (const [day, status] of [[28, 'offline'], [29, 'empty'], [30, 'ok']]) {
+        h.advance('2026-09-' + day + 'T04:00:00Z');
+        h.window.focus();
+        const request = h.requests[h.requests.length - 1];
+        if (status === 'offline') request.reject(new Error('offline'));
+        else {
+            const next = payload({day: {date: '2026-09-' + day, level: 2}});
+            delete next.villages;
+            next.priority[0].villages = status === 'empty' ? [] : [village];
+            request.resolve({ok: true, json: async () => next});
+        }
+        await flush();
+        assert.equal(h.state.daily.villages[0].static_level, status === 'ok' ? 3 : null);
+        assert.equal(h.priorityForDay().length, status === 'ok' ? 1 : 0);
+    }
+    assert.equal(h.priorityForDay()[0].daily_level, 3);
+    h.selectPoi(village.id, {pan: false});
+    assert.equal(h.ui.score.textContent, '70');
+});
+
 test('点位来源只接受无凭据HTTP(S)链接', async () => {
     const h = await page();
     assert.equal(h.safeSourceUrl('javascript:alert(1)'), null);
@@ -639,7 +736,7 @@ test('同ID刷新后重取网格，无网格、删除或移出筛选都清除旧
     assert.notEqual(h.ui.score.textContent, '—');
     const originalSelection = h.state.layers.selection;
     const otherCell = h.state.cells.find((cell) => cell.scored && cell.id !== data.villages[0].cell_id);
-    data.villages[0] = {...data.villages[0], cell_id: otherCell.id};
+    data.villages[0] = {...data.villages[0], cell_id: otherCell.id, static_level: otherCell.level, static_score: otherCell.score};
     h.applyDaily(data);
     assert.equal(h.state.selected, h.state.cellById.get(otherCell.id));
     assert.equal(originalSelection.removed, true);
