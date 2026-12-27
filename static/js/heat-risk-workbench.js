@@ -1816,11 +1816,11 @@
             });
     }
 
-    function fail(error) {
+    function fail() {
         ui.mapLoading.hidden = true;
         ui.mapFallback.hidden = false;
         ui.lede.textContent = '工作台数据载入失败，请稍后重试或切换到科研版视图。';
-        console.error('热风险工作台初始化失败', error);
+        console.error('热风险工作台初始化失败');
     }
 
     // ------------------------------------------------------------------

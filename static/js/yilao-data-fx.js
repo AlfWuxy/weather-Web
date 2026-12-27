@@ -412,8 +412,8 @@
         const init = widgets.get(el.dataset.fx);
         try {
             if (init) init(el);
-        } catch (e) {
-            console.warn('[yilao-data-fx] init failed for', el, e);
+        } catch {
+            console.warn('[yilao-data-fx] init failed');
         }
     }
 

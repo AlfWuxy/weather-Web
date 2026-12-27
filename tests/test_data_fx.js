@@ -33,7 +33,10 @@ function container(widgets) {
     };
 }
 
-function page(widgets, { reduced = false, legacyMedia = false, supportsObserver = true, loading = true, files = scripts } = {}) {
+function page(widgets, {
+    reduced = false, legacyMedia = false, supportsObserver = true, loading = true, files = scripts,
+    warn = (...args) => assert.fail(args.join(' ')),
+} = {}) {
     const observers = [];
     const frames = new Map();
     let nextFrame = 0;
@@ -84,7 +87,7 @@ function page(widgets, { reduced = false, legacyMedia = false, supportsObserver 
             return nextTimer;
         },
         clearTimeout: id => timers.delete(id),
-        console: { warn: (...args) => assert.fail(args.join(' ')) },
+        console: { warn },
     });
     files.forEach(script => vm.runInContext(script, context));
     document.readyState = 'complete';
@@ -147,6 +150,20 @@ function temperatureWidgets() {
     }, { '.fx-spark-line': line, '.fx-spark-area': area });
     return { horizontal, vertical, spark, marker, tip, label, mercury, bulb, value, line, area };
 }
+
+test('动效初始化失败仅记录所属脚本，其他组件继续显示', () => {
+    const warnings = [];
+    const broken = ['counter', 'thermo-bar'].map(kind => {
+        const widget = element(kind);
+        widget.querySelector = () => { throw new Error('合成组件内部标记'); };
+        return widget;
+    });
+    const number = element();
+    const counter = element('counter', { value: '18' }, { '.fx-num': number });
+    page([...broken, counter], { reduced: true, warn: (...args) => warnings.push(args) });
+    assert.deepEqual(warnings, [['[yilao-data-fx] init failed'], ['[fx-extra] init failed']]);
+    assert.equal(number.textContent, '18');
+});
 
 test('空页面及未知类型不会创建观察器或排入动画', () => {
     for (const nodes of [[], [element('unknown')]]) {

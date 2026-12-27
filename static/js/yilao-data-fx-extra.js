@@ -474,7 +474,9 @@
         const init = widgets.get(el.dataset.fx);
         try {
             if (init) init(el);
-        } catch (e) { console.warn('[fx-extra] init failed', el, e); }
+        } catch {
+            console.warn('[fx-extra] init failed');
+        }
     }
 
     function initAll(root) {

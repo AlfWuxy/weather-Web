@@ -111,8 +111,8 @@ window.createCommunityRiskMap = function createCommunityRiskMap(getPoints) {
             });
             if (overlays.size) map.setFitView();
             else if (hadPoints) map.setZoomAndCenter(initialView.zoom, initialView.center);
-        } catch (error) {
-            discardMap(map, error);
+        } catch {
+            discardMap(map);
         }
     }
 
@@ -129,16 +129,16 @@ window.createCommunityRiskMap = function createCommunityRiskMap(getPoints) {
             + '<div><i class="bi bi-map fs-2 d-block mb-2"></i>' + message + '，风险表格与指标仍可正常查看。</div></div>';
     }
 
-    function discardMap(instance, error) {
+    function discardMap(instance) {
         map = null;
         overlays.clear();
         try {
             instance?.destroy?.();
-        } catch (cleanupError) {
-            console.warn('社区地图释放失败:', cleanupError);
+        } catch {
+            console.warn('社区地图释放失败');
         }
         showMapStatus('地图暂不可用');
-        console.warn('社区地图暂不可用:', error);
+        console.warn('社区地图暂不可用');
     }
 
     function initialize() {
@@ -157,8 +157,8 @@ window.createCommunityRiskMap = function createCommunityRiskMap(getPoints) {
                 render();
             });
             initialized = true;
-        } catch (error) {
-            discardMap(instance, error);
+        } catch {
+            discardMap(instance);
             return;
         }
 
@@ -168,12 +168,12 @@ window.createCommunityRiskMap = function createCommunityRiskMap(getPoints) {
                 try {
                     instance.addControl(new AMap.Scale());
                     instance.addControl(new AMap.ToolBar());
-                } catch (error) {
-                    console.warn('社区地图控件初始化失败:', error);
+                } catch {
+                    console.warn('社区地图控件初始化失败');
                 }
             });
-        } catch (error) {
-            console.warn('社区地图控件加载失败:', error);
+        } catch {
+            console.warn('社区地图控件加载失败');
         }
     }
 

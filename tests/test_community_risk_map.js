@@ -101,7 +101,7 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata, sc
         add(shapes) { shapes.forEach(shape => layers.add(shape)); }
         remove(shape) { layers.delete(shape); }
         destroy() { layers.clear(); if (sdkState === 'draw-failure') throw new Error('地图清理失败'); }
-        addControl() {}
+        addControl() { if (sdkState === 'control-failure') throw new Error('合成控件内部标记'); }
         setFitView() {}
         setZoomAndCenter(zoom, coords) { centers.push([zoom, ...coords]); }
         on(name, callback) { if (name === 'complete') complete = callback; }
@@ -141,7 +141,11 @@ function page(sdkState = 'ready', withCharts = false, grades = gradeMetadata, sc
     sandbox.window = sandbox;
     const sdk = {
         Map: MapView, Circle: Shape, Marker: Shape, InfoWindow, Pixel: class {},
-        Scale: class {}, ToolBar: class {}, plugin(plugins, callback) { callback(); }
+        Scale: class {}, ToolBar: class {},
+        plugin(plugins, callback) {
+            if (sdkState === 'plugin-failure') throw new Error('合成插件内部标记');
+            callback();
+        }
     };
     if (sdkState === 'placeholder') sandbox.AMap = {};
     else if (sdkState !== 'missing' && sdkState !== 'downloading') sandbox.AMap = sdk;
@@ -465,6 +469,7 @@ for (const state of ['pending', 'downloading', 'placeholder', 'broken']) {
         assert.equal(view.opened.length, 0);
         if (state === 'broken') {
             assert.match(view.element('map').innerHTML, /地图暂不可用/);
+            assert.deepEqual(view.warnings, ['社区地图暂不可用']);
             return;
         }
         if (state !== 'pending') view.sdkLoaded();
@@ -918,8 +923,21 @@ test('绘制中断仍显示本次排名和指标', async () => {
     assert.equal(view.layers.size, 0);
     assert.equal(view.element('community-list').children.length, 3);
     assert.equal(view.element('kpiCommunities').textContent, '3');
+    assert.deepEqual(view.warnings, ['社区地图释放失败', '社区地图暂不可用']);
 });
 
+for (const [state, warning] of [
+    ['control-failure', '社区地图控件初始化失败'],
+    ['plugin-failure', '社区地图控件加载失败'],
+]) {
+    test(warning + '时保留地图，只记录操作名', async () => {
+        const view = page(state);
+        view.mapReady();
+        await view.reply({ success: true, rankings: rows });
+        assert.equal(view.layers.size, 4);
+        assert.deepEqual(view.warnings, [warning]);
+    });
+}
 
 test('撤权先清除表格与旧地图位置，单个图表清理报错也能撤下并恢复', async () => {
     const view = page('ready', true);

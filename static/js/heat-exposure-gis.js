@@ -4,6 +4,9 @@
     const app = document.getElementById('heatExposureGisApp');
     if (!app) return;
 
+    // 只有本页固定的校验描述可以进入控制台。含网格编号、请求或外部异常的错误一律不展开。
+    class InvalidGeoJSON extends Error {}
+
     const layerOrder = [
         'age65_share_pct',
         'q3_lst_c_mean',
@@ -602,11 +605,11 @@
         const inputs = state.metadata.input_fingerprints;
         const remaining = new Set(JSON.parse(app.dataset.fingerprintInputs));
         const error = 'GeoJSON 生成输入指纹不完整或无效';
-        if (!Array.isArray(inputs) || !remaining.size || inputs.length !== remaining.size) throw new Error(error);
+        if (!Array.isArray(inputs) || !remaining.size || inputs.length !== remaining.size) throw new InvalidGeoJSON(error);
         const fragment = document.createDocumentFragment();
         for (const item of inputs) {
             if (!remaining.delete(item?.logical_name) || typeof item.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(item.sha256)) {
-                throw new Error(error);
+                throw new InvalidGeoJSON(error);
             }
             const row = document.createElement('div');
             const name = document.createElement('strong');
@@ -752,27 +755,27 @@
 
     function initializeData(collection) {
         if (!collection || collection.type !== 'FeatureCollection' || !Array.isArray(collection.features)) {
-            throw new Error('GeoJSON 不是有效的 FeatureCollection');
+            throw new InvalidGeoJSON('GeoJSON 不是有效的 FeatureCollection');
         }
         if (!collection.metadata?.layers || !collection.metadata?.spatial_definition) {
-            throw new Error('GeoJSON 缺少 GIS 元数据');
+            throw new InvalidGeoJSON('GeoJSON 缺少 GIS 元数据');
         }
         state.metadata = collection.metadata;
         const spatial = state.metadata.spatial_definition;
         const displayGeometry = spatial.display_geometry;
         const report = state.metadata.quality_summary;
         if (report?.independent_validation !== 'pass' || report.hard_failures !== 0) {
-            throw new Error('GeoJSON 缺少通过的独立复核结果');
+            throw new InvalidGeoJSON('GeoJSON 缺少通过的独立复核结果');
         }
         const period = state.metadata.study_period;
         if (!isStudyDate(period?.start) || !isStudyDate(period.end) || period.start > period.end) {
-            throw new Error('GeoJSON 研究期无效');
+            throw new InvalidGeoJSON('GeoJSON 研究期无效');
         }
         const counts = [spatial.county_center_cells, spatial.positive_population_support_cells,
             report.q3_valid_cell_days, period.local_frozen_scenes];
         if (!counts.every(count => Number.isSafeInteger(count) && count >= 0)
             || spatial.positive_population_support_cells > spatial.county_center_cells) {
-            throw new Error('GeoJSON 统计摘要无效');
+            throw new InvalidGeoJSON('GeoJSON 统计摘要无效');
         }
         if (
             !isFiniteNumber(spatial.native_sphere_radius_m)
@@ -786,30 +789,30 @@
             || displayGeometry.native_geometry_preserved !== true
             || displayGeometry.rectified_geometry_analysis_use !== false
         ) {
-            throw new Error('GeoJSON 显示几何元数据不完整');
+            throw new InvalidGeoJSON('GeoJSON 显示几何元数据不完整');
         }
         const boundaries = collection.features.filter((feature) => feature.properties.feature_type === 'study_boundary');
         state.boundary = boundaries[0];
         state.cells = collection.features.filter((feature) => feature.properties.feature_type === 'modis_cell');
         if (!state.boundary || !state.cells.length) {
-            throw new Error('GeoJSON 缺少研究边界或网格要素');
+            throw new InvalidGeoJSON('GeoJSON 缺少研究边界或网格要素');
         }
         // 原生几何用于下载和追溯，正交显示与无地图的数据表共用同一预检。
         if (boundaries.length !== 1 || !hasPolygonGeometry(state.boundary.geometry)) {
-            throw new Error('GeoJSON 研究边界几何无效');
+            throw new InvalidGeoJSON('GeoJSON 研究边界几何无效');
         }
         if (state.cells.some(feature => !hasPolygonGeometry(feature.geometry, true))) {
-            throw new Error('GeoJSON 原生网格几何无效');
+            throw new InvalidGeoJSON('GeoJSON 原生网格几何无效');
         }
         if (state.cells.length !== state.metadata.spatial_definition.county_center_cells) {
-            throw new Error('GeoJSON 网格数与元数据不一致');
+            throw new InvalidGeoJSON('GeoJSON 网格数与元数据不一致');
         }
         if (layerOrder.some((field) => !state.metadata.layers[field])) {
-            throw new Error('GeoJSON 图层定义不完整');
+            throw new InvalidGeoJSON('GeoJSON 图层定义不完整');
         }
         state.cells.forEach((feature, index) => state.cellById.set(feature.properties.cell_id, index));
         if (state.cellById.size !== state.cells.length) {
-            throw new Error('GeoJSON cell ID 存在重复');
+            throw new InvalidGeoJSON('GeoJSON cell ID 存在重复');
         }
         state.rectifiedCells = state.cells.map(rectifiedFeature);
         state.tableRows = state.cells.slice();
@@ -875,7 +878,8 @@
             ui.download.removeAttribute('href');
             setControlsReady(false);
             ui.tableToggle.textContent = '数据表不可用';
-            console.error('热暴露 GIS 初始化失败', error);
+            const message = '热暴露 GIS 初始化失败';
+            console.error(error instanceof InvalidGeoJSON ? message + '：' + error.message : message);
         });
 
     window.addEventListener('resize', function () {

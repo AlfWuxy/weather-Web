@@ -12,7 +12,7 @@ const {
     home, largeText, assessment, missingForecast, dashboardDetails, careFeedback,
 } = require('./ui/health-pages.cjs');
 const { riskAPI, communityRisk, alertTrend } = require('./ui/risk-pages.cjs');
-const { legacyHeatExposure, invalidGis } = require('./ui/heat-exposure-gis.cjs');
+const { legacyHeatExposure, consumeGisRejection } = require('./ui/heat-exposure-gis.cjs');
 
 assert.ok(process.env.UI_QA_PASSWORD, '缺少本轮合成账号密码');
 const engines = (process.env.UI_QA_ENGINES || 'chromium,firefox,webkit').split(',').map(name => name.trim());
@@ -90,7 +90,7 @@ async function inspect(browser, engine, width, height) {
         if (message.type() !== 'error') return;
         // 无实况时，此 JSON 接口的状态、错误码和可见提示在 communityRisk 中逐项核验。
         if (page.url() === origin + '/community-risk' && message.location().url === riskAPI) return;
-        if (page.url() === origin + invalidGis && message.text().startsWith('热暴露 GIS 初始化失败')) return;
+        if (consumeGisRejection(page, message)) return;
         problems.push(message.text());
     });
     page.on('response', res => {

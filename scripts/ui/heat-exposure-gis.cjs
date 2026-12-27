@@ -83,13 +83,29 @@ async function heatDownloadAndFingerprints(page, sample) {
     assert.ok(await page.locator('#gisFingerprints').isHidden());
 }
 
+// 每份损坏样本只准出现一条对应的固定校验描述，其他异常由入口统一报告。
+const pendingRejections = new WeakMap();
+
+function consumeGisRejection(page, message) {
+    if (page.url() !== origin + invalidGis || message.args().length !== 1
+        || pendingRejections.get(page) !== message.text()) return false;
+    return pendingRejections.delete(page);
+}
+
 async function unavailableHeatData(page, readings, reason) {
-    const [error, response] = await Promise.all([
-        page.waitForEvent('console', msg => msg.type() === 'error' && msg.text().startsWith('热暴露 GIS 初始化失败')),
-        page.goto(origin + invalidGis),
-    ]);
-    assert.equal(response.status(), 200);
-    assert.equal(await error.args()[1].evaluate(err => err.message), reason);
+    const expected = '热暴露 GIS 初始化失败：' + reason;
+    pendingRejections.set(page, expected);
+    try {
+        const [error, response] = await Promise.all([
+            page.waitForEvent('console', msg => msg.type() === 'error'),
+            page.goto(origin + invalidGis),
+        ]);
+        assert.equal(response.status(), 200);
+        assert.equal(error.text(), expected);
+        assert.ok(!pendingRejections.has(page), '未收到唯一且不含额外参数的 GIS 校验诊断');
+    } finally {
+        pendingRejections.delete(page);
+    }
     await page.locator('#gisMapFallback').getByText('GIS 数据载入失败').waitFor();
     assert.equal(await page.locator('#gisMap canvas').count(), 0);
     assert.equal(await page.locator('#gisDataTableBody tr').count(), 0);
@@ -317,4 +333,4 @@ async function legacyHeatExposure(page) {
     }
 }
 
-module.exports = { legacyHeatExposure, invalidGis };
+module.exports = { legacyHeatExposure, consumeGisRejection };

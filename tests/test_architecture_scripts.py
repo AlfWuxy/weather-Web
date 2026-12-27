@@ -122,6 +122,8 @@ def test_node_entries_reach_real_files():
     assert 'static/js/clipboard.js' in graph['tests/test_clipboard.js']
     assert {'templates/pair_management.html', 'templates/action_checkin.html'} <= graph['tests/test_pair_feedback.js']
     assert 'static/js/heat-risk-workbench.js' in graph['tests/test_heat_risk_workbench_frontend.js']
+    assert {'static/js/metric-explanations.js', 'static/js/heat-exposure-gis.js',
+            'static/js/heat-risk-workbench.js'} <= graph['tests/test_client_diagnostics.js']
 
 
 def test_node_graph_ignores_dynamic_paths_and_unselected_directories(tmp_path):
