@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from scripts.architecture_graph import ROOT, change_impact, dependency_graph
+from scripts.architecture_graph import ROOT, change_impact, cycle_edges, dependency_graph
 
 
 def test_shell_graph_recognizes_commands_without_running_them(tmp_path):
@@ -106,7 +106,12 @@ def test_node_entries_reach_real_files():
                for directory, pattern in (('tests', 'test_*.js'), ('tests/helpers', '*.cjs'), ('scripts/ui', '*.cjs'))
                for path in (ROOT / directory).glob(pattern) if not path.is_symlink()}
     assert entries <= graph.keys()
-    assert 'scripts/check_responsive_ui.cjs' in graph
+    runner = 'scripts/check_responsive_ui.cjs'
+    scenarios = {entry for entry in entries if entry.startswith('scripts/ui/')}
+    assert scenarios and runner in graph
+    for scenario in scenarios:
+        assert any(runner in layer for layer in change_impact(graph, {scenario})), scenario
+    assert not any(source in scenarios for source, _ in cycle_edges(graph))
     binding_callers = change_impact(graph, {'miniprogram/utils/binding.js'})
     assert 'tests/helpers/miniprogram.cjs' in binding_callers[0]
     assert {
