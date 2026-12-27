@@ -543,24 +543,25 @@ def _handle_pair_escalate(pair_id, redirect_url, target_stage=None):
             flash('升级阶段无效', 'error')
             return redirect(redirect_url)
         if relay_stage_rank(current_stage) >= relay_stage_rank(target_stage):
-            flash('已在更高阶段', 'info')
+            message, category = '已在更高阶段', 'info'
         else:
             status.relay_stage = target_stage
             stage_label = RELAY_STAGE_LABELS.get(target_stage, target_stage)
-            flash(f'已标记为{stage_label}', 'success')
+            message, category = f'已标记为{stage_label}', 'success'
     else:
         try:
             next_index = stages.index(current_stage) + 1
         except ValueError:
             next_index = 1
         if next_index >= len(stages):
-            flash('已是最高级别', 'info')
+            message, category = '已是最高级别', 'info'
         else:
             next_stage = stages[next_index]
             status.relay_stage = next_stage
             stage_label = RELAY_STAGE_LABELS.get(next_stage, next_stage)
-            flash(f'升级已记录（{stage_label}）', 'success')
+            message, category = f'升级已记录（{stage_label}）', 'success'
     db.session.commit()
+    flash(message, category)
     refresh_community_daily(pair.community_code, status_date)
     return redirect(redirect_url)
 
