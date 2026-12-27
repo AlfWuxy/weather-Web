@@ -374,6 +374,27 @@ test('评分与几何顺序相反时按网格 ID 关联分数、位置和索引'
     }
 });
 
+test('网格中心经纬缺失、错型、非有限或越界时整批停止初始化', async () => {
+    for (const [axis, limit] of [['center_lon_wgs84', 180], ['center_lat_wgs84', 90]]) {
+        for (const value of [undefined, null, '29.3', false, NaN, Infinity, -Infinity, limit + 0.01, -limit - 0.01]) {
+            const fixture = twoCellGrid(['A', 'B'], ['A', 'B']);
+            fixture.grid.features[2].properties[axis] = value;
+            await page('?cell=B', {...fixture, expectFailure: true});
+        }
+    }
+});
+
+test('网格中心的零度经纬可作为数字用于详情和制图', async () => {
+    const fixture = twoCellGrid(['A', 'B'], ['A', 'B']);
+    Object.assign(fixture.grid.features[2].properties, {center_lon_wgs84: 0, center_lat_wgs84: 0});
+    const h = await page('?cell=B', fixture);
+    const cell = h.state.cells[h.state.cellById.get('B')];
+    assert.equal(cell.lon, 0);
+    assert.equal(cell.lat, 0);
+    assert.ok(cell.west < 0 && cell.east > 0 && cell.south < 0 && cell.north > 0);
+    assert.match(h.ui.coords.textContent, /0\.00000°E · 0\.00000°N/);
+});
+
 function poiPayload() {
     const data = payload();
     const towns = workbench.townships.features.slice(0, 2).map((town) => town.properties.name_zh);

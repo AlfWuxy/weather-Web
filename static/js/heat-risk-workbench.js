@@ -348,19 +348,24 @@
                 throw new Error('评分与几何网格 ID 无法一一对应');
             }
             const p = feature.properties;
-            const halfLon = halfLat / Math.cos(p.center_lat_wgs84 * Math.PI / 180);
+            const lon = p.center_lon_wgs84;
+            const lat = p.center_lat_wgs84;
+            if (!isNum(lon) || !isNum(lat) || Math.abs(lon) > 180 || Math.abs(lat) > 90) {
+                throw new Error('网格中心经纬度无效');
+            }
+            const halfLon = halfLat / Math.cos(lat * Math.PI / 180);
             const cell = {
                 i,
                 id: cellId,
                 p,
-                lon: p.center_lon_wgs84,
-                lat: p.center_lat_wgs84,
+                lon,
+                lat,
                 row: p.modis_row_0based,
                 col: p.modis_col_0based,
-                west: p.center_lon_wgs84 - halfLon,
-                east: p.center_lon_wgs84 + halfLon,
-                south: p.center_lat_wgs84 - halfLat,
-                north: p.center_lat_wgs84 + halfLat,
+                west: lon - halfLon,
+                east: lon + halfLon,
+                south: lat - halfLat,
+                north: lat + halfLat,
                 township: fields.township[i],
                 townshipMethod: fields.township_method[i],
                 land: fields.land[i] === 1,
