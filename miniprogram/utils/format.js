@@ -109,14 +109,42 @@ function riskLabel(level, score, available) {
   return { high: '高风险', mid: '需留意', low: '低风险', unknown: '风险待更新' }[tone];
 }
 
+// 天气等级由服务端给出。官方预警颜色、社区指数和分值都不能代替这个等级。
+function weatherRisk(row, rawScore, enabled) {
+  const unavailable = {
+    available: false, score: null, scoreText: '待计算', level: '', label: '风险待更新', tone: 'unknown',
+  };
+  const definitions = [
+    { names: ['low', '低风险'], label: '低风险', tone: 'low' },
+    { names: ['medium', '中风险'], label: '中风险', tone: 'mid' },
+    { names: ['high', '高风险'], label: '高风险', tone: 'high' },
+    { names: ['extreme', '极高', '极高风险'], label: '极高', tone: 'high' },
+  ];
+  if (!enabled || typeof rawScore !== 'number' || !Number.isFinite(rawScore) || rawScore < 0 || rawScore > 100) return unavailable;
+  let match;
+  for (const value of [row.level, row.risk_level, row.risk_label, row.label]) {
+    if (value === undefined || value === null || value === '') continue;
+    if (typeof value !== 'string') return unavailable;
+    const found = definitions.find(item => item.names.includes(value.trim().toLowerCase()));
+    if (!found || (match && found !== match)) return unavailable;
+    match = found;
+  }
+  if (!match) return unavailable;
+  return {
+    available: true, score: rawScore, scoreText: String(Math.round(rawScore)),
+    level: match.label, label: match.label, tone: match.tone,
+  };
+}
+
 function normalizeForecastItem(item, index) {
   const source = item && typeof item === 'object' ? item : {};
   const date = firstDefined(source, ['date', 'fxDate', 'forecast_date'], '');
   const high = finiteNumber(firstDefined(source, ['temp_high', 'temp_max', 'temperature_max', 'tempMax', 'high'], null));
   const low = finiteNumber(firstDefined(source, ['temp_low', 'temp_min', 'temperature_min', 'tempMin', 'low'], null));
-  const score = finiteNumber(firstDefined(source, ['risk_score', 'score', 'composite_final_score'], null));
-  const available = source.risk_available !== false && source.available !== false && score !== null;
-  const level = firstDefined(source, ['risk_level', 'level', 'risk_label'], '');
+  const risk = weatherRisk(
+    source, firstDefined(source, ['risk_score', 'score', 'composite_final_score'], null),
+    source.risk_available !== false && source.available !== false,
+  );
   return {
     id: String(date || index),
     date,
@@ -127,11 +155,11 @@ function normalizeForecastItem(item, index) {
     highText: formatTemperature(high),
     lowText: formatTemperature(low),
     humidity: finiteNumber(firstDefined(source, ['humidity', 'humidity_used'], null)),
-    score,
-    scoreText: score === null ? '待计算' : String(Math.round(score)),
-    available,
-    tone: riskTone(level, score),
-    riskLabel: riskLabel(level, score, available),
+    score: risk.score,
+    scoreText: risk.scoreText,
+    available: risk.available,
+    tone: risk.tone,
+    riskLabel: risk.label,
   };
 }
 
@@ -282,9 +310,12 @@ function normalizeBootstrap(payload) {
   const temperature = finiteNumber(firstDefined(currentSource, ['temperature', 'temp', 'temp_now', 'temperature_current'], null));
   const high = finiteNumber(firstDefined(currentSource, ['temperature_max', 'temp_max', 'tempMax', 'high'], null));
   const low = finiteNumber(firstDefined(currentSource, ['temperature_min', 'temp_min', 'tempMin', 'low'], null));
-  const riskScore = finiteNumber(firstDefined(riskSource, ['score', 'risk_score', 'value', 'index'], null));
-  const riskAvailable = data.available !== false && riskSource.available !== false && (riskScore !== null || Boolean(riskSource.level || riskSource.label));
-  const riskLevelValue = firstDefined(riskSource, ['label', 'level', 'risk_level'], '');
+  const risk = weatherRisk(
+    riskSource, firstDefined(riskSource, ['score', 'risk_score', 'value', 'index'], null),
+    data.available !== false && riskSource.available !== false && riskSource.risk_available !== false,
+  );
+  const reminder = data.family_reminder;
+  const neutral = reminder && reminder.template_id === 'dc-risk-unavailable' && reminder.risk_level === 'unknown';
   const forecastRaw = Array.isArray(data.forecast)
     ? data.forecast
     : (Array.isArray(data.forecast && data.forecast.days) ? data.forecast.days : []);
@@ -325,16 +356,13 @@ function normalizeBootstrap(payload) {
     warningsSourceAvailable,
     warningsStatusText: warningStatusText(warnings, warningsSourceAvailable),
     risk: {
-      available: riskAvailable,
-      score: riskScore,
-      scoreText: riskScore === null ? '待计算' : String(Math.round(riskScore)),
-      level: String(riskLevelValue),
-      label: riskLabel(riskLevelValue, riskScore, riskAvailable),
-      tone: riskTone(riskLevelValue, riskScore),
-      summary: String(firstDefined(riskSource, ['summary', 'message', 'reason'], Array.isArray(riskSource.reasons) ? riskSource.reasons.join('；') : '')),
+      ...risk,
+      summary: risk.available
+        ? String(firstDefined(riskSource, ['summary', 'message', 'reason'], Array.isArray(riskSource.reasons) ? riskSource.reasons.join('；') : ''))
+        : '暂时查不到可靠的风险等级，请另查当地天气和官方预警。',
     },
-    actions: actionsRaw.map(normalizeAction),
-    familyReminder: normalizeFamilyReminder(data.family_reminder),
+    actions: risk.available ? actionsRaw.map(normalizeAction) : [],
+    familyReminder: normalizeFamilyReminder(risk.available || neutral ? reminder : null),
     sources: normalizeSources(data.source_status),
   };
 }

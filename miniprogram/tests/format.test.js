@@ -17,7 +17,7 @@ test('bootstrap 兼容正式天气字段与 reasons', () => {
     available: true,
     fetched_at: '2026-07-17T08:00:00+08:00',
     current: { temperature: 35, weather_condition: '晴', wind_dir: '南风' },
-    risk: { score: 72, reasons: ['高温', '热夜'] },
+    risk: { score: 72, level: '高风险', reasons: ['高温', '热夜'] },
     forecast: [{ date: '2026-07-18', temperature_max: 36, temperature_min: 28, weather_condition: '多云', risk_score: 70, risk_level: '高风险' }],
     family_reminder: {
       id: 'dc-heat-high-04',
@@ -238,4 +238,41 @@ test('预计发生、发布、生效、结束分别展示，日期不补零，�
   assert.equal(complete.onsetText, '7月3日 06:07');
   assert.equal(complete.hasPeriod, true);
   assert.equal(invalid.hasPeriod, false);
+});
+
+
+test('天气和预报不能用分数或预警颜色猜出风险等级', () => {
+  for (const bad of [
+    {}, { level: 'unknown' }, { level: '未知' }, { level: 'lowish' }, { level: ['low'] },
+    { level: 'green' }, { level: '高风险', label: '低风险' }, { level: 'low', score: false },
+    { level: 'high', score: 110 }, { level: 'low', available: false },
+  ]) {
+    const risk = { score: 15, ...bad };
+    const result = normalizeBootstrap({
+      risk, forecast: [risk], actions: [{ id: 'low', title: '仅针对低风险的建议' }],
+      family_reminder: { message: '旧提醒' },
+    });
+    for (const item of [result.risk, result.forecast[0]]) {
+      assert.equal(item.available, false);
+      assert.equal(item.tone, 'unknown');
+      assert.equal(item.score, null);
+      assert.equal(item.riskLabel || item.label, '风险待更新');
+    }
+    assert.deepEqual(result.actions, []);
+    assert.equal(result.familyReminder.message, '');
+  }
+});
+
+test('天气等级按接口四档展示，缺测仍允许中性的家人提醒', () => {
+  for (const [level, label, score] of [['low', '低风险', 0], ['medium', '中风险', 43], ['high', '高风险', 72], ['extreme', '极高', 98]]) {
+    const result = normalizeBootstrap({ risk: { level, score }, forecast: [{ risk_level: label, risk_score: score }] });
+    assert.equal(result.risk.label, label);
+    assert.equal(result.forecast[0].riskLabel, label);
+    assert.equal(result.risk.score, score);
+  }
+  const missing = normalizeBootstrap({
+    risk: { level: '未知' },
+    family_reminder: { template_id: 'dc-risk-unavailable', risk_level: 'unknown', message: '今天方便打个电话吗？' },
+  });
+  assert.equal(missing.familyReminder.message, '今天方便打个电话吗？');
 });
