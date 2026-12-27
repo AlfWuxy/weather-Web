@@ -143,6 +143,8 @@ node --test tests/test_*.js
 
 日常开发可先按影响范围运行相关测试，页面或 API 的手动验证结果记入 PR。供应商联网诊断须显式运行 `python -m pytest -m network`，会使用本地配置的认证和供应商配额。Flask-Login 的弃用告警仅在上述命令中精确过滤。
 
+本地与 CI 共用 `pytest.ini`。解释器报告的资源告警及对象清理异常会使测试失败。静态文件响应可用 `with client.get(...) as response`。SQLite 连接的事务上下文只控制提交或回滚，关闭连接还需 `contextlib.closing`。Python 3.13 起，标准库 `sqlite3` 会警告未关闭的连接。CI 使用的 Python 3.12 不会报告这类连接泄漏。
+
 ## 开工前检查
 
 每次开始前，先运行：
