@@ -204,7 +204,8 @@ def test_formal_wechat_runtime_rejects_web_token_writes_before_pair_resolution(
     with client.session_transaction() as sess:
         flashes = sess.get("_flashes", [])
     assert any(
-        "微信小程序中登录后" in message
+        "不能提交确认、求助或事后记录" in message
+        and "微信小程序“宜老平安”，登录后进入“照护”" in message
         for _category, message in flashes
     )
 

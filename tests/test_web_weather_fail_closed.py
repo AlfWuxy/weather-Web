@@ -507,3 +507,13 @@ def test_missing_risk_has_a_gap_not_zero_in_family_charts(client, db_session):
     body = response.get_data(as_text=True)
     assert 'item.risk_value || 0' not in body
     assert 'spanGaps: false' in body
+
+
+@pytest.mark.parametrize('label', ['低风险', '中风险', '高风险', '极高'])
+def test_public_and_family_action_labels_come_from_the_same_plan(label):
+    from services import public_service
+    from services.user import _common
+
+    public = public_service._action_plan(label)
+    assert public and public == _common._action_plan(label)
+    assert all(item['id'] and item['title'] for item in public)

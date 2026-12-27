@@ -73,6 +73,7 @@ from services.community_daily_service import (
 )
 from services.heat_action_service import HeatActionService
 from services.heat_risk_labels import HEAT_RISK_LABELS, heat_risk_rank as _risk_level_value
+from services.user._common import _action_plan as _action_plan
 from services.cooling_service import (
     FEEDBACK_LABELS, compute_verify_status, feedback_context,
     present_cooling_cards, resolve_feedback_actor,
@@ -126,7 +127,7 @@ IDENTITY_SCOPED_SESSION_KEYS = frozenset({
     'guest_id',
 })
 FORMAL_WEB_ACTION_READ_ONLY_MESSAGE = (
-    '微信正式版的网页家庭行动页仅供查看。请在微信小程序中登录后完成确认、求助或复盘。'
+    '这个网页不能提交确认、求助或事后记录。请打开微信小程序“宜老平安”，登录后进入“照护”。'
 )
 
 _HEAT_RISK_WEATHER_FIELDS = (
@@ -442,34 +443,6 @@ def _clear_short_code_failures():
             db.session.delete(attempt)
 
 
-def _action_plan(risk_label):
-    if risk_label not in HEAT_RISK_LABELS.values():
-        return []
-    if risk_label == '极高':
-        return [
-            {'id': 'stay_cool', 'title': '留在有降温条件的室内', 'detail': '尽量避免外出，保持室内通风降温。'},
-            {'id': 'contact_now', 'title': '立即联系照护人/邻里', 'detail': '提前告知今日风险与行动安排。'},
-            {'id': 'cooling_center', 'title': '条件不足时优先去避暑点', 'detail': '优先选择就近、开放的避暑场所。'}
-        ]
-    if risk_label == '高风险':
-        return [
-            {'id': 'stay_indoor', 'title': '尽量待在阴凉通风处', 'detail': '避开正午高温时段外出。'},
-            {'id': 'hydrate', 'title': '少量多次补水', 'detail': '身边备好水或淡盐饮品。'},
-            {'id': 'check_in', 'title': '安排每日确认', 'detail': '与家人/邻里保持联系。'}
-        ]
-    if risk_label == '中风险':
-        return [
-            {'id': 'avoid_sun', 'title': '减少连续暴晒', 'detail': '户外活动分段进行。'},
-            {'id': 'cooling', 'title': '准备降温物品', 'detail': '风扇、湿毛巾或遮阳物品。'},
-            {'id': 'watch_signs', 'title': '关注体感变化', 'detail': '感到不适及时休息。'}
-        ]
-    return [
-        {'id': 'water', 'title': '规律补水', 'detail': '保持日常饮水习惯。'},
-        {'id': 'ventilate', 'title': '室内通风', 'detail': '早晚开窗换气。'},
-        {'id': 'shade', 'title': '适度遮阳', 'detail': '外出注意遮阳防晒。'}
-    ]
-
-
 def _resolve_pair(short_code, token):
     short_code_hash = hash_short_code(short_code)
     pair = Pair.query.filter_by(short_code_hash=short_code_hash, status='active').first()
@@ -767,12 +740,12 @@ def _handle_action_lookup(token=None, entry_action=None, confirm_action=None, he
                 ) = _build_action_context(pair, status_date)
                 db.session.commit()
         except OwnerInactiveError:
-            flash('照护账号已失效，请联系照护人重新生成。', 'error')
+            flash('这个家庭照护账号已失效，请先联系家人。', 'error')
             return redirect(url_for('public.action_check'))
         except (SQLAlchemyError, OSError, RuntimeError, ValueError):
             db.session.rollback()
-            logger.exception('短码查询写锁不可用，今日行动页暂未打开')
-            flash('今日行动页暂时无法打开，请稍后重试。', 'error')
+            logger.exception('短码查询写锁不可用，确认和求助暂未打开')
+            flash('暂时打不开“确认和求助”，请稍后重试。需要帮忙请直接联系家人。', 'error')
             return redirect(url_for('public.action_check'))
         action_routes = _resolve_action_routes(
             token=token,
@@ -1782,7 +1755,7 @@ def render_cooling_resources_page(
     try:
         cooling_weather, _ = get_weather_with_cache(weather_location)
     except Exception as exc:
-        logger.warning("避暑资源页天气读取失败，已隐藏室外温度计: %s", exc)
+        logger.warning("避暑地点页天气读取失败，已隐藏室外温度计: %s", exc)
         cooling_weather = {}
     outdoor_temp = None
     cooling_weather_source = None
