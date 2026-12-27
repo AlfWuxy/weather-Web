@@ -108,11 +108,42 @@ def test_legacy_config_shares_the_application_defaults():
     assert config.COMMUNITY_COORDS_GCJ is constants.COMMUNITY_COORDS_GCJ
 
 
-def test_user_package_internals_are_private(graph):
+def _user_package_violations(graph):
+    # 包入口组装各页面。页面之间只共享包内助手或下层服务，外部只调用包的公开接口。
+    violations = set()
     for origin, targets in graph.items():
-        if origin.startswith('services.user.') or origin == 'services.user':
+        if origin == 'services.user':
             continue
-        assert not any(name.startswith('services.user._') for name in targets), origin
+        for target in targets:
+            if not target.startswith('services.user.'):
+                continue
+            if origin.startswith('services.user.') and target.startswith('services.user._'):
+                continue
+            violations.add((origin, target))
+    return violations
+
+
+def test_user_package_internals_are_private(graph):
+    assert not _user_package_violations(graph)
+
+
+def test_user_package_rejects_bypasses_and_sibling_page_imports(tmp_path):
+    package = tmp_path / 'services' / 'user'
+    package.mkdir(parents=True)
+    (package.parent / '__init__.py').touch()
+    (package / '__init__.py').write_text('from .assessment_service import health_assessment')
+    (package / '_common.py').touch()
+    (package / 'assessment_service.py').touch()
+    (package / 'profile_service.py').write_text('from . import _common, assessment_service')
+    (tmp_path / 'app.py').write_text(
+        'from services.user import health_assessment, profile_service\n'
+        'def delayed():\n    import services.user._common\n'
+    )
+    assert _user_package_violations(dependency_graph(tmp_path)) == {
+        ('app', 'services.user._common'),
+        ('app', 'services.user.profile_service'),
+        ('services.user.profile_service', 'services.user.assessment_service'),
+    }
 
 
 def test_legacy_user_service_exports_the_same_callable_objects():
