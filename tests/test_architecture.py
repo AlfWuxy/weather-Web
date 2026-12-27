@@ -342,6 +342,7 @@ CALCULATION_DEPENDENCIES = {
     'services.exposure_analysis': {'services.analysis_statistics'},
     'services.forecast_summary': set(),
     'services.ml_personal_risk': set(),
+    'services.personal_risk_levels': set(),
     'services.precipitation_nowcast': {'core.weather_values'},
     'services.weather_alerts': set(),
 }
@@ -350,6 +351,7 @@ CALCULATION_DEPENDENCIES = {
 # 仅检查源码里的显式依赖和直接调用，不推断反射或运行时对象类型。
 NUMERIC_IMPORTS = {
     '__future__': {'annotations'},
+    'bisect': {'bisect_right'},
     'collections.abc': {'Sequence'},
     'dataclasses': {'dataclass'},
     'datetime': {'date', 'datetime', 'time', 'timedelta'},

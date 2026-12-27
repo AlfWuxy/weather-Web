@@ -10,13 +10,12 @@
    - 事件语义（severity / certainty / urgency）
    - Impact × Likelihood 矩阵化表达
 """
-import math
 from datetime import timedelta
-from statistics import pstdev
 
 from core.db_models import Community, MedicalRecord
 from core.health_assessment import SCREENING_QUESTIONS
 from core.time_utils import utcnow
+from services.personal_risk_levels import personal_risk_levels
 from services.weather_alerts import identify_extreme_weather
 from utils.parsers import safe_json_loads
 
@@ -90,8 +89,9 @@ class HealthRiskService:
         )
         temp_score = self._clamp((float(base_rr) - 1.0) / 1.2 * 100.0, 0.0, 100.0)
         personal_susceptibility = self._calc_personal_susceptibility_score(profile)
+        aqi_score = self._aqi_score(weather['aqi'])
         model_a_score = self._clamp(
-            0.50 * temp_score + 0.28 * personal_susceptibility + 0.22 * self._aqi_score(weather['aqi']),
+            0.50 * temp_score + 0.28 * personal_susceptibility + 0.22 * aqi_score,
             0.0,
             100.0
         )
@@ -100,7 +100,6 @@ class HealthRiskService:
         extreme = identify_extreme_weather(weather_data)
         extreme_score = self._clamp(len(extreme.get('conditions', [])) * 25.0, 0.0, 100.0)
         humidity_score = self._humidity_score(weather['humidity'])
-        aqi_score = self._aqi_score(weather['aqi'])
         screening_score = self._screening_score(screening_data)
         model_b_score = self._clamp(
             0.30 * extreme_score + 0.30 * aqi_score + 0.15 * humidity_score + 0.25 * screening_score,
@@ -175,29 +174,8 @@ class HealthRiskService:
         fused_score = 0.85 * path_fused_score + 0.15 * chronic_overall_score
         fused_score = self._clamp(fused_score, 0.0, 100.0)
 
-        spread = pstdev([model_a_score, model_b_score, model_c_score]) if len(model_paths) > 1 else 0.0
-        spread = max(spread, 4.0)
-        interval_half = self._clamp(spread * 1.45, 6.0, 22.0)
-        score_low = self._clamp(fused_score - interval_half, 0.0, 100.0)
-        score_high = self._clamp(fused_score + interval_half, 0.0, 100.0)
-        uncertainty_label = self._bucket_three(
-            spread, low=6.0, high=11.0, labels=('低', '中', '高')
-        )
-
-        probability = self._risk_probabilities(fused_score, sigma=max(6.0, spread + 5.0))
-        high_risk_probability = probability['high']
-
-        cap_semantics = self._cap_semantics(
-            score=fused_score,
-            high_probability=high_risk_probability,
-            uncertainty_label=uncertainty_label
-        )
-        impact_input_score = 0.7 * fused_score + 0.3 * screening_score
-        likelihood_input_score = high_risk_probability * 100.0
-        impact_likelihood = self._impact_likelihood_bucket(
-            impact_score=impact_input_score,
-            likelihood_score=likelihood_input_score,
-            certainty=cap_semantics['certainty']
+        levels = personal_risk_levels(
+            fused_score, (model_a_score, model_b_score, model_c_score), screening_score,
         )
 
         component_scores = {
@@ -218,42 +196,20 @@ class HealthRiskService:
         )[:4]
         explain['actions'] = self._merge_unique(
             explain.get('actions', []),
-            self._matrix_actions(impact_likelihood)
+            self._matrix_actions(levels['impact_likelihood'])
         )[:6]
 
         recommendations = self._compose_recommendations(
             chronic_result.get('recommendations', []),
-            cap_semantics,
-            impact_likelihood,
+            levels['cap_semantics'],
+            levels['impact_likelihood'],
             weather,
             profile,
             screening_data
         )
 
-        risk_level = self._bucket_three(
-            fused_score,
-            low=40.0,
-            high=70.0,
-            labels=('低风险', '中风险', '高风险')
-        )
-
         return {
-            'risk_score': round(fused_score, 1),
-            'risk_level': risk_level,
-            'risk_interval': {
-                'low': round(score_low, 1),
-                'high': round(score_high, 1),
-                'spread': round(spread, 2),
-                'label': uncertainty_label
-            },
-            'risk_probabilities': {
-                'low': round(probability['low'], 4),
-                'medium': round(probability['medium'], 4),
-                'high': round(probability['high'], 4)
-            },
-            'high_risk_probability': round(high_risk_probability, 4),
-            'cap_semantics': cap_semantics,
-            'impact_likelihood': impact_likelihood,
+            **levels,
             'model_paths': model_paths,
             'fusion_breakdown': {
                 'path_fused_score': round(path_fused_score, 2),
@@ -581,92 +537,6 @@ class HealthRiskService:
         if humidity > 75:
             return self._clamp((humidity - 75.0) * 2.6, 0.0, 100.0)
         return 12.0
-
-    def _risk_probabilities(self, mean_score, sigma):
-        sigma = max(self._to_float(sigma, 10.0), 1.0)
-
-        def cdf(x):
-            z = (x - mean_score) / (sigma * math.sqrt(2.0))
-            return 0.5 * (1.0 + math.erf(z))
-
-        p_low = self._clamp(cdf(40.0), 0.0, 1.0)
-        p_high = self._clamp(1.0 - cdf(70.0), 0.0, 1.0)
-        p_medium = self._clamp(1.0 - p_low - p_high, 0.0, 1.0)
-
-        total = p_low + p_medium + p_high
-        if total <= 0:
-            return {'low': 0.33, 'medium': 0.34, 'high': 0.33}
-        return {
-            'low': p_low / total,
-            'medium': p_medium / total,
-            'high': p_high / total
-        }
-
-    def _cap_semantics(self, score, high_probability, uncertainty_label):
-        if score >= 85:
-            severity = 'extreme'
-        elif score >= 70:
-            severity = 'severe'
-        elif score >= 50:
-            severity = 'moderate'
-        else:
-            severity = 'minor'
-
-        if high_probability >= 0.7:
-            certainty = 'likely'
-        elif high_probability >= 0.45:
-            certainty = 'possible'
-        else:
-            certainty = 'unlikely'
-
-        if severity in ('extreme', 'severe') and certainty == 'likely':
-            urgency = 'immediate'
-        elif severity in ('severe', 'moderate'):
-            urgency = 'expected'
-        else:
-            urgency = 'future'
-
-        if uncertainty_label == '高' and certainty == 'likely':
-            certainty = 'possible'
-
-        return {
-            'severity': severity,
-            'certainty': certainty,
-            'urgency': urgency
-        }
-
-    def _impact_likelihood_bucket(self, impact_score, likelihood_score, certainty):
-        raw_likelihood = self._clamp(self._to_float(likelihood_score, 0.0), 0.0, 100.0)
-        likelihood = raw_likelihood
-        certainty_adjustment = 0.0
-        if certainty == 'likely':
-            certainty_adjustment = 8.0
-        elif certainty == 'unlikely':
-            certainty_adjustment = -8.0
-        likelihood = self._clamp(likelihood + certainty_adjustment, 0.0, 100.0)
-
-        impact_bucket = self._to_four_bucket(impact_score)
-        likelihood_bucket = self._to_four_bucket(likelihood)
-        rank = {'low': 1, 'medium': 2, 'high': 3, 'very_high': 4}
-        return {
-            'impact_bucket': impact_bucket,
-            'likelihood_bucket': likelihood_bucket,
-            'matrix_score': rank[impact_bucket] * rank[likelihood_bucket],
-            'impact_score': round(self._clamp(self._to_float(impact_score), 0.0, 100.0), 1),
-            'likelihood_raw_score': round(raw_likelihood, 1),
-            'certainty_adjustment': round(certainty_adjustment, 1),
-            'likelihood_score': round(likelihood, 1),
-        }
-
-    def _to_four_bucket(self, score):
-        score = self._clamp(self._to_float(score, 0.0), 0.0, 100.0)
-        if score >= 75:
-            return 'very_high'
-        if score >= 50:
-            return 'high'
-        if score >= 25:
-            return 'medium'
-        return 'low'
 
     def _compose_recommendations(
         self,

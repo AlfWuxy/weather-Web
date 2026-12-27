@@ -287,7 +287,7 @@ METRIC_EXPLANATIONS = {
         'window': '当前天气、温度滞后、30 天社区病例、当天 5 项筛查',
         'missing': '实时天气为模拟、来源不明或缺少气温时停止评估且不保存结果。社区 VI 缺失时使用 45 分代理；人口缺失导致30日每千人负担不可计算时使用 30 分代理，页面逐项标记。缺少筛查项时使用各题默认档。',
         'limitations': ['属于行动筛查', '权重为可审计规则', '社区代理值会在结果页明确标记', '不提供诊断或处方'],
-        'source_file': 'services/health_risk_service.py',
+        'source_file': 'services/health_risk_service.py; services/personal_risk_levels.py',
     },
     'screening_score': {
         'anchor': 'screening-score',
@@ -300,7 +300,7 @@ METRIC_EXPLANATIONS = {
         'window': '用户本次提交',
         'missing': '未识别答案会退回该题默认档。',
         'limitations': ['自报信息可能有偏差', '严重症状应直接寻求专业帮助'],
-        'source_file': 'services/health_risk_service.py',
+        'source_file': 'core/health_assessment.py; services/health_risk_service.py',
     },
     'chronic_risk_score': {
         'anchor': 'chronic-risk-score',
@@ -326,7 +326,7 @@ METRIC_EXPLANATIONS = {
         'window': '跟随本次个人健康评估',
         'missing': '历史记录缺少新拆解字段时显示不可回算。',
         'limitations': ['用于行动分流', '不表示精确发病概率'],
-        'source_file': 'services/health_risk_service.py',
+        'source_file': 'services/personal_risk_levels.py',
     },
     'community_impact_likelihood': {
         'anchor': 'community-impact-likelihood',

@@ -25,6 +25,7 @@ files = [
     "services/forecast_summary.py",
     "services/heat_risk_grid.py",
     "services/ml_personal_risk.py",
+    "services/personal_risk_levels.py",
     "services/precipitation_nowcast.py",
     "services/weather_alerts.py",
     "utils/parsers.py",
