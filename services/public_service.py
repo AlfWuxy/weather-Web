@@ -1794,8 +1794,10 @@ def render_cooling_resources_page(
         cooling_weather = {}
     outdoor_temp = None
     cooling_weather_source = None
-    if is_live_observational_weather(cooling_weather):
-        outdoor_temp = cooling_weather.get('temperature')
+    if (isinstance(cooling_weather, dict)
+            and not isinstance(cooling_weather.get('temperature'), bool)
+            and is_live_observational_weather(cooling_weather)):
+        outdoor_temp = float(cooling_weather['temperature'])
         cooling_weather_source = weather_source_label(cooling_weather)
 
     query = CoolingResource.query.filter_by(is_active=True)

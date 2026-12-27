@@ -220,7 +220,7 @@ def test_location_verification_names_and_notes_are_escaped(location_candidates, 
     assert '<script>alert("location-note")</script>' not in html
 
 
-@pytest.mark.parametrize("temperature", [-2.0, 27.5, 37.0])
+@pytest.mark.parametrize("temperature", [-2.0, 27.5, "25.5", 37.0])
 def test_temperature_is_not_an_outdoor_safety_verdict(client, db_session, monkeypatch, temperature):
     from core.time_utils import utcnow
 
@@ -247,8 +247,12 @@ def test_temperature_is_not_an_outdoor_safety_verdict(client, db_session, monkey
     {"temperature": 27.5},
     {"temperature": 36.0, "is_demo": True, "data_source": "QWeather"},
     {"temperature": float("nan"), "data_source": "Open-Meteo"},
+    {"temperature": True, "data_source": "QWeather"},
 ])
 def test_unverified_weather_never_drives_the_cooling_meter(client, db_session, monkeypatch, weather):
+    from core.time_utils import utcnow
+
+    weather = dict(weather, observed_at=utcnow().isoformat())
     monkeypatch.setattr("services.public_service.get_weather_with_cache", lambda _: (weather, False))
     response = client.get("/cooling")
     assert response.status_code == 200
