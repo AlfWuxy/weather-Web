@@ -140,6 +140,11 @@ async function setLargeText(page, narrow, enabled) {
 }
 
 async function metricTargets(page) {
+    // 首屏遮罩在加载后才放行指针，放行前命中的是遮罩自身。
+    await page.waitForFunction(() => {
+        const loader = document.getElementById('pageLoader');
+        return !loader || getComputedStyle(loader).pointerEvents === 'none';
+    });
     const controls = await page.locator('main .yl-metric-info').all();
     assert.ok(controls.length, '老人页缺少指标解释控件');
     for (const control of controls) {
@@ -155,7 +160,7 @@ async function metricTargets(page) {
                 return el.contains(hit) ? null : [h, v, hit?.tagName, hit?.className, r.width, r.height];
             }).filter(Boolean);
         });
-        assert.deepEqual(misses, [], '老人页指标控件的实际点击区小于 44×44px 或被遮挡');
+        assert.deepEqual(misses, [], '老人页指标控件的实际点击区小于 44×44px 或被遮挡 ' + JSON.stringify(misses));
     }
 }
 
