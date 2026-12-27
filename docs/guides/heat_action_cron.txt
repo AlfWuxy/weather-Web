@@ -9,7 +9,10 @@ CLI
 
 Shell
 - ./scripts/weather_sync.sh
-- The optional date sets the write date. Both daily jobs fetch current observations.
+- Omit the date to use the application calendar day for both jobs, even if
+  they run across midnight. The wrapper accepts at most one date.
+  Prefer YYYY-MM-DD. An empty or invalid date stops the job before any writes.
+- A valid date overrides the write date. Both jobs fetch current observations.
 
 Cron example (runs at 07:00/12:00/18:00)
 - 0 7,12,18 * * * /path/to/case-weather/scripts/weather_sync.sh >> /path/to/logs/weather_sync.log 2>&1

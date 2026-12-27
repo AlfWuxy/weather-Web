@@ -146,6 +146,16 @@ def test_combined_weather_sync_creates_one_app(app, db_session, monkeypatch, tmp
         ),
         (
             'weather_sync.sh',
+            (),
+            ('-m', 'services.pipelines.sync_weather_data', '--daily', '--action-daily'),
+        ),
+        (
+            'weather_sync.sh',
+            ('',),
+            ('-m', 'services.pipelines.sync_weather_data', '--daily', '--action-daily', '--date', ''),
+        ),
+        (
+            'weather_sync.sh',
             ('2026-07-11',),
             (
                 '-m',
@@ -194,3 +204,16 @@ def test_shell_wrapper_uses_repo_root_and_module_entrypoint(
         if line.startswith('arg=')
     )
     assert actual_arguments == expected_arguments
+
+
+@pytest.mark.parametrize('first', ['2026-07-11', ''])
+def test_weather_sync_wrapper_rejects_extra_arguments_before_start(tmp_path, first):
+    env = _subprocess_env(tmp_path)
+    env['VENV_PY'] = str(tmp_path / 'must-not-run')
+    result = subprocess.run(
+        ['bash', str(ROOT_DIR / 'scripts/weather_sync.sh'), first, 'synthetic-extra'],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10, check=False,
+    )
+    assert result.returncode == 2
+    assert 'YYYY-MM-DD' in result.stderr
+    assert 'synthetic-extra' not in result.stderr
