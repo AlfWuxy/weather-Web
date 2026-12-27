@@ -17,7 +17,7 @@ def test_maintenance_entry_selects_release_contracts(tmp_path, monkeypatch):
     # 用真实脚本和测试文件组装不含 Git 与环境模板的发布目录，只收集用例。
     release = tmp_path / "release"
     files = ("pytest.ini", "scripts/test_fixes.py", "tests/test_comprehensive_fixes.py",
-             "tests/test_security_fixes.py", "tests/test_resource_security.py")
+             "tests/test_security_fixes.py", "tests/test_resource_security.py", "tests/geocode_response.py")
     for name in files:
         target = release / name
         target.parent.mkdir(parents=True, exist_ok=True)
