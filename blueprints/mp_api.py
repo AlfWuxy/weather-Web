@@ -21,6 +21,7 @@ from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, request
 
+from core.action_codes import DEBRIEF_OPTIONS
 from core.audit import _get_client_ip
 from core.db_models import (
     AlertDelivery,
@@ -2128,6 +2129,40 @@ def action_confirm(pair_id):
     )
 
 
+def _feedback_payload(allowed):
+    """只接受单值 JSON 字段，不能把后出现的重复键当作展示授权。"""
+    def unique_fields(items):
+        result = {}
+        for key, value in items:
+            if key in result or key not in allowed:
+                raise ValueError("invalid_payload")
+            result[key] = value
+        return result
+
+    raw = request.get_data()
+    if not raw:
+        return {}
+    if not request.is_json:
+        raise ValueError("invalid_payload")
+    try:
+        payload = json.loads(raw, object_pairs_hook=unique_fields)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid_payload") from None
+    if not isinstance(payload, dict):
+        raise ValueError("invalid_payload")
+    return payload
+
+
+def _feedback_value(payload, field, limit):
+    """在原有长度边界内仍须逐字匹配，不能先清洗或截断再认作合法答案。"""
+    value = payload.get(field, "")
+    if not isinstance(value, str):
+        raise ValueError(f"invalid_{field}")
+    if len(value) > limit:
+        raise ValueError(f"{field}_too_long")
+    return value
+
+
 @bp.route("/actions/<int:pair_id>/help", methods=["POST"], endpoint="action_help")
 @limiter.limit(lambda: current_app.config.get("RATE_LIMIT_HELP", "10 per hour"), key_func=_mp_rate_limit_key)
 @require_api_token
@@ -2143,13 +2178,9 @@ def action_help(pair_id):
     if adult_error is not None:
         return adult_error
     try:
-        payload = _json_payload()
+        payload = _feedback_payload({"note"})
         note_provided = "note" in payload
-        note = (
-            _strict_text(payload, "note", 300, default="") or ""
-            if note_provided
-            else None
-        )
+        note = _feedback_value(payload, "note", 300)
         status = _daily_status_for_pair(pair)
         mutation = stage_help_action(
             pair,
@@ -2161,10 +2192,10 @@ def action_help(pair_id):
         db.session.commit()
     except ValueError as exc:
         db.session.rollback()
-        return _error(str(exc), "求助说明输入无效。", 400)
+        return _error(str(exc), "求助没有保存。请清空说明后再试，着急就直接给家人打电话。", 400)
     except Exception:
         db.session.rollback()
-        return _error("help_failed", "求助状态保存失败。", 503)
+        return _error("help_failed", "还不能确认求助有没有记下，请直接给家人打电话。", 503)
     refresh_community_daily_best_effort(
         mutation.community_code,
         mutation.status_date,
@@ -2194,13 +2225,16 @@ def action_debrief(pair_id):
     if adult_error is not None:
         return adult_error
     try:
-        payload = _json_payload()
+        payload = _feedback_payload(DEBRIEF_OPTIONS.keys() | {"debrief_optin"})
         answers = {
-            name: _strict_text(payload, name, 200, default="") or ""
+            name: _feedback_value(payload, name, 200)
             for name in ("question_1", "question_2", "question_3")
         }
-        difficulty = _strict_text(payload, "difficulty", 500, default="") or ""
-        optin = payload.get("debrief_optin", True)
+        # 旧版小程序的第一题是固定选项，保留兼容。其余自由填写内容不再接收。
+        old_completion = {"全部完成": "完成", "完成一部分": "部分完成", "暂时没完成": "未完成"}
+        answers["question_1"] = old_completion.get(answers["question_1"], answers["question_1"])
+        difficulty = _feedback_value(payload, "difficulty", 500)
+        optin = payload.get("debrief_optin", False)
         if not isinstance(optin, bool):
             raise ValueError("invalid_debrief_optin")
         status = _daily_status_for_pair(pair)
@@ -2215,10 +2249,10 @@ def action_debrief(pair_id):
         db.session.commit()
     except ValueError as exc:
         db.session.rollback()
-        return _error(str(exc), "复盘输入无效或超出长度限制。", 400)
+        return _error(str(exc), "事后记录没有保存。请更新小程序后从选项中选择，至少选一项。", 400)
     except Exception:
         db.session.rollback()
-        return _error("debrief_failed", "行动复盘保存失败。", 503)
+        return _error("debrief_failed", "事后记录没有保存，请稍后再试。", 503)
     refresh_community_daily_best_effort(
         mutation.community_code,
         mutation.status_date,

@@ -1170,7 +1170,7 @@ def test_action_confirm_separates_elder_actions_from_caregiver_fields(client, db
     help_response = client.post(
         f"/mp/api/v1/actions/{pair.id}/help",
         headers=headers,
-        json={"note": "请尽快回电并带水"},
+        json={"note": "请给我回电话"},
     )
     assert help_response.status_code == 200
     status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=today_local()).one()
@@ -1186,7 +1186,7 @@ def test_action_confirm_separates_elder_actions_from_caregiver_fields(client, db
     db_session.expire_all()
     status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=today_local()).one()
     assert status.help_flag is True
-    assert status.caregiver_note == "请尽快回电并带水"
+    assert status.caregiver_note == "请给我回电话"
     assert json.loads(status.caregiver_actions) == ["remind"]
     assert json.loads(status.elder_actions) == ["drink_water"]
 
@@ -1199,7 +1199,7 @@ def test_action_confirm_separates_elder_actions_from_caregiver_fields(client, db
     db_session.expire_all()
     status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=today_local()).one()
     assert status.help_flag is True
-    assert status.caregiver_note == "请尽快回电并带水"
+    assert status.caregiver_note == "请给我回电话"
     assert json.loads(status.caregiver_actions) == ["remind"]
     assert json.loads(status.elder_actions) == ["cool_rest"]
 
@@ -1219,19 +1219,19 @@ def test_repeated_help_updates_note_without_duplicate_event(client, db_session):
     first = client.post(
         f"/mp/api/v1/actions/{pair.id}/help",
         headers=headers,
-        json={"note": "请回电话"},
+        json={"note": "请给我回电话"},
     )
     second = client.post(
         f"/mp/api/v1/actions/{pair.id}/help",
         headers=headers,
-        json={"note": "请带水并回电话"},
+        json={"note": "请来看看我"},
     )
 
     assert first.status_code == 200
     assert second.status_code == 200
     status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=today_local()).one()
     assert status.help_flag is True
-    assert status.caregiver_note == "请带水并回电话"
+    assert status.caregiver_note == "请来看看我"
     assert UsageEvent.query.filter_by(
         user_id=owner.id,
         event_type="help_flagged",
@@ -1446,7 +1446,7 @@ def test_miniprogram_action_confirm_rejects_cross_catalog_forgery_and_duplicates
     assert DailyStatus.query.filter_by(pair_id=pair.id).count() == 0
 
 
-def test_action_help_accepts_300_characters_and_rejects_301(client, db_session):
+def test_action_help_rejects_free_text_at_and_above_previous_limit(client, db_session):
     from core.db_models import DailyStatus
     from core.time_utils import today_local
 
@@ -1459,12 +1459,9 @@ def test_action_help_accepts_300_characters_and_rejects_301(client, db_session):
         headers=headers,
         json={"note": "求" * 300},
     )
-    assert at_limit.status_code == 200
-    status = DailyStatus.query.filter_by(
-        pair_id=pair.id,
-        status_date=today_local(),
-    ).one()
-    assert status.caregiver_note == "求" * 300
+    assert at_limit.status_code == 400
+    assert at_limit.get_json()["error"] == "invalid_note"
+    assert not DailyStatus.query.filter_by(pair_id=pair.id, status_date=today_local()).count()
 
     over_limit = client.post(
         f"/mp/api/v1/actions/{pair.id}/help",
@@ -1473,8 +1470,7 @@ def test_action_help_accepts_300_characters_and_rejects_301(client, db_session):
     )
     assert over_limit.status_code == 400
     assert over_limit.get_json()["error"] == "note_too_long"
-    db_session.refresh(status)
-    assert status.caregiver_note == "求" * 300
+    assert not DailyStatus.query.filter_by(pair_id=pair.id, status_date=today_local()).count()
 
 
 @pytest.mark.parametrize(
@@ -1509,9 +1505,9 @@ def test_action_debrief_preserves_documented_text_boundaries(
         headers=headers,
         json={field_name: "复" * limit, "debrief_optin": True},
     )
-    assert at_limit.status_code == 200
-    record = db_session.get(Debrief, at_limit.get_json()["data"]["debrief_id"])
-    assert getattr(record, field_name) == "复" * limit
+    assert at_limit.status_code == 400
+    assert at_limit.get_json()["error"] == "invalid_debrief_option"
+    assert not Debrief.query.filter_by(origin_pair_id=pair.id).count()
 
     over_limit = client.post(
         f"/mp/api/v1/actions/{pair.id}/debrief",
@@ -1572,7 +1568,7 @@ def test_miniprogram_actions_share_events_and_community_projection(client, db_se
     assert client.post(
         f"/mp/api/v1/actions/{pair.id}/help",
         headers=headers,
-        json={"note": "请联系家人"},
+        json={"note": "请帮我联系家人"},
     ).status_code == 200
 
     inactive_at = utcnow() - timedelta(days=3)
@@ -1582,7 +1578,7 @@ def test_miniprogram_actions_share_events_and_community_projection(client, db_se
     assert client.post(
         f"/mp/api/v1/actions/{pair.id}/debrief",
         headers=headers,
-        json={"question_2": "已经联系", "debrief_optin": False},
+        json={"question_2": "邻里", "debrief_optin": False},
     ).status_code == 200
 
     db_session.expire_all()
@@ -1604,7 +1600,7 @@ def test_miniprogram_actions_share_events_and_community_projection(client, db_se
     ).order_by(UsageEvent.id.asc()).all()
 
     assert json.loads(status.elder_actions) == ["drink_water"]
-    assert status.caregiver_note == "请联系家人"
+    assert status.caregiver_note == "请帮我联系家人"
     assert aggregate.total_people == 1
     assert aggregate.confirm_rate == 1
     assert [event.event_type for event in events] == [
@@ -1686,7 +1682,7 @@ def test_action_debrief_respects_pair_optin_on_create_and_update(client, db_sess
     linked_response = client.post(
         f"/mp/api/v1/actions/{pair.id}/debrief",
         headers=owner_headers,
-        json={"question_2": "第一次复盘", "debrief_optin": True},
+        json={"question_2": "家人", "debrief_optin": True},
     )
     assert linked_response.status_code == 200
     linked_id = linked_response.get_json()["data"]["debrief_id"]
@@ -1704,7 +1700,7 @@ def test_action_debrief_respects_pair_optin_on_create_and_update(client, db_sess
     unlinked_response = client.post(
         f"/mp/api/v1/actions/{pair.id}/debrief",
         headers=owner_headers,
-        json={"question_2": "更新后不关联", "debrief_optin": False},
+        json={"question_2": "邻里", "debrief_optin": False},
     )
     assert unlinked_response.status_code == 200
     assert unlinked_response.get_json()["data"]["debrief_id"] == linked_id
@@ -1714,7 +1710,7 @@ def test_action_debrief_respects_pair_optin_on_create_and_update(client, db_sess
     assert unlinked.owner_user_id == owner.id
     assert unlinked.origin_pair_id == pair.id
     assert unlinked.pair_id is None
-    assert unlinked.question_2 == "更新后不关联"
+    assert unlinked.question_2 == "邻里"
     status = DailyStatus.query.filter_by(pair_id=pair.id, status_date=today_local()).one()
     assert status.debrief_optin is False
     assert ensure_utc_aware(
@@ -1724,7 +1720,7 @@ def test_action_debrief_respects_pair_optin_on_create_and_update(client, db_sess
     relinked_response = client.post(
         f"/mp/api/v1/actions/{pair.id}/debrief",
         headers=owner_headers,
-        json={"question_2": "再次选择关联", "debrief_optin": True},
+        json={"question_2": "社区服务", "debrief_optin": True},
     )
     assert relinked_response.status_code == 200
     relinked_id = relinked_response.get_json()["data"]["debrief_id"]
@@ -1732,7 +1728,7 @@ def test_action_debrief_respects_pair_optin_on_create_and_update(client, db_sess
     relinked = db_session.get(Debrief, relinked_id)
     assert relinked.origin_pair_id == pair.id
     assert relinked.pair_id == pair.id
-    assert relinked.question_2 == "再次选择关联"
+    assert relinked.question_2 == "社区服务"
     assert Debrief.query.filter_by(owner_user_id=owner.id, date=today_local()).count() == 1
 
     second_member = FamilyMember(user_id=owner.id, name="另一位家人", relation="家人", age=70)
@@ -1742,7 +1738,7 @@ def test_action_debrief_respects_pair_optin_on_create_and_update(client, db_sess
     second_response = client.post(
         f"/mp/api/v1/actions/{second_pair.id}/debrief",
         headers=owner_headers,
-        json={"question_2": "第二位家人不关联", "debrief_optin": False},
+        json={"question_2": "无", "debrief_optin": False},
     )
     assert second_response.status_code == 200
     second_id = second_response.get_json()["data"]["debrief_id"]
@@ -1755,7 +1751,7 @@ def test_action_debrief_respects_pair_optin_on_create_and_update(client, db_sess
     repeated_second = client.post(
         f"/mp/api/v1/actions/{second_pair.id}/debrief",
         headers=owner_headers,
-        json={"question_2": "第二位家人重复不关联", "debrief_optin": False},
+        json={"question_2": "家人", "debrief_optin": False},
     )
     assert repeated_second.status_code == 200
     assert repeated_second.get_json()["data"]["debrief_id"] == second_id
@@ -1763,7 +1759,7 @@ def test_action_debrief_respects_pair_optin_on_create_and_update(client, db_sess
     relinked_second = client.post(
         f"/mp/api/v1/actions/{second_pair.id}/debrief",
         headers=owner_headers,
-        json={"question_2": "第二位家人再次关联", "debrief_optin": True},
+        json={"question_2": "邻里", "debrief_optin": True},
     )
     assert relinked_second.status_code == 200
     assert relinked_second.get_json()["data"]["debrief_id"] == second_id
@@ -1772,20 +1768,26 @@ def test_action_debrief_respects_pair_optin_on_create_and_update(client, db_sess
     second_record = db_session.get(Debrief, second_id)
     assert first_record.origin_pair_id == pair.id
     assert first_record.pair_id == pair.id
-    assert first_record.question_2 == "再次选择关联"
+    assert first_record.question_2 == "社区服务"
     assert second_record.origin_pair_id == second_pair.id
     assert second_record.pair_id == second_pair.id
-    assert second_record.question_2 == "第二位家人再次关联"
+    assert second_record.question_2 == "邻里"
     assert Debrief.query.filter_by(owner_user_id=owner.id, date=today_local()).count() == 2
 
+    valid_difficulty = client.post(
+        f"/mp/api/v1/actions/{pair.id}/debrief",
+        headers=owner_headers,
+        json={"difficulty": "看不懂提示", "debrief_optin": True},
+    )
+    assert valid_difficulty.status_code == 200
     difficulty_at_limit = client.post(
         f"/mp/api/v1/actions/{pair.id}/debrief",
         headers=owner_headers,
         json={"difficulty": "难" * 500, "debrief_optin": True},
     )
-    assert difficulty_at_limit.status_code == 200
+    assert difficulty_at_limit.status_code == 400
     db_session.expire_all()
-    assert db_session.get(Debrief, relinked_id).difficulty == "难" * 500
+    assert db_session.get(Debrief, relinked_id).difficulty == "看不懂提示"
 
     difficulty_over_limit = client.post(
         f"/mp/api/v1/actions/{pair.id}/debrief",
@@ -2713,7 +2715,7 @@ def test_account_delete_serializes_an_inflight_miniprogram_debrief_write(
                 f"/mp/api/v1/actions/{pair_id}/debrief",
                 headers=headers,
                 json={
-                    "question_2": "并发中的复盘",
+                    "question_2": "社区服务",
                     "debrief_optin": False,
                 },
             )
@@ -2754,11 +2756,11 @@ def test_account_delete_serializes_an_inflight_miniprogram_debrief_write(
 @pytest.mark.parametrize(
     ("action_path", "short_code", "payload"),
     (
-        ("help", "76777777", {"note": "并发求助"}),
+        ("help", "76777777", {"note": "请来看看我"}),
         (
             "debrief",
             "76888888",
-            {"question_2": "提交后并发复盘", "debrief_optin": False},
+            {"question_2": "邻里", "debrief_optin": False},
         ),
     ),
 )
@@ -2867,7 +2869,7 @@ def test_miniprogram_action_response_survives_post_commit_account_delete(
         assert Debrief.query.filter_by(owner_user_id=user_id).count() == 0
 
 
-def test_web_debrief_persists_owner_and_clamps_usage_metadata(
+def test_web_debrief_persists_owner_and_only_minimal_usage_metadata(
     app,
     client,
     db_session,
@@ -2907,8 +2909,8 @@ def test_web_debrief_persists_owner_and_clamps_usage_metadata(
         f"/e/{action_token}/debrief",
         data={
             "short_code": pair_short_code,
-            "question_2": "Web owner 边界",
-            "difficulty": "难" * 500,
+            "question_2": "家人",
+            "difficulty": "看不懂提示",
             "csrf_token": "web-debrief-owner-csrf",
         },
         follow_redirects=False,
@@ -2923,9 +2925,9 @@ def test_web_debrief_persists_owner_and_clamps_usage_metadata(
     ).one()
     assert debrief.owner_user_id == user_id
     assert debrief.pair_id is None
-    assert debrief.difficulty == "难" * 500
+    assert debrief.difficulty == "看不懂提示"
     assert json.loads(event.meta_json) == {
-        "difficulty_len": 300,
+        "difficulty_len": len("看不懂提示"),
         "optin": False,
     }
 
@@ -2990,7 +2992,7 @@ def test_account_delete_serializes_an_inflight_web_debrief_write(
                 f"/e/{action_token}/debrief",
                 data={
                     "short_code": pair_short_code,
-                    "question_2": "Web 并发复盘",
+                    "question_2": "无",
                     "csrf_token": "web-debrief-race-csrf",
                 },
                 follow_redirects=False,
@@ -3678,3 +3680,42 @@ def test_concurrent_wechat_login_keeps_one_identity_and_session_cap(
             MiniProgramSession.identity_id == identity.id,
             MiniProgramSession.revoked_at.is_(None),
         ).count() == 2
+
+
+def test_feedback_legacy_choices_explicit_sharing_and_invalid_fields(client, db_session):
+    from core.db_models import DailyStatus, Debrief, UsageEvent
+
+    owner, token = _user_and_token(db_session, 'test-mp-feedback')
+    pair = _adult_pair(db_session, owner, '76453120')
+    headers = {'Authorization': f'Bearer {token}'}
+    path = f'/mp/api/v1/actions/{pair.id}'
+    for endpoint, payload in (
+        ('help', {'note': '任意说明'}), ('help', {'note': '请给我回电话 '}),
+        ('help', {'note': None}), ('help', {'context': '拒收'}),
+        ('debrief', {'debrief_optin': True}), ('debrief', {'question_3': ' 未列选项'}),
+        ('debrief', {'question_2': '无', 'debrief_optin': 1}),
+        ('debrief', {'question_2': '无', 'unknown': True}),
+    ):
+        posted = client.post(f'{path}/{endpoint}', headers=headers, json=payload)
+        assert posted.status_code == 400
+        assert '任意说明' not in posted.get_data(as_text=True)
+    repeated = client.post(
+        f'{path}/debrief', headers=headers, content_type='application/json',
+        data='{"question_3":"需要","debrief_optin":false,"debrief_optin":true}'.encode(),
+    )
+    assert repeated.status_code == 400
+    assert not Debrief.query.filter_by(origin_pair_id=pair.id).count()
+    assert not DailyStatus.query.filter_by(pair_id=pair.id).count()
+    for previous, current in (('全部完成', '完成'), ('完成一部分', '部分完成'), ('暂时没完成', '未完成')):
+        result = client.post(f'{path}/debrief', headers=headers, json={'question_1': previous})
+        assert result.status_code == 200
+        assert result.get_json()['data']['pair_id'] is None
+        db_session.expire_all()
+        record = Debrief.query.filter_by(origin_pair_id=pair.id).one()
+        assert record.pair_id is None and record.question_1 == current
+    assert not UsageEvent.query.filter_by(user_id=owner.id, event_type='help_flagged').count()
+    for payload in ({'note': ''}, {}):
+        result = client.post(f'{path}/help', headers=headers, json=payload)
+        assert result.status_code == 200 and result.get_json()['data']['help_flag'] is True
+    assert DailyStatus.query.filter_by(pair_id=pair.id).one().caregiver_note is None
+    assert UsageEvent.query.filter_by(user_id=owner.id, event_type='help_flagged').count() == 1

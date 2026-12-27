@@ -251,7 +251,7 @@ def test_formal_wechat_runtime_stops_web_entry_before_reading_family_data(
     entry = client.get("/e/formal-readonly-page-token", follow_redirects=False)
     assert entry.status_code == 200
     entry_body = entry.get_data(as_text=True)
-    assert "当前网页仅供查看停用说明" in entry_body
+    assert "网页不能填写。请按下面的步骤在微信里操作。" in entry_body
     assert 'name="short_code"' not in entry_body
     response = client.post(
         "/elder/enter",
@@ -261,15 +261,16 @@ def test_formal_wechat_runtime_stops_web_entry_before_reading_family_data(
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert "当前网页仅供查看停用说明" in body
+    assert "网页不能填写。请按下面的步骤在微信里操作。" in body
     assert "不会读取短码、兑换安全链接或写入家庭记录" in body
     assert 'name="short_code"' not in body
     assert 'action="/e/formal-readonly-page-token/checkin"' not in body
     assert 'action="/e/formal-readonly-page-token/help"' not in body
     assert 'action="/e/formal-readonly-page-token/debrief"' not in body
     assert ">我很安全<" not in body
-    assert ">我需要帮助<" not in body
-    assert ">提交复盘<" not in body
+    assert "我需要帮忙" not in body
+    assert "保存事后记录" not in body
+    assert 'href="#ask-for-help"' not in body
     with app.app_context():
         assert DailyStatus.query.filter_by(pair_id=pair_id).count() == 0
         assert db.session.get(PairActionToken, token_id).used_at is None
@@ -314,7 +315,7 @@ def test_formal_wechat_runtime_stops_debrief_get_before_family_lookup(
 
     assert response.status_code == 200
     body = response.get_data(as_text=True)
-    assert "当前网页仅供查看停用说明" in body
+    assert "网页不能填写。请按下面的步骤在微信里操作。" in body
     assert 'name="short_code"' not in body
 
 
@@ -410,11 +411,11 @@ def test_snapshot_read_failure_never_rolls_back_staged_debrief(
             pair,
             status,
             answers={
-                "question_1": "完成了",
-                "question_2": "按计划执行",
-                "question_3": "明天继续",
+                "question_1": "完成",
+                "question_2": "家人",
+                "question_3": "不确定",
             },
-            difficulty="无",
+            difficulty="暂无困难",
             opt_in=True,
             source="web",
         )
@@ -713,6 +714,12 @@ def test_web_action_rejects_duplicate_or_unknown_items_without_count_drift(
         sess["_fresh"] = True
         sess["_csrf_token"] = "web-invalid-action-csrf"
 
+    empty = client.post(
+        "/e/web-invalid-action-token/checkin",
+        data={"short_code": "31415928", "csrf_token": "web-invalid-action-csrf"},
+    )
+    assert empty.status_code == 400
+    assert "请至少选一件你做过的事" in empty.get_data(as_text=True)
     duplicate = client.post(
         "/e/web-invalid-action-token/checkin",
         data={
@@ -832,7 +839,7 @@ def test_web_action_token_help_records_manual_contact_guidance_and_safe_event(
 
     assert response.status_code == 200
     response_text = response.get_data(as_text=True)
-    assert "求助需求已记录，请同时直接联系照护人" in response_text
+    assert "求助已记下。这里不会自动通知家人，请直接给家人打电话。" in response_text
     assert "照护人将收到提醒" not in response_text
     with app.app_context():
         status = DailyStatus.query.filter_by(
@@ -887,7 +894,7 @@ def test_web_debrief_toggle_reuses_one_record_across_link_unlink_relink(
             follow_redirects=False,
         )
 
-    assert submit("首次关联", True).status_code == 200
+    assert submit("家人", True).status_code == 200
     with app.app_context():
         linked = Debrief.query.filter_by(owner_user_id=user_id).one()
         debrief_id = linked.id
@@ -895,7 +902,7 @@ def test_web_debrief_toggle_reuses_one_record_across_link_unlink_relink(
         assert linked.pair_id == pair_id
         assert linked.community_code == "都昌"
 
-    assert submit("关闭关联", False).status_code == 200
+    assert submit("无", False).status_code == 200
     with app.app_context():
         unlinked = Debrief.query.filter_by(owner_user_id=user_id).one()
         status = DailyStatus.query.filter_by(
@@ -905,11 +912,11 @@ def test_web_debrief_toggle_reuses_one_record_across_link_unlink_relink(
         assert unlinked.id == debrief_id
         assert unlinked.origin_pair_id == pair_id
         assert unlinked.pair_id is None
-        assert unlinked.question_2 == "关闭关联"
+        assert unlinked.question_2 == "无"
         assert status.debrief_optin is False
         assert Debrief.query.filter_by(pair_id=pair_id, date=today_local()).first() is None
 
-    assert submit("再次关联", True).status_code == 200
+    assert submit("社区服务", True).status_code == 200
     with app.app_context():
         relinked = Debrief.query.filter_by(owner_user_id=user_id).one()
         status = DailyStatus.query.filter_by(
@@ -923,7 +930,7 @@ def test_web_debrief_toggle_reuses_one_record_across_link_unlink_relink(
         assert relinked.id == debrief_id
         assert relinked.origin_pair_id == pair_id
         assert relinked.pair_id == pair_id
-        assert relinked.question_2 == "再次关联"
+        assert relinked.question_2 == "社区服务"
         assert status.debrief_optin is True
         assert len(events) == 3
         assert [json.loads(event.meta_json)["optin"] for event in events] == [
@@ -960,7 +967,7 @@ def test_web_debrief_repeated_optout_updates_the_same_unlinked_record(
         "/e/web-debrief-optout-token/debrief",
         data={
             "short_code": "26457513",
-            "question_2": "首次不关联",
+            "question_2": "家人",
             "csrf_token": "web-debrief-optout-csrf",
         },
         follow_redirects=False,
@@ -976,7 +983,7 @@ def test_web_debrief_repeated_optout_updates_the_same_unlinked_record(
         "/e/web-debrief-optout-token/debrief",
         data={
             "short_code": "26457513",
-            "question_2": "重复不关联",
+            "question_2": "邻里",
             "csrf_token": "web-debrief-optout-csrf",
         },
         follow_redirects=False,
@@ -995,7 +1002,7 @@ def test_web_debrief_repeated_optout_updates_the_same_unlinked_record(
         assert repeated.id == debrief_id
         assert repeated.origin_pair_id == pair_id
         assert repeated.pair_id is None
-        assert repeated.question_2 == "重复不关联"
+        assert repeated.question_2 == "邻里"
         assert status.debrief_optin is False
         assert len(events) == 2
         assert all(json.loads(event.meta_json)["optin"] is False for event in events)
@@ -1046,12 +1053,12 @@ def test_web_debrief_origin_keeps_two_family_pairs_isolated(
     assert submit(
         "web-debrief-first-pair-token",
         "31622776",
-        "第一位家人不关联",
+        "家人",
     ).status_code == 200
     assert submit(
         "web-debrief-second-pair-token",
         "34641016",
-        "第二位家人不关联",
+        "邻里",
     ).status_code == 200
 
     with app.app_context():
@@ -1072,13 +1079,13 @@ def test_web_debrief_origin_keeps_two_family_pairs_isolated(
     assert submit(
         "web-debrief-first-pair-token",
         "31622776",
-        "第一位家人再次关联",
+        "社区服务",
         optin=True,
     ).status_code == 200
     assert submit(
         "web-debrief-second-pair-token",
         "34641016",
-        "第二位家人重复不关联",
+        "无",
     ).status_code == 200
 
     with app.app_context():
@@ -1090,10 +1097,10 @@ def test_web_debrief_origin_keeps_two_family_pairs_isolated(
         second = next(row for row in records if row.origin_pair_id == second_pair_id)
         assert first.id == first_id
         assert first.pair_id == first_pair_id
-        assert first.question_2 == "第一位家人再次关联"
+        assert first.question_2 == "社区服务"
         assert second.id == second_id
         assert second.pair_id is None
-        assert second.question_2 == "第二位家人重复不关联"
+        assert second.question_2 == "无"
 
 
 def test_pair_action_token_route_rejects_expired_token(app, client):
@@ -1708,7 +1715,7 @@ def test_pair_stop_first_blocks_inflight_public_action(
             "debrief",
             "28284271",
             "race-debrief-token",
-            {"question_2": "并发复盘", "debrief_optin": "1"},
+            {"question_2": "社区服务", "debrief_optin": "1"},
         ),
     ),
 )
@@ -1816,3 +1823,56 @@ def test_account_delete_serializes_inflight_web_actions(
         assert DailyStatus.query.filter_by(pair_id=pair_id).count() == 0
         assert Debrief.query.filter_by(owner_user_id=user_id).count() == 0
         assert UsageEvent.query.filter_by(user_id=user_id).count() == 0
+
+
+def test_action_debrief_only_saves_choices_and_never_sends_help(app, client, monkeypatch):
+    from werkzeug.datastructures import MultiDict
+    from core.action_codes import visible_debrief
+    from core.db_models import Debrief, UsageEvent
+
+    _block_public_action_external_calls(monkeypatch)
+    with app.app_context():
+        db.create_all()
+        owner = _create_user('choices-test-owner', 'choices-test-secret')
+        owner_id = owner.id
+        pair_id, token_id = _create_action_token_pair(owner, '77665544', 'choices-test-token')
+    with client.session_transaction() as state:
+        state['_csrf_token'] = 'choices-test-csrf'
+    url = '/e/choices-test-token/debrief'
+    base = {'csrf_token': 'choices-test-csrf', 'short_code': '77665544'}
+    for key, values in (
+        ('question_1', ['其他回答']), ('question_2', ['无', '无']),
+        ('question_3', ['无']), ('difficulty', ['其他回答']),
+        ('debrief_optin', ['1', '0']), ('unknown', ['不应写入']),
+    ):
+        data = MultiDict({**base, 'question_2': '家人'})
+        data.setlist(key, values)
+        response = client.post(url, data=data, follow_redirects=True)
+        assert '事后记录没有保存' in response.get_data(as_text=True)
+        assert '不应写入' not in response.get_data(as_text=True)
+    with app.app_context():
+        assert db.session.get(PairActionToken, token_id).used_at is None
+        assert not Debrief.query.filter_by(origin_pair_id=pair_id).count()
+        assert not DailyStatus.query.filter_by(pair_id=pair_id).count()
+        assert not UsageEvent.query.filter_by(user_id=owner_id, event_type='feedback_submitted').count()
+    shared = client.post(url, data={**base, 'question_3': '需要', 'debrief_optin': '1'})
+    body = shared.get_data(as_text=True)
+    assert shared.status_code == 200
+    assert 'debriefSection.scrollIntoView' not in body
+    assert '这里不会发出求助' in body and '直接给家人打电话' in body
+    assert 'aria-describedby="debriefHelp"' in body and 'aria-describedby="debriefPrivacy"' in body
+    assert '允许这位家人查看我今天填的内容' in body
+    assert 'id="answer-difficulty"' in body and 'value="天气不便"' in body
+    assert '不勾选也会按账号保存回答' in body and '当天再填会更新这份记录' in body
+    with app.app_context():
+        record = Debrief.query.filter_by(origin_pair_id=pair_id).one()
+        status = DailyStatus.query.filter_by(pair_id=pair_id).one()
+        assert visible_debrief(record, status)['question_3'] == '需要'
+        assert record.pair_id == pair_id
+        assert not status.help_flag and not status.confirmed_at
+        assert not UsageEvent.query.filter_by(user_id=owner_id, event_type='help_flagged').count()
+    assert client.post(url, data={**base, 'difficulty': '天气不便'}).status_code == 200
+    with app.app_context():
+        record = Debrief.query.filter_by(origin_pair_id=pair_id).one()
+        assert record.pair_id is None and record.difficulty == '天气不便'
+        assert visible_debrief(record, DailyStatus.query.filter_by(pair_id=pair_id).one()) is None

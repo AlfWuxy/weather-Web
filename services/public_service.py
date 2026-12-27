@@ -27,6 +27,7 @@ from werkzeug.routing import RequestRedirect
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from core.constants import DEFAULT_CITY_LABEL, GUEST_ID_PREFIX
+from core.action_codes import DEBRIEF_QUESTIONS, debrief_answers
 from core.extensions import db
 from core.security import (
     hash_identifier,
@@ -484,7 +485,7 @@ def _resolve_pair(short_code, token):
     if pair:
         action_token_valid = bool(token) and _validate_pair_action_token(pair, short_code, token)
         if not _pair_short_code_is_valid(pair) and not action_token_valid:
-            return None, '短码已过期，请联系照护人重新生成'
+            return None, '短码已过期，请让家人重新发一个'
         if token and not action_token_valid and not _validate_pair_token_binding(pair, short_code, token):
             return None, '绑定令牌不匹配'
         return pair, None
@@ -496,10 +497,10 @@ def _resolve_pair(short_code, token):
     if link.expires_at and ensure_utc_aware(link.expires_at) < utcnow():
         with atomic_transaction():
             link.status = 'expired'
-        return None, '短码已过期，请联系照护人重新生成'
+        return None, '短码已过期，请让家人重新发一个'
     # 防止重复赎回
     if link.redeemed_at:
-        return None, '短码已被赎回，无法重复使用'
+        return None, '这个短码已经用过了，请让家人重新发一个'
     if not token:
         return None, '需要绑定令牌'
     if not verify_pair_token(token, link.token_hash):
@@ -673,7 +674,9 @@ def _render_action_page(
         confirm_action=confirm_action,
         help_action=help_action,
         debrief_action=debrief_action,
-        focus_debrief=focus_debrief,
+        # 只在首次打开时定位表单，提交后保留页首的保存结果和求助提示。
+        focus_debrief=focus_debrief and request.method == 'GET',
+        debrief_questions=DEBRIEF_QUESTIONS,
         web_actions_read_only=_formal_web_actions_are_read_only(),
     )
 
@@ -739,7 +742,7 @@ def _handle_action_lookup(token=None, entry_action=None, confirm_action=None, he
                 flash('尝试次数过多，请稍后再试。', 'error')
             else:
                 if error in ('需要绑定令牌', '绑定令牌不匹配'):
-                    flash('短码或令牌无效，请联系照护人确认。', 'error')
+                    flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 else:
                     flash(error, 'error')
             return render_template(
@@ -752,7 +755,7 @@ def _handle_action_lookup(token=None, entry_action=None, confirm_action=None, he
         try:
             with _active_pair_write_guard(pair) as locked_pair:
                 if locked_pair is None:
-                    flash('绑定已停用，请联系照护人重新生成。', 'error')
+                    flash('这个短码已停用，请让家人重新发一个。', 'error')
                     return redirect(url_for('public.action_check'))
                 pair = locked_pair
                 session['pair_session_id'] = pair.id
@@ -911,8 +914,8 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
         login_url = url_for('public.login', next=next_url)
         if request.is_json or request.accept_mimetypes.best == 'application/json':
             return jsonify(error='login_required', login_url=login_url,
-                           message='确认行动完成需要登录正式账号；短码仍可用于查看与求助。'), 401
-        flash('确认行动完成需要登录正式账号；登录后请重新校验短码。', 'info')
+                           message='请先登录正式账号，再记录做过的事。你可以直接用短码查看和求助。'), 401
+        flash('请先登录正式账号，再输入短码，记录做过的事。', 'info')
         return redirect(login_url)
     resolution_token = token or _get_pair_token()
     pair = _resolve_pair_from_session_or_code(
@@ -937,18 +940,18 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
             if not (session_bound or owner_bound or token_bound):
                 if request.is_json:
                     return jsonify(error='pair_authorization_required'), 403
-                flash('请先用有效短码或家庭安全链接进入对应行动页面。', 'error')
+                flash('请先输入短码，或用家人发来的链接打开“确认和求助”。', 'error')
                 return redirect(url_for('public.action_check', short_code=short_code))
             if (token or request.path.startswith('/e/')) and not _validate_pair_token_binding(
                 pair, short_code, token
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
             if (
                 not _pair_short_code_is_valid(pair)
                 and not _validate_pair_action_token(pair, short_code, resolution_token)
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
             status_date = today_local()
             (
@@ -968,6 +971,17 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
                 for item in actions
                 if isinstance(item, dict) and item.get('id')
             }
+            if not actions_done:
+                if request.is_json:
+                    return jsonify(error='actions_required', message='请至少选一件你做过的事。'), 400
+                flash('请至少选一件你做过的事。需要帮忙可以直接点“我需要帮忙”。' if actions
+                      else '今天没有可选的项目，暂时不能确认。需要帮忙可以直接求助。', 'warning')
+                return _render_action_page(
+                    pair, status, actions, resources, weather_data, heat_result, risk_label,
+                    risk_reasons=risk_reasons, **_resolve_action_routes(
+                        token=token, confirm_action=confirm_action, debrief_action=debrief_action,
+                    ),
+                ), 400
             if (
                 len(actions_done) > 20
                 or len(actions_done) != len(set(actions_done))
@@ -1016,8 +1030,8 @@ def _handle_action_confirm(token=None, confirm_action=None, debrief_action=None)
         event_logger=logger,
     )
     if request.is_json:
-        return jsonify(ok=True, message='已记录今日确认。')
-    flash('已记录今日确认。', 'success')
+        return jsonify(ok=True, message='已记下你今天做的事。')
+    flash('已记下你今天做的事。', 'success')
     action_routes = _resolve_action_routes(token=token, confirm_action=confirm_action, debrief_action=debrief_action)
     return _render_action_page(
         pair,
@@ -1052,19 +1066,19 @@ def _handle_action_help(token=None, confirm_action=None, debrief_action=None):
     try:
         with _active_pair_write_guard(pair) as locked_pair:
             if locked_pair is None:
-                flash('绑定已停用，无法记录求助。', 'error')
+                flash('这个短码已停用，求助没有记下。请直接给家人打电话。', 'error')
                 return redirect(url_for('public.action_check'))
             pair = locked_pair
             if (token or request.path.startswith('/e/')) and not _validate_pair_token_binding(
                 pair, short_code, token
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
             if (
                 not _pair_short_code_is_valid(pair)
                 and not _validate_pair_action_token(pair, short_code, resolution_token)
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
             status_date = today_local()
             (
@@ -1083,19 +1097,19 @@ def _handle_action_help(token=None, confirm_action=None, debrief_action=None):
             db.session.expunge(status)
             db.session.commit()
     except OwnerInactiveError:
-        flash('照护账号已失效，无法记录求助。', 'error')
+        flash('家人的账号已失效，求助没有记下。请直接给家人打电话。', 'error')
         return redirect(url_for('public.action_check'))
     except (OSError, RuntimeError, ValueError):
         db.session.rollback()
         logger.exception('公开求助授权锁不可用，记录未保存')
-        flash('求助暂时无法保存，请稍后重试。', 'error')
+        flash('还不能确认求助有没有记下，请直接给家人打电话。', 'error')
         return redirect(url_for('public.action_check'))
     _refresh_community_daily_best_effort(
         mutation.community_code,
         mutation.status_date,
         event_logger=logger,
     )
-    flash('求助需求已记录，请同时直接联系照护人。', 'success')
+    flash('求助已记下。这里不会自动通知家人，请直接给家人打电话。', 'success')
     action_routes = _resolve_action_routes(token=token, confirm_action=confirm_action, debrief_action=debrief_action)
     return _render_action_page(
         pair,
@@ -1128,29 +1142,30 @@ def _handle_action_debrief(token=None, confirm_action=None, debrief_action=None,
         flash('短码无效或已失效', 'error')
         return redirect(url_for('public.action_check'))
 
-    q1 = sanitize_input(request.form.get('question_1'), max_length=200)
-    q2 = sanitize_input(request.form.get('question_2'), max_length=200)
-    q3 = sanitize_input(request.form.get('question_3'), max_length=200)
-    difficulty = sanitize_input(request.form.get('difficulty'), max_length=500)
-    optin = request.form.get('debrief_optin') == '1'
-
     try:
         with _active_pair_write_guard(pair) as locked_pair:
             if locked_pair is None:
-                flash('绑定已停用，无法保存复盘。', 'error')
+                flash('绑定已停用，事后记录没有保存。', 'error')
                 return redirect(url_for('public.action_check'))
             pair = locked_pair
             if (token or request.path.startswith('/e/')) and not _validate_pair_token_binding(
                 pair, short_code, token
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
             if (
                 not _pair_short_code_is_valid(pair)
                 and not _validate_pair_action_token(pair, short_code, resolution_token)
             ):
-                flash('短码或令牌无效，请联系照护人确认。', 'error')
+                flash('短码不对或链接已失效，请让家人重新发一个。', 'error')
                 return redirect(url_for('public.action_check'))
+            answers = debrief_answers(request.form, request.files)
+            if answers is None:
+                # 无效表单不能消耗专属链接，也不能覆盖当天展示授权。
+                db.session.rollback()
+                flash('事后记录没有保存。请重新打开页面，至少选一项再提交。', 'error')
+                return redirect(url_for('public.action_check'))
+            optin = request.form.get('debrief_optin') == '1'
             status_date = today_local()
             (
                 status,
@@ -1164,12 +1179,8 @@ def _handle_action_debrief(token=None, confirm_action=None, debrief_action=None,
             mutation = stage_debrief_action(
                 pair,
                 status,
-                answers={
-                    'question_1': q1,
-                    'question_2': q2,
-                    'question_3': q3,
-                },
-                difficulty=difficulty,
+                answers={key: answers[key] or '' for key in ('question_1', 'question_2', 'question_3')},
+                difficulty=answers['difficulty'] or '',
                 opt_in=optin,
                 source='web',
             )
@@ -1179,19 +1190,21 @@ def _handle_action_debrief(token=None, confirm_action=None, debrief_action=None,
             db.session.expunge(status)
             db.session.commit()
     except OwnerInactiveError:
-        flash('照护账号已失效，无法保存复盘。', 'error')
+        flash('照护账号已失效，事后记录没有保存。', 'error')
         return redirect(url_for('public.action_check'))
     except (OSError, RuntimeError, ValueError):
         db.session.rollback()
         logger.exception('公开复盘授权锁不可用，记录未保存')
-        flash('复盘暂时无法保存，请稍后重试。', 'error')
+        flash('事后记录暂时无法保存，请稍后重试。', 'error')
         return redirect(url_for('public.action_check'))
     _refresh_community_daily_best_effort(
         mutation.community_code,
         mutation.status_date,
         event_logger=logger,
     )
-    flash('复盘已提交，感谢反馈。', 'success')
+    message = ('回答已保存。这里不会发出求助。需要帮忙，请点“我需要帮忙”，并直接给家人打电话。'
+               if answers['question_3'] == '需要' else '事后记录已提交，谢谢。')
+    flash(message, 'success')
     action_routes = _resolve_action_routes(token=token, confirm_action=confirm_action, debrief_action=debrief_action)
     return _render_action_page(
         pair,

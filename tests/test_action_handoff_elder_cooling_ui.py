@@ -55,8 +55,9 @@ def test_formal_action_handoff_has_real_steps_and_no_fake_qr(client, app):
     body = response.get_data(as_text=True)
     assert '宜老平安' in body
     assert '宜老天气通' in body
-    assert 'pages/actions/index' in body
-    assert '在“照护”中选择家人' in body
+    assert '点底部的“照护”，进入“家庭照护”' in body
+    assert '找到对应的家人，点“确认和求助”' in body
+    assert 'pages/actions/index' not in body
     assert '微信搜索' in body
     assert 'name="short_code"' not in body
     assert 'data-testid="miniprogram-action-code"' not in body
@@ -198,7 +199,7 @@ def test_elder_page_prioritizes_risk_and_confirms_calls(
 
     body = response.get_data(as_text=True)
     assert response.status_code == 200
-    assert '今日高温健康风险' in body
+    assert '今天的天气风险（高温）' in body
     assert re.search(r'\d+(?:\.0)?\s*分\s*</span>', body)
     assert 'type="button"' in body
     assert 'data-bs-target="#contactCallConfirm"' in body
