@@ -46,25 +46,27 @@
             button.removeAttribute('aria-disabled');
             return;
         }
-        let copied = false;
+        let result = 'failed';
         try {
-            copied = await window.CWClipboard?.copyText(source.value);
+            result = window.CWClipboard?.copySource
+                ? await window.CWClipboard.copySource(source)
+                : await window.CWClipboard?.copyText(source.value) ? 'copied' : 'failed';
         } catch {
             // 剪贴板不可用时，保留可交给用户手动复制的同一份原文。
         }
-        if (!copied) {
+        if (result !== 'copied') {
             details.open = true;
-            status.textContent = '请手动复制下方选中的原文';
+            status.textContent = result === 'expired' ? '复制时天气已过期。别发送刚才的内容，请重新复制。'
+                : '没复制成功。请手动复制下方选中的原文。';
             button.removeAttribute('aria-disabled');
             source.focus();
             source.select();
             return;
         }
 
-        status.textContent = '已复制';
+        status.textContent = '已复制。请到微信里单独发给这位老人，别发到群里。';
         button.classList.add('btn-success');
         window.setTimeout(() => {
-            status.textContent = '';
             button.classList.remove('btn-success');
             button.removeAttribute('aria-disabled');
         }, 1200);

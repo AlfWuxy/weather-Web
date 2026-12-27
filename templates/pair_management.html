@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "partials/reminder_fields.html" import validity %}
 {% from "partials/metric_info.html" import metric_info with context %}
 
 {% block title %}照护工作台 - 宜老天气通{% endblock %}
@@ -82,19 +83,27 @@
 
             {% if created_pair %}
                 <div class="card shadow-sm mt-4">
-                    <div class="card-header bg-success text-white">
-                        <h6 class="mb-0"><i class="bi bi-check-circle"></i> 已创建监测对象</h6>
+                    <div class="card-header">
+                        <h6 class="mb-0"><i class="bi bi-check-circle"></i> 已添加老人</h6>
                     </div>
                     <div class="card-body">
+                        {% if created_entry.code %}
                         <div class="mb-2">
                             <div class="text-muted small">短码</div>
-                            <div class="fs-3 fw-bold">{{ created_pair.short_code }}</div>
+                            <div class="fs-3 fw-bold">{{ created_entry.code }}</div>
                         </div>
+                        {% endif %}
+                        {% if created_entry.link %}
                         <div class="mb-3">
-                            <div class="text-muted small">行动链接（需要时转发）</div>
-                            <input class="form-control" value="{{ created_action_link }}" readonly>
+                            <label class="form-label" for="createdActionLink">确认和求助的链接</label>
+                            <input class="form-control" id="createdActionLink" value="{{ created_entry.link }}" readonly>
                         </div>
-                        <div class="text-muted small">把行动链接发给家人后，可在这里继续查看是否已确认。</div>
+                        {% endif %}
+                        {% if created_entry.lines %}
+                        <p class="text-muted small mb-0">只发给这位老人，别发到群里。{% if not created_entry.link %}请让老人打开宜老天气通，点“确认和求助”，输入短码。{% endif %}</p>
+                        {% else %}
+                        <p class="mb-0">暂时没有可用的链接或短码。请直接联系老人。</p>
+                        {% endif %}
                     </div>
                 </div>
             {% endif %}
@@ -147,7 +156,7 @@
                                         <div class="card-body">
                                             <div class="d-flex justify-content-between align-items-start">
                                                 <div>
-                                                    <div class="text-muted small">短码 {{ item.pair.short_code }}</div>
+                                                    {% if item.reminder_entry and item.reminder_entry.code %}<div class="text-muted small">短码 {{ item.reminder_entry.code }}</div>{% endif %}
                                                     <div class="fs-5 fw-bold">{{ item.elder_name or '老人' }}</div>
                                                     <div class="text-muted small">地点 {{ item.location_display or item.pair.community_code }}</div>
                                                     {% if item.weather_available %}
@@ -168,7 +177,7 @@
                                                     {% else %}
                                                     <div class="alert alert-warning py-2 px-3 mt-2 mb-0 small" role="status">
                                                         <strong>天气更新中</strong><br>
-                                                        风险等级暂不显示。仍可发送行动链接并记录确认结果。
+                                                        风险等级暂不显示。请另查当地的天气和预警。
                                                     </div>
                                                     {% endif %}
                                                 </div>
@@ -199,16 +208,20 @@
                                             {% endif %}
                                             <div class="d-flex flex-wrap gap-2 mt-3">
                                                 <div>
+                                                    {% if item.reminder_message %}
                                                     <button class="btn btn-outline-primary btn-sm copy-reminder"
-                                                            type="button"
+                                                            type="button" id="copy-{{ item.pair.id }}"
                                                             aria-describedby="pair-{{ item.pair.id }}-copy-status"
                                                             data-pair-id="{{ item.pair.id }}"
                                                             data-member-id="{{ item.member_id or '' }}"
-                                                            data-alert-kind="{{ item.alert_kind or '' }}"
+                                                            data-alert-kind="{{ item.alert_kind if item.weather_window and item.alert_kind else '' }}"
                                                             aria-controls="reminder-{{ item.pair.id }}">
-                                                        <i class="bi bi-clipboard"></i> {% if item.weather_available %}复制提醒话术{% else %}复制行动链接说明{% endif %}
+                                                        <i class="bi bi-clipboard"></i> {{ item.reminder_entry.label if item.reminder_entry else '复制提醒的话' }}
                                                     </button>
                                                     <small class="d-block" id="pair-{{ item.pair.id }}-copy-status" role="status"></small>
+                                                    {% else %}
+                                                    <p role="status" class="mb-0">没有可用的链接或短码。请直接联系老人。</p>
+                                                    {% endif %}
                                                 </div>
                                                 <div>
                                                     <button class="btn btn-outline-success btn-sm feedback-btn"
@@ -256,10 +269,17 @@
                                                     </a>
                                                 {% endif %}
                                             </div>
+                                            {% if item.reminder_message %}
+                                            <p class="small text-muted my-2" id="window-{{ item.pair.id }}" role="status">{% if item.weather_available and not item.weather_window %}无法核对天气时间，只复制联系说明。{% endif %}</p>
                                             <details id="reminder-{{ item.pair.id }}" class="small mt-2">
                                                 <summary>查看可复制原文</summary>
-                                                <textarea class="form-control mt-2" rows="4" aria-label="可复制原文" readonly>{{ item.reminder_message }}</textarea>
+                                                <textarea class="form-control mt-2" rows="5" aria-label="可复制原文"
+                                                          {{ validity(item.weather_window, item.reminder_message, item.reminder_entry,
+                                                                      'copy-' ~ item.pair.id, 'window-' ~ item.pair.id) }}
+                                                          readonly>{{ item.neutral_message|default(item.reminder_message) }}</textarea>
+                                                <p class="text-muted small mb-0">复制后请到微信里单独发给这位老人，别发到群里。</p>
                                             </details>
+                                            {% endif %}
                                             <div class="text-muted small mt-2">
                                                 行动入口：<a href="{{ item.action_link }}" target="_blank">打开短码页</a>
                                             </div>

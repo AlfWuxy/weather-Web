@@ -120,6 +120,14 @@ def test_web_cards_keep_inactive_pairs_and_hide_unowned_members(client, db_sessi
     from flask import template_rendered
     from core.db_models import User
 
+    from core.db_models import Pair
+    from core.security import hash_short_code
+
+    # 确认复制按钮关联正确的成员时，使用本轮可转发的有效短码。
+    for name in ('own', 'mismatched', 'unlinked'):
+        pair = db_session.get(Pair, mixed_members[name])
+        pair.short_code = f'{pair.id:08d}'
+        pair.short_code_hash = hash_short_code(pair.short_code)
     owner = db_session.get(User, mixed_members['owner'])
     owner.role = 'caregiver'
     db_session.commit()

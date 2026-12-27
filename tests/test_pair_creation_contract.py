@@ -41,8 +41,8 @@ def test_new_pair_shows_once_and_records_web_source(client, db_session, owner, f
     assert response.location == f'{landing}?created={pair.id}'
     with client.session_transaction() as session:
         assert session['created_pair_id'] == pair.id
-    assert '已创建监测对象' in client.get(response.location).get_data(as_text=True)
-    assert '已创建监测对象' not in client.get(response.location).get_data(as_text=True)
+    assert '已添加老人' in client.get(response.location).get_data(as_text=True)
+    assert '已添加老人' not in client.get(response.location).get_data(as_text=True)
     assert Pair.query.count() == 1
     event = UsageEvent.query.filter_by(event_type='pair_created').one()
     assert (event.source, event.user_id, event.pair_id, event.member_id) == ('web', owner.id, pair.id, member.id)
@@ -59,6 +59,7 @@ def test_off_page_banner_link_survives_member_read_failure(app, client, db_sessi
     from core.security import verify_pair_token
 
     app.config['PAIR_LIST_PAGE_SIZE'] = 1
+    monkeypatch.setitem(app.config, 'PUBLIC_BASE_URL', 'https://safe.example')
     member = FamilyMember(user_id=owner.id, name='测试专用成员')
     db_session.add(member)
     db_session.commit()
