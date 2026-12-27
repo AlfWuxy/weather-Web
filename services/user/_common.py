@@ -11,16 +11,10 @@ from core.db_models import FamilyMember, Pair, PairActionToken, PairLink, User
 from core.resource_budget import ResourceLimitError, setting
 from core.security import hash_identifier, hash_pair_token, hash_short_code
 from core.time_utils import utcnow
+from services.heat_risk_labels import HEAT_RISK_LABELS, heat_risk_rank as _risk_level_value
 from services.reminder_links import public_link
 from utils.validators import sanitize_input
 
-
-HEAT_RISK_LABELS = {
-    'low': '低风险',
-    'medium': '中风险',
-    'high': '高风险',
-    'extreme': '极高'
-}
 
 # 照护域采用正向角色清单，社区角色继续由独立 ACL 管理。
 CARE_ROLES = frozenset({'user', 'caregiver', 'admin'})
@@ -55,15 +49,6 @@ ANNOUNCE_SOURCE_LINES = [
 ]
 
 
-def _risk_level_value(label):
-    return {
-        '低风险': 1,
-        '中风险': 2,
-        '高风险': 3,
-        '极高': 4
-    }.get(label, 0)
-
-
 def _relay_stage_rank(stage):
     if not stage:
         return 0
@@ -74,6 +59,8 @@ def _relay_stage_rank(stage):
 
 
 def _action_plan(risk_label):
+    if risk_label not in HEAT_RISK_LABELS.values():
+        return []
     if risk_label == '极高':
         return [
             {'id': 'stay_cool', 'title': '优先留在凉爽的室内', 'detail': '核对室温和降温设备，暂缓非必要的户外活动。'},

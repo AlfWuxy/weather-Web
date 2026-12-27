@@ -432,3 +432,78 @@ def test_real_qweather_still_generates_caregiver_and_community_risk(
     assert 'id="groupMessage-1"' in community_body
     assert '今天的风险等级：极高' in community_body
     assert '天气更新中' not in community_body
+
+
+@pytest.mark.parametrize('bad_level', ['unknown', None, [], True])
+def test_unknown_heat_level_hides_family_and_dashboard_guidance(
+    client, db_session, monkeypatch, bad_level,
+):
+    """异常等级不会产生低风险清单、温度提醒或默认的固定健康建议。"""
+    from services import public_service
+    from services.user import _common, caregiver_service, dashboard_service
+
+    user = _create_user(db_session, 'caregiver_unknown_level', 'caregiver')
+    _create_pair(db_session, user.id)
+    _login_as(client, user.id)
+    _patch_caregiver_location(monkeypatch, user.id)
+    for service in (caregiver_service, dashboard_service):
+        monkeypatch.setattr(service, 'get_weather_with_cache', lambda *a, **kw: (dict(REAL_WEATHER), True))
+        monkeypatch.setattr(service, 'get_consecutive_hot_days', lambda *a, **kw: 1)
+    monkeypatch.setattr(
+        dashboard_service, 'get_qweather_forecast_with_cache',
+        lambda *a, **kw: ([], True, {'error': 'qweather_unavailable'}),
+    )
+    monkeypatch.setattr(
+        caregiver_service.HeatActionService, 'calculate_heat_risk',
+        lambda *a, **kw: {'risk_level': bad_level, 'risk_score': 0},
+    )
+
+    assert caregiver_service._load_heat_risk('都昌')[1:] == (None, None)
+    assert _common._action_plan(bad_level) == public_service._action_plan(bad_level) == []
+    caregiver = client.get('/pairs')
+    assert caregiver.status_code == 200
+    body = caregiver.get_data(as_text=True)
+    assert '天气更新中' in body and '风险等级暂不显示' in body
+    assert '高温风险等级：低风险' not in body and 'data-weather-text=' not in body
+    assert '站内高温提醒（39°C）' not in body
+    dashboard = client.get('/dashboard')
+    assert dashboard.status_code == 200
+    dashboard_body = dashboard.get_data(as_text=True)
+    assert '高温风险等级更新中' in dashboard_body
+    assert '今天的高温风险较低' not in dashboard_body
+    assert '按需备水和喝水' not in dashboard_body
+    assert '建议 1.5L' not in dashboard_body and '别漏降压药' not in dashboard_body
+    elder = client.get('/elder-mode')
+    assert elder.status_code == 200
+    elder_body = elder.get_data(as_text=True)
+    assert '高温风险等级更新中' in elder_body
+    assert '高温风险较低' not in elder_body and '身边放一杯水' not in elder_body
+    assert DailyStatus.query.count() == 0
+
+
+def test_missing_risk_has_a_gap_not_zero_in_family_charts(client, db_session):
+    """同一家庭在老人页和家属页看到相同的空白日期和四级趋势。"""
+    from datetime import timedelta
+
+    from core.time_utils import today_local
+    from services import public_service
+    from services.user import _helpers
+
+    user = _create_user(db_session, 'caregiver_missing_chart', 'caregiver')
+    pair = _create_pair(db_session, user.id)
+    _login_as(client, user.id)
+    today = today_local()
+    for offset, level in enumerate(['极高', None, '低风险']):
+        db_session.add(DailyStatus(
+            pair_id=pair.id, status_date=today - timedelta(days=offset),
+            community_code=pair.community_code, risk_level=level,
+        ))
+    db_session.commit()
+    for service in (public_service, _helpers):
+        series = service._build_recent_series(pair.id, days=4)
+        assert [row['risk_value'] for row in series] == [None, 1, None, 4]
+    response = client.get(f'/caregiver/pair/{pair.id}')
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert 'item.risk_value || 0' not in body
+    assert 'spanGaps: false' in body

@@ -223,7 +223,11 @@ def test_unknown_context_falls_back_to_safe_general_reminder():
         audience="unknown",
     )
 
-    assert reminder["risk_level"] == "low"
+    assert reminder["risk_level"] == "unknown"
+    assert "高温风险等级还在更新" in reminder["message"]
+    assert "低风险" not in reminder["text"]
+    assert reminder["date"] == "2026-08-01"
+    assert reminder["follow_up_question"] in reminder["text"]
     assert reminder["weather_tags"] == ["general"]
     assert reminder["audience"] in {
         "older_adult",
@@ -231,3 +235,17 @@ def test_unknown_context_falls_back_to_safe_general_reminder():
         "family_group",
         "neighbor_helper",
     }
+
+
+def test_reminder_cannot_infer_a_level_from_untrusted_text_or_a_template(monkeypatch):
+    from services import action_reminder_service as reminders
+
+    monkeypatch.setattr(reminders, "load_action_reminder_templates", lambda: reminders._FALLBACK_TEMPLATES)
+    for missing in (None, [], 0, "天气更新中", "高温风险待核实"):
+        reminder = reminders.select_action_reminder(risk_level=missing)
+        assert reminder["risk_level"] == "unknown"
+        assert "还在更新" in reminder["text"]
+    for valid in ("low", "medium", "high", "extreme"):
+        reminder = reminders.select_action_reminder(risk_level=valid)
+        assert reminder["risk_level"] == valid
+        assert reminder["template_id"].startswith("dc-general-fallback")

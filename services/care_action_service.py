@@ -136,7 +136,7 @@ def get_or_create_daily_status(
     resolved_risk = risk_level
     if resolved_risk is None and callable(risk_level_factory):
         resolved_risk = risk_level_factory()
-    if resolved_risk not in _RISK_LEVEL_RANK:
+    if not isinstance(resolved_risk, str) or resolved_risk not in _RISK_LEVEL_RANK:
         resolved_risk = None
 
     if record is None:

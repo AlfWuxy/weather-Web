@@ -9,15 +9,10 @@ from services.action_reminder_service import (
     select_action_reminder,
 )
 from services.heat_action_service import HeatActionService
+from services.heat_risk_labels import HEAT_RISK_LABELS, heat_risk_label
 from services.user._common import _action_plan
 
 
-HEAT_RISK_LABELS = {
-    "low": "低风险",
-    "medium": "中风险",
-    "high": "高风险",
-    "extreme": "极高",
-}
 RISK_DISCLAIMER = "仅作天气健康行动提醒，不提供医疗诊断。"
 PUBLIC_RISK_SCHEMA_VERSION = 2
 
@@ -40,6 +35,16 @@ def _unknown_risk(summary: str) -> dict:
     }
 
 
+def _unavailable_context(summary: str) -> dict:
+    return {
+        "available": False,
+        "risk": _unknown_risk(summary),
+        "actions": [],
+        "heat_result": None,
+        "risk_reasons": [],
+    }
+
+
 def _risk_reason_texts(heat_result) -> list[str]:
     """把模型因子转成两个客户端都能直接展示的简短解释。"""
     factors = heat_result.get("factor_scores") or []
@@ -55,23 +60,16 @@ def calculate_public_risk(current) -> dict:
     """基于一份持久化天气计算风险；函数本身不读取数据库或网络。"""
     weather = current if isinstance(current, dict) else {}
     if not public_risk_weather_is_ready(weather):
-        return {
-            "available": False,
-            "risk": _unknown_risk("天气快照尚未具备完整风险计算条件"),
-            "actions": [],
-            "heat_result": None,
-            "risk_reasons": [],
-        }
+        return _unavailable_context("天气快照尚未具备完整风险计算条件")
 
     heat_service = HeatActionService()
     heat_result = heat_service.calculate_heat_risk(
         weather,
         consecutive_hot_days=weather.get("consecutive_hot_days", 0),
     )
-    risk_label = HEAT_RISK_LABELS.get(
-        heat_result.get("risk_level"),
-        "低风险",
-    )
+    risk_label = heat_risk_label(heat_result)
+    if risk_label is None:
+        return _unavailable_context("高温风险等级更新中，请稍后再看。")
     reasons = _risk_reason_texts(heat_result)
     risk_reasons = heat_service.build_risk_reasons(heat_result)
     risk = {
@@ -108,9 +106,12 @@ def build_public_family_reminder(
     weather = current if isinstance(current, dict) and available else {}
     warning_rows = warnings if isinstance(warnings, list) and available else []
     risk_payload = risk if isinstance(risk, dict) else {}
+    level = risk_payload.get("level")
+    if not available or risk_payload.get("available") is not True or level not in HEAT_RISK_LABELS.values():
+        level = None
     return select_action_reminder(
         date_value=date_value,
-        risk_level=(risk_payload.get("level") if available else "low"),
+        risk_level=level,
         weather_tags=infer_weather_tags(weather, warning_rows),
         audience="family_group",
     )
@@ -126,15 +127,11 @@ def build_public_risk_context(
     """一次生成风险、行动和当日提醒，供 Web 与 bootstrap 共同消费。"""
     weather = current if isinstance(current, dict) else {}
     warning_rows = warnings if isinstance(warnings, list) else []
-    calculated = calculate_public_risk(weather)
     if available is not None and not bool(available):
-        calculated = {
-            "available": False,
-            "risk": _unknown_risk("天气快照尚未可用或已过期"),
-            "actions": [],
-            "heat_result": None,
-            "risk_reasons": [],
-        }
+        # 失效或损坏的已存快照不能在读取时重算出另一套结果。
+        calculated = _unavailable_context("天气快照尚未可用或已过期")
+    else:
+        calculated = calculate_public_risk(weather)
 
     family_reminder = build_public_family_reminder(
         weather,

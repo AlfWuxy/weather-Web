@@ -17,6 +17,7 @@ from core.weather import (
 )
 from services.family_reminders import sharing_window
 from services.heat_action_service import HeatActionService
+from services.heat_risk_labels import heat_risk_label
 from utils.validators import sanitize_input
 
 from ._common import (
@@ -78,9 +79,8 @@ def _load_heat_risk(location):
     except Exception:
         logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
         return weather_data, None, None
-    risk = heat_result.get('risk_level') if isinstance(heat_result, dict) else None
-    risk_label = HEAT_RISK_LABELS.get(risk) if isinstance(risk, str) else None
-    return weather_data, heat_result, risk_label
+    risk_label = heat_risk_label(heat_result)
+    return weather_data, heat_result if risk_label else None, risk_label
 
 
 def _community_window(weather_data, risk_label):

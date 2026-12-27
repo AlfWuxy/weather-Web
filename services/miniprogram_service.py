@@ -33,8 +33,8 @@ from services.community_daily_service import (
     bucket_public_count,
     bucket_public_rate,
 )
+from services.heat_risk_labels import heat_risk_label
 from services.public_risk_service import (
-    HEAT_RISK_LABELS,
     PUBLIC_RISK_SCHEMA_VERSION,
     build_public_family_reminder,
     build_public_risk_context,
@@ -376,19 +376,15 @@ def _persisted_public_context(record, current, warnings, *, available, date_valu
         if isinstance(heat_result, dict)
         else None
     )
-    calculated_label = (
-        HEAT_RISK_LABELS.get(heat_result.get("risk_level"))
-        if isinstance(heat_result, dict)
-        else None
-    )
+    calculated_label = heat_risk_label(heat_result)
     if (
         not isinstance(risk, dict)
-        or risk.get("available") is False
+        or risk.get("available") is not True
         or risk.get("schema_version") != PUBLIC_RISK_SCHEMA_VERSION
         or stored_score is None
         or calculated_score is None
         or abs(stored_score - calculated_score) > 1e-9
-        or not str(risk.get("level") or "").strip()
+        or calculated_label is None
         or risk.get("level") != calculated_label
         or not isinstance(actions, list)
         or not isinstance(risk_reasons, list)

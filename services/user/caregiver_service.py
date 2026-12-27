@@ -31,6 +31,7 @@ from services.care_action_service import (
 )
 from services.family_reminders import sharing_window
 from services.heat_action_service import HeatActionService
+from services.heat_risk_labels import heat_risk_label
 from services.location_resolver import resolve_location
 from core.resource_budget import ResourceLimitError, setting
 from services.user.owner_write_guard import OwnerInactiveError, owner_write_guard
@@ -159,8 +160,8 @@ def _load_heat_risk(location):
     except Exception:
         logger.warning("真实天气热风险计算失败，已停止输出结论", exc_info=True)
         return weather_data, None, None
-    risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
-    return weather_data, heat_result, risk_label
+    risk_label = heat_risk_label(heat_result)
+    return weather_data, heat_result if risk_label else None, risk_label
 
 
 def _load_daily_risk_snapshot():
@@ -449,7 +450,11 @@ def _build_pair_management_context(caregiver_mode=False):
                     weather_data,
                     consecutive_hot_days=consecutive_hot_days
                 )
-                risk_label = HEAT_RISK_LABELS.get(heat_result['risk_level'], '低风险')
+                risk_label = heat_risk_label(heat_result)
+                if risk_label is None:
+                    weather_available = False
+                    heat_result = {}
+                    risk_label = _WEATHER_WAITING_LABEL
             except Exception:
                 weather_available = False
                 heat_result = {}

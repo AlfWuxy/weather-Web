@@ -72,6 +72,7 @@ from services.community_daily_service import (
     refresh_community_daily_best_effort as _refresh_community_daily_best_effort,
 )
 from services.heat_action_service import HeatActionService
+from services.heat_risk_labels import HEAT_RISK_LABELS, heat_risk_rank as _risk_level_value
 from services.cooling_service import (
     FEEDBACK_LABELS, compute_verify_status, feedback_context,
     present_cooling_cards, resolve_feedback_actor,
@@ -107,13 +108,6 @@ logger = logging.getLogger(__name__)
 _DUMMY_LOGIN_PASSWORD_HASH = generate_password_hash(
     "yilao-login-dummy-password-check"
 )
-
-HEAT_RISK_LABELS = {
-    'low': '低风险',
-    'medium': '中风险',
-    'high': '高风险',
-    'extreme': '极高'
-}
 
 PAIR_TOKEN_SESSION_KEY = 'pair_token'
 IDENTITY_SCOPED_SESSION_KEYS = frozenset({
@@ -448,16 +442,9 @@ def _clear_short_code_failures():
             db.session.delete(attempt)
 
 
-def _risk_level_value(label):
-    return {
-        '低风险': 1,
-        '中风险': 2,
-        '高风险': 3,
-        '极高': 4
-    }.get(label, 0)
-
-
 def _action_plan(risk_label):
+    if risk_label not in HEAT_RISK_LABELS.values():
+        return []
     if risk_label == '极高':
         return [
             {'id': 'stay_cool', 'title': '留在有降温条件的室内', 'detail': '尽量避免外出，保持室内通风降温。'},
@@ -629,7 +616,7 @@ def _build_action_context(pair, status_date):
         and is_qweather_online_weather(current)
         and risk.get('available') is True
         and risk.get('score') is not None
-        and risk.get('level') in set(HEAT_RISK_LABELS.values())
+        and risk.get('level') in HEAT_RISK_LABELS.values()
         and isinstance(stored_heat_result, dict)
         and isinstance(stored_risk_reasons, list)
     )
@@ -1906,7 +1893,7 @@ def render_public_risk_page(location, elder_mode=False):
         else normalize_location_name(None)
     )
     location_name = str(snapshot_location.get('name') or fallback_location)
-    risk = snapshot.get('risk') or {}
+    risk = snapshot.get('risk') if isinstance(snapshot.get('risk'), dict) else {}
     calculation = risk.get('calculation') if isinstance(risk.get('calculation'), dict) else {}
     stored_heat_result = calculation.get('heat_result')
     stored_risk_reasons = calculation.get('risk_reasons')
@@ -1915,6 +1902,7 @@ def render_public_risk_page(location, elder_mode=False):
         and snapshot.get('stale') is False
         and risk.get('available') is True
         and risk.get('score') is not None
+        and risk.get('level') in HEAT_RISK_LABELS.values()
         and isinstance(stored_heat_result, dict)
         and isinstance(stored_risk_reasons, list)
     )
@@ -1929,7 +1917,7 @@ def render_public_risk_page(location, elder_mode=False):
         heat_result=heat_result,
         risk_label=risk_label,
         risk=risk,
-        actions=snapshot.get('actions') or [],
+        actions=(snapshot.get('actions') or []) if risk_ready else [],
         risk_reasons=risk_reasons,
         family_reminder=snapshot.get('family_reminder'),
         official_alerts=public_official_alerts(location_name),

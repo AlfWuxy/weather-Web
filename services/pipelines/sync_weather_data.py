@@ -31,6 +31,7 @@ from core.time_utils import today_local  # noqa: E402
 from services.care_action_service import get_or_create_daily_status  # noqa: E402
 from services.community_daily_service import refresh_community_daily  # noqa: E402
 from services.heat_action_service import HeatActionService  # noqa: E402
+from services.heat_risk_labels import heat_risk_label  # noqa: E402
 from services.user.owner_write_guard import OwnerInactiveError, owner_write_guard  # noqa: E402
 from services.weather_service import WeatherService  # noqa: E402
 
@@ -263,15 +264,6 @@ def sync_daily_weather(target_date=None, location=None, overwrite=True):
         }
 
 
-def _map_heat_level(level):
-    return {
-        'low': '低风险',
-        'medium': '中风险',
-        'high': '高风险',
-        'extreme': '极高'
-    }.get(level, '低风险')
-
-
 def sync_action_daily(target_date=None, community_code=None, overwrite=False):
     """同步 active Pair 的每日行动状态，每轮最多读取一次天气接口。"""
     target_date = _parse_date(target_date) or today_local()
@@ -326,6 +318,7 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False):
 
         heat_service = HeatActionService()
         risk_by_community = {}
+        skipped_communities = {}
         for code in initial_communities:
             consecutive_hot_days = get_consecutive_hot_days(
                 code,
@@ -337,7 +330,14 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False):
                 weather_data,
                 consecutive_hot_days=consecutive_hot_days
             )
-            risk_level = _map_heat_level(heat_result['risk_level'])
+            risk_level = heat_risk_label(heat_result)
+            if risk_level is None:
+                skipped_communities[code] = {
+                    'reason': 'risk_unavailable',
+                    'weather_source': validation['weather_source'],
+                    'missing_fields': [],
+                }
+                continue
             risk_by_community[code] = risk_level
 
             weather_record = WeatherData.query.filter_by(
@@ -358,7 +358,8 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False):
 
         candidate_ids_by_owner = {}
         for row in candidates:
-            candidate_ids_by_owner.setdefault(int(row.caregiver_id), []).append(int(row.id))
+            if row.community_code in risk_by_community:
+                candidate_ids_by_owner.setdefault(int(row.caregiver_id), []).append(int(row.id))
 
         updated = 0
         processed_communities = set()
@@ -419,14 +420,18 @@ def sync_action_daily(target_date=None, community_code=None, overwrite=False):
             refresh_community_daily(code, target_date, commit=False)
 
         db.session.commit()
+        reason = None
+        if skipped_communities:
+            reason = ('some_communities_skipped' if risk_by_community
+                      else 'weather_unavailable_for_all_communities')
         return {
             'date': target_date,
             'updated': updated,
             'communities': len(initial_communities),
             'processed_communities': len(processed_communities),
-            'skipped': False,
-            'reason': None,
-            'skipped_communities': {},
+            'skipped': bool(skipped_communities),
+            'reason': reason,
+            'skipped_communities': skipped_communities,
         }
 
 

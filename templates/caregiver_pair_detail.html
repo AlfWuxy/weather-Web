@@ -214,7 +214,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const emptyState = document.getElementById('recentChartEmpty');
     if (chartCanvas && Array.isArray(series)) {
         const labels = series.map(item => item.date);
-        const riskValues = series.map(item => item.risk_value || 0);
+        const riskValues = series.map(item => [1, 2, 3, 4].includes(item.risk_value) ? item.risk_value : null);
         const confirmedValues = series.map(item => item.confirmed || 0);
         const hasData = riskValues.some(v => v > 0) || confirmedValues.some(v => v > 0);
         if (!hasData) {
@@ -231,6 +231,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             type: 'line',
                             label: '风险等级',
                             data: riskValues,
+                            spanGaps: false,
                             borderColor: '#dc2626',
                             backgroundColor: 'rgba(220, 38, 38, 0.15)',
                             tension: 0.3,

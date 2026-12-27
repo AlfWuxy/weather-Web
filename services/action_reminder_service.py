@@ -42,11 +42,12 @@ _RISK_ALIASES = {
     "极高风险": "extreme",
     "严重": "extreme",
     "extreme": "extreme",
+    "severe": "extreme",
 }
 _FALLBACK_TEMPLATES = (
     {
         "id": "dc-general-fallback-01",
-        "risk_level": "low",
+        "risk_level": "unknown",
         "weather_tags": ["general"],
         "audience": "family_group",
         "message": "今天方便时问问家里老人，水、常用药和电话是否都在手边。",
@@ -54,7 +55,7 @@ _FALLBACK_TEMPLATES = (
     },
     {
         "id": "dc-general-fallback-02",
-        "risk_level": "low",
+        "risk_level": "unknown",
         "weather_tags": ["general"],
         "audience": "family_group",
         "message": "今天问问家里老人有没有按时吃饭、喝水，下午也记得休息。",
@@ -62,7 +63,7 @@ _FALLBACK_TEMPLATES = (
     },
     {
         "id": "dc-general-fallback-03",
-        "risk_level": "low",
+        "risk_level": "unknown",
         "weather_tags": ["general"],
         "audience": "family_group",
         "message": "今天帮家里老人看看室内是否舒服，需要时调整风扇、空调或窗户。",
@@ -70,7 +71,7 @@ _FALLBACK_TEMPLATES = (
     },
     {
         "id": "dc-general-fallback-04",
-        "risk_level": "low",
+        "risk_level": "unknown",
         "weather_tags": ["general"],
         "audience": "family_group",
         "message": "今天问清家里老人是否要出门，需要的话提前安排陪同和接送。",
@@ -78,7 +79,7 @@ _FALLBACK_TEMPLATES = (
     },
     {
         "id": "dc-general-fallback-05",
-        "risk_level": "low",
+        "risk_level": "unknown",
         "weather_tags": ["general"],
         "audience": "family_group",
         "message": "今天提醒家里老人，有头晕、胸闷或明显不舒服时要马上告诉家人。",
@@ -125,17 +126,9 @@ _SHAREABLE_AUDIENCES = {
 
 
 def normalize_reminder_risk_level(value) -> str:
-    """把网页、小程序共用的风险文案归一为四档。"""
-    text = str(value or "").strip().lower()
-    if text in _RISK_ALIASES:
-        return _RISK_ALIASES[text]
-    if "极" in text or "severe" in text:
-        return "extreme"
-    if "高" in text:
-        return "high"
-    if "中" in text or "留意" in text:
-        return "medium"
-    return "low"
+    """只识别明确的等级；“高温风险更新中”等文字不表示风险高或低。"""
+    key = value.strip().lower() if isinstance(value, str) else ""
+    return _RISK_ALIASES.get(key, "unknown")
 
 
 def infer_weather_tags(current=None, warnings=None) -> list[str]:
@@ -298,11 +291,26 @@ def select_action_reminder(
     audience="family_group",
 ) -> dict:
     """同一天同一上下文结果稳定，跨日会轮换候选提醒。"""
-    templates = load_action_reminder_templates()
     normalized_risk = normalize_reminder_risk_level(risk_level)
     normalized_audience = (
         audience if audience in _VALID_AUDIENCES else "family_group"
     )
+    if normalized_risk == "unknown":
+        message = "高温风险等级还在更新，出门前咱们再看看当地的天气和预警。"
+        question = "您今天打算什么时候出门？"
+        return {
+            "id": "dc-risk-unavailable",
+            "template_id": "dc-risk-unavailable",
+            "risk_level": "unknown",
+            "weather_tags": ["general"],
+            "audience": normalized_audience,
+            "message": message,
+            "follow_up_question": question,
+            "date": _duchang_date_key(date_value),
+            "text": f"{message}\n{question}",
+        }
+
+    templates = load_action_reminder_templates()
     normalized_tags = [
         str(tag).strip()
         for tag in (weather_tags or ["general"])
@@ -382,6 +390,8 @@ def select_action_reminder(
         reminder_id = selected["id"]
     return {
         **selected,
+        # 通用备用文案本身不提供天气等级，不能用模板标签覆盖已核实的结果。
+        "risk_level": normalized_risk,
         "id": reminder_id,
         "template_id": selected["id"],
         "follow_up_question": follow_up_question,
